@@ -146,16 +146,14 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         return true;
     }
 
-    internal bool MatchesRedirect(string redirect) => RegisteredRedirect(redirect) is not null;
-
-    internal string? RegisteredRedirect(string redirect)
+    internal bool MatchesRedirect(string redirect)
     {
         // Previously approved dynamic registrations may predate the current redirect rules.
-        if (!SafeRedirect(redirect)) return null;
-        if (Redirects.Contains(redirect, StringComparer.Ordinal)) return redirect;
+        if (!SafeRedirect(redirect)) return false;
+        if (Redirects.Contains(redirect, StringComparer.Ordinal)) return true;
 
         string? loopback = LoopbackWithoutPort(redirect);
-        return loopback is null ? null : Redirects.FirstOrDefault(registered => LoopbackWithoutPort(registered) == loopback);
+        return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
     }
 
     internal static bool IsLocalConsentRedirect(string redirect)

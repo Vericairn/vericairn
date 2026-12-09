@@ -169,7 +169,8 @@ internal sealed class McpOAuth
         }
         catch (Exception exception) when (!http.Response.HasStarted &&
             exception is not Microsoft.AspNetCore.Http.BadHttpRequestException &&
-            exception is (InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException))
+            exception is (InvalidOperationException or IOException or UnauthorizedAccessException or JsonException
+                or System.Security.Cryptography.CryptographicException or System.Data.Common.DbException))
         {
             host.Log("MCP public endpoint could not complete a request: " + exception.GetType().Name);
             if (path == AuthorizePath)
@@ -272,14 +273,21 @@ internal sealed class McpOAuth
         IQueryCollection query = http.Request.Query;
         string? id = One(query["client_id"]);
         string? redirect = One(query["redirect_uri"]);
-        McpClientMetadata? client = id is null || redirect is null ? null : registrations.Find(id);
-        if (client is null && id is not null && redirect is not null && McpClientMetadata.IsDocumentId(id))
+        McpClientMetadata? client = null;
+        if (id is not null && redirect is not null)
         {
-            client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
-            if (client is null || client.Id != id)
+            if (McpClientMetadata.IsDocumentId(id))
             {
-                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
-                return;
+                client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
+                if (client is null || client.Id != id)
+                {
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
+                    return;
+                }
+            }
+            else
+            {
+                client = registrations.Find(id);
             }
         }
 
@@ -292,21 +300,20 @@ internal sealed class McpOAuth
         string? state = One(query["state"]);
         string? challenge = One(query["code_challenge"]);
         string? scope = ParseScope(One(query["scope"]), out bool includesRead);
-        var request = new McpAuthorizationRequest(client, redirect, challenge ?? string.Empty, scope, state is { Length: <= 1024 } ? state : null, includesRead);
         string? error = AuthorizationParameters.Any(parameter => query[parameter].Count > 1)
             || challenge is not { Length: 43 } || !McpTokenStore.IsUrlValue(challenge)
             || One(query["code_challenge_method"]) != "S256" || One(query["resource"]) != Resource || state is { Length: > 1024 }
             ? "invalid_request" : One(query["response_type"]) != "code" ? "unsupported_response_type" : scope == "invalid" ? "invalid_scope" : null;
         if (error is not null)
         {
-            await AuthorizationErrorAsync(http, request, StatusCodes.Status400BadRequest, error).ConfigureAwait(false);
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, error).ConfigureAwait(false);
             return;
         }
 
-        string? transaction = browser.Begin(http, request);
+        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead));
         if (transaction is null)
         {
-            await AuthorizationErrorAsync(http, request, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
             return;
         }
 
@@ -327,27 +334,19 @@ internal sealed class McpOAuth
 
         if (action == "prove")
         {
-            bool scopeDenied = false;
-            bool canRedirect = registrations.CanRedirectError(flow.Request.Client, flow.Request.Redirect);
-            bool refused = false;
-            McpApproval? approval = flow.Approval ?? approvals.Prove(One(form!["approval_code"]) ?? string.Empty, proven =>
-            {
-                if (flow.Request.Scope != "contribute" || flow.Request.IncludesRead || proven.Scope == "contribute") return;
-
-                refused = host.Service.PairingAuthorityRefusal(proven.Authority) is not null;
-                if (refused) return;
-                if (canRedirect) browser.Redirect(http, flow.Request, null, "access_denied");
-                scopeDenied = true;
-            });
-            if (scopeDenied)
-            {
-                if (!canRedirect)
-                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
-                return;
-            }
-            if (approval is null || refused || host.Service.PairingAuthorityRefusal(approval.Authority) is not null)
+            McpApproval? approval = flow.Approval ?? approvals.Prove(One(form!["approval_code"]) ?? string.Empty);
+            if (approval is null || host.Service.PairingAuthorityRefusal(approval.Authority) is not null)
             {
                 await McpBrowserAuthorization.PageAsync(http, transaction, denied: true).ConfigureAwait(false);
+                return;
+            }
+
+            if (flow.Request.Scope == "contribute" && !flow.Request.IncludesRead && approval.Scope != "contribute")
+            {
+                if (browser.Consume(transaction, flow))
+                    browser.RedirectDenied(http, flow);
+                else
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
                 return;
             }
 
@@ -359,44 +358,76 @@ internal sealed class McpOAuth
             return;
         }
 
-        if (action == "deny" || flow.Approval is not { } accepted || host.Service.PairingAuthorityRefusal(accepted.Authority) is not null)
+        if (flow.Approval is not { } accepted || host.Service.PairingAuthorityRefusal(accepted.Authority) is not null)
         {
             if (browser.Consume(transaction, flow))
-                await AuthorizationErrorAsync(http, flow.Request, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
             else
                 await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
-        string? error = await browser.CompleteAsync(http, transaction, flow,
-            () => AdmitClient(flow.Request.Client, accepted),
-            grant =>
-            {
-                registrations.Use(flow.Request.Client.Id, accepted.ExpiresAt, flow.Request.Redirect);
-                if (accepted.Renew is null) NoteNewClient(grant);
-            },
-            grant =>
-            {
-                if (accepted.Renew is not null) return;
-                WriteOutcome revoked = host.Service.DeviceRevoke(new(grant.Device, grant.By, "MCP authorization redirect could not be completed."));
-                if (!revoked.Ok) host.Log("MCP public endpoint could not revoke a device after failed authorization.");
-            }).ConfigureAwait(false);
-        if (error is null) return;
+        if (action == "deny")
+        {
+            if (browser.Consume(transaction, flow))
+                browser.RedirectDenied(http, flow);
+            else
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            return;
+        }
 
-        if (error == "invalid_request")
-            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, error).ConfigureAwait(false);
-        else
-            await AuthorizationErrorAsync(http, flow.Request,
-                error == "access_denied" ? StatusCodes.Status403Forbidden : StatusCodes.Status503ServiceUnavailable, error).ConfigureAwait(false);
+        (string? location, McpTokenGrant? grant, string? error) = browser.Commit(transaction, flow,
+            () => CommitApproval(flow.Request.Client, accepted), http.RequestAborted);
+        if (error is not null)
+        {
+            int status = error switch
+            {
+                "invalid_request" => StatusCodes.Status400BadRequest,
+                "access_denied" => StatusCodes.Status403Forbidden,
+                _ => StatusCodes.Status503ServiceUnavailable,
+            };
+            await McpBrowserAuthorization.ErrorPageAsync(http, status, error).ConfigureAwait(false);
+            return;
+        }
+
+        if (accepted.Renew is null) NoteNewClient(grant!);
+        http.RequestAborted.ThrowIfCancellationRequested();
+        http.Response.Redirect(location!);
+        await http.Response.CompleteAsync().ConfigureAwait(false);
     }
 
-    private Task AuthorizationErrorAsync(HttpContext http, McpAuthorizationRequest request, int status, string error)
+    private McpTokenGrant? CommitApproval(McpClientMetadata client, McpApproval accepted)
     {
-        if (!registrations.CanRedirectError(request.Client, request.Redirect))
-            return McpBrowserAuthorization.ErrorPageAsync(http, status, error);
+        if (accepted.ExpiresAt <= host.Time.GetUtcNow()) return null;
+        McpTokenGrant? grant = AdmitClient(client, accepted);
+        if (grant is null || McpClientMetadata.IsDocumentId(client.Id)) return grant;
 
-        browser.Redirect(http, request, null, error);
-        return Task.CompletedTask;
+        try
+        {
+            if (!registrations.Use(client.Id, accepted.ExpiresAt))
+                throw new InvalidOperationException("The MCP client registration expired before approval completed.");
+        }
+        catch
+        {
+            if (accepted.Renew is null) RevokeAfterRegistrationFailure(grant);
+            throw;
+        }
+
+        return grant;
+    }
+
+    private void RevokeAfterRegistrationFailure(McpTokenGrant grant)
+    {
+        try
+        {
+            WriteOutcome revoked = host.Service.DeviceRevoke(new(grant.Device, grant.By, "MCP client registration could not be saved."));
+            if (!revoked.Ok) host.Log("MCP public endpoint could not revoke the new device after registration failed.");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException
+            or JsonException or System.Security.Cryptography.CryptographicException or System.Data.Common.DbException)
+        {
+            host.Log("MCP public endpoint could not revoke the new device after registration failed: " + exception.GetType().Name);
+        }
     }
 
     private McpTokenGrant? AdmitClient(McpClientMetadata client, McpApproval accepted)
@@ -439,12 +470,11 @@ internal sealed class McpOAuth
     {
         if (http.Request.Headers.ContainsKey("Authorization"))
         {
-            // RFC 6749 § 5.2 requires a matching challenge for HTTP client authentication.
+            // The challenge is server-owned, including when a bare credential parses as an unknown scheme.
             int status = StatusCodes.Status400BadRequest;
-            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out AuthenticationHeaderValue? auth))
+            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out _))
             {
-                http.Response.Headers.WWWAuthenticate = auth.Scheme.Equals("Basic", StringComparison.OrdinalIgnoreCase)
-                    ? "Basic realm=\"MCP OAuth\"" : auth.Scheme;
+                http.Response.Headers.WWWAuthenticate = "Basic realm=\"MCP OAuth\"";
                 status = StatusCodes.Status401Unauthorized;
             }
 
@@ -471,8 +501,8 @@ internal sealed class McpOAuth
         switch (One(form["grant_type"]))
         {
             case "authorization_code":
-                McpTokenGrant? grant = await browser.ExchangeAsync(One(form["code"]) ?? string.Empty, client, One(form["redirect_uri"]) ?? string.Empty,
-                    Resource, One(form["code_verifier"]) ?? string.Empty, http.RequestAborted).ConfigureAwait(false);
+                McpTokenGrant? grant = browser.Exchange(One(form["code"]) ?? string.Empty, client, One(form["redirect_uri"]) ?? string.Empty,
+                    Resource, One(form["code_verifier"]) ?? string.Empty);
                 if (grant is not null)
                 {
                     response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,

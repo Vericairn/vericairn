@@ -78,6 +78,23 @@ public sealed partial class ChangeFragmentTests
         Assert.Contains("A well-formed form with a client secret or an assertion field returns `invalid_client`.", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("docs/mcp.md", null)]
+    [InlineData("docs/api-v1.md", "docs/changes/0.9.5/FIX-197.md")]
+    public void PublicMcpGuidanceCoversApprovalOrderingAndUndeliveredCodes(string path, string? fragment)
+    {
+        string root = RepositoryRoot();
+        string file = Path.Combine(root, path);
+        if (fragment is not null && File.Exists(Path.Combine(root, fragment))) file = Path.Combine(root, fragment);
+        string text = Unquote(File.ReadAllText(file));
+        Assert.Contains("Any error redirect uses that transaction's exact callback URI, including its port.", text, StringComparison.Ordinal);
+        Assert.Contains("admits the device, saves any dynamic registration and stores the authorization code before sending the redirect.", text, StringComparison.Ordinal);
+        Assert.Contains("A failure to send the redirect leaves the completed approval in place.", text, StringComparison.Ordinal);
+        Assert.Contains("the authorization code expires unused after five minutes.", text, StringComparison.Ordinal);
+        Assert.Contains("A newly admitted device has no access or refresh token", text, StringComparison.Ordinal);
+        Assert.Contains("`vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`", text, StringComparison.Ordinal);
+    }
+
     private static string Unquote(string text) =>
         text.ReplaceLineEndings("\n").Replace("\n> ", "\n", StringComparison.Ordinal).TrimStart('>', ' ').ReplaceLineEndings(" ").TrimEnd();
 

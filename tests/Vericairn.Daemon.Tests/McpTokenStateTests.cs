@@ -4,7 +4,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -45,6 +44,37 @@ public sealed class McpTokenStateTests
 
         clock.Advance(TimeSpan.FromDays(90));
         Assert.Null(store.RefreshGrant(issued.RefreshToken, Client, Resource));
+    }
+
+    [Fact]
+    public void ExpiredAccessOnlyFamiliesFreeCapacityForAnotherClient()
+    {
+        using var scratch = new Scratch();
+        var clock = new TestClock();
+        var store = new McpTokenStore(scratch.Path, clock);
+        McpTokenGrant refreshable = Grant(clock);
+        McpTokenResponse refreshableTokens = Assert.IsType<McpTokenResponse>(store.Create(refreshable));
+        for (int i = 0; i < 254; i++)
+        {
+            McpTokenResponse tokens = Assert.IsType<McpTokenResponse>(store.Create(Grant(clock) with { AllowsRefresh = false }));
+            Assert.Null(tokens.RefreshToken);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        McpTokenGrant active = Grant(clock) with { AllowsRefresh = false };
+        McpTokenResponse activeTokens = Assert.IsType<McpTokenResponse>(store.Create(active));
+        McpTokenGrant newClient = Grant(clock) with { Client = "https://another.example/client.json" };
+        Assert.Null(store.Create(newClient));
+
+        clock.Advance(McpTokenStore.AccessLifetime - TimeSpan.FromMinutes(1));
+        Assert.Null(store.Authenticate(refreshableTokens.AccessToken, Resource));
+        McpTokenResponse issued = Assert.IsType<McpTokenResponse>(store.Create(newClient));
+
+        store = new McpTokenStore(scratch.Path, clock);
+        Assert.Equal(newClient, Assert.IsType<McpTokenAccess>(store.Authenticate(issued.AccessToken, Resource)).Grant);
+        Assert.NotNull(store.Authenticate(activeTokens.AccessToken, Resource));
+        Assert.NotNull(store.RefreshGrant(refreshableTokens.RefreshToken, Client, Resource));
+        Assert.Equal(3, store.ClientGrants().Count);
     }
 
     [Fact]
@@ -118,146 +148,77 @@ public sealed class McpTokenStateTests
     }
 
     [Fact]
-    public async Task CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
-    {
-        var clock = new TestClock();
-        var server = new McpBrowserAuthorization(clock, Issuer);
-        McpTokenGrant grant = Grant(clock);
-        string verifier = McpTokenStore.RandomValue(32);
-        var client = new McpClientMetadata(Client, "Test client", [Redirect], null);
-        var request = new McpAuthorizationRequest(client, Redirect, McpTokenStore.Hash(verifier), grant.Scope, "test-state");
-        var landing = new DefaultHttpContext();
-        string id = Assert.IsType<string>(server.Begin(landing, request));
-        var approved = new DefaultHttpContext();
-        approved.Request.Headers.Cookie = Assert.Single(landing.Response.Headers.SetCookie)!.Split(';', 2)[0];
-        McpBrowserFlow flow = Assert.IsType<McpBrowserFlow>(server.Flow(approved, id));
-        Assert.Null(await server.CompleteAsync(approved, id, flow, () =>
-        {
-            Assert.False(approved.Response.Headers.ContainsKey("Location"));
-            return grant;
-        }, _ => Assert.True(approved.Response.Headers.ContainsKey("Location")), _ => Assert.Fail("Unexpected rollback.")));
-        string code = QueryHelpers.ParseQuery(new Uri(approved.Response.Headers.Location.ToString()).Query)["code"].ToString();
-        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        Assert.Null(await server.ExchangeAsync(code, "different-client", Redirect, Resource, verifier, cancellationToken));
-        Assert.Null(await server.ExchangeAsync(code, Client, Redirect, Resource, McpTokenStore.RandomValue(32), cancellationToken));
-        Assert.Equal(grant, await server.ExchangeAsync(code, Client, Redirect, Resource, verifier, cancellationToken));
-        Assert.Null(await server.ExchangeAsync(code, Client, Redirect, Resource, verifier, cancellationToken));
-
-        foreach (string? error in new[] { null, "access_denied" })
-        {
-            var http = new DefaultHttpContext();
-            server.Redirect(http, request, error is null ? code : null, error);
-            Assert.Equal(StatusCodes.Status302Found, http.Response.StatusCode);
-            var values = QueryHelpers.ParseQuery(new Uri(http.Response.Headers.Location.ToString()).Query);
-            Assert.Equal(Issuer, values["iss"].ToString());
-            Assert.Equal("test-state", values["state"].ToString());
-            Assert.Equal("work", values["profile"].ToString());
-            Assert.Equal(error is null ? code : error, values[error is null ? "code" : "error"].ToString());
-        }
-    }
-
-    [Fact]
-    public async Task CanceledApprovalDoesNotReachAdmission()
+    public void CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
     {
         var clock = new TestClock();
         var browser = new McpBrowserAuthorization(clock, Issuer);
-        (DefaultHttpContext http, string id, McpBrowserFlow flow) = PrepareFlow(browser, McpTokenStore.RandomValue(32));
+        McpTokenGrant grant = Grant(clock);
+        string verifier = McpTokenStore.RandomValue(32);
+        (DefaultHttpContext http, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier, "test-state");
+        (string? location, McpTokenGrant? stored, string? error) = browser.Commit(id, flow, () => grant, CancellationToken.None);
+
+        Assert.Null(error);
+        Assert.Equal(grant, stored);
+        Assert.False(http.Response.Headers.ContainsKey("Location"));
+        var values = QueryHelpers.ParseQuery(new Uri(location!).Query);
+        string code = values["code"].ToString();
+        Assert.Equal(Issuer, values["iss"].ToString());
+        Assert.Equal("test-state", values["state"].ToString());
+        Assert.Equal("work", values["profile"].ToString());
+        Assert.Null(browser.Exchange(code, "different-client", Redirect, Resource, verifier));
+        Assert.Null(browser.Exchange(code, Client, Redirect, "different-resource", verifier));
+        Assert.Null(browser.Exchange(code, Client, Redirect, Resource, McpTokenStore.RandomValue(32)));
+        Assert.Equal(grant, browser.Exchange(code, Client, Redirect, Resource, verifier));
+        Assert.Null(browser.Exchange(code, Client, Redirect, Resource, verifier));
+    }
+
+    [Fact]
+    public void CanceledApprovalDoesNotReachAdmission()
+    {
+        var clock = new TestClock();
+        var browser = new McpBrowserAuthorization(clock, Issuer);
+        (_, string id, McpBrowserFlow flow) = PrepareFlow(browser, McpTokenStore.RandomValue(32));
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
-        http.RequestAborted = canceled.Token;
 
         bool admitted = false;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => browser.CompleteAsync(http, id, flow, () =>
+        Assert.ThrowsAny<OperationCanceledException>(() => browser.Commit(id, flow, () =>
         {
             admitted = true;
             return Grant(clock);
-        }, _ => Assert.Fail("Unexpected completion."), _ => { }));
+        }, canceled.Token));
         Assert.False(admitted);
-        Assert.False(http.Response.Headers.ContainsKey("Location"));
     }
 
     [Fact]
-    public async Task PendingDeliveryReservesTheLastExchangeSlot()
+    public void CommittedCodesFillCapacityUntilTheyExpire()
     {
         var clock = new TestClock();
         var browser = new McpBrowserAuthorization(clock, Issuer);
         McpTokenGrant grant = Grant(clock);
         string verifier = McpTokenStore.RandomValue(32);
-        for (int slot = 0; slot < 255; slot++)
+        for (int slot = 0; slot < 256; slot++)
         {
-            (DefaultHttpContext http, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier);
-            Assert.Null(await browser.CompleteAsync(http, id, flow, () => grant, _ => { }, _ => Assert.Fail("Unexpected rollback.")));
+            (_, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier);
+            Assert.NotNull(browser.Commit(id, flow, () => grant, CancellationToken.None).Location);
         }
 
-        (DefaultHttpContext held, string heldId, McpBrowserFlow heldFlow) = PrepareFlow(browser, verifier);
-        var delivery = new HeldResponse(held.Response.Body);
-        held.Features.Set<IHttpResponseBodyFeature>(delivery);
-        Task<string?> completion = browser.CompleteAsync(held, heldId, heldFlow, () => grant, _ => { }, _ => { });
-        (DefaultHttpContext next, string nextId, McpBrowserFlow nextFlow) = PrepareFlow(browser, verifier);
-        try
-        {
-            Assert.Equal("temporarily_unavailable", await browser.CompleteAsync(next, nextId, nextFlow,
-                () => { Assert.Fail("Admission ran without a free exchange slot."); return grant; }, _ => { }, _ => { }));
-        }
-        finally
-        {
-            delivery.Completion.SetException(new IOException("Redirect could not be delivered."));
-            await Assert.ThrowsAsync<IOException>(() => completion);
-        }
-
-        Assert.Null(await browser.CompleteAsync(next, nextId, nextFlow, () => grant, _ => { }, _ => Assert.Fail("Unexpected rollback.")));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CodeRedemptionWaitsForRedirectCompletion(bool delivered)
-    {
-        var clock = new TestClock();
-        var browser = new McpBrowserAuthorization(clock, Issuer);
-        McpTokenGrant grant = Grant(clock);
-        string verifier = McpTokenStore.RandomValue(32);
-        (DefaultHttpContext http, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier);
-        var delivery = new HeldResponse(http.Response.Body);
-        http.Features.Set<IHttpResponseBodyFeature>(delivery);
-        Task<string?> completion = browser.CompleteAsync(http, id, flow, () => grant, _ => { }, _ => { });
-        string code = QueryHelpers.ParseQuery(new Uri(http.Response.Headers.Location.ToString()).Query)["code"].ToString();
-        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-
-        // Pruning during delivery must leave the reservation intact even beyond an ordinary code lifetime.
-        clock.Advance(TimeSpan.FromMinutes(6));
-        Task<McpTokenGrant?> exchange = browser.ExchangeAsync(code, Client, Redirect, Resource, verifier, cancellationToken);
-        bool waiting = !exchange.IsCompleted;
-        if (delivered)
-        {
-            delivery.Completion.SetResult();
-            Assert.Null(await completion);
-        }
-        else
-        {
-            delivery.Completion.SetException(new IOException("Redirect could not be delivered."));
-            await Assert.ThrowsAsync<IOException>(() => completion);
-        }
-
-        Assert.True(waiting);
-        Assert.Equal(delivered ? grant : null, await exchange);
-        Assert.Null(await browser.ExchangeAsync(code, Client, Redirect, Resource, verifier, cancellationToken));
+        (_, string nextId, McpBrowserFlow nextFlow) = PrepareFlow(browser, verifier);
+        var rejected = browser.Commit(nextId, nextFlow,
+            () => throw new InvalidOperationException("Admission ran without a free exchange slot."), CancellationToken.None);
+        Assert.Equal("temporarily_unavailable", rejected.Error);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.NotNull(browser.Commit(nextId, nextFlow, () => grant, CancellationToken.None).Location);
     }
 
     private static (DefaultHttpContext Context, string Id, McpBrowserFlow Flow) PrepareFlow(
-        McpBrowserAuthorization browser, string verifier)
+        McpBrowserAuthorization browser, string verifier, string? state = null)
     {
         var client = new McpClientMetadata(Client, "Test client", [Redirect], null);
         var http = new DefaultHttpContext();
-        string id = Assert.IsType<string>(browser.Begin(http, new(client, Redirect, McpTokenStore.Hash(verifier), "read", null)));
+        string id = Assert.IsType<string>(browser.Begin(http, new(client, Redirect, McpTokenStore.Hash(verifier), "read", state)));
         http.Request.Headers.Cookie = Assert.Single(http.Response.Headers.SetCookie)!.Split(';', 2)[0];
         return (http, id, Assert.IsType<McpBrowserFlow>(browser.Flow(http, id)));
-    }
-
-    private sealed class HeldResponse(Stream stream) : StreamResponseBodyFeature(stream)
-    {
-        internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override Task CompleteAsync() => Completion.Task;
     }
 
     [Fact]

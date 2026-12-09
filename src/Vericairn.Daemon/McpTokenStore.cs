@@ -31,7 +31,9 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
         {
             DateTimeOffset now = clock.GetUtcNow();
             Dictionary<string, McpTokenFamily> all = Load();
-            Dictionary<string, McpTokenFamily> next = all.Where(p => p.Value.Grant.ExpiresAt > now && p.Value.Grant.Device != grant.Device)
+            Dictionary<string, McpTokenFamily> next = all.Where(p => p.Value.Grant.ExpiresAt > now
+                && p.Value.Grant.Device != grant.Device
+                && (p.Value.Refresh is not null || p.Value.Access.Any(a => a.ExpiresAt > now)))
                 .ToDictionary(StringComparer.Ordinal);
             if (next.Count >= FamilyLimit || grant.ExpiresAt <= now)
             {

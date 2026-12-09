@@ -670,17 +670,21 @@ Registered and requested redirect URIs must be ASCII. Punycode hostnames and per
 meets the other redirect rules. Redirect queries must omit the reserved response fields `code`, `state`, `iss`, `error`,
 `error_description` and `error_uri`, including case variants and percent-encoded spellings of those names.
 
-The runtime redirects authorization errors only to a callback whose registered URI was approved during a completed dynamic
-authorization. For all other callbacks, the runtime shows errors and denials on its own page. This includes callbacks from
-fetched metadata documents and saved registrations without an approval for that callback.
+The runtime shows authorization errors on its own page until the browser completes the approval code step in a transaction
+the runtime created for that request. Any error redirect uses that transaction's exact callback URI, including its port.
 
 An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
 callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that
 you started the client on this device. This warning covers loopback IP literals and reserved names such as `localhost`,
-`localhost.` and `app.localhost`. The runtime saves a dynamic registration after authorization completes. An unused
-registration expires after one day. If sending the approval redirect fails, the runtime discards the authorization code
-and revokes any device created by that approval. It shows an error page when the browser connection permits. Start a new
-authorization from the client.
+`localhost.` and `app.localhost`. An unused dynamic registration expires after one day.
+
+On approval, the runtime prepares the redirect, admits the device, saves any dynamic registration and stores the authorization
+code before sending the redirect. If a commit step fails, the runtime stops approval and shows its own error page. If registration
+fails after a new admission, the runtime tries to revoke that device and logs any refusal. A failure to send the redirect leaves
+the completed approval in place. If the browser never receives the redirect, the authorization code expires unused after five
+minutes. A newly admitted device has no access or refresh token, and its authorization expires at the approved time. An
+administrator can find the device with `vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`. Start a new
+authorization from the client after a failed approval.
 
 Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
 signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
