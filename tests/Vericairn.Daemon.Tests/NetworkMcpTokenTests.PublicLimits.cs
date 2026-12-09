@@ -339,20 +339,31 @@ public sealed partial class NetworkMcpTokenTests
             if (whileFull is not null) await whileFull();
 
             // Admission precedes path routing and application body validation on a reserve connection.
-            string request = refusal == HttpStatusCode.TooManyRequests
-                ? $"POST /mcp HTTP/1.1\r\nHost: {issuer.Authority}\r\nContent-Length: 1000000\r\n\r\n"
-                : $"GET /unknown HTTP/1.1\r\nHost: {issuer.Authority}\r\n\r\n";
-            await reserve[0].WriteAsync(Encoding.ASCII.GetBytes(request), deadline.Token);
-            using var reader = new StreamReader(reserve[0], leaveOpen: true);
-            string raw = await reader.ReadToEndAsync(deadline.Token);
-            Assert.StartsWith($"HTTP/1.1 {(int)refusal} ", raw, StringComparison.Ordinal);
-            Assert.Contains("\r\nRetry-After: 5\r\n", raw, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("\r\nConnection: close\r\n", raw, StringComparison.OrdinalIgnoreCase);
+            if (refusal == HttpStatusCode.TooManyRequests)
+            {
+                string post = $"POST /mcp HTTP/1.1\r\nHost: {issuer.Authority}\r\nContent-Length: {McpEndpoint.BodyLimit + 1}\r\n\r\n";
+                await AssertRefusalAsync(reserve[0], post);
+                await AssertRefusalAsync(reserve[1], post + new string('x', 8 * 1024));
+            }
+            else
+            {
+                await AssertRefusalAsync(reserve[0], $"GET /unknown HTTP/1.1\r\nHost: {issuer.Authority}\r\n\r\n");
+            }
             AssertPublicLimitLog(log, limit, softPeerCount, normal);
         }
         finally
         {
             foreach (SslStream pending in reserve) pending.Dispose();
+        }
+
+        async Task AssertRefusalAsync(SslStream tls, string request)
+        {
+            await tls.WriteAsync(Encoding.ASCII.GetBytes(request), deadline.Token);
+            using var reader = new StreamReader(tls, leaveOpen: true);
+            string raw = await reader.ReadToEndAsync(deadline.Token);
+            Assert.StartsWith($"HTTP/1.1 {(int)refusal} ", raw, StringComparison.Ordinal);
+            Assert.Contains("\r\nRetry-After: 5\r\n", raw, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("\r\nConnection: close\r\n", raw, StringComparison.OrdinalIgnoreCase);
         }
     }
 

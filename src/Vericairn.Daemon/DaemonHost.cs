@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -737,6 +738,7 @@ public sealed class DaemonHost : IAsyncDisposable
         if (context.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(PublicMcpMarker, out object? state) == true
             && state is McpPublicConnections.Connection connection && !ServePublicRequest(context, connection))
         {
+            await ClosePublicRefusalAsync(context).ConfigureAwait(false);
             return;
         }
 
@@ -755,12 +757,32 @@ public sealed class DaemonHost : IAsyncDisposable
             context.Response.Headers.Connection = "close";
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.RetryAfter = McpPublicConnections.RetryAfter;
+            context.Response.ContentLength = 0;
             context.Response.StatusCode = peerLimited
                 ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable;
             return false;
         }
 
         return true;
+    }
+
+    private async Task ClosePublicRefusalAsync(HttpContext context)
+    {
+        await context.Response.CompleteAsync().ConfigureAwait(false);
+        // Send TLS close_notify before waiting for a client that may be waiting for the refusal.
+        if (context.Features.Get<ISslStreamFeature>() is { } tls)
+        {
+            try { await tls.SslStream.ShutdownAsync().ConfigureAwait(false); }
+            catch (IOException) { /* The peer has already closed. */ }
+        }
+
+        if (context.Features.Get<IConnectionTransportFeature>()?.Transport.Input is { } input)
+        {
+            // Discard unparsed bytes from the closing connection. Completing the input also stops Kestrel
+            // from trying to read the advertised request body after this bounded drain.
+            await DrainRefusedBodyAsync(input, RefusedBodyLimit, TimeSpan.FromSeconds(1), Time, context.RequestAborted).ConfigureAwait(false);
+            await input.CompleteAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>

@@ -123,6 +123,7 @@ public sealed partial class ChangeFragmentTests
         string[] paragraphs = guide.Split("\n\n").Select(Unquote).ToArray();
         string gateway = Assert.Single(paragraphs, paragraph => paragraph.StartsWith(gatewayStart, StringComparison.Ordinal));
         Assert.Contains("64 concurrent connections and 128 attempts", gateway, StringComparison.Ordinal);
+        Assert.Contains("Up to eight connections per source can await a complete ClientHello.", gateway, StringComparison.Ordinal);
         Assert.Contains("136 concurrent streams and 272 starts", gateway, StringComparison.Ordinal);
         Assert.Contains("50 concurrent streams and 100 starts", gateway, StringComparison.Ordinal);
         Assert.Contains("144 concurrent streams", gateway, StringComparison.Ordinal);
@@ -131,19 +132,45 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Fix198OperatorGuideDistinguishesGatewayConnectionLimits()
+    {
+        string root = RepositoryRoot();
+        string fragment = Path.Combine(root, "docs", "changes", "0.9.5", "FIX-198.md");
+        string guide = File.Exists(fragment)
+            ? Assert.Single(File.ReadAllText(fragment).ReplaceLineEndings("\n").Split("\n## "),
+                section => section.StartsWith("docs/operator-guide.md\n", StringComparison.Ordinal))
+            : File.ReadAllText(Path.Combine(root, "docs", "operator-guide.md"));
+        string text = Unquote(guide);
+        Assert.Contains("50 streams per source per gateway name and 136 per name overall", text, StringComparison.Ordinal);
+        Assert.Contains("64 raw connections across names, including up to eight awaiting a complete ClientHello.", text, StringComparison.Ordinal);
+        Assert.Contains("128 MiB across the serving connections, plus parsed objects and transport state.", text, StringComparison.Ordinal);
+        Assert.Contains("The relay's 30-minute forwarding lifetime can end a stream earlier.", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PublicMcpGuideExplainsSameCodeRetry()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
         Assert.Contains("the client can resend the same authorization code while it remains valid.", guide, StringComparison.Ordinal);
+        Assert.Contains("The code expires at most five minutes after approval, or sooner if the authorization expires earlier, and can be exchanged successfully once.", guide, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void PublicMcpGuideSizesForwardingMemory()
+    public void PublicMcpGuideSizesRequestAndForwardingMemory()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("up to 1 MiB of payload per MCP request before applying the concurrent call budget", guide, StringComparison.Ordinal);
+        Assert.Contains("Across all 128 serving connections, allow for up to 128 MiB of admitted request payload", guide, StringComparison.Ordinal);
         Assert.Contains("32 KiB per connection or 8 MiB at the 256-connection cap", guide, StringComparison.Ordinal);
         Assert.Contains("64 KiB per connection, or 16 MiB of payload", guide, StringComparison.Ordinal);
         Assert.Contains("384 KiB across all 12 slots", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PublicMcpGuideExplainsRelayDeadlineForActiveStreams()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("30-minute forwarding lifetime runs from the start of forwarding and can end an active stream earlier.", guide, StringComparison.Ordinal);
     }
 
     private static string Unquote(string text) =>

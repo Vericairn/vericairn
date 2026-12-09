@@ -104,37 +104,50 @@ public partial class RelayTests
         Assert.Equal(hello.Length, hello.Position);
     }
 
-    [Fact]
-    public async Task GatewayPendingClientHellosLeaveACapacityShareForAnotherSource()
+    [Theory]
+    [InlineData("192.0.2.40", "::ffff:192.0.2.40", "192.0.2.41", "ipv4")]
+    [InlineData("2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:2::1", "ipv6-/64")]
+    public async Task GatewayPendingClientHellosLeaveACapacityShareForAnotherSource(
+        string firstAddress, string samePeerAddress, string anotherPeerAddress, string peerClass)
     {
         var log = new GatewayRefusalLogger();
         await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain, gatewayLogger: log);
+        using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string address = AddressOf(owner);
+        string name = GatewayName(owner);
+        using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
-        var held = new List<Stream>();
+        IPAddress first = IPAddress.Parse(firstAddress);
+        IPAddress samePeer = IPAddress.Parse(samePeerAddress);
+        IPAddress anotherPeer = IPAddress.Parse(anotherPeerAddress);
+        byte[] hello = TlsRecord(22, GatewayClientHello(name));
+        var held = new List<(Stream Client, Task Forwarding)>();
         try
         {
-            for (int call = 1; call <= 64; call++)
+            for (int call = 0; call < 8; call++)
             {
-                (Stream client, Task forwarding) = relay.ConnectGateway(GatewaySource(1, call));
-                held.Add(client);
+                (Stream client, Task forwarding) = relay.ConnectGateway(call % 2 == 0 ? first : samePeer);
+                held.Add((client, forwarding));
+                await client.WriteAsync(hello.AsMemory(0, hello.Length - 1), stop);
                 Assert.False(forwarding.IsCompleted);
             }
 
-            await GatewayClosesBeforeReadingAsync(relay, GatewaySource(1, 65), stop);
-            Assert.Equal("Public MCP gateway limit gateway-streams-source refused: peer=ipv6-/64, count=64, capacity=64",
+            await GatewayClosesBeforeReadingAsync(relay, samePeer, stop);
+            Assert.Equal($"Public MCP gateway limit gateway-client-hello-source refused: peer={peerClass}, count=8, capacity=8",
                 Assert.Single(log.Warnings));
-            (Stream other, Task otherForwarding) = relay.ConnectGateway(GatewaySource(2));
-            using (other)
-            {
-                Assert.False(otherForwarding.IsCompleted);
-            }
-            await otherForwarding.WaitAsync(stop);
+            await OpenGatewayAsync(relay, control, owner, address, name, stop, anotherPeer);
+
+            (Stream released, Task closed) = held[0];
+            released.Dispose();
+            held.RemoveAt(0);
+            await closed.WaitAsync(stop);
+            await OpenGatewayAsync(relay, control, owner, address, name, stop, samePeer);
         }
         finally
         {
-            foreach (Stream stream in held) stream.Dispose();
+            foreach (var connection in held) connection.Client.Dispose();
         }
     }
 

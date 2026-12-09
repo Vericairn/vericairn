@@ -818,33 +818,40 @@ A client can hold a Streamable HTTP GET open while it sends other requests. The 
 office networks and cloud connectors room for clients and browsers sharing an address, and leaves most slots available
 to other addresses. The total leaves room for dozens of users making requests and bounds the sockets, TLS state and
 HTTP buffers the listener can hold. A separate runtime budget allows 16 event and MCP response streams across devices.
+The runtime parses up to 1 MiB of payload per MCP request before applying the concurrent call budget. Across all 128
+serving connections, allow for up to 128 MiB of admitted request payload plus memory for parsed objects and transport state.
 
 Up to eight connections can wait in a separate reserve, with up to two from one address. A reserve connection can serve
 its first request if a serving slot has opened. If capacity is still full, the runtime returns `429 Too Many Requests`
 for the per-address limit or `503 Service Unavailable` for the total. Both responses carry `Retry-After: 5` and close the
-connection. When the applicable reserve is also full, the runtime refuses new connections that need it before TLS.
+connection. The runtime briefly drains incoming bytes during close so a client still sending its request can read the refusal.
+When the applicable reserve is also full, the runtime refuses new connections that need it before TLS.
 Including the reserve, the listener holds at most 136 connections in total and 50 from one peer. The daemon log reports
 the limit, peer class and counts at most once a minute per limit and peer class without writing the full client address.
 
 The TLS handshake must finish within five seconds, bounding the time a slow handshake can hold a slot. An HTTP connection
 waiting for its next request closes after 30 seconds. To bound reuse by clients that keep making requests, the runtime
 closes a connection after its 256th response, including error responses in the count. An active Streamable HTTP
-response, including a GET between events, keeps running until it finishes or reaches its stream deadline.
+response, including a GET between events, is exempt from the HTTP idle timeout. It has its own stream deadline. Through a
+relay, the 30-minute forwarding lifetime runs from the start of forwarding and can end an active stream earlier.
 
 Public MCP, token and other OAuth requests have separate per-minute address and runtime budgets. A request over one of
 those budgets gets `429` with `Retry-After: 60`. A public MCP request over a concurrent call, session or stream limit gets
 `429` with `Retry-After: 5`. OAuth state limits also log the allowance reached. When pending authorization or
 outstanding code exchanges reach capacity, the runtime shows the browser its own `503` page explaining the delay.
 Token-family capacity returns a `503 temporarily_unavailable` response from the token endpoint. After the retry delay,
-the client can resend the same authorization code while it remains valid. The code is valid for five minutes and can be
-exchanged successfully once. Registration capacity returns `429` and logs the pending peer, pending total or combined
-registry allowance. All four OAuth state limits send `Retry-After: 60`.
+the client can resend the same authorization code while it remains valid. The code expires at most five minutes after
+approval, or sooner if the authorization expires earlier, and can be exchanged successfully once. Registration capacity
+returns `429` and logs the pending peer, pending total or combined registry allowance. All four OAuth state limits send
+`Retry-After: 60`.
 
-The relay forwards up to 50 concurrent streams from one address to a gateway name and 136 to the name overall, giving
-the runtime room to issue its HTTPS overload replies. The relay also caps raw gateway streams at 64 per source across
-names, 144 per registration peer across names and 256 overall. These limits bound shared transport state, with
-ten-second admission windows bounding handshake churn. The relay logs which limit refused a connection. Its public
-port forwards TLS bytes to the runtime, so a refusal at the relay closes the TCP connection before an HTTPS reply.
+The relay forwards up to 50 concurrent streams per source per gateway name and 136 to the name overall, giving the
+runtime room to issue its HTTPS overload replies. Up to eight connections per source can await a complete ClientHello.
+They count toward the raw gateway caps of 64 connections per source across names and 256 overall. Names registered
+from the same owner address share up to 144 concurrent streams. Each IPv4 address or IPv6 `/64` counts as one source
+or owner address. These limits bound shared transport state, with ten-second admission windows bounding handshake churn.
+The relay logs which limit refused a connection. Its public port forwards TLS bytes to the runtime, so a refusal at the
+relay closes the TCP connection before an HTTPS reply.
 The relay uses two 16 KiB copy buffers per forward, about 32 KiB per connection or 8 MiB at the 256-connection cap.
 Retained ClientHello data can add up to 64 KiB per connection, or 16 MiB of payload across that cap. Parser allocations,
 WebSocket and socket buffers add overhead, as do TLS and HTTP state at the runtime.

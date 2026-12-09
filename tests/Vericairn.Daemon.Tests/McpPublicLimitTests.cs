@@ -3,6 +3,7 @@
 
 using System.IO.Pipelines;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -12,6 +13,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Vericairn.Protocol;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -67,6 +70,74 @@ public sealed class McpPublicLimitTests
         Assert.Equal(McpPublicAdmission.Normal, connections.StartRequest(peerReserve, out _));
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8 * 1024)]
+    public async Task ReserveCompletesTheRefusalBeforeItsBoundedDrain(int sent)
+    {
+        using var estate = new TestEstate(3);
+        var clock = new ClientClock();
+        await using var host = new DaemonHost(EstateService.Open(estate.Root), Path.Combine(estate.Root, "endpoint.json"),
+            estate.Root, new DaemonOptions { Time = clock }, certificates: null, identity: null);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConnectionDelegate hold = host.TrackPublic(_ => release.Task, direct: true);
+        Task[] serving = [.. Enumerable.Range(0, 48).Select(i => hold(new DefaultConnectionContext($"serving-{i}")))];
+
+        var incoming = new Pipe();
+        var outgoing = new Pipe();
+        await using var listener = new PipeListener(new ScreenedTransport(incoming.Reader, outgoing.Writer));
+        var options = new KestrelServerOptions();
+        options.Listen(listener.EndPoint, endpoint =>
+        {
+            endpoint.Protocols = HttpProtocols.Http1;
+            endpoint.Use(next => host.TrackPublic(async connection =>
+            {
+                try { await next(connection); }
+                finally { await outgoing.Writer.CompleteAsync(); }
+            }, direct: true));
+        });
+        using var server = new KestrelServer(Options.Create(options), listener, NullLoggerFactory.Instance);
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var application = new PipeApplication(async context =>
+        {
+            await host.HandleRequestAsync(context, _ => throw new InvalidOperationException("A reserve request cannot dispatch."));
+            returned.SetResult();
+        });
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        await server.StartAsync(application, deadline.Token);
+        try
+        {
+            string request = $"POST /mcp HTTP/1.1\r\nHost: fixture.example\r\nContent-Length: {McpEndpoint.BodyLimit + 1}\r\n\r\n";
+            await incoming.Writer.WriteAsync(Encoding.ASCII.GetBytes(request + new string('x', sent)), deadline.Token);
+            using var reader = new StreamReader(outgoing.Reader.AsStream(leaveOpen: true));
+            Assert.StartsWith("HTTP/1.1 429 ", await reader.ReadLineAsync(deadline.Token), StringComparison.Ordinal);
+            var headers = new List<string>();
+            while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 } header) headers.Add(header);
+            Assert.Contains(headers, header => header.Equals("Retry-After: 5", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(headers, header => header.Equals("Connection: close", StringComparison.OrdinalIgnoreCase));
+            Assert.False(returned.Task.IsCompleted);
+
+            // The client may keep its write side open with most of the body still unsent.
+            while (!returned.Task.IsCompleted)
+            {
+                clock.Elapse(TimeSpan.FromSeconds(1));
+                await Task.WhenAny(returned.Task, Task.Delay(10, deadline.Token));
+                deadline.Token.ThrowIfCancellationRequested();
+            }
+            Assert.Equal(string.Empty, await reader.ReadToEndAsync(deadline.Token));
+        }
+        finally
+        {
+            await incoming.Writer.CompleteAsync();
+            await outgoing.Reader.CompleteAsync();
+            release.TrySetResult();
+            await Task.WhenAll(serving);
+            await server.StopAsync(TestContext.Current.CancellationToken);
+        }
     }
 
     [Theory]

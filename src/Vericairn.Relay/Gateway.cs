@@ -13,6 +13,8 @@ internal sealed partial class RelayServer
 {
     private const int GatewayConnectionLimit = 256;
     private const int GatewayWindowLimit = 1024;
+    // Before the relay knows the name, one source can hold only this many setup slots.
+    private const int GatewayClientHelloSourceLimit = 8;
     // Forward through the runtime's hard TLS limits, including its HTTP refusal reserve.
     private const int GatewayNameConnectionLimit = 136;
     private const int GatewayNameSourceConnectionLimit = 50;
@@ -26,6 +28,7 @@ internal sealed partial class RelayServer
     private readonly Dictionary<string, Registration> gatewayNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConnectionRate gatewayRate = new("gateway-starts", GatewayWindowLimit, GatewaySourceWindowLimit);
     private readonly Dictionary<string, int> gatewaySources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> gatewayClientHelloSources = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> gatewayOwners = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Limit, string PeerClass), long> gatewayRefusalLog = [];
     private int gatewayConnections;
@@ -48,6 +51,13 @@ internal sealed partial class RelayServer
                 ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-source", fromSource, GatewaySourceConnectionLimit));
                 return;
             }
+            int awaitingClientHello = gatewayClientHelloSources.GetValueOrDefault(source);
+            if (awaitingClientHello >= GatewayClientHelloSourceLimit)
+            {
+                ReportGatewayRefusal(logger, sourceAddress,
+                    new("gateway-client-hello-source", awaitingClientHello, GatewayClientHelloSourceLimit));
+                return;
+            }
             if (gatewayRate.Refusal(source, Now()) is { } refusal)
             {
                 ReportGatewayRefusal(logger, sourceAddress, refusal);
@@ -55,17 +65,27 @@ internal sealed partial class RelayServer
             }
 
             gatewaySources[source] = fromSource + 1;
+            gatewayClientHelloSources[source] = awaitingClientHello + 1;
             gatewayConnections++;
         }
 
         try
         {
             using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            setup.CancelAfter(SetupTimeout);
-            if (await ClientHello.ReadAsync(client, setup.Token).ConfigureAwait(false) is not { } hello)
+            ClientHello? hello;
+            try
             {
-                return;
+                setup.CancelAfter(SetupTimeout);
+                hello = await ClientHello.ReadAsync(client, setup.Token).ConfigureAwait(false);
             }
+            finally
+            {
+                lock (gate)
+                {
+                    if (--gatewayClientHelloSources[source] == 0) gatewayClientHelloSources.Remove(source);
+                }
+            }
+            if (hello is null) return;
 
             GatewayRegistration gateway;
             GatewayStream stream;
