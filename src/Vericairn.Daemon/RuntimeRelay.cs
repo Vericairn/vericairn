@@ -22,6 +22,7 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly EstateService service;
     private readonly TimeProvider clock;
     private readonly Action<string> log;
+    private readonly McpPublicLimitLog gatewayLimits;
     private readonly ECDsa key;
     private readonly State state;
     private readonly object gate = new();
@@ -34,7 +35,9 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly string publicKey;
     private readonly int? gatewayAcmePort;
     private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
-    private const int GatewayStreamLimit = McpPublicConnections.TotalLimit;
+    // Count relay joins and forwarding (including ACME mode), independently of TLS connections accepted by the public listener.
+    // Leave headroom above its hard cap so it can handle and diagnose saturation while relay streams finish closing.
+    internal const int GatewayStreamLimit = 144;
     private const int TicketIssueLimit = 3;
     private const int TicketIssueWindowSeconds = 60 * 60;
 
@@ -46,6 +49,7 @@ internal sealed class RuntimeRelay : IDisposable
         this.service = service;
         this.clock = clock;
         this.log = log;
+        gatewayLimits = new McpPublicLimitLog(clock, log);
         this.connect = connect ?? ConnectAsync;
         this.gatewayAcmePort = gatewayAcmePort;
         key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -112,7 +116,7 @@ internal sealed class RuntimeRelay : IDisposable
     internal RelayListener? GatewayListener { get; private set; }
     internal string? GatewayName { get; }
 
-    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway");
+    internal void EnableGatewayMcp() => GatewayListener = new RelayListener("relay-mcp-gateway", GatewayStreamLimit);
 
     internal RelayRoute? Issue(string device)
     {
@@ -300,7 +304,15 @@ internal sealed class RuntimeRelay : IDisposable
                     }
 
                     gatewayStreams.RemoveWhere(task => task.IsCompleted);
-                    if (gatewayStreams.Count < GatewayStreamLimit && (GatewayListener is not null || gatewayAcmePort is not null))
+                    if (GatewayListener is null && gatewayAcmePort is null)
+                    {
+                        continue;
+                    }
+                    if (gatewayStreams.Count >= GatewayStreamLimit)
+                    {
+                        gatewayLimits.Write("gateway-streams", McpPublicPeer.Of(sourceAddress), totalCount: gatewayStreams.Count);
+                    }
+                    else
                     {
                         gatewayStreams.Add(OpenGatewayAsync(name, join, sourceAddress, stop.Token));
                     }

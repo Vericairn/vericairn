@@ -806,10 +806,35 @@ claude mcp add vericairn -- vericairn mcp serve --connection <connection id>
 ```
 
 The separate HTTPS listener serves OAuth token mode from 0.9.5 (MCP-04). It applies the same unbound
-session exposure rules as signed network MCP. MCP over the relay remains planned. The
+session exposure rules as signed network MCP. A self-run relay gateway can forward public TLS to the runtime. The
 `<harness> over MCP HTTP` rows stay non-claims until qualified. See
 [limitations](limitations-and-platforms.md#network-mcp-limits-092) and
 [API compatibility for 0.9.2](api-compatibility-0.9.2.md#network-mcp-over-streamable-http-mcp-03).
+
+### Public endpoint connection limits
+
+The runtime serves up to 128 concurrent public HTTPS connections, with up to 48 from one IPv4 address or IPv6 `/64`.
+A client can hold a Streamable HTTP GET open while it sends other requests. The per-address allowance gives home and
+office networks and cloud connectors room for clients and browsers sharing an address, and leaves most slots available
+to other addresses. The total leaves room for dozens of users making requests and bounds the sockets, TLS state and
+HTTP buffers the listener can hold. A separate runtime budget allows 16 event and MCP response streams across devices.
+
+The runtime reserves up to eight connections above the total serving limit and up to two above the per-address serving
+limit. Requests on reserve connections receive `429 Too Many Requests` for the per-address limit or `503 Service Unavailable`
+for the total. Both responses carry `Retry-After: 5` and close the connection. At 136 total connections or 50 from one peer,
+the runtime refuses a new connection before TLS. The daemon log reports the limit, peer class and counts at most once a
+minute per limit and peer class without writing the full client address.
+
+The TLS handshake must finish within five seconds, bounding the time a slow handshake can hold a slot. An HTTP connection
+waiting for its next request closes after 30 seconds. An open `GET /mcp` server stream is an active response even between
+events and stays open through that idle timeout. Public MCP, token and other OAuth requests have separate per-minute
+address and runtime budgets. A request over one of those budgets gets `429 Too Many Requests` with `Retry-After: 60`.
+A public MCP request over a concurrent call, session or stream limit gets `429` with `Retry-After: 5`.
+
+The runtime's relay registration caps public forwarding at 144 concurrent streams in MCP and ACME mode. This bounds the
+extra transport state and allows eight handoffs beyond the listener's hard cap while streams are opening or closing.
+The relay process applies its own limits before forwarding to the runtime and can refuse connections earlier. See
+[Public MCP through a relay gateway](cli.md#public-mcp-through-a-relay-gateway-095).
 
 ## Agent progress claims (0.7.0)
 

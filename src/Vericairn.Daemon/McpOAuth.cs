@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -133,14 +134,16 @@ internal sealed class McpOAuth
             return;
         }
 
-        McpPublicThrottle throttle = path switch
+        (McpPublicThrottle throttle, string budget) = path switch
         {
-            McpEndpoint.Path => mcpThrottle,
-            TokenPath => tokenThrottle,
-            _ => oauthThrottle,
+            McpEndpoint.Path => (mcpThrottle, "mcp-requests"),
+            TokenPath => (tokenThrottle, "token-requests"),
+            _ => (oauthThrottle, "oauth-requests"),
         };
-        if (!throttle.Admit(McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (throttle.Refusal(peer, out McpPublicUsage usage) is string limit)
         {
+            host.PublicLimits.Write(budget + "-" + limit, peer, usage.Peer, usage.Total);
             http.Response.Headers.RetryAfter = "60";
             http.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             return;
@@ -275,8 +278,11 @@ internal sealed class McpOAuth
             return;
         }
 
-        if (!registrations.Add(client, McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (!registrations.Add(client, peer))
         {
+            host.PublicLimits.Write("pending-registrations", peer);
+            http.Response.Headers.RetryAfter = "60";
             await ErrorAsync(http, StatusCodes.Status429TooManyRequests, "temporarily_unavailable").ConfigureAwait(false);
             return;
         }

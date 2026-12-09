@@ -350,29 +350,57 @@ public sealed partial class NetworkMcpTokenTests
         {
             // HttpClient derives the TLS server name from an overridden Host. Send HTTP/1.1 on a TLS
             // connection already authenticated for the issuer so the runtime can judge the Host itself.
-            var issuer = new Uri(Issuer);
-            using TcpClient? tcp = gateway is null ? new TcpClient() : null;
-            if (tcp is not null)
-            {
-                await tcp.ConnectAsync(IPAddress.Loopback, issuer.Port, Stop);
-            }
-
-            using Stream transport = tcp?.GetStream() ?? gateway!.ConnectGateway().Client;
-            using var tls = new SslStream(transport, leaveInnerStreamOpen: true);
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = issuer.Host,
-                RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, certificateFingerprint),
-            }, Stop);
+            using SslStream tls = await OpenTlsAsync(Stop);
             await tls.WriteAsync(Encoding.ASCII.GetBytes($"GET /mcp HTTP/1.1\r\nHost: {hostHeader}\r\nConnection: close\r\n\r\n"), Stop);
             return (HttpStatusCode)(await RawHttp.ReadResponseAsync(tls, Stop)).Status;
+        }
+
+        internal async Task<SslStream> OpenTlsAsync(CancellationToken cancellationToken, IPAddress? gatewaySource = null)
+        {
+            var issuer = new Uri(Issuer);
+            Stream transport;
+            if (gateway is null)
+            {
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    await socket.ConnectAsync(IPAddress.Loopback, issuer.Port, cancellationToken);
+                    transport = new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
+            else
+            {
+                transport = gateway.ConnectGateway(gatewaySource).Client;
+            }
+
+            var tls = new SslStream(transport);
+            try
+            {
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = issuer.Host,
+                    RemoteCertificateValidationCallback = (_, presented, _, _) => MatchesCertificate(presented, certificateFingerprint),
+                }, cancellationToken);
+                return tls;
+            }
+            catch
+            {
+                tls.Dispose();
+                throw;
+            }
         }
 
         private static bool MatchesCertificate(X509Certificate? presented, string fingerprint) =>
             presented is X509Certificate2 x509 && RuntimeCertificate.Fingerprint(x509) == fingerprint;
 
         internal static async Task<PublicHarness> StartAsync(RelayTests.InProcessRelay? gateway = null, TimeProvider? time = null,
-            IReadOnlyList<string>? allowedOrigins = null, Func<IPEndPoint?, IPAddress?>? connectionPeer = null, int gatewayPort = 443)
+            IReadOnlyList<string>? allowedOrigins = null, Func<IPEndPoint?, IPAddress?>? connectionPeer = null, int gatewayPort = 443,
+            TimeSpan? idleTimeout = null, Action<string>? log = null)
         {
             DaemonTestHome.Ensure();
             var estate = new TestEstate(3);
@@ -387,6 +415,7 @@ public sealed partial class NetworkMcpTokenTests
                     Time = time,
                     McpAllowedOrigins = allowedOrigins,
                     McpPublicConnectionPeer = connectionPeer,
+                    McpPublicIdleTimeout = idleTimeout ?? McpPublicConnections.IdleTimeout,
                     McpTokenStore = new FileKeyStore(VericairnHome.Path()),
                     McpClientMetadata = (id, _) => Task.FromResult(id == DocumentId
                         ? new McpClientMetadata(id, "Document client", [Redirect], null) : McpOAuthMetadataTests.PublishedMetadata(id)),
@@ -435,7 +464,11 @@ public sealed partial class NetworkMcpTokenTests
                 host = await DaemonTestHome.StartAsync(estate.Root, loopback: gateway is null, options: options with
                 {
                     PublicMcp = new McpPublicEndpoint(serverName + ":" + port, certificate, key, bind),
-                    Log = message => { if (message == "relay registration current") registered.TrySetResult(); },
+                    Log = message =>
+                    {
+                        if (message == "relay registration current") registered.TrySetResult();
+                        log?.Invoke(message);
+                    },
                 }, cancellationToken: Stop);
                 if (gateway is not null)
                 {

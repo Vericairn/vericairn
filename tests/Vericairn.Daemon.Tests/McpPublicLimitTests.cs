@@ -14,17 +14,56 @@ public sealed class McpPublicLimitTests
     public void ConnectionsAreBoundedPerPeerAndInTotal()
     {
         var connections = new McpPublicConnections();
-        for (int peer = 0; peer < 3; ++peer)
+        for (int count = 0; count < 48; ++count)
+            Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(0), out _));
+
+        Assert.Equal(McpPublicAdmission.SoftPeer, connections.Enter(Peer(0), out McpPublicUsage usage));
+        Assert.Equal(new McpPublicUsage(48, 48), usage);
+        Assert.Equal(McpPublicAdmission.SoftPeer, connections.Enter(Peer(0), out _));
+        Assert.Equal(McpPublicAdmission.HardPeer, connections.Enter(Peer(0), out usage));
+        Assert.Equal(new McpPublicUsage(50, 50), usage);
+
+        for (int peer = 1; peer <= 78; ++peer)
+            Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(peer), out _));
+        for (int peer = 79; peer <= 86; ++peer)
         {
-            for (int count = 0; count < 4; ++count)
-                Assert.True(connections.TryEnter(Peer(peer)));
-            Assert.False(connections.TryEnter(Peer(peer)));
+            Assert.Equal(McpPublicAdmission.SoftTotal, connections.Enter(Peer(peer), out usage));
+            Assert.Equal(new McpPublicUsage(0, 128 + peer - 79), usage);
         }
 
-        Assert.False(connections.TryEnter(Peer(3)));
-        connections.Leave(Peer(0));
-        Assert.True(connections.TryEnter(Peer(3)));
-        Assert.False(connections.TryEnter(Peer(0)));
+        Assert.Equal(McpPublicAdmission.HardTotal, connections.Enter(Peer(87), out usage));
+        Assert.Equal(new McpPublicUsage(0, 136), usage);
+        connections.Leave(Peer(86));
+        Assert.Equal(McpPublicAdmission.SoftTotal, connections.Enter(Peer(87), out _));
+        for (int peer = 79; peer <= 85; ++peer)
+            connections.Leave(Peer(peer));
+        connections.Leave(Peer(87));
+        connections.Leave(Peer(78));
+        Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(86), out _));
+    }
+
+    [Fact]
+    public void RefusalLogsExposeOnlyClassAndCountsAndAreRateLimitedByLimitAndClass()
+    {
+        var clock = new LimitClock();
+        var messages = new List<string>();
+        var log = new McpPublicLimitLog(clock, messages.Add);
+        IPAddress v4 = Peer(0);
+        IPAddress v6 = McpPublicPeer.Of(IPAddress.Parse("2001:db8:7:1::3"));
+        log.Write("hard-peer-connections", v4, 50, 52);
+        log.Write("hard-peer-connections", Peer(1), 50, 55);
+        log.Write("hard-peer-connections", v6, 50, 58);
+        log.Write("hard-total-connections", v4, 49, 136);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        log.Write("hard-peer-connections", v4, 50, 51);
+
+        Assert.Equal(
+            [
+                "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=52",
+                "public MCP limit hard-peer-connections refused: peer=ipv6-/64, peer-count=50, total-count=58",
+                "public MCP limit hard-total-connections refused: peer=ipv4, peer-count=49, total-count=136",
+                "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=51",
+            ], messages);
     }
 
     [Fact]
@@ -115,17 +154,19 @@ public sealed class McpPublicLimitTests
     {
         var clock = new LimitClock();
         var throttle = new McpPublicThrottle(clock, totalLimit: 5, peerLimit: 2);
-        Assert.True(throttle.Admit(Peer(0)));
-        Assert.True(throttle.Admit(Peer(0)));
-        Assert.False(throttle.Admit(Peer(0)));
-        Assert.True(throttle.Admit(Peer(1)));
-        Assert.True(throttle.Admit(Peer(1)));
-        Assert.True(throttle.Admit(Peer(2)));
-        Assert.False(throttle.Admit(Peer(3)));
+        Assert.Null(throttle.Refusal(Peer(0), out _));
+        Assert.Null(throttle.Refusal(Peer(0), out _));
+        Assert.Equal("peer", throttle.Refusal(Peer(0), out McpPublicUsage usage));
+        Assert.Equal(new McpPublicUsage(2, 2), usage);
+        Assert.Null(throttle.Refusal(Peer(1), out _));
+        Assert.Null(throttle.Refusal(Peer(1), out _));
+        Assert.Null(throttle.Refusal(Peer(2), out _));
+        Assert.Equal("total", throttle.Refusal(Peer(3), out usage));
+        Assert.Equal(new McpPublicUsage(0, 5), usage);
 
         clock.Advance(TimeSpan.FromMinutes(1));
-        Assert.True(throttle.Admit(Peer(0)));
-        Assert.True(throttle.Admit(Peer(3)));
+        Assert.Null(throttle.Refusal(Peer(0), out _));
+        Assert.Null(throttle.Refusal(Peer(3), out _));
     }
 
     private static IPAddress Peer(int peer) => new([192, 0, (byte)(peer / 256), (byte)(peer % 256)]);
@@ -137,6 +178,10 @@ public sealed class McpPublicLimitTests
         private DateTimeOffset now = DateTimeOffset.UnixEpoch.AddYears(50);
 
         public override DateTimeOffset GetUtcNow() => now;
+
+        public override long GetTimestamp() => now.UtcTicks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         internal void Advance(TimeSpan by) => now += by;
     }

@@ -132,8 +132,13 @@ public partial class RelayTests
         responder?.Start();
         int? port = (responder?.LocalEndpoint as IPEndPoint)?.Port;
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var log = new ConcurrentQueue<string>();
         using var runtime = new RuntimeRelay(RelayStateDirectory(estate), new Uri("https://relay.invalid"), service, TimeProvider.System,
-            message => { if (message == "relay registration current") registered.TrySetResult(); }, relay.ConnectAsync, GatewayDomain, port);
+            message =>
+            {
+                log.Enqueue(message);
+                if (message == "relay registration current") registered.TrySetResult();
+            }, relay.ConnectAsync, GatewayDomain, port);
         if (!acme) runtime.EnableGatewayMcp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
@@ -158,7 +163,7 @@ public partial class RelayTests
             }, stop);
 
             // Fill the public allowance with ordinary streams and leave each stream open.
-            for (int index = 1; index <= McpPublicConnections.TotalLimit; index++)
+            for (int index = 1; index <= RuntimeRelay.GatewayStreamLimit; index++)
             {
                 string nonce = RelayProtocol.RandomId();
                 IPAddress source = IPAddress.Parse($"192.0.2.{index}");
@@ -184,7 +189,7 @@ public partial class RelayTests
                 }
             }
 
-            // With a shared pool the fifth paired stream would exceed sixteen streams in use.
+            // With a shared pool these paired streams would compete with the full public pool.
             for (int index = 0; index < 5; index++)
             {
                 if (index == 4)
@@ -211,6 +216,8 @@ public partial class RelayTests
                 Assert.Equal(device, connection.Items[RelayListener.TicketDevice]);
                 Assert.Null(connection.RemoteEndPoint);
             }
+
+            Assert.Contains($"public MCP limit gateway-streams refused: peer=ipv4, total-count={RuntimeRelay.GatewayStreamLimit}", log);
         }
         finally
         {
