@@ -18,9 +18,9 @@
       },
       "Microsoft.NET.ILLink.Tasks": {
         "type": "Direct",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "u0WnRcZgBZYHlVFpbe/3Adpmb9rmNJ8/fmEwqc/xjB7fFppq+gfaLJd3Sdaw+J02zV0eP/T9dneQ3Dv5jWw6bw=="
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "Q9Ipt6b/cL2Kf6bxu432xjUUccvzBcsUq/4Ki8a+ZcDvs2Vz4U4jmVzt/iOKfFooEXmiLS4NQPgp/GmOny8y/Q=="
       },
       "Avalonia.BuildServices": {
         "type": "Transitive",
@@ -762,8 +762,8 @@
       "vericairn.presentation": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Protocol": "[0.9.3-dev, )",
-          "Vericairn.Sdk": "[0.9.3-dev, )"
+          "Vericairn.Protocol": "[0.9.4-dev, )",
+          "Vericairn.Sdk": "[0.9.4-dev, )"
         }
       },
       "vericairn.protocol": {
@@ -777,17 +777,17 @@
         "dependencies": {
           "Avalonia": "[12.1.5, )",
           "Avalonia.Themes.Fluent": "[12.1.5, )",
-          "Vericairn.Presentation": "[0.9.3-dev, )",
-          "Vericairn.Protocol": "[0.9.3-dev, )",
-          "Vericairn.Records": "[0.9.3-dev, )",
-          "Vericairn.Sdk": "[0.9.3-dev, )"
+          "Vericairn.Presentation": "[0.9.4-dev, )",
+          "Vericairn.Protocol": "[0.9.4-dev, )",
+          "Vericairn.Records": "[0.9.4-dev, )",
+          "Vericairn.Sdk": "[0.9.4-dev, )"
         }
       },
       "vericairn.sdk": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Protocol": "[0.9.3-dev, )",
-          "Vericairn.Records": "[0.9.3-dev, )"
+          "Vericairn.Protocol": "[0.9.4-dev, )",
+          "Vericairn.Records": "[0.9.4-dev, )"
         }
       },
       "Avalonia": {
