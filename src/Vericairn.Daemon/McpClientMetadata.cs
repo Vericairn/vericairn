@@ -162,9 +162,9 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         int authorityStart = redirect.IndexOf("://", StringComparison.Ordinal) + 3;
         ReadOnlySpan<char> authority = redirect.AsSpan(authorityStart, AuthorityEnd(redirect, authorityStart) - authorityStart);
         ReadOnlySpan<char> host = authority[..HostLength(authority)];
+        if (!host.IsEmpty && host[^1] == '.') host = host[..^1];
         if (IPAddress.TryParse(host, out IPAddress? address)) return IPAddress.IsLoopback(McpEndpoint.Unscoped(address));
 
-        if (!host.IsEmpty && host[^1] == '.') host = host[..^1];
         return Ascii.EqualsIgnoreCase(host, "localhost") || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
     }
 

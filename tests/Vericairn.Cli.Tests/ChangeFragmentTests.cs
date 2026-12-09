@@ -87,7 +87,8 @@ public sealed partial class ChangeFragmentTests
         string file = Path.Combine(root, path);
         if (fragment is not null && File.Exists(Path.Combine(root, fragment))) file = Path.Combine(root, fragment);
         string text = Unquote(File.ReadAllText(file));
-        Assert.Contains("Any error redirect uses that transaction's exact callback URI, including its port.", text, StringComparison.Ordinal);
+        Assert.Contains("The runtime shows a scope refusal on its own page and consumes the proven approval code.", text, StringComparison.Ordinal);
+        Assert.Contains("Choosing Deny on the consent page sends an error to the current transaction's exact callback URI, including its port.", text, StringComparison.Ordinal);
         Assert.Contains("admits the device, saves any dynamic registration and stores the authorization code before sending the redirect.", text, StringComparison.Ordinal);
         Assert.Contains("A failure to send the redirect leaves the completed approval in place.", text, StringComparison.Ordinal);
         Assert.Contains("the authorization code expires unused after five minutes.", text, StringComparison.Ordinal);

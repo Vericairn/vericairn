@@ -210,6 +210,7 @@ public sealed partial class McpOAuthMetadataTests
         "http://user@localhost/callback",
         "http://@localhost/callback",
         "http://localhost./callback",
+        "http://127.0.0.1.:49152/callback",
         "http://localhost.example.com/callback",
         "http://localho\u017ft/callback",
         "http://loopback/callback",
@@ -435,7 +436,7 @@ public sealed partial class McpOAuthMetadataTests
     }
 
     [Fact]
-    public async Task FailedScopeDenialDoesNotRestoreTheProvenApprovalCode()
+    public async Task ScopeDenialStaysOnTheRuntimePageAndSpendsTheProvenApprovalCode()
     {
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
@@ -453,9 +454,12 @@ public sealed partial class McpOAuthMetadataTests
 
         var headers = new RefusedLocationHeaders();
         Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: proof, responseHeaders: headers);
-        AssertAuthorizationError(refused, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable");
-        Assert.StartsWith(ChatGptRedirect + "?", headers.AttemptedLocation, StringComparison.Ordinal);
-        Assert.Equal("access_denied", CallbackValues(headers.AttemptedLocation!)["error"].ToString());
+        Assert.Null(headers.AttemptedLocation);
+        AssertAuthorizationError(refused, StatusCodes.Status403Forbidden, "access_denied");
+        AssertAuthorizationError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "deny",
+        }), StatusCodes.Status400BadRequest, "invalid_request");
 
         (transaction, cookie) = await BeginApprovalAsync(oauth, ChatGptId, ChatGptRedirect, verifier, state, "read");
         proof["transaction"] = transaction;
@@ -546,6 +550,7 @@ public sealed partial class McpOAuthMetadataTests
 
     [Theory]
     [InlineData("basic", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
+    [InlineData("bEaReR", StatusCodes.Status401Unauthorized, "Bearer realm=\"MCP OAuth\"")]
     [InlineData("bare", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
     [InlineData("malformed", StatusCodes.Status400BadRequest, null)]
     [InlineData("empty", StatusCodes.Status400BadRequest, null)]
@@ -558,6 +563,7 @@ public sealed partial class McpOAuthMetadataTests
         string[] headers = kind switch
         {
             "basic" => [basic],
+            "bEaReR" => [kind + " " + McpTokenStore.RandomValue(32)],
             "bare" => [McpTokenStore.RandomValue(32)],
             "malformed" => ["???"],
             "empty" => [string.Empty],

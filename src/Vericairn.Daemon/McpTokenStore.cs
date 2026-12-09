@@ -33,7 +33,7 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
             Dictionary<string, McpTokenFamily> all = Load();
             Dictionary<string, McpTokenFamily> next = all.Where(p => p.Value.Grant.ExpiresAt > now
                 && p.Value.Grant.Device != grant.Device
-                && (p.Value.Refresh is not null || p.Value.Access.Any(a => a.ExpiresAt > now)))
+                && HasRefreshOrUnexpiredAccess(p.Value, now))
                 .ToDictionary(StringComparer.Ordinal);
             if (next.Count >= FamilyLimit || grant.ExpiresAt <= now)
             {
@@ -161,9 +161,14 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
     {
         lock (gate)
         {
-            return Load().Values.ToDictionary(family => family.Grant.Device, family => family.Grant, StringComparer.Ordinal);
+            DateTimeOffset now = clock.GetUtcNow();
+            return Load().Values.Where(family => HasRefreshOrUnexpiredAccess(family, now))
+                .ToDictionary(family => family.Grant.Device, family => family.Grant, StringComparer.Ordinal);
         }
     }
+
+    private static bool HasRefreshOrUnexpiredAccess(McpTokenFamily family, DateTimeOffset now) =>
+        family.Refresh is not null || family.Access?.Any(access => access.ExpiresAt > now) == true;
 
     private Dictionary<string, McpTokenFamily> Load()
     {

@@ -344,7 +344,7 @@ internal sealed class McpOAuth
             if (flow.Request.Scope == "contribute" && !flow.Request.IncludesRead && approval.Scope != "contribute")
             {
                 if (browser.Consume(transaction, flow))
-                    browser.RedirectDenied(http, flow);
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
                 else
                     await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
                 return;
@@ -470,11 +470,13 @@ internal sealed class McpOAuth
     {
         if (http.Request.Headers.ContainsKey("Authorization"))
         {
-            // The challenge is server-owned, including when a bare credential parses as an unknown scheme.
+            // Match recognized schemes with server-owned challenges. Basic also covers unknown schemes.
             int status = StatusCodes.Status400BadRequest;
-            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out _))
+            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out AuthenticationHeaderValue? authentication))
             {
-                http.Response.Headers.WWWAuthenticate = "Basic realm=\"MCP OAuth\"";
+                http.Response.Headers.WWWAuthenticate = string.Equals(authentication.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
+                    ? "Bearer realm=\"MCP OAuth\""
+                    : "Basic realm=\"MCP OAuth\"";
                 status = StatusCodes.Status401Unauthorized;
             }
 

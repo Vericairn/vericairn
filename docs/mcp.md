@@ -656,8 +656,9 @@ advertises only `none` for client authentication. When a metadata document suppl
 This allows a document to prefer another method such as `private_key_jwt`. A document that supplies only the singular field
 must declare `none`. The runtime refuses documents that omit both fields, name a `client_secret` method or carry client secret
 fields. Clients exchange authorization codes with S256 PKCE. The token endpoint returns `invalid_client` for an
-`Authorization` header. Without that header, a form with repeated keys returns `invalid_request`. A well-formed form
-with a client secret or an assertion field returns `invalid_client`. A Client ID Metadata Document defaults to the
+`Authorization` header. When it sends a challenge, it uses a fixed Bearer challenge for Bearer and a fixed Basic challenge
+for Basic or an unrecognized scheme. Without that header, a form with repeated keys returns `invalid_request`.
+A well-formed form with a client secret or an assertion field returns `invalid_client`. A Client ID Metadata Document defaults to the
 `authorization_code` grant. If it declares `grant_types`, the list must include `authorization_code`. The runtime issues a
 refresh token only if the document declares `refresh_token`. A declared `response_types` list must include `code`.
 
@@ -670,13 +671,15 @@ Registered and requested redirect URIs must be ASCII. Punycode hostnames and per
 meets the other redirect rules. Redirect queries must omit the reserved response fields `code`, `state`, `iss`, `error`,
 `error_description` and `error_uri`, including case variants and percent-encoded spellings of those names.
 
-The runtime shows authorization errors on its own page until the browser completes the approval code step in a transaction
-the runtime created for that request. Any error redirect uses that transaction's exact callback URI, including its port.
+Authorization errors before consent stay on the runtime's own page. The runtime shows a scope refusal on its own page and
+consumes the proven approval code. Choosing Deny on the consent page sends an error to the current transaction's exact
+callback URI, including its port.
 
 An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
 callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that
-you started the client on this device. This warning covers loopback IP literals and reserved names such as `localhost`,
-`localhost.` and `app.localhost`. An unused dynamic registration expires after one day.
+you started the client on this device. This warning covers loopback IP literals, including HTTPS callbacks with a trailing
+dot on an IPv4 loopback host, and reserved names such as `localhost`, `localhost.` and `app.localhost`. An unused dynamic
+registration expires after one day.
 
 On approval, the runtime prepares the redirect, admits the device, saves any dynamic registration and stores the authorization
 code before sending the redirect. If a commit step fails, the runtime stops approval and shows its own error page. If registration
@@ -688,7 +691,9 @@ authorization from the client after a failed approval.
 
 Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
 signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
-Refresh tokens rotate and reuse ends the family. Every request rechecks device standing, and revocation stops access.
+Refresh tokens rotate and reuse ends the family. When its last access token expires, an access-only authorization drops
+out of the local token families shown by `vericairn mcp clients`. Every request rechecks device standing, and revocation
+stops access.
 See [OAuth clients over public MCP](cli.md#oauth-clients-over-public-mcp-095).
 
 **Session-based transport.** Each message is one POST of one JSON-RPC message, `application/json`, and each
