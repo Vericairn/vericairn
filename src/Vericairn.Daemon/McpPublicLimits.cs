@@ -22,7 +22,8 @@ internal static class McpPublicPeer
 
     internal static string ClassOf(IPAddress peer) =>
         peer.AddressFamily == AddressFamily.InterNetwork ? "ipv4" :
-        peer.Equals(IPAddress.IPv6None) ? "unknown" : "ipv6-/64";
+        // Only Of(null) returns the sentinel itself. A real IPv6 peer can normalize to the same address.
+        ReferenceEquals(peer, IPAddress.IPv6None) ? "unknown" : "ipv6-/64";
 }
 
 internal enum McpPublicAdmission
@@ -48,34 +49,101 @@ internal sealed class McpPublicConnections
     internal static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly Dictionary<IPAddress, int> peers = [];
-    private int total;
+    internal const int RequestsPerConnection = 256;
+    private const int TotalReserve = HardTotalLimit - TotalLimit;
+    private const int PeerReserve = HardPeerLimit - PeerLimit;
+    private readonly Dictionary<IPAddress, int> servingPeers = [];
+    private readonly Dictionary<IPAddress, int> reservePeers = [];
+    private int serving;
+    private int reserved;
 
-    internal McpPublicAdmission Enter(IPAddress peer, out McpPublicUsage usage)
+    internal sealed class Connection(IPAddress peer, bool inReserve)
     {
-        lock (peers)
-        {
-            int count = peers.GetValueOrDefault(peer);
-            usage = new(count, total);
-            if (total >= HardTotalLimit) return McpPublicAdmission.HardTotal;
-            if (count >= HardPeerLimit) return McpPublicAdmission.HardPeer;
+        internal IPAddress Peer { get; } = peer;
+        internal bool InReserve { get; set; } = inReserve;
+        private int requests;
 
-            peers[peer] = count + 1;
-            ++total;
-            if (count >= PeerLimit) return McpPublicAdmission.SoftPeer;
-            return usage.Total >= TotalLimit ? McpPublicAdmission.SoftTotal : McpPublicAdmission.Normal;
+        // The public listener serves HTTP/1.1, with one request at a time on each connection.
+        internal bool CloseAfterRequest() => ++requests == RequestsPerConnection;
+    }
+
+    internal Connection? Enter(IPAddress peer, out McpPublicAdmission admission, out McpPublicUsage usage)
+    {
+        lock (servingPeers)
+        {
+            int count = servingPeers.GetValueOrDefault(peer);
+            admission = ServingAdmission(count);
+            usage = new(count, serving);
+            if (admission == McpPublicAdmission.Normal)
+            {
+                Change(servingPeers, peer, 1);
+                ++serving;
+                return new(peer, inReserve: false);
+            }
+
+            int peerReserved = reservePeers.GetValueOrDefault(peer);
+            if (reserved >= TotalReserve || peerReserved >= PeerReserve)
+            {
+                admission = reserved >= TotalReserve ? McpPublicAdmission.HardTotal : McpPublicAdmission.HardPeer;
+                usage = new(count + peerReserved, serving + reserved);
+                return null;
+            }
+
+            Change(reservePeers, peer, 1);
+            ++reserved;
+            return new(peer, inReserve: true);
         }
     }
 
-    internal void Leave(IPAddress peer)
+    internal McpPublicAdmission StartRequest(Connection connection, out McpPublicUsage usage)
     {
-        lock (peers)
+        usage = default;
+        if (!connection.InReserve) return McpPublicAdmission.Normal;
+
+        lock (servingPeers)
         {
-            int remaining = peers[peer] - 1;
-            if (remaining == 0) peers.Remove(peer);
-            else peers[peer] = remaining;
-            --total;
+            IPAddress peer = connection.Peer;
+            int count = servingPeers.GetValueOrDefault(peer);
+            McpPublicAdmission admission = ServingAdmission(count);
+            usage = new(count, serving);
+            if (admission == McpPublicAdmission.Normal)
+            {
+                Change(reservePeers, peer, -1);
+                --reserved;
+                Change(servingPeers, peer, 1);
+                ++serving;
+                connection.InReserve = false;
+            }
+            return admission;
         }
+    }
+
+    internal void Leave(Connection connection)
+    {
+        lock (servingPeers)
+        {
+            if (connection.InReserve)
+            {
+                Change(reservePeers, connection.Peer, -1);
+                --reserved;
+            }
+            else
+            {
+                Change(servingPeers, connection.Peer, -1);
+                --serving;
+            }
+        }
+    }
+
+    private McpPublicAdmission ServingAdmission(int peerCount) =>
+        peerCount >= PeerLimit ? McpPublicAdmission.SoftPeer :
+        serving >= TotalLimit ? McpPublicAdmission.SoftTotal : McpPublicAdmission.Normal;
+
+    private static void Change(Dictionary<IPAddress, int> peers, IPAddress peer, int delta)
+    {
+        int count = peers.GetValueOrDefault(peer) + delta;
+        if (count == 0) peers.Remove(peer);
+        else peers[peer] = count;
     }
 }
 

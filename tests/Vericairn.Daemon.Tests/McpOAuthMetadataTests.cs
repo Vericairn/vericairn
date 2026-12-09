@@ -683,9 +683,9 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Equal(matches, client.MatchesRedirect(requested));
     }
 
-    private static DaemonHost CreateHost(TestEstate estate, TimeProvider? time = null) =>
+    private static DaemonHost CreateHost(TestEstate estate, TimeProvider? time = null, Action<string>? log = null) =>
         new(EstateService.Open(estate.Root), Path.Combine(OAuthState(estate), "endpoint.json"), OAuthState(estate),
-            new DaemonOptions { Mcp = true, Time = time }, certificates: null, identity: null);
+            new DaemonOptions { Mcp = true, Time = time, Log = log }, certificates: null, identity: null);
 
     private static string OAuthState(TestEstate estate) => Path.Combine(estate.Root, "oauth-state");
 
@@ -703,10 +703,10 @@ public sealed partial class McpOAuthMetadataTests
         return admin.Written.Id;
     }
 
-    private static Task<Reply> RegisterNativeAsync(McpOAuth oauth, string redirect) => SendAsync(oauth, "/oauth/register", json: new
+    private static Task<Reply> RegisterNativeAsync(McpOAuth oauth, string redirect, IPAddress? peer = null) => SendAsync(oauth, "/oauth/register", json: new
     {
         client_name = "Fixture client", application_type = "native", redirect_uris = new[] { redirect },
-    });
+    }, peer: peer);
 
     private static async Task AssertStoredCallbackRefusedAsync(string redirect)
     {
@@ -755,24 +755,24 @@ public sealed partial class McpOAuthMetadataTests
         });
 
     private static async Task<(string Transaction, string Cookie)> ProveApprovalAsync(McpOAuth oauth, TestEstate estate,
-        string client, string redirect, string verifier, string state, int days = 1)
+        string client, string redirect, string verifier, string state, int days = 1, string? renew = null, IPAddress? peer = null)
     {
-        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", days, null);
+        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", days, renew);
         Assert.True(issued is not null, problem);
-        (string transaction, string cookie) = await BeginApprovalAsync(oauth, client, redirect, verifier, state);
+        (string transaction, string cookie) = await BeginApprovalAsync(oauth, client, redirect, verifier, state, peer: peer);
         Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
         {
             ["transaction"] = transaction, ["action"] = "prove", ["approval_code"] = issued.Code,
-        });
+        }, peer: peer);
         Assert.Equal(StatusCodes.Status200OK, consent.Status);
         Assert.Contains("value=\"approve\"", consent.Body, StringComparison.Ordinal);
         return (transaction, cookie);
     }
 
     private static async Task<(string Transaction, string Cookie)> BeginApprovalAsync(McpOAuth oauth,
-        string client, string redirect, string verifier, string state, string scope = "read contribute")
+        string client, string redirect, string verifier, string state, string scope = "read contribute", IPAddress? peer = null)
     {
-        Reply landing = await SendAsync(oauth, "/oauth/authorize", query: AuthorizationQuery(client, redirect, verifier, state, scope));
+        Reply landing = await SendAsync(oauth, "/oauth/authorize", query: AuthorizationQuery(client, redirect, verifier, state, scope), peer: peer);
         Assert.Equal(StatusCodes.Status200OK, landing.Status);
         string transaction = Transaction().Match(landing.Body).Groups[1].Value;
         Assert.NotEmpty(transaction);
@@ -783,10 +783,11 @@ public sealed partial class McpOAuthMetadataTests
 
     private static async Task<Reply> SendAsync(McpOAuth oauth, string path, string? query = null, string? cookie = null,
         Dictionary<string, string>? form = null, string? access = null, object? json = null, string[]? authorization = null,
-        IHeaderDictionary? responseHeaders = null, Action<HttpContext>? prepareResponse = null)
+        IHeaderDictionary? responseHeaders = null, Action<HttpContext>? prepareResponse = null, IPAddress? peer = null)
     {
         CancellationToken stop = TestContext.Current.CancellationToken;
         var http = new DefaultHttpContext { RequestAborted = stop };
+        http.Connection.RemoteIpAddress = peer;
         if (responseHeaders is not null) http.Features.GetRequiredFeature<IHttpResponseFeature>().Headers = responseHeaders;
         using var body = new MemoryStream();
         http.Response.Body = body;

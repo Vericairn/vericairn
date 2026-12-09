@@ -35,9 +35,10 @@ internal sealed class RuntimeRelay : IDisposable
     private readonly string publicKey;
     private readonly int? gatewayAcmePort;
     private const int PairedStreamLimit = DaemonHost.ConcurrentConnections / 2;
-    // Count relay joins and forwarding (including ACME mode), independently of TLS connections accepted by the public listener.
-    // Leave headroom above its hard cap so it can handle and diagnose saturation while relay streams finish closing.
-    internal const int GatewayStreamLimit = 144;
+    // Leave room above the public listener's hard TLS cap while relay joins and stream shutdowns finish.
+    private const int GatewayStreamLimit = McpPublicConnections.HardTotalLimit + 8;
+    // ACME forwards directly to a loopback responder and keeps its own small bound on sockets and copy buffers.
+    private const int GatewayAcmeStreamLimit = 12;
     private const int TicketIssueLimit = 3;
     private const int TicketIssueWindowSeconds = 60 * 60;
 
@@ -308,9 +309,11 @@ internal sealed class RuntimeRelay : IDisposable
                     {
                         continue;
                     }
-                    if (gatewayStreams.Count >= GatewayStreamLimit)
+                    int limit = gatewayAcmePort is null ? GatewayStreamLimit : GatewayAcmeStreamLimit;
+                    if (gatewayStreams.Count >= limit)
                     {
-                        gatewayLimits.Write("gateway-streams", McpPublicPeer.Of(sourceAddress), totalCount: gatewayStreams.Count);
+                        string limitName = gatewayAcmePort is null ? "gateway-streams" : "gateway-acme-streams";
+                        gatewayLimits.Write(limitName, McpPublicPeer.Of(sourceAddress), totalCount: gatewayStreams.Count);
                     }
                     else
                     {

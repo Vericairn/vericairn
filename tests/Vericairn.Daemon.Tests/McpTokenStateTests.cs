@@ -155,9 +155,10 @@ public sealed class McpTokenStateTests
         McpTokenGrant grant = Grant(clock);
         string verifier = McpTokenStore.RandomValue(32);
         (DefaultHttpContext http, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier, "test-state");
-        (string? location, McpTokenGrant? stored, string? error) = browser.Commit(id, flow, () => grant, CancellationToken.None);
+        (string? location, McpTokenGrant? stored, string? error, bool atCapacity) = browser.Commit(id, flow, () => grant, CancellationToken.None);
 
         Assert.Null(error);
+        Assert.False(atCapacity);
         Assert.Equal(grant, stored);
         Assert.False(http.Response.Headers.ContainsKey("Location"));
         var values = QueryHelpers.ParseQuery(new Uri(location!).Query);
@@ -233,6 +234,7 @@ public sealed class McpTokenStateTests
         var rejected = browser.Commit(nextId, nextFlow,
             () => throw new InvalidOperationException("Admission ran without a free exchange slot."), CancellationToken.None);
         Assert.Equal("temporarily_unavailable", rejected.Error);
+        Assert.True(rejected.AtCapacity);
         clock.Advance(TimeSpan.FromMinutes(5));
         Assert.NotNull(browser.Commit(nextId, nextFlow, () => grant, CancellationToken.None).Location);
     }

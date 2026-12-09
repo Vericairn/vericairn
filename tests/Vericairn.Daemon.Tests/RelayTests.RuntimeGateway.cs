@@ -113,9 +113,9 @@ public partial class RelayTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PublicRelayStreamsLeavePairedCapacityAvailable(bool acme)
+    [InlineData(false, 144, "gateway-streams")]
+    [InlineData(true, 12, "gateway-acme-streams")]
+    public async Task PublicRelayStreamsLeavePairedCapacityAvailable(bool acme, int capacity, string limitName)
     {
         if (acme) TestPrerequisites.RequireLoopback();
         DaemonTestHome.Ensure();
@@ -140,6 +140,7 @@ public partial class RelayTests
                 if (message == "relay registration current") registered.TrySetResult();
             }, relay.ConnectAsync, GatewayDomain, port);
         if (!acme) runtime.EnableGatewayMcp();
+        await using RelayListener? gatewayListener = runtime.GatewayListener;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
@@ -163,7 +164,7 @@ public partial class RelayTests
             }, stop);
 
             // Fill the public allowance with ordinary streams and leave each stream open.
-            for (int index = 1; index <= RuntimeRelay.GatewayStreamLimit; index++)
+            for (int index = 1; index <= capacity; index++)
             {
                 string nonce = RelayProtocol.RandomId();
                 IPAddress source = IPAddress.Parse($"192.0.2.{index}");
@@ -179,13 +180,6 @@ public partial class RelayTests
                 if (responder is not null)
                 {
                     heldSockets.Add(await responder.AcceptTcpClientAsync(stop));
-                }
-                else
-                {
-                    ConnectionContext connection = Assert.IsAssignableFrom<ConnectionContext>(await runtime.GatewayListener!.AcceptAsync(stop));
-                    heldConnections.Add(connection);
-                    Assert.Equal(source, Assert.IsType<IPEndPoint>(connection.RemoteEndPoint).Address);
-                    Assert.False(connection.Items.ContainsKey(RelayListener.TicketDevice));
                 }
             }
 
@@ -217,7 +211,20 @@ public partial class RelayTests
                 Assert.Null(connection.RemoteEndPoint);
             }
 
-            Assert.Contains($"public MCP limit gateway-streams refused: peer=ipv4, total-count={RuntimeRelay.GatewayStreamLimit}", log);
+            Assert.Contains($"public MCP limit {limitName} refused: peer=ipv4, total-count={capacity}", log);
+
+            if (gatewayListener is not null)
+            {
+                // Drain only after all streams have been opened and paired joins have worked. The queued streams must all survive.
+                var sources = new HashSet<IPAddress>(Enumerable.Range(1, capacity).Select(index => IPAddress.Parse($"192.0.2.{index}")));
+                for (int index = 0; index < capacity; index++)
+                {
+                    ConnectionContext connection = Assert.IsAssignableFrom<ConnectionContext>(await gatewayListener.AcceptAsync(stop));
+                    heldConnections.Add(connection);
+                    Assert.True(sources.Remove(Assert.IsType<IPEndPoint>(connection.RemoteEndPoint).Address));
+                    Assert.False(connection.Items.ContainsKey(RelayListener.TicketDevice));
+                }
+            }
         }
         finally
         {

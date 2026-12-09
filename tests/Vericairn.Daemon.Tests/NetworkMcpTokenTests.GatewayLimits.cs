@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
+using System.Text;
+using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
 
@@ -25,26 +28,22 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     [Fact]
-    public async Task FourPublicConnectionsFromOneGatewaySourceLeaveAnotherSourceServed()
+    public async Task FullGatewayIpv6SourceLeavesAnotherSourceServed()
     {
         await using var gateway = new RelayTests.InProcessRelay(new FixedPublicClock(), gatewayDomain: RelayTests.GatewayDomain);
-        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway);
-        string name = new Uri(fixture.Issuer).Host;
+        var log = new ConcurrentQueue<string>();
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway, log: log.Enqueue);
         var held = new List<SslStream>();
         try
         {
-            for (int index = 1; index <= 4; index++)
-            {
-                var tls = new SslStream(gateway.ConnectGateway(IPAddress.Parse($"2001:db8::a:{index}")).Client);
-                held.Add(tls);
-                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-                {
-                    TargetHost = name,
-                    RemoteCertificateValidationCallback = (_, leaf, _, errors) =>
-                        leaf is not null && (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None,
-                }, Stop);
-            }
+            for (int index = 1; index <= 48; index++)
+                held.Add(await fixture.OpenTlsAsync(Stop, IPAddress.Parse($"2001:db8::a:{index}")));
 
+            using SslStream reserve = await fixture.OpenTlsAsync(Stop, IPAddress.Parse("2001:db8::b:1"));
+            string host = new Uri(fixture.Issuer).Authority;
+            await reserve.WriteAsync(Encoding.ASCII.GetBytes($"GET /mcp HTTP/1.1\r\nHost: {host}\r\n\r\n"), Stop);
+            Assert.Equal(429, (await RawHttp.ReadResponseAsync(reserve, Stop)).Status);
+            Assert.Contains("public MCP limit peer-connections refused: peer=ipv6-/64, peer-count=48, total-count=48", log);
             using HttpResponseMessage otherSource = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, Stop);
             Assert.Equal(HttpStatusCode.OK, otherSource.StatusCode);
         }

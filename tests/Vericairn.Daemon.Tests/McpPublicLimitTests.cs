@@ -15,31 +15,62 @@ public sealed class McpPublicLimitTests
     {
         var connections = new McpPublicConnections();
         for (int count = 0; count < 48; ++count)
-            Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(0), out _));
+            Admit(connections, Peer(0), McpPublicAdmission.Normal);
 
-        Assert.Equal(McpPublicAdmission.SoftPeer, connections.Enter(Peer(0), out McpPublicUsage usage));
-        Assert.Equal(new McpPublicUsage(48, 48), usage);
-        Assert.Equal(McpPublicAdmission.SoftPeer, connections.Enter(Peer(0), out _));
-        Assert.Equal(McpPublicAdmission.HardPeer, connections.Enter(Peer(0), out usage));
+        McpPublicConnections.Connection peerReserve = Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+        Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+        Assert.Null(connections.Enter(Peer(0), out McpPublicAdmission admission, out McpPublicUsage usage));
+        Assert.Equal(McpPublicAdmission.HardPeer, admission);
         Assert.Equal(new McpPublicUsage(50, 50), usage);
 
-        for (int peer = 1; peer <= 78; ++peer)
-            Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(peer), out _));
-        for (int peer = 79; peer <= 86; ++peer)
-        {
-            Assert.Equal(McpPublicAdmission.SoftTotal, connections.Enter(Peer(peer), out usage));
-            Assert.Equal(new McpPublicUsage(0, 128 + peer - 79), usage);
-        }
-
-        Assert.Equal(McpPublicAdmission.HardTotal, connections.Enter(Peer(87), out usage));
+        // The two connections that can answer an overload are in addition to 128 serving slots.
+        for (int peer = 1; peer <= 80; ++peer)
+            Admit(connections, Peer(peer), McpPublicAdmission.Normal);
+        for (int peer = 81; peer <= 86; ++peer)
+            Admit(connections, Peer(peer), McpPublicAdmission.SoftTotal);
+        Assert.Equal(McpPublicAdmission.SoftPeer, connections.StartRequest(peerReserve, out usage));
+        Assert.Equal(new McpPublicUsage(48, 128), usage);
+        Assert.Null(connections.Enter(Peer(87), out admission, out usage));
+        Assert.Equal(McpPublicAdmission.HardTotal, admission);
         Assert.Equal(new McpPublicUsage(0, 136), usage);
-        connections.Leave(Peer(86));
-        Assert.Equal(McpPublicAdmission.SoftTotal, connections.Enter(Peer(87), out _));
-        for (int peer = 79; peer <= 85; ++peer)
-            connections.Leave(Peer(peer));
-        connections.Leave(Peer(87));
-        connections.Leave(Peer(78));
-        Assert.Equal(McpPublicAdmission.Normal, connections.Enter(Peer(86), out _));
+        connections.Leave(peerReserve);
+        Admit(connections, Peer(87), McpPublicAdmission.SoftTotal);
+    }
+
+    [Fact]
+    public void ReserveConnectionsRecheckWhichServingCapacityIsAvailable()
+    {
+        var connections = new McpPublicConnections();
+        McpPublicConnections.Connection serving = Admit(connections, Peer(0), McpPublicAdmission.Normal);
+        for (int count = 1; count < 48; ++count)
+            Admit(connections, Peer(0), McpPublicAdmission.Normal);
+        for (int peer = 1; peer <= 80; ++peer)
+            Admit(connections, Peer(peer), McpPublicAdmission.Normal);
+        McpPublicConnections.Connection peerReserve = Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+        McpPublicConnections.Connection totalReserve = Admit(connections, Peer(81), McpPublicAdmission.SoftTotal);
+
+        connections.Leave(serving);
+        Assert.Equal(McpPublicAdmission.Normal, connections.StartRequest(totalReserve, out _));
+        Assert.Equal(McpPublicAdmission.SoftTotal, connections.StartRequest(peerReserve, out McpPublicUsage usage));
+        Assert.Equal(new McpPublicUsage(47, 128), usage);
+
+        connections.Leave(totalReserve);
+        Assert.Equal(McpPublicAdmission.Normal, connections.StartRequest(peerReserve, out _));
+        Assert.Equal(McpPublicAdmission.Normal, connections.StartRequest(peerReserve, out _));
+        Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+        Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+    }
+
+    [Fact]
+    public void PublicConnectionFinishesAtMost256Requests()
+    {
+        var connections = new McpPublicConnections();
+        McpPublicConnections.Connection connection = Admit(connections, Peer(0), McpPublicAdmission.Normal);
+        for (int request = 1; request < 256; ++request)
+            Assert.False(connection.CloseAfterRequest());
+        Assert.True(connection.CloseAfterRequest());
+        connections.Leave(connection);
+        Assert.False(Admit(connections, Peer(0), McpPublicAdmission.Normal).CloseAfterRequest());
     }
 
     [Fact]
@@ -52,6 +83,8 @@ public sealed class McpPublicLimitTests
         IPAddress v6 = McpPublicPeer.Of(IPAddress.Parse("2001:db8:7:1::3"));
         log.Write("hard-peer-connections", v4, 50, 52);
         log.Write("hard-peer-connections", Peer(1), 50, 55);
+        log.Write("loopback-test", McpPublicPeer.Of(IPAddress.IPv6Loopback));
+        log.Write("loopback-test", McpPublicPeer.Of(null));
         log.Write("hard-peer-connections", v6, 50, 58);
         log.Write("hard-total-connections", v4, 49, 136);
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -60,6 +93,8 @@ public sealed class McpPublicLimitTests
         Assert.Equal(
             [
                 "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=52",
+                "public MCP limit loopback-test refused: peer=ipv6-/64",
+                "public MCP limit loopback-test refused: peer=unknown",
                 "public MCP limit hard-peer-connections refused: peer=ipv6-/64, peer-count=50, total-count=58",
                 "public MCP limit hard-total-connections refused: peer=ipv4, peer-count=49, total-count=136",
                 "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=51",
@@ -170,6 +205,13 @@ public sealed class McpPublicLimitTests
     }
 
     private static IPAddress Peer(int peer) => new([192, 0, (byte)(peer / 256), (byte)(peer % 256)]);
+
+    private static McpPublicConnections.Connection Admit(McpPublicConnections connections, IPAddress peer, McpPublicAdmission expected)
+    {
+        McpPublicConnections.Connection? connection = connections.Enter(peer, out McpPublicAdmission admission, out _);
+        Assert.Equal(expected, admission);
+        return Assert.IsType<McpPublicConnections.Connection>(connection);
+    }
 
     private static McpClientMetadata Client(int index) => new("fixture-" + index, "Fixture " + index, ["https://client.example/callback"], "web");
 

@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 
 namespace Vericairn.Relay;
@@ -12,26 +13,44 @@ internal sealed partial class RelayServer
 {
     private const int GatewayConnectionLimit = 256;
     private const int GatewayWindowLimit = 1024;
-    private const int GatewaySourceConnectionLimit = 8;
-    private const int GatewaySourceWindowLimit = 64;
-    private const int GatewayNameSourceConnectionLimit = 4;
-    private const int GatewayNameSourceWindowLimit = 8;
-    private const int GatewayOwnerConnectionLimit = 64;
+    // Forward through the runtime's hard TLS limits, including its HTTP refusal reserve.
+    private const int GatewayNameConnectionLimit = 136;
+    private const int GatewayNameSourceConnectionLimit = 50;
+    // Across names, bound the share held by one client or registration peer without constraining one name below its cap.
+    private const int GatewaySourceConnectionLimit = 64;
+    private const int GatewayOwnerConnectionLimit = 144;
+    // Ten-second windows limit handshake churn. Allow one full replacement of admitted streams in each window.
+    private const int GatewaySourceWindowLimit = 2 * GatewaySourceConnectionLimit;
+    private const int GatewayNameWindowLimit = 2 * GatewayNameConnectionLimit;
+    private const int GatewayNameSourceWindowLimit = 2 * GatewayNameSourceConnectionLimit;
     private readonly Dictionary<string, Registration> gatewayNames = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConnectionRate gatewayRate = new(GatewayWindowLimit, GatewaySourceWindowLimit);
+    private readonly ConnectionRate gatewayRate = new("gateway-starts", GatewayWindowLimit, GatewaySourceWindowLimit);
     private readonly Dictionary<string, int> gatewaySources = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> gatewayOwners = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Limit, string PeerClass), long> gatewayRefusalLog = [];
     private int gatewayConnections;
 
-    internal async Task ForwardGatewayAsync(Stream client, IPAddress sourceAddress, CancellationToken cancellationToken)
+    internal async Task ForwardGatewayAsync(Stream client, IPAddress sourceAddress, CancellationToken cancellationToken, ILogger? logger = null)
     {
         string source = PeerOf(sourceAddress);
         lock (gate)
         {
-            int fromSource = gatewaySources.GetValueOrDefault(source);
-            if (gatewayDomain is null || gatewayConnections >= GatewayConnectionLimit
-                || fromSource >= GatewaySourceConnectionLimit || !gatewayRate.TryStart(source, Now()))
+            if (gatewayDomain is null) return;
+            if (gatewayConnections >= GatewayConnectionLimit)
             {
+                ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-total", gatewayConnections, GatewayConnectionLimit));
+                return;
+            }
+
+            int fromSource = gatewaySources.GetValueOrDefault(source);
+            if (fromSource >= GatewaySourceConnectionLimit)
+            {
+                ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-source", fromSource, GatewaySourceConnectionLimit));
+                return;
+            }
+            if (gatewayRate.Refusal(source, Now()) is { } refusal)
+            {
+                ReportGatewayRefusal(logger, sourceAddress, refusal);
                 return;
             }
 
@@ -54,11 +73,30 @@ internal sealed partial class RelayServer
             lock (gate)
             {
                 if (!gatewayNames.TryGetValue(hello.ServerName, out Registration? registration)
-                    || registration.Gateway is not { } candidate || candidate.Streams.Count >= AddressLimit
-                    || candidate.Streams.Values.Count(item => item.Source == source) >= GatewayNameSourceConnectionLimit
-                    || gatewayOwners.GetValueOrDefault(candidate.Owner) >= GatewayOwnerConnectionLimit
-                    || !candidate.Rate.TryStart(source, Now()))
+                    || registration.Gateway is not { } candidate)
                 {
+                    return;
+                }
+                if (candidate.Streams.Count >= GatewayNameConnectionLimit)
+                {
+                    ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-name", candidate.Streams.Count, GatewayNameConnectionLimit));
+                    return;
+                }
+                int fromSource = candidate.Streams.Values.Count(item => item.Source == source);
+                if (fromSource >= GatewayNameSourceConnectionLimit)
+                {
+                    ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-name-source", fromSource, GatewayNameSourceConnectionLimit));
+                    return;
+                }
+                int forOwner = gatewayOwners.GetValueOrDefault(candidate.Owner);
+                if (forOwner >= GatewayOwnerConnectionLimit)
+                {
+                    ReportGatewayRefusal(logger, sourceAddress, new("gateway-streams-owner", forOwner, GatewayOwnerConnectionLimit));
+                    return;
+                }
+                if (candidate.Rate.Refusal(source, Now()) is { } refusal)
+                {
+                    ReportGatewayRefusal(logger, sourceAddress, refusal);
                     return;
                 }
 
@@ -67,12 +105,13 @@ internal sealed partial class RelayServer
                 if (!registration.TryRequest(new("gateway-stream", Nonce: nonce, ServerName: gateway.Name)
                     { SourceAddress = sourceAddress.ToString() }))
                 {
+                    ReportGatewayRefusal(logger, sourceAddress, new("gateway-request-queue", registration.QueuedGateway, GatewayNameConnectionLimit));
                     return;
                 }
 
                 stream = new GatewayStream(source);
                 gateway.Streams.Add(nonce, stream);
-                gatewayOwners[gateway.Owner] = gatewayOwners.GetValueOrDefault(gateway.Owner) + 1;
+                gatewayOwners[gateway.Owner] = forOwner + 1;
             }
 
             using (stream)
@@ -115,6 +154,25 @@ internal sealed partial class RelayServer
         }
     }
 
+    private void ReportGatewayRefusal(ILogger? logger, IPAddress sourceAddress, GatewayCapacity refusal)
+    {
+        // The relay cannot send HTTP on the public port. Only the runtime holds the TLS identity for the name.
+        if (logger is null) return;
+        string peerClass = sourceAddress.AddressFamily == AddressFamily.InterNetwork || sourceAddress.IsIPv4MappedToIPv6
+            ? "ipv4" : "ipv6-/64";
+        var key = (refusal.Name, peerClass);
+        long now = clock.GetTimestamp();
+        if (gatewayRefusalLog.TryGetValue(key, out long previous) && clock.GetElapsedTime(previous, now) < TimeSpan.FromMinutes(1))
+        {
+            return;
+        }
+        gatewayRefusalLog[key] = now;
+        LogGatewayRefusal(logger, refusal.Name, peerClass, refusal.Count, refusal.Limit);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Public MCP gateway limit {Limit} refused: peer={PeerClass}, count={Count}, capacity={Capacity}")]
+    private static partial void LogGatewayRefusal(ILogger logger, string limit, string peerClass, int count, int capacity);
+
     private async Task AcceptGatewayAsync(WebSocket socket, RelayMessage message, Action releaseSocket, CancellationToken cancellationToken)
     {
         if (message.Address is not string address || !RelayProtocol.IsId(address)
@@ -150,13 +208,15 @@ internal sealed partial class RelayServer
         await Task.WhenAll(toOwner, toClient).ConfigureAwait(false);
     }
 
-    private sealed class ConnectionRate(int limit, int sourceLimit)
+    private readonly record struct GatewayCapacity(string Name, int Count, int Limit);
+
+    private sealed class ConnectionRate(string name, int limit, int sourceLimit)
     {
         private long window = -1;
         private int starts;
         private readonly Dictionary<string, int> sources = new(StringComparer.Ordinal);
 
-        internal bool TryStart(string source, long now)
+        internal GatewayCapacity? Refusal(string source, long now)
         {
             long current = now / WindowSeconds;
             if (window != current)
@@ -167,14 +227,12 @@ internal sealed partial class RelayServer
             }
 
             int fromSource = sources.GetValueOrDefault(source);
-            if (starts >= limit || fromSource >= sourceLimit)
-            {
-                return false;
-            }
+            if (starts >= limit) return new(name + "-total", starts, limit);
+            if (fromSource >= sourceLimit) return new(name + "-source", fromSource, sourceLimit);
 
             starts++;
             sources[source] = fromSource + 1;
-            return true;
+            return null;
         }
     }
 
@@ -183,7 +241,7 @@ internal sealed partial class RelayServer
         internal string Name { get; } = name;
         // Each registration key gives one name. The registration peer groups an owner's names across keys.
         internal string Owner { get; } = owner;
-        internal ConnectionRate Rate { get; } = new(AddressLimit, GatewayNameSourceWindowLimit);
+        internal ConnectionRate Rate { get; } = new("gateway-name-starts", GatewayNameWindowLimit, GatewayNameSourceWindowLimit);
         internal Dictionary<string, GatewayStream> Streams { get; } = new(StringComparer.Ordinal);
     }
 

@@ -211,7 +211,7 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     private static async Task<TokenPair> AuthorizeAsync(PublicHarness fixture, string clientId, string wanted,
-        string? requestedScope = null, string redirect = Redirect)
+        string? requestedScope = null, string redirect = Redirect, HttpClient? browser = null)
     {
         (McpApprovalIssued? issued, Problem? problem) = await fixture.Socket.IssueMcpApprovalAsync(
             new McpAuthorizeRequest(fixture.Estate.BuilderId, fixture.Estate.OperatorId, wanted), Stop);
@@ -226,7 +226,7 @@ public sealed partial class NetworkMcpTokenTests
         };
         if (requestedScope is not null) parameters["scope"] = requestedScope;
         if (clientId == McpOAuthMetadataTests.ChatGptId) parameters["ui_locales"] = "en-US";
-        HttpClient client = fixture.Http;
+        HttpClient client = browser ?? fixture.Http;
         using HttpResponseMessage landing = await client.GetAsync(QueryHelpers.AddQueryString("/oauth/authorize", parameters), Stop);
         Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
         string page = await landing.Content.ReadAsStringAsync(Stop);
@@ -249,10 +249,10 @@ public sealed partial class NetworkMcpTokenTests
         Assert.True(query.TryGetValue("code", out var codes),
             $"OAuth approval returned no authorization code. Error was '{query.GetValueOrDefault("error")}' with description '{query.GetValueOrDefault("error_description")}'.");
         string code = Assert.Single(codes)!;
-        using HttpResponseMessage wrong = await PostFormAsync(client, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
+        using HttpResponseMessage wrong = await PostFormAsync(fixture.Http, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
             ("code", code), ("redirect_uri", redirect), ("code_verifier", verifier), ("resource", fixture.Issuer + "/other"));
         Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
-        using HttpResponseMessage exchanged = await PostFormAsync(client, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
+        using HttpResponseMessage exchanged = await PostFormAsync(fixture.Http, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
             ("code", code), ("redirect_uri", redirect), ("code_verifier", verifier), ("resource", fixture.Resource));
         Assert.Equal(HttpStatusCode.OK, exchanged.StatusCode);
         JsonObject token = await JsonAsync(exchanged);

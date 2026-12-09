@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 using Vericairn.Relay;
@@ -16,7 +18,8 @@ public partial class RelayTests
     public async Task GatewayNameStartsLeaveAnotherSourceReachableAndReset()
     {
         var clock = new ManualTime(DateTimeOffset.UtcNow);
-        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string address = AddressOf(owner);
         string name = GatewayName(owner);
@@ -25,17 +28,19 @@ public partial class RelayTests
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
 
-        for (int call = 1; call <= 8; call++)
+        for (int call = 1; call <= 100; call++)
         {
             await OpenGatewayAsync(relay, control, owner, address, name, stop, GatewaySource(1, call));
         }
 
         byte[] hello = TlsRecord(22, GatewayClientHello(name));
-        for (int call = 9; call <= 32; call++)
+        for (int call = 101; call <= 102; call++)
         {
             await RefuseGatewayAsync(relay, hello, stop, GatewaySource(1, call));
         }
 
+        Assert.Equal("Public MCP gateway limit gateway-name-starts-source refused: peer=ipv6-/64, count=100, capacity=100",
+            Assert.Single(log.Warnings));
         await OpenGatewayAsync(relay, control, owner, address, name, stop, GatewaySource(2));
         clock.Advance(TimeSpan.FromSeconds(10));
         await OpenGatewayAsync(relay, control, owner, address, name, stop, GatewaySource(1));
@@ -45,17 +50,20 @@ public partial class RelayTests
     public async Task GatewayClientHelloStartsHaveAPerSourceWindowBeforeANameIsKnown()
     {
         var clock = new ManualTime(DateTimeOffset.UtcNow);
-        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
 
-        for (int call = 1; call <= 64; call++)
+        for (int call = 1; call <= 128; call++)
         {
             await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(null)), stop, GatewaySource(1, call));
         }
 
-        await GatewayClosesBeforeReadingAsync(relay, GatewaySource(1, 65), stop);
+        await GatewayClosesBeforeReadingAsync(relay, GatewaySource(1, 129), stop);
+        Assert.Equal("Public MCP gateway limit gateway-starts-source refused: peer=ipv6-/64, count=128, capacity=128",
+            Assert.Single(log.Warnings));
         (Stream client, Task forwarding) = relay.ConnectGateway(GatewaySource(2));
         using (client)
         {
@@ -75,21 +83,24 @@ public partial class RelayTests
     [Fact]
     public async Task GatewayPendingClientHellosLeaveACapacityShareForAnotherSource()
     {
-        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
         var held = new List<Stream>();
         try
         {
-            for (int call = 1; call <= 8; call++)
+            for (int call = 1; call <= 64; call++)
             {
                 (Stream client, Task forwarding) = relay.ConnectGateway(GatewaySource(1, call));
                 held.Add(client);
                 Assert.False(forwarding.IsCompleted);
             }
 
-            await GatewayClosesBeforeReadingAsync(relay, GatewaySource(1, 9), stop);
+            await GatewayClosesBeforeReadingAsync(relay, GatewaySource(1, 65), stop);
+            Assert.Equal("Public MCP gateway limit gateway-streams-source refused: peer=ipv6-/64, count=64, capacity=64",
+                Assert.Single(log.Warnings));
             (Stream other, Task otherForwarding) = relay.ConnectGateway(GatewaySource(2));
             using (other)
             {
@@ -106,7 +117,7 @@ public partial class RelayTests
     [Fact]
     public async Task GatewayHeldStreamsOnANameLeaveACapacityShareForAnotherSource()
     {
-        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        await using var relay = new InProcessRelay(new ManualTime(DateTimeOffset.UtcNow), gatewayDomain: GatewayDomain);
         using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string address = AddressOf(owner);
         string name = GatewayName(owner);
@@ -117,12 +128,12 @@ public partial class RelayTests
         var held = new List<IDisposable>();
         try
         {
-            for (int call = 1; call <= 4; call++)
+            for (int call = 1; call <= 50; call++)
             {
                 await HoldGatewayAsync(relay, control, owner, address, name, GatewaySource(1, call), held, stop);
             }
 
-            await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(name)), stop, GatewaySource(1, 5));
+            await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(name)), stop, GatewaySource(1, 51));
             await OpenGatewayAsync(relay, control, owner, address, name, stop, GatewaySource(2));
         }
         finally
@@ -134,7 +145,8 @@ public partial class RelayTests
     [Fact]
     public async Task GatewayIpv4AndMappedIpv4ShareOneSourceLimit()
     {
-        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(new ManualTime(DateTimeOffset.UtcNow), gatewayDomain: GatewayDomain, gatewayLogger: log);
         using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string address = AddressOf(owner);
         string name = GatewayName(owner);
@@ -147,7 +159,7 @@ public partial class RelayTests
         var held = new List<IDisposable>();
         try
         {
-            for (int connection = 0; connection < 2; connection++)
+            for (int connection = 0; connection < 25; connection++)
             {
                 await HoldGatewayAsync(relay, control, owner, address, name, ipv4, held, stop);
                 await HoldGatewayAsync(relay, control, owner, address, name, mapped, held, stop);
@@ -156,7 +168,40 @@ public partial class RelayTests
             byte[] hello = TlsRecord(22, GatewayClientHello(name));
             await RefuseGatewayAsync(relay, hello, stop, ipv4);
             await RefuseGatewayAsync(relay, hello, stop, mapped);
+            Assert.Equal("Public MCP gateway limit gateway-streams-name-source refused: peer=ipv4, count=50, capacity=50",
+                Assert.Single(log.Warnings));
             await OpenGatewayAsync(relay, control, owner, address, name, stop, IPAddress.Parse("192.0.2.41"));
+        }
+        finally
+        {
+            foreach (IDisposable item in held) item.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task GatewayNameCanForwardTheFullRuntimeTlsAllowance()
+    {
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(new ManualTime(DateTimeOffset.UtcNow), gatewayDomain: GatewayDomain, gatewayLogger: log);
+        using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string address = AddressOf(owner);
+        string name = GatewayName(owner);
+        using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        var held = new List<IDisposable>();
+        try
+        {
+            for (int index = 0; index < 136; index++)
+            {
+                await HoldGatewayAsync(relay, control, owner, address, name, GatewaySource(1 + index / 50), held, stop);
+            }
+
+            byte[] hello = TlsRecord(22, GatewayClientHello(name));
+            await RefuseGatewayAsync(relay, hello, stop, GatewaySource(4));
+            Assert.Equal("Public MCP gateway limit gateway-streams-name refused: peer=ipv6-/64, count=136, capacity=136",
+                Assert.Single(log.Warnings));
         }
         finally
         {
@@ -223,7 +268,7 @@ public partial class RelayTests
         try
         {
             // Preload each input so the relay processes it before the control channel can drain.
-            for (int source = 1; source <= 32; source++)
+            for (int source = 1; source <= 136; source++)
             {
                 var client = new MemoryStream(hello, writable: false);
                 Task forwarding = relay.Server.ForwardGatewayAsync(client, GatewaySource(source), stop);
@@ -259,7 +304,8 @@ public partial class RelayTests
     [Fact]
     public async Task GatewayEightNamesOfOneOwnerLeaveACapacityShareForAnotherOwner()
     {
-        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(new ManualTime(DateTimeOffset.UtcNow), gatewayDomain: GatewayDomain, gatewayLogger: log);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
@@ -275,9 +321,9 @@ public partial class RelayTests
                 string name = GatewayName(key);
                 WebSocket control = await relay.RegisterAsync(address, key, ownerPeer, name);
                 held.Add(control);
-                for (int connection = 0; connection < 8; connection++)
+                for (int connection = 0; connection < 18; connection++)
                 {
-                    await HoldGatewayAsync(relay, control, key, address, name, GatewaySource(2 + index * 8 + connection), held, stop);
+                    await HoldGatewayAsync(relay, control, key, address, name, GatewaySource(2 + index * 18 + connection), held, stop);
                 }
             }
 
@@ -285,14 +331,16 @@ public partial class RelayTests
             string sameName = GatewayName(sameOwner);
             using WebSocket sameControl = await relay.RegisterAsync(AddressOf(sameOwner), sameOwner,
                 RelayServer.PeerOf(GatewaySource(1, 2)), sameName);
-            await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(sameName)), stop, GatewaySource(66));
+            await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(sameName)), stop, GatewaySource(146));
+            Assert.Equal("Public MCP gateway limit gateway-streams-owner refused: peer=ipv6-/64, count=144, capacity=144",
+                Assert.Single(log.Warnings));
 
             using ECDsa other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string otherName = GatewayName(other);
             string otherAddress = AddressOf(other);
             using WebSocket otherControl = await relay.RegisterAsync(otherAddress, other,
-                RelayServer.PeerOf(GatewaySource(67)), otherName);
-            await OpenGatewayAsync(relay, otherControl, other, otherAddress, otherName, stop, GatewaySource(66));
+                RelayServer.PeerOf(GatewaySource(147)), otherName);
+            await OpenGatewayAsync(relay, otherControl, other, otherAddress, otherName, stop, GatewaySource(146));
         }
         finally
         {
@@ -327,4 +375,16 @@ public partial class RelayTests
     }
 
     private static IPAddress GatewaySource(int subnet, int host = 1) => IPAddress.Parse($"2001:db8:0:{subnet:x}::{host:x}");
+
+    private sealed class GatewayRefusalLogger : ILogger
+    {
+        internal ConcurrentQueue<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Warnings.Enqueue(formatter(state, exception));
+    }
 }

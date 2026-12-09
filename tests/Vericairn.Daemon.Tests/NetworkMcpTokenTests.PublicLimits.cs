@@ -16,10 +16,13 @@ namespace Vericairn.Daemon.Tests;
 
 public sealed partial class NetworkMcpTokenTests
 {
-    [Fact]
-    public async Task SharedAddressSupportsConcurrentTokenClientsAndTheirServerStreams()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedAddressSupportsBrowserAuthorizationWithConcurrentTokenClientsAndStreams(bool relayed)
     {
-        await using PublicHarness fixture = await PublicHarness.StartAsync();
+        await using var relay = relayed ? new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain) : null;
+        await using PublicHarness fixture = await PublicHarness.StartAsync(relay);
         string app = await RegisterAsync(fixture.Http);
         var clients = new List<McpWire>();
         var streams = new List<HttpResponseMessage>();
@@ -38,12 +41,13 @@ public sealed partial class NetworkMcpTokenTests
                 Assert.Equal(EventVocabulary.StreamMediaType, stream.Content.Headers.ContentType?.MediaType);
             }
 
-            // Each HTTP/1.1 GET remains open as each client issues another request on a second connection.
-            var calls = await Task.WhenAll(clients.Select(wire => wire.PostAsync(McpWire.Request("tools/list"))));
-            Assert.All(calls, call => Assert.Equal(HttpStatusCode.OK, call.Status));
+            // The browser starts its own authorization while six MCP clients hold their HTTP/1.1 GET streams
+            // open and make requests on separate connections from that same address.
             using HttpClient browser = fixture.NewPublicClient();
-            using HttpResponseMessage metadata = await browser.GetAsync(McpOAuth.ResourceMetadata, Stop);
-            Assert.Equal(HttpStatusCode.OK, metadata.StatusCode);
+            Task<TokenPair> authorization = AuthorizeAsync(fixture, app, "read", browser: browser);
+            var calls = Task.WhenAll(clients.Select(wire => wire.PostAsync(McpWire.Request("tools/list"))));
+            await Task.WhenAll(authorization, calls);
+            Assert.All(await calls, call => Assert.Equal(HttpStatusCode.OK, call.Status));
             Assert.Equal(clients.Count, fixture.Host.EventStreams.Total);
         }
         finally
@@ -62,7 +66,7 @@ public sealed partial class NetworkMcpTokenTests
         await using PublicHarness fixture = await PublicHarness.StartAsync(connectionPeer: _ =>
         {
             int connection = Interlocked.Increment(ref publicConnections) - 1;
-            return new IPAddress([192, 0, 2, (byte)(1 + connection / McpPublicConnections.PeerLimit)]);
+            return new IPAddress([192, 0, 2, (byte)(1 + connection / 48)]);
         }, log: log.Enqueue);
         DeviceRequestSigner[] signers = [CreateDevice(fixture.Estate.OperatorId, "Operator desktop"),
             CreateDevice(fixture.Estate.OperatorId, "Operator laptop"), CreateDevice(fixture.Estate.BuilderId, "Builder desktop"),
@@ -94,12 +98,12 @@ public sealed partial class NetworkMcpTokenTests
                 Assert.Equal(HttpStatusCode.OK, health.StatusCode);
             }
 
-            HttpClient[] publicClients = [.. Enumerable.Range(0, McpPublicConnections.TotalLimit).Select(_ => Keep(fixture.NewPublicClient()))];
+            HttpClient[] publicClients = [.. Enumerable.Range(0, 128).Select(_ => Keep(fixture.NewPublicClient()))];
             await FillPublicSlotsAsync(publicClients);
 
-            Assert.Equal(McpPublicConnections.TotalLimit, Volatile.Read(ref publicConnections));
+            Assert.Equal(128, Volatile.Read(ref publicConnections));
             await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.ServiceUnavailable, "total-connections",
-                McpPublicConnections.TotalLimit, McpPublicConnections.HardTotalLimit);
+                normal: 128, hard: 136);
             publicClients[0].Dispose();
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.ServiceUnavailable);
 
@@ -137,12 +141,12 @@ public sealed partial class NetworkMcpTokenTests
     {
         var log = new ConcurrentQueue<string>();
         await using PublicHarness fixture = await PublicHarness.StartAsync(log: log.Enqueue);
-        HttpClient[] held = [.. Enumerable.Range(0, McpPublicConnections.PeerLimit).Select(_ => fixture.NewPublicClient())];
+        HttpClient[] held = [.. Enumerable.Range(0, 48).Select(_ => fixture.NewPublicClient())];
         try
         {
             await FillPublicSlotsAsync(held);
             await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.TooManyRequests, "peer-connections",
-                McpPublicConnections.PeerLimit, McpPublicConnections.HardPeerLimit);
+                normal: 48, hard: 50);
             held[0].Dispose();
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests);
         }
@@ -167,7 +171,7 @@ public sealed partial class NetworkMcpTokenTests
         using var events = new StreamReader(await stream.Content.ReadAsStreamAsync(Stop));
         Assert.Equal(": vericairn mcp server stream", await events.ReadLineAsync(Stop));
 
-        HttpClient[] held = [.. Enumerable.Range(0, McpPublicConnections.PeerLimit - 2).Select(_ => fixture.NewPublicClient())];
+        HttpClient[] held = [.. Enumerable.Range(0, 46).Select(_ => fixture.NewPublicClient())];
         try
         {
             using SslStream inactive = await fixture.OpenTlsAsync(Stop);
@@ -193,10 +197,31 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     [Fact]
+    public async Task PublicConnectionClosesAfterItsLastRequestEvenWhenTheRequestsAreBodyless()
+    {
+        await using PublicHarness fixture = await PublicHarness.StartAsync(time: new FixedPublicClock());
+        using SslStream connection = await fixture.OpenTlsAsync(Stop);
+        var issuer = new Uri(fixture.Issuer);
+        byte[] request = Encoding.ASCII.GetBytes($"GET /mcp HTTP/1.1\r\nHost: {issuer.Authority}\r\n\r\n");
+        for (int count = 1; count <= 256; ++count)
+        {
+            await connection.WriteAsync(request, Stop);
+            var response = await RawHttp.ReadDatedResponseAsync(connection, Stop);
+            // The per-minute budget refuses later requests, which still count against the connection's lifetime.
+            Assert.Equal(count <= 180 ? 401 : 429, response.Status);
+            Assert.Equal(count == 256, response.Closed);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        await AssertTransportClosedAsync(connection, deadline.Token);
+    }
+
+    [Fact]
     public async Task PublicSlowHandshakeClosesWithinHandshakeTimeout()
     {
         await using PublicHarness fixture = await PublicHarness.StartAsync();
-        HttpClient[] held = [.. Enumerable.Range(0, McpPublicConnections.PeerLimit).Select(_ => fixture.NewPublicClient())];
+        HttpClient[] held = [.. Enumerable.Range(0, 48).Select(_ => fixture.NewPublicClient())];
         try
         {
             await FillPublicSlotsAsync(held);
@@ -206,8 +231,7 @@ public sealed partial class NetworkMcpTokenTests
             deadline.CancelAfter(closeWindow);
 
             // Every remaining slot is held by a client that sends no ClientHello. These sockets close at the TLS deadline.
-            TimeSpan[] elapsed = await Task.WhenAll(Enumerable.Range(0, McpPublicConnections.HardPeerLimit - McpPublicConnections.PeerLimit)
-                .Select(_ => ObserveIdleCloseAsync(port, deadline.Token)));
+            TimeSpan[] elapsed = await Task.WhenAll(ObserveIdleCloseAsync(port, deadline.Token), ObserveIdleCloseAsync(port, deadline.Token));
             Assert.All(elapsed, time => Assert.InRange(time, TimeSpan.FromSeconds(4), closeWindow));
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.TooManyRequests);
         }
@@ -221,20 +245,23 @@ public sealed partial class NetworkMcpTokenTests
     public async Task AFullPublicGatewayLeavesTheLocalSocketAvailable()
     {
         await using var gateway = new RelayTests.InProcessRelay(TimeProvider.System, gatewayDomain: RelayTests.GatewayDomain);
-        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway);
+        var log = new ConcurrentQueue<string>();
+        await using PublicHarness fixture = await PublicHarness.StartAsync(gateway, log: log.Enqueue);
         var held = new List<SslStream>();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            for (int i = 0; i < 31; i++)
-            {
-                // Spread the streams across relay ingress source budgets.
-                held.Add(await fixture.OpenTlsAsync(deadline.Token, new IPAddress([192, 0, 2, (byte)(i / 3 + 1)])));
-            }
+            for (int i = 0; i < 47; i++)
+                held.Add(await fixture.OpenTlsAsync(deadline.Token));
 
             using HttpResponseMessage response = await fixture.Http.GetAsync(McpOAuth.ResourceMetadata, deadline.Token);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using HttpClient excess = fixture.NewPublicClient();
+            using HttpResponseMessage limited = await excess.GetAsync(McpOAuth.ResourceMetadata, deadline.Token);
+            Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+            Assert.Equal(TimeSpan.FromSeconds(5), limited.Headers.RetryAfter?.Delta);
+            AssertPublicLimitLog(log, "peer-connections", 48, 48);
             Assert.Equal(fixture.Estate.Estate.Id, (await fixture.Socket.HealthAsync(deadline.Token)).Estate);
         }
         finally
@@ -296,8 +323,11 @@ public sealed partial class NetworkMcpTokenTests
             string message = PublicLimitLogMessage("hard-" + limit, PeerCount(hard), hard);
             while (!log.Contains(message)) await Task.Delay(TimeSpan.FromMilliseconds(10), prompt.Token);
 
-            // The first connection above the normal cap can answer once it sends a request.
-            await reserve[0].WriteAsync(Encoding.ASCII.GetBytes($"GET /mcp HTTP/1.1\r\nHost: {issuer.Authority}\r\n\r\n"), deadline.Token);
+            // Admission precedes path routing and application body validation on a reserve connection.
+            string request = refusal == HttpStatusCode.TooManyRequests
+                ? $"POST /mcp HTTP/1.1\r\nHost: {issuer.Authority}\r\nContent-Length: 1000000\r\n\r\n"
+                : $"GET /unknown HTTP/1.1\r\nHost: {issuer.Authority}\r\n\r\n";
+            await reserve[0].WriteAsync(Encoding.ASCII.GetBytes(request), deadline.Token);
             using var reader = new StreamReader(reserve[0], leaveOpen: true);
             string raw = await reader.ReadToEndAsync(deadline.Token);
             Assert.StartsWith($"HTTP/1.1 {(int)refusal} ", raw, StringComparison.Ordinal);
@@ -310,7 +340,7 @@ public sealed partial class NetworkMcpTokenTests
             foreach (SslStream pending in reserve) pending.Dispose();
         }
 
-        int PeerCount(int count) => refusal == HttpStatusCode.TooManyRequests ? count : (count - 1) % McpPublicConnections.PeerLimit + 1;
+        int PeerCount(int count) => refusal == HttpStatusCode.TooManyRequests ? count : (count - 1) % 48 + 1;
     }
 
     private static void AssertPublicLimitLog(IEnumerable<string> log, string limit, int peerCount, int total) =>

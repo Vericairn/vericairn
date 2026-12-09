@@ -337,13 +337,16 @@ internal sealed partial class RelayServer(TimeProvider clock, RelayLimits? limit
         internal string Key { get; } = key;
         internal GatewayRegistration? Gateway { get; } = gateway;
 
-        internal Channel<RelayMessage> Requests { get; } = Channel.CreateBounded<RelayMessage>(gateway is null ? AddressLimit : 2 * AddressLimit);
+        internal Channel<RelayMessage> Requests { get; } = Channel.CreateBounded<RelayMessage>(
+            gateway is null ? AddressLimit : AddressLimit + GatewayNameConnectionLimit);
+        internal int QueuedGateway => queuedGateway;
 
         // The control channel has room for each class even when the other has filled its queue.
         internal bool TryRequest(RelayMessage request)
         {
-            ref int queued = ref (request.Kind == "gateway-stream" ? ref queuedGateway : ref queuedPaired);
-            if (queued >= AddressLimit || !Requests.Writer.TryWrite(request)) return false;
+            bool isGateway = request.Kind == "gateway-stream";
+            ref int queued = ref (isGateway ? ref queuedGateway : ref queuedPaired);
+            if (queued >= (isGateway ? GatewayNameConnectionLimit : AddressLimit) || !Requests.Writer.TryWrite(request)) return false;
             queued++;
             return true;
         }

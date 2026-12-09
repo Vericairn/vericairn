@@ -279,9 +279,9 @@ internal sealed class McpOAuth
         }
 
         IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
-        if (!registrations.Add(client, peer))
+        if (!registrations.Add(client, peer, out string? limit))
         {
-            host.PublicLimits.Write("pending-registrations", peer);
+            if (limit is not null) host.PublicLimits.Write(limit, peer);
             http.Response.Headers.RetryAfter = "60";
             await ErrorAsync(http, StatusCodes.Status429TooManyRequests, "temporarily_unavailable").ConfigureAwait(false);
             return;
@@ -335,10 +335,10 @@ internal sealed class McpOAuth
             return;
         }
 
-        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead));
+        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead), out string? limit);
         if (transaction is null)
         {
-            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+            await AuthorizationCapacityAsync(http, limit!).ConfigureAwait(false);
             return;
         }
 
@@ -407,8 +407,14 @@ internal sealed class McpOAuth
             return;
         }
 
-        (string? location, McpTokenGrant? grant, string? error) = browser.Commit(transaction, flow,
+        (string? location, McpTokenGrant? grant, string? error, bool atCapacity) = browser.Commit(transaction, flow,
             () => CommitApproval(flow.Request.Client, accepted), http.RequestAborted);
+        if (atCapacity)
+        {
+            await AuthorizationCapacityAsync(http, "outstanding-code-exchanges").ConfigureAwait(false);
+            return;
+        }
+
         if (error is not null)
         {
             int status = error switch
@@ -425,6 +431,20 @@ internal sealed class McpOAuth
         http.RequestAborted.ThrowIfCancellationRequested();
         http.Response.Redirect(location!);
         await http.Response.CompleteAsync().ConfigureAwait(false);
+    }
+
+    private Task AuthorizationCapacityAsync(HttpContext http, string limit)
+    {
+        ReportCapacity(http, limit);
+        return McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable",
+            retryLater: true);
+    }
+
+    private void ReportCapacity(HttpContext http, string limit)
+    {
+        host.PublicLimits.Write(limit, McpPublicPeer.Of(http.Connection.RemoteIpAddress));
+        // An entry can outlive this backoff hint.
+        http.Response.Headers.RetryAfter = "60";
     }
 
     private McpTokenGrant? CommitApproval(McpClientMetadata client, McpApproval accepted)
@@ -535,8 +555,15 @@ internal sealed class McpOAuth
                     Resource, One(form["code_verifier"]) ?? string.Empty);
                 if (grant is not null)
                 {
+                    bool atCapacity = false;
                     response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
-                        device => HeldKey(device) is null ? null : tokens.Create(grant));
+                        device => HeldKey(device) is null ? null : tokens.Create(grant, out atCapacity));
+                    if (atCapacity)
+                    {
+                        ReportCapacity(http, "token-families");
+                        await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+                        return;
+                    }
                     if (response is not null) host.Mcp.Sessions.EndDevice(grant.Device);
                 }
                 break;

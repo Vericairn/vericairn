@@ -64,7 +64,7 @@ internal sealed partial class GatewayListener(TcpListener listener, RelayServer 
             {
                 if (client.Client.RemoteEndPoint is IPEndPoint source)
                 {
-                    await relay.ForwardGatewayAsync(client.GetStream(), source.Address, cancellationToken).ConfigureAwait(false);
+                    await relay.ForwardGatewayAsync(client.GetStream(), source.Address, cancellationToken, logger).ConfigureAwait(false);
                 }
             }
             catch (SocketException)

@@ -120,7 +120,6 @@ public sealed class DaemonHost : IAsyncDisposable
     internal static readonly object LocalNetworkMarker = new();
     internal static readonly object RelayMarker = new();
     private static readonly object PublicMcpMarker = new();
-    private static readonly object PublicMcpOverflowMarker = new();
     private static readonly object CertificateMarker = new();
     private static readonly object TlsEstablishedMarker = new();
     private static readonly TimeSpan ScheduleCheck = TimeSpan.FromHours(1);
@@ -736,7 +735,36 @@ public sealed class DaemonHost : IAsyncDisposable
     internal async Task HandleRequestAsync(HttpContext context, RequestDelegate next)
     {
         using IDisposable? scope = options.EnterRequestScope?.Invoke();
+        if (context.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(PublicMcpMarker, out object? state) == true
+            && state is McpPublicConnections.Connection connection && !ServePublicRequest(context, connection))
+        {
+            return;
+        }
+
         await HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time).ConfigureAwait(false);
+    }
+
+    private bool ServePublicRequest(HttpContext context, McpPublicConnections.Connection connection)
+    {
+        McpPublicAdmission admission = publicConnections.StartRequest(connection, out McpPublicUsage usage);
+        if (admission != McpPublicAdmission.Normal)
+        {
+            bool peerLimited = admission == McpPublicAdmission.SoftPeer;
+            PublicLimits.Write(peerLimited ? "peer-connections" : "total-connections", connection.Peer, usage.Peer, usage.Total);
+            context.Response.Headers.Connection = "close";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.RetryAfter = McpPublicConnections.RetryAfter;
+            context.Response.StatusCode = peerLimited
+                ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable;
+            return false;
+        }
+
+        if (connection.CloseAfterRequest())
+        {
+            // Kestrel closes HTTP/1.1 after the response finishes, including a streaming response.
+            context.Response.Headers.Connection = "close";
+        }
+        return true;
     }
 
     /// <summary>
@@ -824,22 +852,6 @@ public sealed class DaemonHost : IAsyncDisposable
             {
                 await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable,
                     new Problem("unavailable", "The public MCP certificate has expired.", []), close: true).ConfigureAwait(false);
-            }
-            else if (context.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(PublicMcpOverflowMarker, out object? overflow) == true
-                && overflow is McpPublicAdmission refusal)
-            {
-                context.Response.Headers.Connection = "close";
-                if (McpOAuth.ServesPath(context.Request.Path.Value))
-                {
-                    context.Response.Headers.CacheControl = "no-store";
-                    context.Response.Headers.RetryAfter = McpPublicConnections.RetryAfter;
-                    context.Response.StatusCode = refusal == McpPublicAdmission.SoftPeer
-                        ? StatusCodes.Status429TooManyRequests : StatusCodes.Status503ServiceUnavailable;
-                }
-                else
-                {
-                    context.Response.StatusCode = StatusCodes.Status404NotFound;
-                }
             }
             else if (OAuth is not null)
             {
@@ -1045,8 +1057,8 @@ public sealed class DaemonHost : IAsyncDisposable
         var remote = connection.RemoteEndPoint as IPEndPoint;
         IPAddress? testPeer = direct ? options.McpPublicConnectionPeer?.Invoke(remote) : null;
         IPAddress peer = McpPublicPeer.Of(testPeer ?? remote?.Address);
-        McpPublicAdmission admission = publicConnections.Enter(peer, out McpPublicUsage usage);
-        if (admission is McpPublicAdmission.HardPeer or McpPublicAdmission.HardTotal)
+        McpPublicConnections.Connection? slot = publicConnections.Enter(peer, out McpPublicAdmission admission, out McpPublicUsage usage);
+        if (slot is null)
         {
             connection.Abort(new ConnectionAbortedException("The public MCP listener is at its connection limit."));
             PublicLimits.Write(admission == McpPublicAdmission.HardPeer ? "hard-peer-connections" : "hard-total-connections",
@@ -1056,18 +1068,12 @@ public sealed class DaemonHost : IAsyncDisposable
 
         try
         {
-            connection.Items[PublicMcpMarker] = true;
-            if (admission is McpPublicAdmission.SoftPeer or McpPublicAdmission.SoftTotal)
-            {
-                connection.Items[PublicMcpOverflowMarker] = admission;
-                PublicLimits.Write(admission == McpPublicAdmission.SoftPeer ? "peer-connections" : "total-connections",
-                    peer, usage.Peer, usage.Total);
-            }
+            connection.Items[PublicMcpMarker] = slot;
             await next(connection).ConfigureAwait(false);
         }
         finally
         {
-            publicConnections.Leave(peer);
+            publicConnections.Leave(slot);
         }
     };
 

@@ -20,13 +20,18 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     private readonly Dictionary<string, McpDenialReturn> denials = new(StringComparer.Ordinal);
     private readonly Dictionary<string, McpCodeExchange> exchanges = new(StringComparer.Ordinal);
 
-    internal string? Begin(HttpContext http, McpAuthorizationRequest request)
+    internal string? Begin(HttpContext http, McpAuthorizationRequest request) => Begin(http, request, out _);
+
+    internal string? Begin(HttpContext http, McpAuthorizationRequest request, out string? limit)
     {
         lock (gate)
         {
             Prune();
             IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
-            if (flows.Count >= Limit || flows.Values.Count(f => f.Peer.Equals(peer)) >= PendingPeerLimit) return null;
+            limit = flows.Count >= Limit ? "pending-authorizations-total"
+                : flows.Values.Count(f => f.Peer.Equals(peer)) >= PendingPeerLimit ? "pending-authorizations-peer"
+                : null;
+            if (limit is not null) return null;
 
             string id = McpTokenStore.RandomValue(18);
             string cookie = McpTokenStore.RandomValue(24);
@@ -85,30 +90,30 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal (string? Location, McpTokenGrant? Grant, string? Error) Commit(string id, McpBrowserFlow flow,
+    internal (string? Location, McpTokenGrant? Grant, string? Error, bool AtCapacity) Commit(string id, McpBrowserFlow flow,
         Func<McpTokenGrant?> persist, CancellationToken cancellationToken)
     {
         lock (gate)
         {
             Prune();
-            if (flows.GetValueOrDefault(id) != flow) return (null, null, "invalid_request");
-            if (exchanges.Count >= Limit) return (null, null, "temporarily_unavailable");
+            if (flows.GetValueOrDefault(id) != flow) return (null, null, "invalid_request", false);
+            if (exchanges.Count >= Limit) return (null, null, "temporarily_unavailable", true);
 
             cancellationToken.ThrowIfCancellationRequested();
             string secret = McpTokenStore.RandomValue(32);
             string location = RedirectLocation(flow.Request.Redirect, flow.Request.State, secret, null);
             string hash = McpTokenStore.Hash(secret);
-            if (exchanges.ContainsKey(hash)) return (null, null, "temporarily_unavailable");
+            if (exchanges.ContainsKey(hash)) return (null, null, "temporarily_unavailable", false);
             exchanges.EnsureCapacity(exchanges.Count + 1);
             flows.Remove(id);
 
             // Admission, registration and code storage finish under this gate before any response can expose the code.
             McpTokenGrant? grant = persist();
-            if (grant is null) return (null, null, "access_denied");
+            if (grant is null) return (null, null, "access_denied", false);
 
             DateTimeOffset until = clock.GetUtcNow().AddMinutes(5);
             exchanges.Add(hash, new McpCodeExchange(flow.Request, grant, until < grant.ExpiresAt ? until : grant.ExpiresAt));
-            return (location, grant, null);
+            return (location, grant, null, false);
         }
     }
 
@@ -162,15 +167,18 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         return QueryHelpers.AddQueryString(redirect, values);
     }
 
-    internal static Task ErrorPageAsync(HttpContext http, int status, string error)
+    internal static Task ErrorPageAsync(HttpContext http, int status, string error, bool retryLater = false)
     {
         http.Response.Headers.Remove("Location");
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
         http.Response.StatusCode = status;
         http.Response.ContentType = "text/html; charset=utf-8";
+        string nextStep = retryLater
+            ? "The runtime is busy. Wait before returning to the client to start authorization again."
+            : "Return to the client and start authorization again.";
         return http.Response.WriteAsync("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>MCP authorization failed</title>"
             + "<h1>MCP authorization failed</h1><p>" + WebUtility.HtmlEncode(error)
-            + "</p><p>Return to the client and start authorization again.</p></html>", http.RequestAborted);
+            + "</p><p>" + nextStep + "</p></html>", http.RequestAborted);
     }
 
     internal static Task PageAsync(HttpContext http, string id, PairingPlan? estate = null, McpApproval? approval = null, McpClientMetadata? client = null, string? redirect = null, bool denied = false)
