@@ -62,11 +62,20 @@ public sealed class McpClientMetadataTests
     [InlineData("""{"token_endpoint_auth_method":"none"}""")]
     [InlineData("""{"token_endpoint_auth_methods_supported":["none"]}""")]
     [InlineData("""{"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"]}""")]
-    [InlineData("""{"token_endpoint_auth_method":"tls_client_auth","token_endpoint_auth_methods_supported":["none"]}""")]
-    [InlineData("""{"token_endpoint_auth_method":"none","token_endpoint_auth_methods_supported":["private_key_jwt"]}""")]
+    [InlineData("""{"token_endpoint_auth_method":"tls_client_auth","token_endpoint_auth_methods_supported":["none","tls_client_auth"]}""")]
+    [InlineData("""{"token_endpoint_auth_method":"none","token_endpoint_auth_methods_supported":["none"]}""")]
     public void MetadataDocumentsAcceptExplicitPublicAuthentication(string authentication)
     {
         Assert.NotNull(McpClientMetadata.Parse(CreateDocument(authentication), ClientId, dynamic: false));
+    }
+
+    [Theory]
+    [InlineData("""{"token_endpoint_auth_method":"tls_client_auth","token_endpoint_auth_methods_supported":["none"]}""")]
+    [InlineData("""{"token_endpoint_auth_method":"none","token_endpoint_auth_methods_supported":["private_key_jwt"]}""")]
+    [InlineData("""{"token_endpoint_auth_method":"none","token_endpoint_auth_methods_supported":[]}""")]
+    public void MetadataDocumentsRejectConflictingAuthenticationDeclarations(string authentication)
+    {
+        Assert.Null(McpClientMetadata.Parse(CreateDocument(authentication), ClientId, dynamic: false));
     }
 
     [Theory]

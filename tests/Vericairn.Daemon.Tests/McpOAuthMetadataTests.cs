@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
@@ -31,10 +34,7 @@ public sealed partial class McpOAuthMetadataTests
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
         EstateService service = host.Service;
-        WriteOutcome admin = service.DeviceCreate(new(estate.OperatorId, "Test administrator", "file"));
-        Assert.True(admin.Ok, admin.Problem?.Message);
-        WriteOutcome admitted = service.DeviceAdmit(new(admin.Written!.Id, estate.OperatorId, "Test first authority."));
-        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        AdmitAdministrator(estate, service);
 
         McpOAuth oauth = CreateOAuth(host, estate);
         (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", 1, null);
@@ -137,6 +137,163 @@ public sealed partial class McpOAuthMetadataTests
         Assert.False(response.Headers.ContainsKey("Location"));
     }
 
+    public static TheoryData<string> NonliteralHttpCallbacks => new()
+    {
+        "http://user@localhost/callback",
+        "http://@localhost/callback",
+        "http://localhost./callback",
+        "http://localhost.example.com/callback",
+        "http://localho\u017ft/callback",
+        "http://loopback/callback",
+        "http://127.0.0.1.nip.io/callback",
+        "http://127.1/callback",
+        "http://127.0.0.2/callback",
+        "http://[0:0:0:0:0:0:0:1]/callback",
+        "http://[::01]/callback",
+    };
+
+    public static TheoryData<string> ReservedCallbackQueries => new()
+    {
+        "Code=first&%63ode=second",
+        "STATE=old",
+        "%49SS=old",
+        "Error=old",
+        "ERROR%5fDESCRIPTION=old",
+        "error_uri=old",
+    };
+
+    [Theory]
+    [MemberData(nameof(NonliteralHttpCallbacks))]
+    public async Task RegistrationRefusesNonliteralHttpCallbacks(string redirect)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AssertError(await RegisterNativeAsync(CreateOAuth(host, estate), redirect), "invalid_client_metadata");
+    }
+
+    [Theory]
+    [MemberData(nameof(NonliteralHttpCallbacks))]
+    public Task AuthorizationRefusesNonliteralStoredHttpCallbacks(string redirect) => AssertStoredCallbackRefusedAsync(redirect);
+
+    [Theory]
+    [MemberData(nameof(ReservedCallbackQueries))]
+    public async Task RegistrationRefusesReservedCallbackQueryFields(string query)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AssertError(await RegisterNativeAsync(CreateOAuth(host, estate), "https://client.example/callback?" + query), "invalid_client_metadata");
+    }
+
+    [Theory]
+    [MemberData(nameof(ReservedCallbackQueries))]
+    public Task AuthorizationRefusesReservedStoredCallbackQueryFields(string query) =>
+        AssertStoredCallbackRefusedAsync("https://client.example/callback?" + query);
+
+    [Fact]
+    public async Task NativeRegistrationWithoutAuthenticationAuthorizesOnAnotherPortAndShowsTheRedirectOrigin()
+    {
+        const string CallbackOrigin = "HTTP://LocalHost:80";
+        const string Redirect = CallbackOrigin + "/callback";
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+
+        Reply registered = await RegisterNativeAsync(oauth, "HTTP://LocalHost:49152/callback");
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        Assert.Equal("none", registered.Value("token_endpoint_auth_method"));
+        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", 1, null);
+        Assert.True(issued is not null, problem);
+        Reply landing = await SendAsync(oauth, "/oauth/authorize", query: AuthorizationQuery(registered.Value("client_id"), Redirect,
+            McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
+        Assert.Equal(StatusCodes.Status200OK, landing.Status);
+        string transaction = Transaction().Match(landing.Body).Groups[1].Value;
+        Assert.NotEmpty(transaction);
+        string cookie = Assert.Single(landing.Headers.SetCookie)!.Split(';', 2)[0];
+
+        Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "prove", ["approval_code"] = issued.Code,
+        });
+        Assert.Equal(StatusCodes.Status200OK, consent.Status);
+        Assert.Contains("<dt>Client origin</dt><dd>" + CallbackOrigin + "</dd>", consent.Body, StringComparison.Ordinal);
+        Assert.Contains("Approve only if you started this client on this device.", consent.Body, StringComparison.Ordinal);
+
+        Reply approved = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "approve",
+        });
+        Assert.Equal(StatusCodes.Status302Found, approved.Status);
+        Assert.StartsWith(Redirect + "?", approved.Headers.Location.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AuthorizationRefusesIncompatibleFetchedClientAuthentication()
+    {
+        const string Id = "https://client.example/metadata.json";
+        const string Redirect = "https://client.example/callback";
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        string[] methods = ["private_key_jwt"];
+        JsonElement unsupported = JsonSerializer.SerializeToElement(new
+        {
+            client_id = Id, client_name = "Fixture client", redirect_uris = new[] { Redirect },
+            token_endpoint_auth_methods_supported = methods,
+        });
+        bool fetched = false;
+        McpOAuth oauth = CreateOAuth(host, estate, id =>
+        {
+            fetched = true;
+            return McpClientMetadata.Parse(unsupported, id, dynamic: false);
+        });
+
+        Reply response = await SendAsync(oauth, "/oauth/authorize",
+            query: AuthorizationQuery(Id, Redirect, McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
+        Assert.True(fetched);
+        AssertError(response, "invalid_client");
+        Assert.False(response.Headers.ContainsKey("Location"));
+    }
+
+    [Theory]
+    [InlineData("client_assertion")]
+    [InlineData("client_secret")]
+    public async Task TokenRefusesUnexpectedClientAuthenticationInTheForm(string field)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        Dictionary<string, string> form = InvalidCodeRequest();
+        form[field] = McpTokenStore.RandomValue(32);
+
+        Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/token", form: form);
+        AssertError(response, "invalid_client");
+        Assert.False(response.Headers.ContainsKey("WWW-Authenticate"));
+    }
+
+    [Theory]
+    [InlineData("basic", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
+    [InlineData("malformed", StatusCodes.Status400BadRequest, null)]
+    [InlineData("empty", StatusCodes.Status400BadRequest, null)]
+    [InlineData("multiple", StatusCodes.Status400BadRequest, null)]
+    public async Task TokenRefusesUnexpectedAuthorizationHeader(string kind, int status, string? challenge)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        string basic = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("client:" + McpTokenStore.RandomValue(32)));
+        string[] headers = kind switch
+        {
+            "basic" => [basic],
+            "malformed" => ["???"],
+            "empty" => [string.Empty],
+            "multiple" => [basic, basic],
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+        Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/token", form: InvalidCodeRequest(), authorization: headers);
+        Assert.Equal(status, response.Status);
+        Assert.Equal("invalid_client", response.Value("error"));
+        Assert.Equal(challenge, response.Headers.WWWAuthenticate.SingleOrDefault());
+    }
+
     [Theory]
     [InlineData("http://localhost/callback", "http://localhost:49152/callback", true)]
     [InlineData("http://127.0.0.1:127/callback", "http://127.0.0.1:65535/callback", true)]
@@ -160,10 +317,49 @@ public sealed partial class McpOAuthMetadataTests
 
     private static string OAuthState(TestEstate estate) => Path.Combine(estate.Root, "oauth-state");
 
-    private static McpOAuth CreateOAuth(DaemonHost host, TestEstate estate) => new(host,
+    private static McpOAuth CreateOAuth(DaemonHost host, TestEstate estate, Func<string, McpClientMetadata?>? readMetadata = null) => new(host,
         new McpPublicEndpoint(Authority, string.Empty, string.Empty), Directory.CreateDirectory(OAuthState(estate)).FullName,
         new FileKeyStore(VericairnHome.Path()),
-        (id, _) => Task.FromResult(PublishedMetadata(id)));
+        (id, _) => Task.FromResult((readMetadata ?? PublishedMetadata)(id)));
+
+    private static void AdmitAdministrator(TestEstate estate, EstateService service)
+    {
+        WriteOutcome admin = service.DeviceCreate(new(estate.OperatorId, "Test administrator", "file"));
+        Assert.True(admin.Ok, admin.Problem?.Message);
+        WriteOutcome admitted = service.DeviceAdmit(new(admin.Written!.Id, estate.OperatorId, "Test first authority."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+    }
+
+    private static Task<Reply> RegisterNativeAsync(McpOAuth oauth, string redirect) => SendAsync(oauth, "/oauth/register", json: new
+    {
+        client_name = "Fixture client", application_type = "native", redirect_uris = new[] { redirect },
+    });
+
+    private static async Task AssertStoredCallbackRefusedAsync(string redirect)
+    {
+        using var estate = new TestEstate(3);
+        await using DaemonHost host = CreateHost(estate);
+        string directory = Directory.CreateDirectory(OAuthState(estate)).FullName;
+        var registry = new McpClientRegistry(directory, host.Time);
+        string id = McpTokenStore.RandomValue(24);
+        // Seed an approved registration without re-running today's registration validator.
+        Assert.True(registry.Add(new McpClientMetadata(id, "Stored client", [redirect], "native"), IPAddress.Loopback));
+        registry.Use(id, host.Time.GetUtcNow().AddDays(1));
+        var reloaded = new McpClientRegistry(directory, host.Time);
+        McpClientMetadata stored = Assert.IsType<McpClientMetadata>(reloaded.Find(id));
+        Assert.Equal(redirect, Assert.Single(stored.Redirects));
+
+        Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/authorize",
+            query: AuthorizationQuery(id, redirect, McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16)));
+        AssertError(response, "invalid_request");
+        Assert.False(response.Headers.ContainsKey("Location"));
+    }
+
+    private static Dictionary<string, string> InvalidCodeRequest() => new()
+    {
+        ["grant_type"] = "authorization_code", ["client_id"] = ChatGptId, ["code"] = McpTokenStore.RandomValue(32),
+        ["redirect_uri"] = ChatGptRedirect, ["resource"] = Resource, ["code_verifier"] = McpTokenStore.RandomValue(32),
+    };
 
     internal static McpClientMetadata? PublishedMetadata(string id)
     {
@@ -187,7 +383,7 @@ public sealed partial class McpOAuthMetadataTests
         });
 
     private static async Task<Reply> SendAsync(McpOAuth oauth, string path, string? query = null, string? cookie = null,
-        Dictionary<string, string>? form = null, string? access = null)
+        Dictionary<string, string>? form = null, string? access = null, object? json = null, string[]? authorization = null)
     {
         CancellationToken stop = TestContext.Current.CancellationToken;
         var http = new DefaultHttpContext { RequestAborted = stop };
@@ -196,7 +392,8 @@ public sealed partial class McpOAuthMetadataTests
         http.Request.Scheme = "https";
         http.Request.Host = new HostString(Authority);
         http.Request.Path = path;
-        http.Request.Method = form is null ? HttpMethods.Get : HttpMethods.Post;
+        using HttpContent? content = form is not null ? new FormUrlEncodedContent(form) : json is null ? null : JsonContent.Create(json);
+        http.Request.Method = content is null ? HttpMethods.Get : HttpMethods.Post;
         if (query is not null) http.Request.QueryString = new QueryString(query);
         if (cookie is not null)
         {
@@ -204,7 +401,7 @@ public sealed partial class McpOAuthMetadataTests
             http.Request.Headers.Origin = Issuer;
         }
         if (access is not null) http.Request.Headers.Authorization = "Bearer " + access;
-        using var content = form is null ? null : new FormUrlEncodedContent(form);
+        if (authorization is not null) http.Request.Headers.Authorization = authorization;
         if (content is not null)
         {
             http.Request.ContentType = content.Headers.ContentType!.ToString();

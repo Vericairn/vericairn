@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
+using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Vericairn.Records.Model;
@@ -114,15 +115,19 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     {
         static string Escape(string value) => WebUtility.HtmlEncode(value);
         static string Origin(Uri uri) => new UriBuilder(uri) { Host = uri.IdnHost }.Uri.GetLeftPart(UriPartial.Authority);
-        Uri? callback = redirect is null ? null : new Uri(redirect);
-        Uri? clientUri = client is not null && Uri.TryCreate(client.Id, UriKind.Absolute, out Uri? identifier)
-            ? identifier
-            : callback;
-        string origin = clientUri is null ? string.Empty : Origin(clientUri);
-        bool loopback = callback is { Scheme: "http", IsLoopback: true };
-        string callbackOrigin = loopback ? Origin(callback!) : origin;
-        string localCallback = callbackOrigin == origin ? string.Empty : "<dt>Local callback</dt><dd>" + Escape(callbackOrigin) + "</dd>";
-        string localWarning = loopback ? "<p>Approve only if you started this client on this device.</p>" : string.Empty;
+        static string CallbackOrigin(string value)
+        {
+            string original = McpClientMetadata.RedirectOrigin(value);
+            return Ascii.IsValid(original) ? original : Origin(new Uri(value));
+        }
+
+        string? loopbackOrigin = redirect is null ? null : McpClientMetadata.HttpLoopbackOrigin(redirect);
+        string origin = client is not null && Uri.TryCreate(client.Id, UriKind.Absolute, out Uri? identifier)
+            ? Origin(identifier)
+            : loopbackOrigin ?? (redirect is null ? string.Empty : CallbackOrigin(redirect));
+        string localCallback = loopbackOrigin is null || loopbackOrigin == origin
+            ? string.Empty : "<dt>Local callback</dt><dd>" + Escape(loopbackOrigin) + "</dd>";
+        string localWarning = loopbackOrigin is not null ? "<p>Approve only if you started this client on this device.</p>" : string.Empty;
         string message = denied ? "<p>The approval code could not be used.</p>" : string.Empty;
         string prompt = estate is null || approval is null || client is null
             ? "<label>Approval code <input name=\"approval_code\" required autocomplete=\"off\"></label> <button name=\"action\" value=\"prove\">Continue</button>"

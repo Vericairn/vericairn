@@ -22,6 +22,7 @@ public sealed class McpBrowserApprovalTests
     [Theory]
     [InlineData("https://bücher.example:8443/client.json", "https://client.example/callback", "https://xn--bcher-kva.example:8443")]
     [InlineData("dynamic-id", "https://bücher.example/callback", "https://xn--bcher-kva.example")]
+    [InlineData("dynamic-id", "https://loopback:443/callback", "https://loopback:443")]
     public async Task ConsentShowsTheClientOriginWithAnAsciiHost(string clientId, string redirect, string expectedOrigin)
     {
         var http = new DefaultHttpContext();
@@ -40,5 +41,6 @@ public sealed class McpBrowserApprovalTests
         Assert.Contains("<dt>Client origin</dt><dd>" + expectedOrigin + "</dd>", consent, StringComparison.Ordinal);
         Assert.Contains("<bdi>A &lt;client&gt;</bdi>", consent, StringComparison.Ordinal);
         Assert.DoesNotContain("bücher", consent, StringComparison.Ordinal);
+        Assert.DoesNotContain("Approve only if you started this client on this device.", consent, StringComparison.Ordinal);
     }
 }

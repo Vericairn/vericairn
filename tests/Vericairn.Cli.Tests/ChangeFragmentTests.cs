@@ -27,6 +27,13 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void McpGuideLimitsTheLocalConsentWarningToHttpLoopback()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("For an HTTP loopback callback, it also shows the callback origin", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Run07DocumentsTheDiagnosticAndItsFixtureLimits()
     {
         string root = RepositoryRoot();

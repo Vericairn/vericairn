@@ -271,7 +271,14 @@ internal sealed class McpOAuth
         string? redirect = One(query["redirect_uri"]);
         McpClientMetadata? client = id is null || redirect is null ? null : registrations.Find(id);
         if (client is null && id is not null && redirect is not null && McpClientMetadata.IsDocumentId(id))
+        {
             client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
+            if (client is null || client.Id != id)
+            {
+                await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
+                return;
+            }
+        }
 
         if (client is null || client.Id != id || redirect is null || !client.MatchesRedirect(redirect))
         {
@@ -374,16 +381,30 @@ internal sealed class McpOAuth
 
     private async Task TokenAsync(HttpContext http)
     {
+        if (http.Request.Headers.ContainsKey("Authorization"))
+        {
+            // RFC 6749 § 5.2 requires a matching challenge for HTTP client authentication.
+            int status = StatusCodes.Status400BadRequest;
+            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out AuthenticationHeaderValue? auth))
+            {
+                http.Response.Headers.WWWAuthenticate = auth.Scheme.Equals("Basic", StringComparison.OrdinalIgnoreCase)
+                    ? "Basic realm=\"MCP OAuth\"" : auth.Scheme;
+                status = StatusCodes.Status401Unauthorized;
+            }
+
+            await ErrorAsync(http, status, "invalid_client").ConfigureAwait(false);
+            return;
+        }
+
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
-        if (form is not null && (form.ContainsKey("client_assertion") || form.ContainsKey("client_assertion_type")))
+        if (form is not null && (form.ContainsKey("client_secret") || form.ContainsKey("client_assertion") || form.ContainsKey("client_assertion_type")))
         {
             // RFC 6749 § 5.2: an unsupported authentication method is invalid_client.
             await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
             return;
         }
 
-        if (form is null || One(form["client_id"]) is not string client || One(form["resource"]) != Resource
-            || form.ContainsKey("client_secret") || http.Request.Headers.ContainsKey("Authorization"))
+        if (form is null || One(form["client_id"]) is not string client || One(form["resource"]) != Resource)
         {
             await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;

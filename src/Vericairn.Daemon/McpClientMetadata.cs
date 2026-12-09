@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 
@@ -13,6 +14,7 @@ namespace Vericairn.Daemon;
 internal sealed record McpClientMetadata(string Id, string Name, string[] Redirects, string? ApplicationType)
 {
     private const int MetadataLimit = 16 * 1024;
+    private static readonly string[] ReservedResponseParameters = ["code", "state", "iss", "error", "error_description", "error_uri"];
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -111,31 +113,53 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
 
     internal bool MatchesRedirect(string redirect)
     {
+        // Previously approved dynamic registrations may predate the current redirect rules.
+        if (!SafeRedirect(redirect)) return false;
         if (Redirects.Contains(redirect, StringComparer.Ordinal)) return true;
 
         string? loopback = LoopbackWithoutPort(redirect);
         return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
     }
 
+    internal static string? HttpLoopbackOrigin(string redirect) =>
+        TryHttpLoopbackAuthority(redirect, out _, out int end) ? redirect[..end] : null;
+
+    // The caller has already validated the redirect as an absolute HTTP or HTTPS URI.
+    internal static string RedirectOrigin(string redirect) =>
+        redirect[..AuthorityEnd(redirect, redirect.IndexOf("://", StringComparison.Ordinal) + 3)];
+
     // Preserve the original spelling of all parts except the port (RFC 8252 § 8.4).
-    private static string? LoopbackWithoutPort(string redirect)
+    private static string? LoopbackWithoutPort(string redirect) =>
+        TryHttpLoopbackAuthority(redirect, out int hostEnd, out int end) ? redirect.Remove(hostEnd, end - hostEnd) : null;
+
+    private static bool TryHttpLoopbackAuthority(string redirect, out int hostEnd, out int authorityEnd)
     {
         const string Scheme = "http://";
-        if (!redirect.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)
-            || !Uri.TryCreate(redirect, UriKind.Absolute, out Uri? uri)
-            || uri.Host is not ("localhost" or "127.0.0.1" or "[::1]") || uri.Port <= 0)
-            return null;
+        const string Ipv6 = "[::1]";
+        hostEnd = authorityEnd = 0;
+        if (!redirect.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)) return false;
 
-        int end = redirect.IndexOfAny(['/', '?', '#'], Scheme.Length);
-        if (end < 0) end = redirect.Length;
-        ReadOnlySpan<char> authority = redirect.AsSpan(Scheme.Length, end - Scheme.Length);
-        if (!authority.StartsWith(uri.Host, StringComparison.OrdinalIgnoreCase)) return null;
+        authorityEnd = AuthorityEnd(redirect, Scheme.Length);
+        ReadOnlySpan<char> authority = redirect.AsSpan(Scheme.Length, authorityEnd - Scheme.Length);
+        int hostLength = authority.StartsWith(Ipv6, StringComparison.Ordinal) ? Ipv6.Length : authority.IndexOf(':');
+        if (hostLength < 0) hostLength = authority.Length;
+        ReadOnlySpan<char> host = authority[..hostLength];
+        // Inspect the original authority. Uri canonicalizes aliases and alternate IP spellings.
+        // Accept only the RFC 8252 literals and localhost for client compatibility.
+        if (host is not ("127.0.0.1" or Ipv6) && !Ascii.EqualsIgnoreCase(host, "localhost")) return false;
 
-        ReadOnlySpan<char> port = authority[uri.Host.Length..];
-        if (port.IsEmpty) return redirect;
-        return port[0] == ':' && port.Length > 1 && !port[1..].ContainsAnyExceptInRange('0', '9')
-            ? redirect.Remove(Scheme.Length + uri.Host.Length, port.Length)
-            : null;
+        ReadOnlySpan<char> port = authority[hostLength..];
+        if (!port.IsEmpty && (port[0] != ':' || port[1..].ContainsAnyExceptInRange('0', '9')
+            || !ushort.TryParse(port[1..], out ushort number) || number == 0)) return false;
+
+        hostEnd = Scheme.Length + hostLength;
+        return true;
+    }
+
+    private static int AuthorityEnd(string redirect, int start)
+    {
+        int end = redirect.IndexOfAny(['/', '?', '#'], start);
+        return end < 0 ? redirect.Length : end;
     }
 
     private static bool SupportsPublicClient(JsonElement document, bool dynamic)
@@ -151,18 +175,20 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         // Dynamic registration chooses a single method in the registration response.
         if (dynamic) return !hasPreferred || preferredMethod == "none";
 
-        bool supportsNone = preferredMethod == "none";
-        if (!document.TryGetProperty("token_endpoint_auth_methods_supported", out JsonElement methods)) return supportsNone;
+        if (!document.TryGetProperty("token_endpoint_auth_methods_supported", out JsonElement methods)) return preferredMethod == "none";
         if (methods.ValueKind != JsonValueKind.Array) return false;
 
+        bool supportsNone = false;
+        bool includesPreferred = !hasPreferred;
         foreach (JsonElement method in methods.EnumerateArray())
         {
             if (method.ValueKind != JsonValueKind.String || method.GetString() is not string value
                 || value.StartsWith("client_secret", StringComparison.Ordinal)) return false;
             supportsNone |= value == "none";
+            includesPreferred |= value == preferredMethod;
         }
 
-        return supportsNone;
+        return supportsNone && includesPreferred;
     }
 
     private static string? ReadString(JsonElement document, string name) =>
@@ -173,12 +199,16 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         if (text.Length > 2048 || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\')
             || !Uri.TryCreate(text, UriKind.Absolute, out Uri? uri)
             || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0
-            || !(uri.Scheme == "https" && uri.Host.Length > 0 || uri.Scheme == "http" && uri.IsLoopback))
+            || !(uri.Scheme == "https" && uri.Host.Length > 0 || TryHttpLoopbackAuthority(text, out _, out _)))
         {
             return false;
         }
 
-        return !QueryHelpers.ParseQuery(uri.Query).Keys.Any(key => key is "code" or "error" or "iss" or "state");
+        int authorityStart = uri.Scheme.Length + 3; // Skip the scheme and "://".
+        if (text.AsSpan(authorityStart, AuthorityEnd(text, authorityStart) - authorityStart).Contains('@')) return false;
+
+        int queryStart = text.IndexOf('?');
+        return queryStart < 0 || !ReservedResponseParameters.Any(QueryHelpers.ParseQuery(text[queryStart..]).ContainsKey);
     }
 
     private static ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken) =>
