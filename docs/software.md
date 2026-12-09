@@ -1123,7 +1123,7 @@ the builder's queue script instead. This is the repository's own workflow, not a
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and
 Workbench ship, for the six platforms. Ordinary builds and the NuGet packages keep the portable graph. After a
-dependency change, regenerate them by restoring `src/Vericairn.Cli` and `src/Vericairn.Workbench` with
+dependency change, regenerate them by restoring `src/Vericairn.Cli`, `src/Vericairn.Workbench` and `src/Vericairn.Relay` with
 `-p:VericairnDistributable=true -p:SelfContained=true -p:PublishSingleFile=true`; the locked restore refuses
 stale ones. The SDK `global.json` pins builds the path's packages and distributables, 10.0.403 for 0.9.1 and
 10.0.404 from 0.9.2 and 10.0.405 from 0.9.5; each self-contained distributable embeds that SDK's .NET and ASP.NET Core
