@@ -230,6 +230,55 @@ public sealed partial class McpOAuthMetadataTests
             StatusCodes.Status400BadRequest, "invalid_request");
     }
 
+    [Fact]
+    public async Task EightDenialsReleasePendingSlotsAndKeepTheOriginalReturn()
+    {
+        using var estate = new TestEstate(3);
+        var clock = new MovableClock(DateTimeOffset.UtcNow);
+        await using DaemonHost host = CreateHost(estate, clock);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        const string Redirect = "http://localhost:49153/callback?from=client%2Fapp";
+        Reply registered = await RegisterNativeAsync(oauth, "http://localhost:49152/callback?from=client%2Fapp");
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        string client = registered.Value("client_id");
+        string verifier = McpTokenStore.RandomValue(32);
+
+        // The OAuth request budget resets independently of the ten-minute browser lifetime.
+        clock.Now += TimeSpan.FromMinutes(1);
+        var declined = new (string Transaction, string Cookie)[8];
+        for (int i = 0; i < declined.Length; i++)
+        {
+            (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, Redirect, verifier, "choice +" + i);
+            Reply denial = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+            {
+                ["transaction"] = transaction, ["action"] = "deny",
+            });
+            Assert.Equal(StatusCodes.Status403Forbidden, denial.Status);
+            Assert.False(denial.Headers.ContainsKey("Location"));
+            Assert.Contains("value=\"return\">Return to client", denial.Body, StringComparison.Ordinal);
+            declined[i] = (Transaction().Match(denial.Body).Groups[1].Value, cookie);
+        }
+
+        clock.Now += TimeSpan.FromMinutes(1);
+        await BeginApprovalAsync(oauth, client, Redirect, verifier, "next-state");
+
+        Reply returned = await SendAsync(oauth, "/oauth/authorize", cookie: declined[0].Cookie, form: new()
+        {
+            ["transaction"] = declined[0].Transaction, ["action"] = "return",
+        });
+        Assert.Equal(StatusCodes.Status302Found, returned.Status);
+        Assert.Equal(Redirect + "&iss=" + Uri.EscapeDataString(Issuer) + "&state=choice%20%2B0&error=access_denied",
+            returned.Headers.Location.ToString());
+
+        clock.Now += TimeSpan.FromMinutes(9);
+        Reply expired = await SendAsync(oauth, "/oauth/authorize", cookie: declined[^1].Cookie, form: new()
+        {
+            ["transaction"] = declined[^1].Transaction, ["action"] = "return",
+        });
+        AssertAuthorizationError(expired, StatusCodes.Status400BadRequest, "invalid_request");
+    }
+
     public static TheoryData<string> NonliteralHttpCallbacks => new()
     {
         "http://user@localhost/callback",

@@ -675,7 +675,8 @@ meets the other redirect rules. Redirect queries must omit the reserved response
 Authorization errors before consent stay on the runtime's own page. The runtime shows a scope refusal on its own page and
 consumes the proven approval code. Choosing Deny on the consent page shows a runtime page that names the client and callback
 origin. The runtime sends `access_denied` to the current transaction's exact callback URI, including its port, only if you
-choose Return to client.
+choose Return to client. Deny frees the pending approval slot immediately. The return action expires with the original
+browser transaction.
 
 An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
 callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that

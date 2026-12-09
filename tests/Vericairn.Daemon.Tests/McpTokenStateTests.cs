@@ -173,6 +173,32 @@ public sealed class McpTokenStateTests
     }
 
     [Fact]
+    public void CodeExchangeExpiresWhenTheApprovedGrantExpiresBeforeFiveMinutes()
+    {
+        var clock = new TestClock();
+        var browser = new McpBrowserAuthorization(clock, Issuer);
+        McpTokenGrant grant = Grant(clock) with { ExpiresAt = clock.GetUtcNow().AddMinutes(1) };
+        string verifier = McpTokenStore.RandomValue(32);
+        string firstCode = CommitCode();
+        string secondCode = CommitCode();
+
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(grant, browser.Exchange(firstCode, Client, Redirect, Resource, verifier));
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Null(browser.Exchange(secondCode, Client, Redirect, Resource, verifier));
+
+        string CommitCode()
+        {
+            (_, string id, McpBrowserFlow flow) = PrepareFlow(browser, verifier);
+            var committed = browser.Commit(id, flow, () => grant, CancellationToken.None);
+            Assert.Null(committed.Error);
+            Assert.Equal(grant, committed.Grant);
+            return QueryHelpers.ParseQuery(new Uri(Assert.IsType<string>(committed.Location)).Query)["code"].ToString();
+        }
+    }
+
+    [Fact]
     public void CanceledApprovalDoesNotReachAdmission()
     {
         var clock = new TestClock();

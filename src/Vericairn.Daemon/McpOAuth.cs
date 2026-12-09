@@ -344,19 +344,16 @@ internal sealed class McpOAuth
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
         string? transaction = form is null ? null : One(form["transaction"]);
         string? action = form is null ? null : One(form["action"]);
-        if (transaction is null || action is not ("prove" or "approve" or "deny" or "return")
-            || browser.Flow(http, transaction) is not { } flow || flow.Declined != (action == "return"))
+        if (transaction is not null && action == "return")
         {
-            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            if (!browser.TryReturnDenied(http, transaction))
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
-        if (action == "return")
+        if (transaction is null || action is not ("prove" or "approve" or "deny") || browser.Flow(http, transaction) is not { } flow)
         {
-            if (browser.Consume(transaction, flow))
-                browser.RedirectDenied(http, flow);
-            else
-                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 

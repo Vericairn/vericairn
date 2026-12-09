@@ -17,6 +17,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
     private readonly object gate = new();
     private readonly Dictionary<string, McpBrowserFlow> flows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, McpDenialReturn> denials = new(StringComparer.Ordinal);
     private readonly Dictionary<string, McpCodeExchange> exchanges = new(StringComparer.Ordinal);
 
     internal string? Begin(HttpContext http, McpAuthorizationRequest request)
@@ -40,18 +41,12 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
 
     internal McpBrowserFlow? Flow(HttpContext context, string id)
     {
-        if (id.Length != 24 || !McpTokenStore.IsUrlValue(id)) return null;
+        string? cookieHash = BrowserCookieHash(context, id);
+        if (cookieHash is null) return null;
         lock (gate)
         {
             Prune();
-            if (!flows.TryGetValue(id, out McpBrowserFlow? flow)
-                || !context.Request.Cookies.TryGetValue(Cookie(id), out string? cookie)
-                || flow.Cookie != McpTokenStore.Hash(cookie))
-            {
-                return null;
-            }
-
-            return flow;
+            return flows.TryGetValue(id, out McpBrowserFlow? flow) && flow.Cookie == cookieHash ? flow : null;
         }
     }
 
@@ -84,8 +79,8 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
             Prune();
             if (flows.GetValueOrDefault(id) != flow) return false;
 
-            // Consume the approval. The browser can only return the denial from here.
-            flows[id] = flow with { Approval = null, Declined = true };
+            denials.Add(id, new McpDenialReturn(flow.Request.Redirect, flow.Request.State, flow.Cookie, flow.Until));
+            flows.Remove(id);
             return true;
         }
     }
@@ -101,7 +96,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
 
             cancellationToken.ThrowIfCancellationRequested();
             string secret = McpTokenStore.RandomValue(32);
-            string location = RedirectLocation(flow.Request, secret, null);
+            string location = RedirectLocation(flow.Request.Redirect, flow.Request.State, secret, null);
             string hash = McpTokenStore.Hash(secret);
             if (exchanges.ContainsKey(hash)) return (null, null, "temporarily_unavailable");
             exchanges.EnsureCapacity(exchanges.Count + 1);
@@ -140,19 +135,31 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal void RedirectDenied(HttpContext http, McpBrowserFlow flow)
+    internal bool TryReturnDenied(HttpContext http, string id)
     {
+        string? cookieHash = BrowserCookieHash(http, id);
+        if (cookieHash is null) return false;
+
+        McpDenialReturn? denial;
+        lock (gate)
+        {
+            Prune();
+            if (!denials.TryGetValue(id, out denial) || denial.Cookie != cookieHash) return false;
+            denials.Remove(id);
+        }
+
         http.RequestAborted.ThrowIfCancellationRequested();
-        http.Response.Redirect(RedirectLocation(flow.Request, null, "access_denied"));
+        http.Response.Redirect(RedirectLocation(denial.Redirect, denial.State, null, "access_denied"));
+        return true;
     }
 
-    private string RedirectLocation(McpAuthorizationRequest request, string? code, string? error)
+    private string RedirectLocation(string redirect, string? state, string? code, string? error)
     {
         var values = new Dictionary<string, string?> { ["iss"] = issuer };
-        if (request.State is not null) values["state"] = request.State;
+        if (state is not null) values["state"] = state;
         if (code is not null) values["code"] = code;
         if (error is not null) values["error"] = error;
-        return QueryHelpers.AddQueryString(request.Redirect, values);
+        return QueryHelpers.AddQueryString(redirect, values);
     }
 
     internal static Task ErrorPageAsync(HttpContext http, int status, string error)
@@ -219,17 +226,28 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
             if (flow.Until <= now) flows.Remove(id);
         }
 
+        foreach ((string id, McpDenialReturn denial) in denials)
+        {
+            if (denial.Until <= now) denials.Remove(id);
+        }
+
         foreach ((string id, McpCodeExchange exchange) in exchanges)
         {
             if (exchange.Until <= now) exchanges.Remove(id);
         }
     }
 
+    private static string? BrowserCookieHash(HttpContext http, string id) =>
+        id.Length == 24 && McpTokenStore.IsUrlValue(id) && http.Request.Cookies.TryGetValue(Cookie(id), out string? cookie)
+            ? McpTokenStore.Hash(cookie) : null;
+
     private static string Cookie(string id) => "__Host-vc-mcp-" + id;
+
+    private sealed record McpDenialReturn(string Redirect, string? State, string Cookie, DateTimeOffset Until);
 }
 
 internal sealed record McpBrowserFlow(McpAuthorizationRequest Request, string Cookie, DateTimeOffset Until, IPAddress Peer,
-    McpApproval? Approval = null, bool Declined = false);
+    McpApproval? Approval = null);
 internal sealed record McpCodeExchange(McpAuthorizationRequest Request, McpTokenGrant Grant, DateTimeOffset Until);
 internal sealed record McpAuthorizationRequest(
     McpClientMetadata Client, string Redirect, string Challenge, string? Scope, string? State, bool IncludesRead = false);
