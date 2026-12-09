@@ -98,7 +98,7 @@ internal sealed class McpPublicConnections
             if (reserved >= TotalReserve || peerReserved >= PeerReserve)
             {
                 admission = reserved >= TotalReserve ? McpPublicAdmission.HardTotal : McpPublicAdmission.HardPeer;
-                usage = new(count + peerReserved, serving + reserved);
+                usage = new(peerReserved, reserved);
                 return null;
             }
 

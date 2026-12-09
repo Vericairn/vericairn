@@ -69,7 +69,7 @@ public sealed partial class NetworkMcpTokenTests
 
         Assert.Null(connections.Enter(TotalTestPeer(McpPublicConnections.HardTotalLimit), out McpPublicAdmission refusal, out McpPublicUsage usage));
         Assert.Equal(McpPublicAdmission.HardTotal, refusal);
-        Assert.Equal(new McpPublicUsage(33, 136), usage);
+        Assert.Equal(new McpPublicUsage(1, 8), usage);
     }
 
     [Fact]
@@ -116,7 +116,7 @@ public sealed partial class NetworkMcpTokenTests
 
             Assert.Equal(normal, Volatile.Read(ref publicConnections));
             await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.ServiceUnavailable, "total-connections", normal, hard,
-                softPeerCount: CountTotalTestPeers(normal), hardPeerCount: CountTotalTestPeers(hard), whileFull: async () =>
+                softPeerCount: CountTotalTestPeers(normal), reservePeerCount: 1, whileFull: async () =>
                 {
                     Assert.Equal(EventRoutes.StreamsPerRuntime, fixture.Host.EventStreams.Total);
                     using HttpResponseMessage refused = await api[0].GetAsync("/v1/events", Stop);
@@ -160,7 +160,7 @@ public sealed partial class NetworkMcpTokenTests
         {
             await FillPublicSlotsAsync(held);
             await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.TooManyRequests, "peer-connections",
-                normal: 48, hard: 50, softPeerCount: 48, hardPeerCount: 50);
+                normal: 48, hard: 50, softPeerCount: 48, reservePeerCount: 2);
             held[0].Dispose();
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests);
         }
@@ -321,7 +321,7 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     private static async Task AssertPublicCapacityAsync(PublicHarness fixture, ConcurrentQueue<string> log,
-        HttpStatusCode refusal, string limit, int normal, int hard, int softPeerCount, int hardPeerCount, Func<Task>? whileFull = null)
+        HttpStatusCode refusal, string limit, int normal, int hard, int softPeerCount, int reservePeerCount, Func<Task>? whileFull = null)
     {
         // Fill the reserve without sending requests, so none of the refusal connections can close before the hard-limit probe.
         var reserve = new List<SslStream>();
@@ -334,7 +334,7 @@ public sealed partial class NetworkMcpTokenTests
             prompt.CancelAfter(TimeSpan.FromSeconds(3));
             var issuer = new Uri(fixture.Issuer);
             await ObserveIdleCloseAsync(issuer.Port, prompt.Token);
-            string message = PublicLimitLogMessage("hard-" + limit, hardPeerCount, hard);
+            string message = PublicLimitLogMessage("reserve-" + limit, reservePeerCount, hard - normal);
             while (!log.Contains(message)) await Task.Delay(TimeSpan.FromMilliseconds(10), prompt.Token);
             if (whileFull is not null) await whileFull();
 

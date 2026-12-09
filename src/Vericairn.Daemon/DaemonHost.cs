@@ -1079,7 +1079,7 @@ public sealed class DaemonHost : IAsyncDisposable
         if (slot is null)
         {
             connection.Abort(new ConnectionAbortedException("The public MCP listener is at its connection limit."));
-            PublicLimits.Write(admission == McpPublicAdmission.HardPeer ? "hard-peer-connections" : "hard-total-connections",
+            PublicLimits.Write(admission == McpPublicAdmission.HardPeer ? "reserve-peer-connections" : "reserve-total-connections",
                 peer, usage.Peer, usage.Total);
             return;
         }

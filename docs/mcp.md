@@ -828,6 +828,8 @@ connection. The runtime briefly drains incoming bytes during close so a client s
 When the applicable reserve is also full, the runtime refuses new connections that need it before TLS.
 Including the reserve, the listener holds at most 136 connections in total and 50 from one peer. The daemon log reports
 the limit, peer class and counts at most once a minute per limit and peer class without writing the full client address.
+For a refusal before TLS, `reserve-peer-connections` or `reserve-total-connections` identifies the exhausted reserve limit.
+Its `peer-count` and `total-count` count only reserve connections. HTTP connection refusals count serving connections.
 
 The TLS handshake must finish within five seconds, bounding the time a slow handshake can hold a slot. An HTTP connection
 waiting for its next request closes after 30 seconds. To bound reuse by clients that keep making requests, the runtime

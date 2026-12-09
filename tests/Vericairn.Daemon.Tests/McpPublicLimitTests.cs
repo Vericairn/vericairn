@@ -32,7 +32,7 @@ public sealed class McpPublicLimitTests
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
         Assert.Null(connections.Enter(Peer(0), out McpPublicAdmission admission, out McpPublicUsage usage));
         Assert.Equal(McpPublicAdmission.HardPeer, admission);
-        Assert.Equal(new McpPublicUsage(50, 50), usage);
+        Assert.Equal(new McpPublicUsage(2, 2), usage);
 
         // The two connections that can answer an overload are in addition to 128 serving slots.
         for (int peer = 1; peer <= 80; ++peer)
@@ -43,7 +43,7 @@ public sealed class McpPublicLimitTests
         Assert.Equal(new McpPublicUsage(48, 128), usage);
         Assert.Null(connections.Enter(Peer(87), out admission, out usage));
         Assert.Equal(McpPublicAdmission.HardTotal, admission);
-        Assert.Equal(new McpPublicUsage(0, 136), usage);
+        Assert.Equal(new McpPublicUsage(0, 8), usage);
         connections.Leave(peerReserve);
         Admit(connections, Peer(87), McpPublicAdmission.SoftTotal);
     }
@@ -70,6 +70,53 @@ public sealed class McpPublicLimitTests
         Assert.Equal(McpPublicAdmission.Normal, connections.StartRequest(peerReserve, out _));
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
+    }
+
+    [Fact]
+    public async Task HardConnectionRefusalsLogTheExhaustedReserveAndItsUsage()
+    {
+        using var estate = new TestEstate(3);
+        var messages = new List<string>();
+        await using var host = new DaemonHost(EstateService.Open(estate.Root), Path.Combine(estate.Root, "endpoint.json"),
+            estate.Root, new DaemonOptions { Log = messages.Add }, certificates: null, identity: null);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConnectionDelegate hold = host.TrackPublic(_ => release.Task, direct: true);
+        var connections = new List<Task>();
+        try
+        {
+            for (int peer = 0; peer < 128; peer++)
+                Assert.False(Connect(peer).IsCompleted);
+
+            Assert.False(Connect(128).IsCompleted);
+            Assert.False(Connect(128).IsCompleted);
+            // This peer holds only reserve connections because other peers filled every serving slot.
+            Assert.True(Connect(128).IsCompletedSuccessfully);
+
+            for (int peer = 129; peer < 135; peer++)
+                Assert.False(Connect(peer).IsCompleted);
+            Assert.True(Connect(135).IsCompletedSuccessfully);
+
+            Assert.Equal(
+                [
+                    "public MCP limit reserve-peer-connections refused: peer=ipv4, peer-count=2, total-count=2",
+                    "public MCP limit reserve-total-connections refused: peer=ipv4, peer-count=0, total-count=8",
+                ], messages);
+        }
+        finally
+        {
+            release.SetResult();
+            await Task.WhenAll(connections);
+        }
+
+        Task Connect(int peer)
+        {
+            Task connection = hold(new DefaultConnectionContext($"connection-{connections.Count}")
+            {
+                RemoteEndPoint = new IPEndPoint(Peer(peer), 0),
+            });
+            connections.Add(connection);
+            return connection;
+        }
     }
 
     [Theory]
@@ -213,23 +260,23 @@ public sealed class McpPublicLimitTests
         var log = new McpPublicLimitLog(clock, messages.Add);
         IPAddress v4 = Peer(0);
         IPAddress v6 = McpPublicPeer.Of(IPAddress.Parse("2001:db8:7:1::3"));
-        log.Write("hard-peer-connections", v4, 50, 52);
-        log.Write("hard-peer-connections", Peer(1), 50, 55);
+        log.Write("reserve-peer-connections", v4, 2, 4);
+        log.Write("reserve-peer-connections", Peer(1), 2, 7);
         log.Write("loopback-test", McpPublicPeer.Of(IPAddress.IPv6Loopback));
         log.Write("loopback-test", McpPublicPeer.Of(null));
-        log.Write("hard-peer-connections", v6, 50, 58);
-        log.Write("hard-total-connections", v4, 49, 136);
+        log.Write("reserve-peer-connections", v6, 2, 8);
+        log.Write("reserve-total-connections", v4, 1, 8);
         clock.Advance(TimeSpan.FromMinutes(1));
-        log.Write("hard-peer-connections", v4, 50, 51);
+        log.Write("reserve-peer-connections", v4, 2, 3);
 
         Assert.Equal(
             [
-                "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=52",
+                "public MCP limit reserve-peer-connections refused: peer=ipv4, peer-count=2, total-count=4",
                 "public MCP limit loopback-test refused: peer=ipv6-/64",
                 "public MCP limit loopback-test refused: peer=unknown",
-                "public MCP limit hard-peer-connections refused: peer=ipv6-/64, peer-count=50, total-count=58",
-                "public MCP limit hard-total-connections refused: peer=ipv4, peer-count=49, total-count=136",
-                "public MCP limit hard-peer-connections refused: peer=ipv4, peer-count=50, total-count=51",
+                "public MCP limit reserve-peer-connections refused: peer=ipv6-/64, peer-count=2, total-count=8",
+                "public MCP limit reserve-total-connections refused: peer=ipv4, peer-count=1, total-count=8",
+                "public MCP limit reserve-peer-connections refused: peer=ipv4, peer-count=2, total-count=3",
             ], messages);
     }
 

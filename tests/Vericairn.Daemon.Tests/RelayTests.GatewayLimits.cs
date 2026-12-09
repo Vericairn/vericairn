@@ -180,6 +180,43 @@ public partial class RelayTests
     }
 
     [Fact]
+    public async Task GatewaySourceCapAcrossNamesLeavesAnotherSourceServed()
+    {
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(new ManualTime(DateTimeOffset.UtcNow), gatewayDomain: GatewayDomain, gatewayLogger: log);
+        using ECDsa firstOwner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa secondOwner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string firstAddress = AddressOf(firstOwner);
+        string secondAddress = AddressOf(secondOwner);
+        string firstName = GatewayName(firstOwner);
+        string secondName = GatewayName(secondOwner);
+        using WebSocket first = await relay.RegisterAsync(firstAddress, firstOwner, serverName: firstName);
+        using WebSocket second = await relay.RegisterAsync(secondAddress, secondOwner, serverName: secondName);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        deadline.CancelAfter(GatewayTestDeadline);
+        CancellationToken stop = deadline.Token;
+        IPAddress source = GatewaySource(1);
+        var held = new List<IDisposable>();
+        try
+        {
+            for (int connection = 0; connection < 32; connection++)
+            {
+                await HoldGatewayAsync(relay, first, firstOwner, firstAddress, firstName, source, held, stop);
+                await HoldGatewayAsync(relay, second, secondOwner, secondAddress, secondName, source, held, stop);
+            }
+
+            await GatewayClosesBeforeReadingAsync(relay, source, stop);
+            Assert.Equal("Public MCP gateway limit gateway-streams-source refused: peer=ipv6-/64, count=64, capacity=64",
+                Assert.Single(log.Warnings));
+            await OpenGatewayAsync(relay, second, secondOwner, secondAddress, secondName, stop, GatewaySource(2));
+        }
+        finally
+        {
+            foreach (IDisposable item in held) item.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task GatewayIpv4AndMappedIpv4ShareOneSourceLimit()
     {
         var log = new GatewayRefusalLogger();
