@@ -53,6 +53,7 @@ public sealed partial class McpOAuthMetadataTests
             ["redirect_uri"] = GrantRedirect, ["resource"] = Resource, ["code_verifier"] = verifier,
         });
         Assert.Equal(StatusCodes.Status200OK, exchanged.Status);
+        Assert.Equal("Bearer", exchanged.Value("token_type"));
         using JsonDocument response = JsonDocument.Parse(exchanged.Body);
         Assert.False(response.RootElement.TryGetProperty("refresh_token", out _));
 

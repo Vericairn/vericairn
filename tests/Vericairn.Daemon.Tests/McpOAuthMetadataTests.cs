@@ -108,6 +108,7 @@ public sealed partial class McpOAuthMetadataTests
 
         Reply exchanged = await SendAsync(oauth, "/oauth/token", form: exchange);
         Assert.Equal(StatusCodes.Status200OK, exchanged.Status);
+        Assert.Equal("Bearer", exchanged.Value("token_type"));
         Assert.Equal("contribute", exchanged.Value("scope"));
         var refresh = new Dictionary<string, string>
         {
@@ -116,6 +117,7 @@ public sealed partial class McpOAuthMetadataTests
         };
         Reply refreshed = await SendAsync(oauth, "/oauth/token", form: refresh);
         Assert.Equal(StatusCodes.Status200OK, refreshed.Status);
+        Assert.Equal("Bearer", refreshed.Value("token_type"));
         Assert.NotEqual(refresh["refresh_token"], refreshed.Value("refresh_token"));
         string access = refreshed.Value("access_token");
         Assert.Equal(StatusCodes.Status204NoContent, (await SendAsync(oauth, "/mcp", access: access)).Status);
@@ -156,7 +158,7 @@ public sealed partial class McpOAuthMetadataTests
 
     [Theory]
     [InlineData("https://client.example/callback", "https://client.example/callback")]
-    [InlineData("http://localhost:49152/callback", "http://localhost:49153/callback")]
+    [InlineData("http://localhost:49152/callback?from=client%2Fapp", "http://localhost:49153/callback?from=client%2Fapp")]
     public async Task DynamicErrorsRequireThisBrowsersProofAndUseItsExactCallback(string registeredRedirect, string redirect)
     {
         using var estate = new TestEstate(3);
@@ -167,12 +169,13 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Equal(StatusCodes.Status201Created, registered.Status);
         string client = registered.Value("client_id");
         string verifier = McpTokenStore.RandomValue(32);
-        string InvalidQuery(string callback) => AuthorizationQuery(client, callback, verifier, "test-state", "invalid");
+        const string State = "test state&choice=+";
+        string InvalidQuery(string callback) => AuthorizationQuery(client, callback, verifier, State, "invalid");
 
         Reply pending = await SendAsync(oauth, "/oauth/authorize", query: InvalidQuery(redirect));
         AssertAuthorizationError(pending, StatusCodes.Status400BadRequest, "invalid_scope");
         Assert.False(pending.Headers.ContainsKey("Set-Cookie"));
-        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, registeredRedirect, verifier, "test-state");
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, registeredRedirect, verifier, State);
         Reply completed = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
         {
             ["transaction"] = transaction, ["action"] = "approve",
@@ -184,24 +187,46 @@ public sealed partial class McpOAuthMetadataTests
         AssertAuthorizationError(earlyError, StatusCodes.Status400BadRequest, "invalid_scope");
         Assert.False(earlyError.Headers.ContainsKey("Set-Cookie"));
 
-        (transaction, cookie) = await BeginApprovalAsync(restarted, client, redirect, verifier, "test-state");
+        (transaction, cookie) = await BeginApprovalAsync(restarted, client, redirect, verifier, State);
         var denial = new Dictionary<string, string> { ["transaction"] = transaction, ["action"] = "deny" };
         AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: denial),
             StatusCodes.Status403Forbidden, "access_denied");
 
-        (transaction, cookie) = await ProveApprovalAsync(restarted, estate, client, redirect, verifier, "test-state");
+        (transaction, cookie) = await ProveApprovalAsync(restarted, estate, client, redirect, verifier, State);
         denial["transaction"] = transaction;
+        var returnToClient = new Dictionary<string, string> { ["transaction"] = transaction, ["action"] = "return" };
+        AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: returnToClient),
+            StatusCodes.Status400BadRequest, "invalid_request");
         AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie + "x", form: denial),
             StatusCodes.Status400BadRequest, "invalid_request");
+
         Reply denied = await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: denial);
-        Assert.Equal(StatusCodes.Status302Found, denied.Status);
-        Assert.StartsWith(redirect + "?", denied.Headers.Location.ToString(), StringComparison.Ordinal);
-        var callback = CallbackValues(denied.Headers.Location.ToString());
-        Assert.Equal("access_denied", callback["error"].ToString());
-        Assert.Equal("test-state", callback["state"].ToString());
-        Assert.Equal(Issuer, callback["iss"].ToString());
-        Assert.False(callback.ContainsKey("code"));
+        Assert.False(denied.Headers.ContainsKey("Location"));
+        Assert.False(denied.Headers.ContainsKey("Refresh"));
+        Assert.Equal(StatusCodes.Status403Forbidden, denied.Status);
+        Assert.Equal("text/html; charset=utf-8", denied.Headers.ContentType.ToString());
+        Assert.Contains("Access was declined for <bdi>Fixture client</bdi>", denied.Body, StringComparison.Ordinal);
+        Assert.Contains("Callback origin: <bdi>" + new Uri(redirect).GetLeftPart(UriPartial.Authority) + "</bdi>", denied.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("<meta http-equiv", denied.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("<form method=\"post\" action=\"/oauth/authorize\">", denied.Body, StringComparison.Ordinal);
+        Assert.Equal("<button name=\"action\" value=\"return\">Return to client</button>",
+            Assert.Single(Regex.Matches(denied.Body, "<button[^>]*>[^<]*</button>")).Value);
+        returnToClient["transaction"] = Transaction().Match(denied.Body).Groups[1].Value;
+
         AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: denial),
+            StatusCodes.Status400BadRequest, "invalid_request");
+        denial["action"] = "approve";
+        AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: denial),
+            StatusCodes.Status400BadRequest, "invalid_request");
+        AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie + "x", form: returnToClient),
+            StatusCodes.Status400BadRequest, "invalid_request");
+
+        Reply returned = await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: returnToClient);
+        Assert.Equal(StatusCodes.Status302Found, returned.Status);
+        string separator = redirect.Contains('?') ? "&" : "?";
+        Assert.Equal(redirect + separator + "iss=" + Uri.EscapeDataString(Issuer)
+            + "&state=" + Uri.EscapeDataString(State) + "&error=access_denied", returned.Headers.Location.ToString());
+        AssertAuthorizationError(await SendAsync(restarted, "/oauth/authorize", cookie: cookie, form: returnToClient),
             StatusCodes.Status400BadRequest, "invalid_request");
     }
 
@@ -421,7 +446,9 @@ public sealed partial class McpOAuthMetadataTests
         if (failOnCompletion)
         {
             // The test can observe the attempted callback even though delivery failed.
-            Assert.Equal(StatusCodes.Status200OK, (await SendAsync(oauth, "/oauth/token", form: exchange)).Status);
+            Reply exchanged = await SendAsync(oauth, "/oauth/token", form: exchange);
+            Assert.Equal(StatusCodes.Status200OK, exchanged.Status);
+            Assert.Equal("Bearer", exchanged.Value("token_type"));
         }
         else
         {
@@ -551,6 +578,19 @@ public sealed partial class McpOAuthMetadataTests
     [Theory]
     [InlineData("basic", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
     [InlineData("bEaReR", StatusCodes.Status401Unauthorized, "Bearer realm=\"MCP OAuth\"")]
+    [InlineData("Concealed", StatusCodes.Status401Unauthorized, "Concealed")]
+    [InlineData("dIgEsT", StatusCodes.Status401Unauthorized, "Digest realm=\"MCP OAuth\"")]
+    [InlineData("DPoP", StatusCodes.Status401Unauthorized, "DPoP")]
+    [InlineData("GNAP", StatusCodes.Status401Unauthorized, "GNAP")]
+    [InlineData("HOBA", StatusCodes.Status401Unauthorized, "HOBA")]
+    [InlineData("Mutual", StatusCodes.Status401Unauthorized, "Mutual")]
+    [InlineData("nEgOtIaTe", StatusCodes.Status401Unauthorized, "Negotiate")]
+    [InlineData("OAuth", StatusCodes.Status401Unauthorized, "OAuth")]
+    [InlineData("PrivateToken", StatusCodes.Status401Unauthorized, "PrivateToken")]
+    [InlineData("SCRAM-SHA-1", StatusCodes.Status401Unauthorized, "SCRAM-SHA-1")]
+    [InlineData("SCRAM-SHA-256", StatusCodes.Status401Unauthorized, "SCRAM-SHA-256")]
+    [InlineData("vapid", StatusCodes.Status401Unauthorized, "vapid")]
+    [InlineData("UnknownScheme", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
     [InlineData("bare", StatusCodes.Status401Unauthorized, "Basic realm=\"MCP OAuth\"")]
     [InlineData("malformed", StatusCodes.Status400BadRequest, null)]
     [InlineData("empty", StatusCodes.Status400BadRequest, null)]
@@ -563,12 +603,12 @@ public sealed partial class McpOAuthMetadataTests
         string[] headers = kind switch
         {
             "basic" => [basic],
-            "bEaReR" => [kind + " " + McpTokenStore.RandomValue(32)],
+            "dIgEsT" => [kind + " username=\"client\", response=\"" + McpTokenStore.RandomValue(32) + "\""],
             "bare" => [McpTokenStore.RandomValue(32)],
             "malformed" => ["???"],
             "empty" => [string.Empty],
             "multiple" => [basic, basic],
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+            _ => [kind + " " + McpTokenStore.RandomValue(32)],
         };
 
         Reply response = await SendAsync(CreateOAuth(host, estate), "/oauth/token", form: InvalidCodeRequest(), authorization: headers);

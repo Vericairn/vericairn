@@ -88,10 +88,11 @@ public sealed partial class ChangeFragmentTests
         if (fragment is not null && File.Exists(Path.Combine(root, fragment))) file = Path.Combine(root, fragment);
         string text = Unquote(File.ReadAllText(file));
         Assert.Contains("The runtime shows a scope refusal on its own page and consumes the proven approval code.", text, StringComparison.Ordinal);
-        Assert.Contains("Choosing Deny on the consent page sends an error to the current transaction's exact callback URI, including its port.", text, StringComparison.Ordinal);
+        Assert.Contains("Choosing Deny on the consent page shows a runtime page that names the client and callback origin.", text, StringComparison.Ordinal);
+        Assert.Contains("sends `access_denied` to the current transaction's exact callback URI, including its port, only if you choose Return to client.", text, StringComparison.Ordinal);
         Assert.Contains("admits the device, saves any dynamic registration and stores the authorization code before sending the redirect.", text, StringComparison.Ordinal);
         Assert.Contains("A failure to send the redirect leaves the completed approval in place.", text, StringComparison.Ordinal);
-        Assert.Contains("the authorization code expires unused after five minutes.", text, StringComparison.Ordinal);
+        Assert.Contains("An undelivered authorization code expires at most five minutes after approval, or sooner if the authorization expires earlier.", text, StringComparison.Ordinal);
         Assert.Contains("A newly admitted device has no access or refresh token", text, StringComparison.Ordinal);
         Assert.Contains("`vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`", text, StringComparison.Ordinal);
     }

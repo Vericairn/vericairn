@@ -310,7 +310,11 @@ public sealed partial class NetworkMcpTokenTests
 
     private static async Task<JsonObject> JsonAsync(HttpResponseMessage response) => JsonNode.Parse(await response.Content.ReadAsStringAsync(Stop))!.AsObject();
 
-    private static TokenPair Pair(JsonObject body) => new(body["access_token"]!.GetValue<string>(), body["refresh_token"]!.GetValue<string>());
+    private static TokenPair Pair(JsonObject body)
+    {
+        Assert.Equal("Bearer", body["token_type"]?.GetValue<string>());
+        return new(body["access_token"]!.GetValue<string>(), body["refresh_token"]!.GetValue<string>());
+    }
 
     [GeneratedRegex("name=\"transaction\" value=\"([A-Za-z0-9_-]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex Transaction();

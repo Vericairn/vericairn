@@ -77,6 +77,19 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
+    internal bool Decline(string id, McpBrowserFlow flow)
+    {
+        lock (gate)
+        {
+            Prune();
+            if (flows.GetValueOrDefault(id) != flow) return false;
+
+            // Consume the approval. The browser can only return the denial from here.
+            flows[id] = flow with { Approval = null, Declined = true };
+            return true;
+        }
+    }
+
     internal (string? Location, McpTokenGrant? Grant, string? Error) Commit(string id, McpBrowserFlow flow,
         Func<McpTokenGrant?> persist, CancellationToken cancellationToken)
     {
@@ -175,12 +188,26 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
                 + "<dt>Scope</dt><dd>" + Escape(approval.Scope) + "</dd><dt>Expires</dt><dd>" + Escape(RecordParser.FormatTimestamp(approval.ExpiresAt))
                 + "</dd></dl>" + localWarning + "<p>Tool results go to this client and any model it uses.</p>"
                 + "<button name=\"action\" value=\"approve\">Approve</button> <button name=\"action\" value=\"deny\">Deny</button>";
+        return FormPageAsync(http, id, "Authorize MCP client", message, prompt);
+    }
+
+    internal static Task DeclinedPageAsync(HttpContext http, string id, McpAuthorizationRequest request)
+    {
+        http.Response.StatusCode = StatusCodes.Status403Forbidden;
+        string message = "<p>Access was declined for <bdi>" + WebUtility.HtmlEncode(request.Client.Name)
+            + "</bdi>.</p><p>Callback origin: <bdi>" + WebUtility.HtmlEncode(McpClientMetadata.RedirectOrigin(request.Redirect)) + "</bdi>.</p>";
+        return FormPageAsync(http, id, "MCP access declined", message,
+            "<button name=\"action\" value=\"return\">Return to client</button>");
+    }
+
+    private static Task FormPageAsync(HttpContext http, string id, string title, string message, string prompt)
+    {
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
         // A same-origin form POST must carry the issuer Origin. Never send the page URL to the client callback.
         http.Response.Headers["Referrer-Policy"] = "same-origin";
         http.Response.ContentType = "text/html; charset=utf-8";
-        return http.Response.WriteAsync("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Authorize MCP client</title>"
-            + "<h1>Authorize MCP client</h1>" + message + "<form method=\"post\" action=\"/oauth/authorize\"><input type=\"hidden\" name=\"transaction\" value=\""
+        return http.Response.WriteAsync("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>" + title + "</title>"
+            + "<h1>" + title + "</h1>" + message + "<form method=\"post\" action=\"/oauth/authorize\"><input type=\"hidden\" name=\"transaction\" value=\""
             + id + "\">" + prompt + "</form></html>", http.RequestAborted);
     }
 
@@ -202,7 +229,7 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
 }
 
 internal sealed record McpBrowserFlow(McpAuthorizationRequest Request, string Cookie, DateTimeOffset Until, IPAddress Peer,
-    McpApproval? Approval = null);
+    McpApproval? Approval = null, bool Declined = false);
 internal sealed record McpCodeExchange(McpAuthorizationRequest Request, McpTokenGrant Grant, DateTimeOffset Until);
 internal sealed record McpAuthorizationRequest(
     McpClientMetadata Client, string Redirect, string Challenge, string? Scope, string? State, bool IncludesRead = false);

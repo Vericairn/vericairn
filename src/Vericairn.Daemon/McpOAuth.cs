@@ -22,6 +22,7 @@ internal sealed class McpOAuth
     private const string AuthorizePath = "/oauth/authorize";
     private const string TokenPath = "/oauth/token";
     private const string RegisterPath = "/oauth/register";
+    private const string BasicChallenge = "Basic realm=\"MCP OAuth\"";
     internal const int BodyLimit = 16 * 1024;
     private static readonly string[] Scopes = ["read", "contribute"];
     private static readonly string[] BearerMethods = ["header"];
@@ -30,6 +31,24 @@ internal sealed class McpOAuth
     private static readonly string[] ChallengeMethods = ["S256"];
     private static readonly string[] ClientAuthentication = ["none"];
     private static readonly string[] AuthorizationParameters = ["response_type", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
+    // Fixed challenges for the IANA HTTP authentication schemes.
+    private static readonly Dictionary<string, string> RefusalChallenges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Basic"] = BasicChallenge,
+        ["Bearer"] = "Bearer realm=\"MCP OAuth\"",
+        ["Concealed"] = "Concealed",
+        ["Digest"] = "Digest realm=\"MCP OAuth\"",
+        ["DPoP"] = "DPoP",
+        ["GNAP"] = "GNAP",
+        ["HOBA"] = "HOBA",
+        ["Mutual"] = "Mutual",
+        ["Negotiate"] = "Negotiate",
+        ["OAuth"] = "OAuth",
+        ["PrivateToken"] = "PrivateToken",
+        ["SCRAM-SHA-1"] = "SCRAM-SHA-1",
+        ["SCRAM-SHA-256"] = "SCRAM-SHA-256",
+        ["vapid"] = "vapid",
+    };
     private readonly DaemonHost host;
     private readonly McpPublicEndpoint endpoint;
     private readonly IDeviceKeyStore? custody;
@@ -325,10 +344,19 @@ internal sealed class McpOAuth
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
         string? transaction = form is null ? null : One(form["transaction"]);
         string? action = form is null ? null : One(form["action"]);
-        if (transaction is null || action is not ("prove" or "approve" or "deny")
-            || browser.Flow(http, transaction) is not { } flow)
+        if (transaction is null || action is not ("prove" or "approve" or "deny" or "return")
+            || browser.Flow(http, transaction) is not { } flow || flow.Declined != (action == "return"))
         {
             await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            return;
+        }
+
+        if (action == "return")
+        {
+            if (browser.Consume(transaction, flow))
+                browser.RedirectDenied(http, flow);
+            else
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
@@ -369,8 +397,8 @@ internal sealed class McpOAuth
 
         if (action == "deny")
         {
-            if (browser.Consume(transaction, flow))
-                browser.RedirectDenied(http, flow);
+            if (browser.Decline(transaction, flow))
+                await McpBrowserAuthorization.DeclinedPageAsync(http, transaction, flow.Request).ConfigureAwait(false);
             else
                 await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
@@ -470,13 +498,10 @@ internal sealed class McpOAuth
     {
         if (http.Request.Headers.ContainsKey("Authorization"))
         {
-            // Match recognized schemes with server-owned challenges. Basic also covers unknown schemes.
             int status = StatusCodes.Status400BadRequest;
             if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out AuthenticationHeaderValue? authentication))
             {
-                http.Response.Headers.WWWAuthenticate = string.Equals(authentication.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
-                    ? "Bearer realm=\"MCP OAuth\""
-                    : "Basic realm=\"MCP OAuth\"";
+                http.Response.Headers.WWWAuthenticate = RefusalChallenges.GetValueOrDefault(authentication.Scheme, BasicChallenge);
                 status = StatusCodes.Status401Unauthorized;
             }
 
