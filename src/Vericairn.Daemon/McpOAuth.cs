@@ -358,12 +358,9 @@ internal sealed class McpOAuth
             return;
         }
 
-        string? error = browser.Complete(http, transaction, flow, () =>
-        {
-            registrations.Use(flow.Request.Client.Id, accepted.ExpiresAt);
-            http.RequestAborted.ThrowIfCancellationRequested();
-            return AdmitClient(flow.Request.Client, accepted);
-        });
+        string? error = await browser.CompleteAsync(http, transaction, flow,
+            () => AdmitClient(flow.Request.Client, accepted),
+            () => registrations.Use(flow.Request.Client.Id, accepted.ExpiresAt)).ConfigureAwait(false);
         if (error == "invalid_request")
             await ErrorAsync(http, StatusCodes.Status400BadRequest, error).ConfigureAwait(false);
         else if (error is not null)

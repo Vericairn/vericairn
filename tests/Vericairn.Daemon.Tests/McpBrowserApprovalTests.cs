@@ -39,14 +39,17 @@ public sealed class McpBrowserApprovalTests
 
     [Theory]
     [InlineData("HTTPS://LocalHost:443", true)]
-    [InlineData("https://localhost.:9443", true)]
-    [InlineData("https://client.localhost:9443", true)]
-    [InlineData("https://loopback:9443", true)]
+    [InlineData("https://localhost.", false)]
+    [InlineData("https://localhost.:9443", false)]
+    [InlineData("https://client.localhost:9443", false)]
+    [InlineData("https://loopback", false)]
+    [InlineData("https://loopback:9443", false)]
     [InlineData("https://127.0.0.1:9443", true)]
-    [InlineData("https://127.15.0.1:9443", true)]
+    [InlineData("https://127.15.0.1:9443", false)]
+    [InlineData("https://[::1]", true)]
     [InlineData("https://[::1]:9443", true)]
-    [InlineData("https://[0:0:0:0:0:0:0:1]:9443", true)]
-    [InlineData("https://[::ffff:127.0.0.1]:9443", true)]
+    [InlineData("https://[0:0:0:0:0:0:0:1]:9443", false)]
+    [InlineData("https://[::ffff:127.0.0.1]:9443", false)]
     [InlineData("https://XN--BCHER-KVA.Example:443", false)]
     public async Task ConsentShowsTheExactHttpsCallbackOriginBesideItsPublisher(string callbackOrigin, bool loopback)
     {

@@ -672,7 +672,9 @@ meets the other redirect rules. Redirect queries must omit the reserved response
 
 An administrator issues one approval code for an agent or service principal. Consent shows the client, its origin and the
 callback origin as written in the redirect. For any loopback callback over HTTP or HTTPS, consent asks you to confirm that
-you started the client on this device.
+you started the client on this device. For either scheme, consent treats only the literal hosts `localhost` (case-insensitive),
+`127.0.0.1` and `[::1]` as loopback. A dynamic registration is saved after device admission succeeds. Until used, it expires
+after one day.
 Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
 signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
 Refresh tokens rotate and reuse ends the family. Every request rechecks device standing, and revocation stops access.

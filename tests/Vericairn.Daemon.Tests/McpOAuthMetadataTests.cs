@@ -237,7 +237,53 @@ public sealed partial class McpOAuthMetadataTests
     }
 
     [Fact]
-    public async Task FailedLocationLeavesTheApprovalRetryableAndNoDeviceOrCodeCommitted()
+    public async Task RefusedAdmissionDoesNotPersistTheRegistrationOrExtendItsCapacityUse()
+    {
+        using var estate = new TestEstate(3);
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        await using DaemonHost host = CreateHost(estate, time);
+        string administrator = AdmitAdministrator(estate, host.Service);
+        const string Redirect = "https://client.example/callback";
+        string directory = Directory.CreateDirectory(OAuthState(estate)).FullName;
+        string path = Path.Combine(directory, "mcp-registrations.json");
+        // Leave one slot for the pending registration in the registry shared by pending and approved clients.
+        var existing = Enumerable.Range(0, 255).Select(index => new McpClientMetadata($"existing-{index}", "Fixture client", [Redirect], "native"))
+            .ToDictionary(client => client.Id, StringComparer.Ordinal);
+        byte[] registrations = JsonSerializer.SerializeToUtf8Bytes(existing, ProtocolJson.Options);
+        File.WriteAllBytes(path, registrations);
+        File.SetLastWriteTimeUtc(path, time.GetUtcNow().UtcDateTime);
+        McpOAuth oauth = CreateOAuth(host, estate);
+
+        Reply registered = await RegisterNativeAsync(oauth, Redirect);
+        Assert.Equal(StatusCodes.Status201Created, registered.Status);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, (await RegisterNativeAsync(oauth, Redirect)).Status);
+        string client = registered.Value("client_id");
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, client, Redirect,
+            McpTokenStore.RandomValue(32), McpTokenStore.RandomValue(16), days: 2);
+
+        new FileKeyStore(VericairnHome.Path()).Remove(administrator);
+        Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "approve",
+        });
+        Assert.Equal(StatusCodes.Status302Found, refused.Status);
+        var callback = CallbackValues(refused.Headers.Location.ToString());
+        Assert.Equal("access_denied", callback["error"].ToString());
+        Assert.False(callback.ContainsKey("code"));
+        Assert.DoesNotContain(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, (await RegisterNativeAsync(oauth, Redirect)).Status);
+        time.Advance(TimeSpan.FromDays(1));
+        Reply replacement = await RegisterNativeAsync(oauth, Redirect);
+        Assert.Multiple(
+            () => Assert.Equal(StatusCodes.Status201Created, replacement.Status),
+            () => Assert.Null(new McpClientRegistry(directory, time).Find(client)),
+            () => Assert.Equal(registrations, File.ReadAllBytes(path)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedRedirectLeavesTheApprovalRetryableWithTheSameDevice(bool failOnCompletion)
     {
         using var estate = new TestEstate(3);
         await using DaemonHost host = CreateHost(estate);
@@ -252,17 +298,21 @@ public sealed partial class McpOAuthMetadataTests
         var approval = new Dictionary<string, string> { ["transaction"] = transaction, ["action"] = "approve" };
 
         var headers = new RefusedLocationHeaders();
-        Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval, responseHeaders: headers);
+        RefusedRedirectBody? responseBody = null;
+        Reply refused = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval,
+            responseHeaders: failOnCompletion ? null : headers,
+            prepareResponse: failOnCompletion ? http => http.Features.Set<IHttpResponseBodyFeature>(responseBody = new(http)) : null);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.Status);
         Assert.Equal("temporarily_unavailable", refused.Value("error"));
         Assert.False(refused.Headers.ContainsKey("Location"));
-        Assert.DoesNotContain(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
-        Assert.False(File.Exists(Path.Combine(OAuthState(estate), "mcp-registrations.json")));
+        var admitted = Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+        Assert.NotNull(new McpClientRegistry(OAuthState(estate), host.Time).Find(client));
 
         var exchange = new Dictionary<string, string>
         {
             ["grant_type"] = "authorization_code", ["client_id"] = client, ["redirect_uri"] = Redirect,
-            ["resource"] = Resource, ["code_verifier"] = verifier, ["code"] = CallbackValues(headers.AttemptedLocation!)["code"].ToString(),
+            ["resource"] = Resource, ["code_verifier"] = verifier,
+            ["code"] = CallbackValues((failOnCompletion ? responseBody!.AttemptedLocation : headers.AttemptedLocation)!)["code"].ToString(),
         };
         Assert.NotEmpty(exchange["code"]);
         AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
@@ -275,7 +325,7 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Equal(StatusCodes.Status200OK, (await SendAsync(oauth, "/oauth/token", form: exchange)).Status);
         AssertError(await SendAsync(oauth, "/oauth/token", form: exchange), "invalid_grant");
         AssertError(await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: approval), "invalid_request");
-        Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true);
+        Assert.Equal(admitted.Id, Assert.Single(host.Service.Devices(), device => device.Profiles?.Contains(McpOAuth.Profile) == true).Id);
     }
 
     [Fact]
@@ -430,9 +480,9 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Equal(matches, client.MatchesRedirect(requested));
     }
 
-    private static DaemonHost CreateHost(TestEstate estate) =>
+    private static DaemonHost CreateHost(TestEstate estate, TimeProvider? time = null) =>
         new(EstateService.Open(estate.Root), Path.Combine(OAuthState(estate), "endpoint.json"), OAuthState(estate),
-            new DaemonOptions { Mcp = true }, certificates: null, identity: null);
+            new DaemonOptions { Mcp = true, Time = time }, certificates: null, identity: null);
 
     private static string OAuthState(TestEstate estate) => Path.Combine(estate.Root, "oauth-state");
 
@@ -441,12 +491,13 @@ public sealed partial class McpOAuthMetadataTests
         new FileKeyStore(VericairnHome.Path()),
         (id, _) => Task.FromResult((readMetadata ?? PublishedMetadata)(id)));
 
-    private static void AdmitAdministrator(TestEstate estate, EstateService service)
+    private static string AdmitAdministrator(TestEstate estate, EstateService service)
     {
         WriteOutcome admin = service.DeviceCreate(new(estate.OperatorId, "Test administrator", "file"));
         Assert.True(admin.Ok, admin.Problem?.Message);
         WriteOutcome admitted = service.DeviceAdmit(new(admin.Written!.Id, estate.OperatorId, "Test first authority."));
         Assert.True(admitted.Ok, admitted.Problem?.Message);
+        return admin.Written.Id;
     }
 
     private static Task<Reply> RegisterNativeAsync(McpOAuth oauth, string redirect) => SendAsync(oauth, "/oauth/register", json: new
@@ -502,9 +553,9 @@ public sealed partial class McpOAuthMetadataTests
         });
 
     private static async Task<(string Transaction, string Cookie)> ProveApprovalAsync(McpOAuth oauth, TestEstate estate,
-        string client, string redirect, string verifier, string state)
+        string client, string redirect, string verifier, string state, int days = 1)
     {
-        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", 1, null);
+        (McpApprovalIssued? issued, string? problem) = oauth.Issue(estate.BuilderId, estate.OperatorId, "contribute", days, null);
         Assert.True(issued is not null, problem);
         (string transaction, string cookie) = await BeginApprovalAsync(oauth, client, redirect, verifier, state);
         Reply consent = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
@@ -530,13 +581,14 @@ public sealed partial class McpOAuthMetadataTests
 
     private static async Task<Reply> SendAsync(McpOAuth oauth, string path, string? query = null, string? cookie = null,
         Dictionary<string, string>? form = null, string? access = null, object? json = null, string[]? authorization = null,
-        IHeaderDictionary? responseHeaders = null)
+        IHeaderDictionary? responseHeaders = null, Action<HttpContext>? prepareResponse = null)
     {
         CancellationToken stop = TestContext.Current.CancellationToken;
         var http = new DefaultHttpContext { RequestAborted = stop };
         if (responseHeaders is not null) http.Features.GetRequiredFeature<IHttpResponseFeature>().Headers = responseHeaders;
         using var body = new MemoryStream();
         http.Response.Body = body;
+        prepareResponse?.Invoke(http);
         http.Request.Scheme = "https";
         http.Request.Host = new HostString(Authority);
         http.Request.Path = path;
@@ -588,6 +640,17 @@ public sealed partial class McpOAuthMetadataTests
                 AttemptedLocation = value.ToString();
                 throw new InvalidOperationException("The listener could not write Location.");
             }
+        }
+    }
+
+    private sealed class RefusedRedirectBody(HttpContext http) : StreamResponseBodyFeature(http.Response.Body)
+    {
+        internal string? AttemptedLocation { get; private set; }
+
+        public override Task CompleteAsync()
+        {
+            AttemptedLocation = http.Response.Headers.Location.ToString();
+            return Task.FromException(new IOException("The listener could not send the redirect."));
         }
     }
 

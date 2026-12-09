@@ -105,7 +105,7 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
             validated.Add(text);
         }
 
-        if (!dynamic && !hasApplication && validated.All(redirect => LoopbackWithoutPort(redirect) is not null))
+        if (!dynamic && !hasApplication && validated.All(redirect => TryHttpLoopbackAuthority(redirect, out _, out _)))
             application = "native";
         if (application != "native" && validated.Any(redirect => redirect.StartsWith("http:", StringComparison.OrdinalIgnoreCase)))
             return null;
@@ -138,16 +138,7 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
     }
 
-    // Consent identifies loopback destinations independently of the HTTP port-matching exception.
-    internal static bool IsLoopbackRedirect(string redirect)
-    {
-        var uri = new Uri(redirect);
-        string host = uri.Host.TrimEnd('.');
-        return uri.IsLoopback || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
-            || IPAddress.TryParse(uri.IdnHost, out IPAddress? address) && address.IsIPv4MappedToIPv6
-                && IPAddress.IsLoopback(address.MapToIPv4());
-    }
+    internal static bool IsLoopbackRedirect(string redirect) => TryLoopbackAuthority(redirect, out _, out _);
 
     // The caller has already validated the redirect as an absolute HTTP or HTTPS URI.
     internal static string RedirectOrigin(string redirect) =>
@@ -159,26 +150,29 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
 
     private static bool TryHttpLoopbackAuthority(string redirect, out int hostEnd, out int authorityEnd)
     {
-        const string Scheme = "http://";
-        const string Ipv6 = "[::1]";
         hostEnd = authorityEnd = 0;
-        if (!redirect.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!redirect.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || !TryLoopbackAuthority(redirect, out hostEnd, out authorityEnd)) return false;
 
-        authorityEnd = AuthorityEnd(redirect, Scheme.Length);
-        ReadOnlySpan<char> authority = redirect.AsSpan(Scheme.Length, authorityEnd - Scheme.Length);
+        ReadOnlySpan<char> port = redirect.AsSpan(hostEnd, authorityEnd - hostEnd);
+        return port.IsEmpty || (!port[1..].ContainsAnyExceptInRange('0', '9')
+            && ushort.TryParse(port[1..], out ushort number) && number != 0);
+    }
+
+    private static bool TryLoopbackAuthority(string redirect, out int hostEnd, out int authorityEnd)
+    {
+        const string Ipv6 = "[::1]";
+        int authorityStart = redirect.IndexOf("://", StringComparison.Ordinal) + 3;
+        authorityEnd = AuthorityEnd(redirect, authorityStart);
+        ReadOnlySpan<char> authority = redirect.AsSpan(authorityStart, authorityEnd - authorityStart);
         int hostLength = authority.StartsWith(Ipv6, StringComparison.Ordinal) ? Ipv6.Length : authority.IndexOf(':');
         if (hostLength < 0) hostLength = authority.Length;
+        hostEnd = authorityStart + hostLength;
         ReadOnlySpan<char> host = authority[..hostLength];
         // Inspect the original authority. Uri canonicalizes aliases and alternate IP spellings.
         // Accept only the RFC 8252 literals and localhost for client compatibility.
-        if (host is not ("127.0.0.1" or Ipv6) && !Ascii.EqualsIgnoreCase(host, "localhost")) return false;
-
-        ReadOnlySpan<char> port = authority[hostLength..];
-        if (!port.IsEmpty && (port[0] != ':' || port[1..].ContainsAnyExceptInRange('0', '9')
-            || !ushort.TryParse(port[1..], out ushort number) || number == 0)) return false;
-
-        hostEnd = Scheme.Length + hostLength;
-        return true;
+        return (host is "127.0.0.1" or Ipv6 || Ascii.EqualsIgnoreCase(host, "localhost"))
+            && (hostLength == authority.Length || authority[hostLength] == ':');
     }
 
     private static int AuthorityEnd(string redirect, int start)

@@ -115,7 +115,7 @@ public sealed class McpTokenStateTests
     }
 
     [Fact]
-    public void CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
+    public async Task CodeExchangeChecksItsBindingAndAuthorizationResponsesIdentifyTheIssuer()
     {
         var clock = new TestClock();
         var server = new McpBrowserAuthorization(clock, Issuer);
@@ -128,13 +128,11 @@ public sealed class McpTokenStateTests
         var approved = new DefaultHttpContext();
         approved.Request.Headers.Cookie = Assert.Single(landing.Response.Headers.SetCookie)!.Split(';', 2)[0];
         McpBrowserFlow flow = Assert.IsType<McpBrowserFlow>(server.Flow(approved, id));
-        Assert.Null(server.Complete(approved, id, flow, () =>
+        Assert.Null(await server.CompleteAsync(approved, id, flow, () =>
         {
-            string pending = QueryHelpers.ParseQuery(new Uri(approved.Response.Headers.Location.ToString()).Query)["code"].ToString();
-            Assert.NotEmpty(pending);
-            Assert.Null(server.Exchange(pending, Client, Redirect, Resource, verifier));
+            Assert.False(approved.Response.Headers.ContainsKey("Location"));
             return grant;
-        }));
+        }, () => Assert.False(approved.Response.Headers.ContainsKey("Location"))));
         string code = QueryHelpers.ParseQuery(new Uri(approved.Response.Headers.Location.ToString()).Query)["code"].ToString();
         Assert.Null(server.Exchange(code, "different-client", Redirect, Resource, verifier));
         Assert.Null(server.Exchange(code, Client, Redirect, Resource, McpTokenStore.RandomValue(32)));
