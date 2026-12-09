@@ -166,11 +166,19 @@ public sealed class McpTokenStateTests
         Assert.Equal(Issuer, values["iss"].ToString());
         Assert.Equal("test-state", values["state"].ToString());
         Assert.Equal("work", values["profile"].ToString());
-        Assert.Null(browser.Exchange(code, "different-client", Redirect, Resource, verifier));
-        Assert.Null(browser.Exchange(code, Client, Redirect, "different-resource", verifier));
-        Assert.Null(browser.Exchange(code, Client, Redirect, Resource, McpTokenStore.RandomValue(32)));
-        Assert.Equal(grant, browser.Exchange(code, Client, Redirect, Resource, verifier));
-        Assert.Null(browser.Exchange(code, Client, Redirect, Resource, verifier));
+        var issued = new McpTokenResponse(McpTokenStore.RandomValue(32), null, 60, grant.Scope);
+        McpTokenResponse? Exchange(string client, string resource, string proof) =>
+            browser.Exchange(code, client, Redirect, resource, proof, candidate =>
+            {
+                Assert.Equal(grant, candidate);
+                return (issued, false);
+            }).Response;
+
+        Assert.Null(Exchange("different-client", Resource, verifier));
+        Assert.Null(Exchange(Client, "different-resource", verifier));
+        Assert.Null(Exchange(Client, Resource, McpTokenStore.RandomValue(32)));
+        Assert.Equal(issued, Exchange(Client, Resource, verifier));
+        Assert.Null(Exchange(Client, Resource, verifier));
     }
 
     [Fact]
@@ -182,12 +190,20 @@ public sealed class McpTokenStateTests
         string verifier = McpTokenStore.RandomValue(32);
         string firstCode = CommitCode();
         string secondCode = CommitCode();
+        var issued = new McpTokenResponse(McpTokenStore.RandomValue(32), null, 1, grant.Scope);
 
         clock.Advance(TimeSpan.FromSeconds(59));
-        Assert.Equal(grant, browser.Exchange(firstCode, Client, Redirect, Resource, verifier));
+        Assert.Equal(issued, Exchange(firstCode));
 
         clock.Advance(TimeSpan.FromSeconds(2));
-        Assert.Null(browser.Exchange(secondCode, Client, Redirect, Resource, verifier));
+        Assert.Null(Exchange(secondCode));
+
+        McpTokenResponse? Exchange(string code) =>
+            browser.Exchange(code, Client, Redirect, Resource, verifier, candidate =>
+            {
+                Assert.Equal(grant, candidate);
+                return (issued, false);
+            }).Response;
 
         string CommitCode()
         {

@@ -551,21 +551,15 @@ internal sealed class McpOAuth
         switch (One(form["grant_type"]))
         {
             case "authorization_code":
-                McpTokenGrant? grant = browser.Exchange(One(form["code"]) ?? string.Empty, client, One(form["redirect_uri"]) ?? string.Empty,
-                    Resource, One(form["code_verifier"]) ?? string.Empty);
-                if (grant is not null)
+                (response, string? issuedDevice, bool atCapacity) = browser.Exchange(One(form["code"]) ?? string.Empty, client,
+                    One(form["redirect_uri"]) ?? string.Empty, Resource, One(form["code_verifier"]) ?? string.Empty, IssueTokenFamily);
+                if (atCapacity)
                 {
-                    bool atCapacity = false;
-                    response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
-                        device => HeldKey(device) is null ? null : tokens.Create(grant, out atCapacity));
-                    if (atCapacity)
-                    {
-                        ReportCapacity(http, "token-families");
-                        await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
-                        return;
-                    }
-                    if (response is not null) host.Mcp.Sessions.EndDevice(grant.Device);
+                    ReportCapacity(http, "token-families");
+                    await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+                    return;
                 }
+                if (issuedDevice is not null) host.Mcp.Sessions.EndDevice(issuedDevice);
                 break;
             case "refresh_token":
                 McpTokenRefresh? refresh = tokens.RefreshGrant(One(form["refresh_token"]) ?? string.Empty, client, Resource);
@@ -595,6 +589,14 @@ internal sealed class McpOAuth
 
         http.Response.Headers.Pragma = "no-cache";
         await http.Response.WriteAsJsonAsync(response, http.RequestAborted).ConfigureAwait(false);
+    }
+
+    private (McpTokenResponse? Response, bool AtCapacity) IssueTokenFamily(McpTokenGrant grant)
+    {
+        bool atCapacity = false;
+        McpTokenResponse? response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
+            device => HeldKey(device) is null ? null : tokens.Create(grant, out atCapacity));
+        return (response, atCapacity);
     }
 
     private static string? One(StringValues values) => values.Count == 1 && !string.IsNullOrEmpty(values[0]) ? values[0] : null;

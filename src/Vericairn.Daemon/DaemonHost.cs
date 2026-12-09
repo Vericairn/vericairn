@@ -734,18 +734,19 @@ public sealed class DaemonHost : IAsyncDisposable
 
     internal async Task HandleRequestAsync(HttpContext context, RequestDelegate next)
     {
-        using IDisposable? scope = options.EnterRequestScope?.Invoke();
         if (context.Features.Get<IConnectionItemsFeature>()?.Items.TryGetValue(PublicMcpMarker, out object? state) == true
             && state is McpPublicConnections.Connection connection && !ServePublicRequest(context, connection))
         {
             return;
         }
 
+        using IDisposable? scope = options.EnterRequestScope?.Invoke();
         await HandleRequestBoundaryAsync(context, request => AuthenticateAsync(request, next), Mcp.Serves(context), Time).ConfigureAwait(false);
     }
 
     private bool ServePublicRequest(HttpContext context, McpPublicConnections.Connection connection)
     {
+        connection.CountRequest(context);
         McpPublicAdmission admission = publicConnections.StartRequest(connection, out McpPublicUsage usage);
         if (admission != McpPublicAdmission.Normal)
         {
@@ -759,11 +760,6 @@ public sealed class DaemonHost : IAsyncDisposable
             return false;
         }
 
-        if (connection.CloseAfterRequest())
-        {
-            // Kestrel closes HTTP/1.1 after the response finishes, including a streaming response.
-            context.Response.Headers.Connection = "close";
-        }
         return true;
     }
 
@@ -1051,7 +1047,7 @@ public sealed class DaemonHost : IAsyncDisposable
         }
     };
 
-    private ConnectionDelegate TrackPublic(ConnectionDelegate next, bool direct) => async connection =>
+    internal ConnectionDelegate TrackPublic(ConnectionDelegate next, bool direct) => async connection =>
     {
         // RelayListener supplies the authenticated gateway stream's source address as the remote endpoint.
         var remote = connection.RemoteEndPoint as IPEndPoint;

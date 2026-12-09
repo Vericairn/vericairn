@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.IO.Pipelines;
 using System.Net;
 using System.Text.Json;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Vericairn.Protocol;
+using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
 
@@ -61,16 +69,69 @@ public sealed class McpPublicLimitTests
         Admit(connections, Peer(0), McpPublicAdmission.SoftPeer);
     }
 
-    [Fact]
-    public void PublicConnectionFinishesAtMost256Requests()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicConnectionFinishesAtMost256Requests(bool throwOnLastRequest)
     {
         var connections = new McpPublicConnections();
         McpPublicConnections.Connection connection = Admit(connections, Peer(0), McpPublicAdmission.Normal);
-        for (int request = 1; request < 256; ++request)
-            Assert.False(connection.CloseAfterRequest());
-        Assert.True(connection.CloseAfterRequest());
-        connections.Leave(connection);
-        Assert.False(Admit(connections, Peer(0), McpPublicAdmission.Normal).CloseAfterRequest());
+
+        // Exercise real Kestrel response completion without binding a socket.
+        var incoming = new Pipe();
+        var outgoing = new Pipe();
+        await using var listener = new PipeListener(new ScreenedTransport(incoming.Reader, outgoing.Writer));
+        var options = new KestrelServerOptions();
+        options.Listen(listener.EndPoint, endpoint =>
+        {
+            endpoint.Protocols = HttpProtocols.Http1;
+            endpoint.Use(next => async transport =>
+            {
+                try { await next(transport); }
+                finally { await outgoing.Writer.CompleteAsync(); }
+            });
+        });
+        using var server = new KestrelServer(Options.Create(options), listener, NullLoggerFactory.Instance);
+        int handled = 0;
+        var application = new PipeApplication(context =>
+        {
+            connection.CountRequest(context);
+            if (Interlocked.Increment(ref handled) == 256 && throwOnLastRequest)
+                throw new InvalidOperationException("Fixture request failed before writing a response.");
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
+            return Task.CompletedTask;
+        });
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        await server.StartAsync(application, deadline.Token);
+        using Stream client = outgoing.Reader.AsStream(leaveOpen: true);
+        try
+        {
+            byte[] request = "GET / HTTP/1.1\r\nHost: fixture.example\r\n\r\n"u8.ToArray();
+            for (int count = 1; count < 256; ++count)
+            {
+                await incoming.Writer.WriteAsync(request, deadline.Token);
+                var response = await RawHttp.ReadDatedResponseAsync(client, deadline.Token);
+                Assert.Equal(204, response.Status);
+                Assert.False(response.Closed);
+            }
+
+            // Queue request 257 before receiving the last response. It must never reach the application.
+            byte[] pipelined = [.. request, .. request];
+            await incoming.Writer.WriteAsync(pipelined, deadline.Token);
+            var last = await RawHttp.ReadDatedResponseAsync(client, deadline.Token);
+            Assert.Equal(throwOnLastRequest ? 500 : 204, last.Status);
+            if (!throwOnLastRequest) Assert.True(last.Closed);
+            Assert.Equal(0, await client.ReadAsync(new byte[1], deadline.Token));
+            Assert.Equal(256, Volatile.Read(ref handled));
+        }
+        finally
+        {
+            await incoming.Writer.CompleteAsync();
+            await outgoing.Reader.CompleteAsync();
+            await server.StopAsync(deadline.Token);
+        }
     }
 
     [Fact]
@@ -214,6 +275,40 @@ public sealed class McpPublicLimitTests
     }
 
     private static McpClientMetadata Client(int index) => new("fixture-" + index, "Fixture " + index, ["https://client.example/callback"], "web");
+
+    private sealed class PipeApplication(RequestDelegate handle) : IHttpApplication<HttpContext>
+    {
+        public HttpContext CreateContext(IFeatureCollection features) => new DefaultHttpContext(features);
+        public Task ProcessRequestAsync(HttpContext context) => handle(context);
+        public void DisposeContext(HttpContext context, Exception? exception) { }
+    }
+
+    private sealed class PipeListener(IDuplexPipe transport) : IConnectionListenerFactory, IConnectionListener
+    {
+        private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int accepted;
+
+        public EndPoint EndPoint { get; } = new DnsEndPoint("fixture.example", 80);
+
+        public ValueTask<IConnectionListener> BindAsync(EndPoint endpoint, CancellationToken cancellationToken = default) => new(this);
+
+        public async ValueTask<ConnectionContext?> AcceptAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref accepted, 1) == 0)
+                return new DefaultConnectionContext("public-limit-test") { Transport = transport };
+
+            await stopped.Task.WaitAsync(cancellationToken);
+            return null;
+        }
+
+        public ValueTask UnbindAsync(CancellationToken cancellationToken = default)
+        {
+            stopped.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => UnbindAsync();
+    }
 
     private sealed class LimitClock : TimeProvider
     {

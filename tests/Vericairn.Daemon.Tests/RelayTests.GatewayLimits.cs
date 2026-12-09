@@ -81,6 +81,30 @@ public partial class RelayTests
     }
 
     [Fact]
+    public async Task GatewayClientHelloStartsReportTotalCapacityAndReset()
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain, gatewayLogger: log);
+        using var hello = new MemoryStream(TlsRecord(22, GatewayClientHello(null)), writable: false);
+        for (int attempt = 0; attempt < 1024; attempt++)
+        {
+            hello.Position = 0;
+            await relay.Server.ForwardGatewayAsync(hello, GatewaySource(1 + attempt / 64), TestStop);
+            Assert.Equal(hello.Length, hello.Position);
+        }
+
+        await GatewayClosesBeforeReadingAsync(relay, GatewaySource(17), TestStop);
+        Assert.Equal("Public MCP gateway limit gateway-starts-total refused: peer=ipv6-/64, count=1024, capacity=1024",
+            Assert.Single(log.Warnings));
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        hello.Position = 0;
+        await relay.Server.ForwardGatewayAsync(hello, GatewaySource(17), TestStop);
+        Assert.Equal(hello.Length, hello.Position);
+    }
+
+    [Fact]
     public async Task GatewayPendingClientHellosLeaveACapacityShareForAnotherSource()
     {
         var log = new GatewayRefusalLogger();
@@ -245,13 +269,15 @@ public partial class RelayTests
     public async Task FullGatewayRequestQueueLeavesRoomForAPairedJoin()
     {
         var clock = new ManualTime(DateTimeOffset.UtcNow);
-        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string address = AddressOf(owner);
         string name = GatewayName(owner);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
+        using var abandonFirst = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using WebSocket control = await relay.RegisterAsync(address, owner, serverName: name, waitBeforeRequests: resume.Task);
 
@@ -271,10 +297,17 @@ public partial class RelayTests
             for (int source = 1; source <= 136; source++)
             {
                 var client = new MemoryStream(hello, writable: false);
-                Task forwarding = relay.Server.ForwardGatewayAsync(client, GatewaySource(source), stop);
+                Task forwarding = relay.Server.ForwardGatewayAsync(client, GatewaySource(source), source == 1 ? abandonFirst.Token : stop);
                 pending.Add((client, forwarding));
                 Assert.False(forwarding.IsCompleted);
             }
+
+            // A closed source frees a live stream slot while its request still waits on the control channel.
+            await abandonFirst.CancelAsync();
+            await pending[0].Forwarding.WaitAsync(stop);
+            await RefuseGatewayAsync(relay, hello, stop, GatewaySource(137));
+            Assert.Equal("Public MCP gateway limit gateway-request-queue refused: peer=ipv6-/64, count=136, capacity=136",
+                Assert.Single(log.Warnings));
 
             joining = relay.Server.HandleAsync(paired, "paired", stop);
             Assert.False(joining.IsCompleted, "The paired join should queue even when the gateway queue is full.");

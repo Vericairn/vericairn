@@ -113,6 +113,41 @@ public partial class RelayTests
     }
 
     [Theory]
+    [InlineData("192.0.2.1", "::ffff:192.0.2.1", "192.0.2.2", "ipv4")]
+    [InlineData("2001:db8:1:1::1", "2001:db8:1:1::2", "2001:db8:1:2::1", "ipv6-/64")]
+    public void AcmeForwardingsRefuseOneSourceAndLeaveSlotsForAnother(string source, string samePeer, string otherPeer, string peerClass)
+    {
+        var messages = new List<string>();
+        var forwards = new RuntimeRelay.GatewayForwardings(acme: true, new McpPublicLimitLog(TimeProvider.System, messages.Add));
+        var pending = new List<TaskCompletionSource>();
+
+        for (int index = 0; index < 3; index++) Open(source);
+        Open(samePeer);
+        Assert.Equal(3, pending.Count);
+        Assert.Equal($"public MCP limit gateway-acme-peer-streams refused: peer={peerClass}, peer-count=3, total-count=3",
+            Assert.Single(messages));
+
+        Open(otherPeer);
+        Assert.Equal(4, pending.Count);
+
+        pending[0].SetResult();
+        Open(samePeer);
+        Assert.Equal(5, pending.Count);
+
+        for (int index = 10; index < 18; index++) Open($"192.0.2.{index}");
+        Open("192.0.2.18");
+        Assert.Equal(13, pending.Count);
+        Assert.Equal("public MCP limit gateway-acme-streams refused: peer=ipv4, total-count=12", messages[1]);
+
+        void Open(string address) => forwards.Open(IPAddress.Parse(address), () =>
+        {
+            var forward = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Add(forward);
+            return forward.Task;
+        });
+    }
+
+    [Theory]
     [InlineData(false, 144, "gateway-streams")]
     [InlineData(true, 12, "gateway-acme-streams")]
     public async Task PublicRelayStreamsLeavePairedCapacityAvailable(bool acme, int capacity, string limitName)
@@ -166,11 +201,19 @@ public partial class RelayTests
             // Fill the public allowance with ordinary streams and leave each stream open.
             for (int index = 1; index <= capacity; index++)
             {
+                if (acme && index == 4)
+                {
+                    await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: RelayProtocol.RandomId(), ServerName: name)
+                    {
+                        SourceAddress = "::ffff:192.0.2.1",
+                    }, stop);
+                }
+
                 string nonce = RelayProtocol.RandomId();
-                IPAddress source = IPAddress.Parse($"192.0.2.{index}");
+                string source = acme && index <= 3 ? "192.0.2.1" : $"192.0.2.{index}";
                 await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: nonce, ServerName: name)
                 {
-                    SourceAddress = source.ToString(),
+                    SourceAddress = source,
                 }, stop);
                 WebSocket stream = await relay.NextAsync(stop);
                 heldSockets.Add(stream);
@@ -181,6 +224,11 @@ public partial class RelayTests
                 {
                     heldSockets.Add(await responder.AcceptTcpClientAsync(stop));
                 }
+            }
+
+            if (acme)
+            {
+                Assert.Contains("public MCP limit gateway-acme-peer-streams refused: peer=ipv4, peer-count=3, total-count=3", log);
             }
 
             // With a shared pool these paired streams would compete with the full public pool.

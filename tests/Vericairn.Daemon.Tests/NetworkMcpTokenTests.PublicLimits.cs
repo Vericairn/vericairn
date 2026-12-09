@@ -58,16 +58,27 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     [Fact]
+    public void CrossAddressPublicConnectionScheduleFillsTheTotalReserve()
+    {
+        var connections = new McpPublicConnections();
+        for (int index = 0; index < McpPublicConnections.HardTotalLimit; ++index)
+        {
+            Assert.NotNull(connections.Enter(TotalTestPeer(index), out McpPublicAdmission admission, out _));
+            Assert.Equal(index < McpPublicConnections.TotalLimit ? McpPublicAdmission.Normal : McpPublicAdmission.SoftTotal, admission);
+        }
+
+        Assert.Null(connections.Enter(TotalTestPeer(McpPublicConnections.HardTotalLimit), out McpPublicAdmission refusal, out McpPublicUsage usage));
+        Assert.Equal(McpPublicAdmission.HardTotal, refusal);
+        Assert.Equal(new McpPublicUsage(33, 136), usage);
+    }
+
+    [Fact]
     public async Task FullPublicListenerAndDeviceStreamsLeaveTheLocalSocketAvailable()
     {
         var log = new ConcurrentQueue<string>();
         int publicConnections = 0;
-        // Model three distinct peers over loopback while exercising the normal per-peer and total caps.
-        await using PublicHarness fixture = await PublicHarness.StartAsync(connectionPeer: _ =>
-        {
-            int connection = Interlocked.Increment(ref publicConnections) - 1;
-            return new IPAddress([192, 0, 2, (byte)(1 + connection / 48)]);
-        }, log: log.Enqueue);
+        await using PublicHarness fixture = await PublicHarness.StartAsync(
+            connectionPeer: _ => TotalTestPeer(Interlocked.Increment(ref publicConnections) - 1), log: log.Enqueue);
         DeviceRequestSigner[] signers = [CreateDevice(fixture.Estate.OperatorId, "Operator desktop"),
             CreateDevice(fixture.Estate.OperatorId, "Operator laptop"), CreateDevice(fixture.Estate.BuilderId, "Builder desktop"),
             CreateDevice(fixture.Estate.BuilderId, "Builder laptop")];
@@ -98,20 +109,23 @@ public sealed partial class NetworkMcpTokenTests
                 Assert.Equal(HttpStatusCode.OK, health.StatusCode);
             }
 
-            HttpClient[] publicClients = [.. Enumerable.Range(0, 128).Select(_ => Keep(fixture.NewPublicClient()))];
+            const int normal = McpPublicConnections.TotalLimit;
+            const int hard = McpPublicConnections.HardTotalLimit;
+            HttpClient[] publicClients = [.. Enumerable.Range(0, normal).Select(_ => Keep(fixture.NewPublicClient()))];
             await FillPublicSlotsAsync(publicClients);
 
-            Assert.Equal(128, Volatile.Read(ref publicConnections));
-            await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.ServiceUnavailable, "total-connections",
-                normal: 128, hard: 136);
+            Assert.Equal(normal, Volatile.Read(ref publicConnections));
+            await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.ServiceUnavailable, "total-connections", normal, hard,
+                softPeerCount: CountTotalTestPeers(normal), hardPeerCount: CountTotalTestPeers(hard), whileFull: async () =>
+                {
+                    Assert.Equal(EventRoutes.StreamsPerRuntime, fixture.Host.EventStreams.Total);
+                    using HttpResponseMessage refused = await api[0].GetAsync("/v1/events", Stop);
+                    Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
+                    using var owner = new VericairnClient(fixture.Host.Endpoint);
+                    Assert.Equal(fixture.Estate.Estate.Id, (await owner.HealthAsync(Stop)).Estate);
+                });
             publicClients[0].Dispose();
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.ServiceUnavailable);
-
-            Assert.Equal(EventRoutes.StreamsPerRuntime, fixture.Host.EventStreams.Total);
-            using HttpResponseMessage refused = await api[0].GetAsync("/v1/events", Stop);
-            Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
-            using var owner = new VericairnClient(fixture.Host.Endpoint);
-            Assert.Equal(fixture.Estate.Estate.Id, (await owner.HealthAsync(Stop)).Estate);
         }
         finally
         {
@@ -146,7 +160,7 @@ public sealed partial class NetworkMcpTokenTests
         {
             await FillPublicSlotsAsync(held);
             await AssertPublicCapacityAsync(fixture, log, HttpStatusCode.TooManyRequests, "peer-connections",
-                normal: 48, hard: 50);
+                normal: 48, hard: 50, softPeerCount: 48, hardPeerCount: 50);
             held[0].Dispose();
             await AssertPublicResponseAfterCleanupAsync(fixture, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests);
         }
@@ -307,7 +321,7 @@ public sealed partial class NetworkMcpTokenTests
     }
 
     private static async Task AssertPublicCapacityAsync(PublicHarness fixture, ConcurrentQueue<string> log,
-        HttpStatusCode refusal, string limit, int normal, int hard)
+        HttpStatusCode refusal, string limit, int normal, int hard, int softPeerCount, int hardPeerCount, Func<Task>? whileFull = null)
     {
         // Fill the reserve without sending requests, so none of the refusal connections can close before the hard-limit probe.
         var reserve = new List<SslStream>();
@@ -320,8 +334,9 @@ public sealed partial class NetworkMcpTokenTests
             prompt.CancelAfter(TimeSpan.FromSeconds(3));
             var issuer = new Uri(fixture.Issuer);
             await ObserveIdleCloseAsync(issuer.Port, prompt.Token);
-            string message = PublicLimitLogMessage("hard-" + limit, PeerCount(hard), hard);
+            string message = PublicLimitLogMessage("hard-" + limit, hardPeerCount, hard);
             while (!log.Contains(message)) await Task.Delay(TimeSpan.FromMilliseconds(10), prompt.Token);
+            if (whileFull is not null) await whileFull();
 
             // Admission precedes path routing and application body validation on a reserve connection.
             string request = refusal == HttpStatusCode.TooManyRequests
@@ -333,14 +348,29 @@ public sealed partial class NetworkMcpTokenTests
             Assert.StartsWith($"HTTP/1.1 {(int)refusal} ", raw, StringComparison.Ordinal);
             Assert.Contains("\r\nRetry-After: 5\r\n", raw, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("\r\nConnection: close\r\n", raw, StringComparison.OrdinalIgnoreCase);
-            AssertPublicLimitLog(log, limit, PeerCount(normal), normal);
+            AssertPublicLimitLog(log, limit, softPeerCount, normal);
         }
         finally
         {
             foreach (SslStream pending in reserve) pending.Dispose();
         }
+    }
 
-        int PeerCount(int count) => refusal == HttpStatusCode.TooManyRequests ? count : (count - 1) % 48 + 1;
+    private static IPAddress TotalTestPeer(int connection)
+    {
+        const int normal = McpPublicConnections.TotalLimit;
+        const int reserve = McpPublicConnections.HardTotalLimit - normal;
+        // Fill serving peers in groups of 48. The last serving peer and seven additional peers each hold one reserve.
+        // The hard-limit probe returns to the first reserve peer, which still has room in its own reserve.
+        int peer = connection < normal ? connection / McpPublicConnections.PeerLimit
+            : (normal - 1) / McpPublicConnections.PeerLimit + (connection - normal) % reserve;
+        return new IPAddress([192, 0, 2, (byte)(1 + peer)]);
+    }
+
+    private static int CountTotalTestPeers(int attempt)
+    {
+        IPAddress peer = TotalTestPeer(attempt);
+        return Enumerable.Range(0, attempt).Count(index => peer.Equals(TotalTestPeer(index)));
     }
 
     private static void AssertPublicLimitLog(IEnumerable<string> log, string limit, int peerCount, int total) =>

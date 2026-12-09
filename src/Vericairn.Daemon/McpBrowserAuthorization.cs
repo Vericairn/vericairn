@@ -117,11 +117,13 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
         }
     }
 
-    internal McpTokenGrant? Exchange(string secret, string client, string redirect, string resource, string verifier)
+    internal (McpTokenResponse? Response, string? Device, bool AtCapacity) Exchange(
+        string secret, string client, string redirect, string resource, string verifier,
+        Func<McpTokenGrant, (McpTokenResponse? Response, bool AtCapacity)> issue)
     {
         if (secret.Length != 43 || verifier.Length is < 43 or > 128 || verifier.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or '~')))
         {
-            return null;
+            return default;
         }
 
         string hash = McpTokenStore.Hash(secret);
@@ -132,11 +134,21 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
                 || exchange.Request.Redirect != redirect || exchange.Request.Challenge != McpTokenStore.Hash(verifier)
                 || exchange.Grant.Resource != resource)
             {
-                return null;
+                return default;
             }
 
-            exchanges.Remove(hash);
-            return exchange.Grant;
+            bool atCapacity = false;
+            try
+            {
+                // Keep concurrent exchanges of this code serialized through token-family creation.
+                (McpTokenResponse? response, atCapacity) = issue(exchange.Grant);
+                return (response, response is not null ? exchange.Grant.Device : null, atCapacity);
+            }
+            finally
+            {
+                // A capacity refusal guarantees that no family was created and the code can be retried.
+                if (!atCapacity) exchanges.Remove(hash);
+            }
         }
     }
 

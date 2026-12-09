@@ -835,18 +835,23 @@ Public MCP, token and other OAuth requests have separate per-minute address and 
 those budgets gets `429` with `Retry-After: 60`. A public MCP request over a concurrent call, session or stream limit gets
 `429` with `Retry-After: 5`. OAuth state limits also log the allowance reached. When pending authorization or
 outstanding code exchanges reach capacity, the runtime shows the browser its own `503` page explaining the delay.
-Token-family capacity returns a `503 temporarily_unavailable` response from the token endpoint. Registration
-capacity returns `429` and logs the pending peer, pending total or combined registry allowance. All four OAuth
-state limits send `Retry-After: 60`.
+Token-family capacity returns a `503 temporarily_unavailable` response from the token endpoint. After the retry delay,
+the client can resend the same authorization code while it remains valid. The code is valid for five minutes and can be
+exchanged successfully once. Registration capacity returns `429` and logs the pending peer, pending total or combined
+registry allowance. All four OAuth state limits send `Retry-After: 60`.
 
 The relay forwards up to 50 concurrent streams from one address to a gateway name and 136 to the name overall, giving
 the runtime room to issue its HTTPS overload replies. The relay also caps raw gateway streams at 64 per source across
 names, 144 per registration peer across names and 256 overall. These limits bound shared transport state, with
 ten-second admission windows bounding handshake churn. The relay logs which limit refused a connection. Its public
 port forwards TLS bytes to the runtime, so a refusal at the relay closes the TCP connection before an HTTPS reply.
+The relay uses two 16 KiB copy buffers per forward, about 32 KiB per connection or 8 MiB at the 256-connection cap.
+Retained ClientHello data can add up to 64 KiB per connection, or 16 MiB of payload across that cap. Parser allocations,
+WebSocket and socket buffers add overhead, as do TLS and HTTP state at the runtime.
 The runtime caps MCP forwarding at 144 streams to allow eight handoffs beyond the listener's hard cap while streams
-open or close. ACME forwarding has a separate cap of 12 because it sends each connection directly to the loopback
-challenge responder, with sockets and copy buffers of its own. See
+open or close. ACME sends each connection directly to the loopback challenge responder. Its cap of three forwards per
+IPv4 address or IPv6 `/64` leaves nine of its 12 slots available to other sources. The loopback copies use about 32 KiB
+per forward or 384 KiB across all 12 slots, plus socket and WebSocket state. Refusals are logged at the runtime. See
 [Public MCP through a relay gateway](cli.md#public-mcp-through-a-relay-gateway-095).
 
 ## Agent progress claims (0.7.0)

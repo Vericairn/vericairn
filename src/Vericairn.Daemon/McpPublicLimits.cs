@@ -3,6 +3,8 @@
 
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http;
 
 namespace Vericairn.Daemon;
 
@@ -63,8 +65,19 @@ internal sealed class McpPublicConnections
         internal bool InReserve { get; set; } = inReserve;
         private int requests;
 
-        // The public listener serves HTTP/1.1, with one request at a time on each connection.
-        internal bool CloseAfterRequest() => ++requests == RequestsPerConnection;
+        internal void CountRequest(HttpContext context)
+        {
+            // The public listener serves HTTP/1.1, with one request at a time on each connection.
+            if (++requests != RequestsPerConnection) return;
+
+            context.Response.Headers.Connection = "close";
+            // Kestrel can replace the headers on an exception. End keep-alive after it sends any final response.
+            context.Response.OnCompleted(() =>
+            {
+                context.Features.Get<IConnectionLifetimeNotificationFeature>()?.RequestClose();
+                return Task.CompletedTask;
+            });
+        }
     }
 
     internal Connection? Enter(IPAddress peer, out McpPublicAdmission admission, out McpPublicUsage usage)

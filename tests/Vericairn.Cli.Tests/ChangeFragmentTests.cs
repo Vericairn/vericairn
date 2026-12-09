@@ -97,6 +97,55 @@ public sealed partial class ChangeFragmentTests
         Assert.Contains("`vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Fix198ReplacesBothRemote10GatewayLimitParagraphs()
+    {
+        string root = RepositoryRoot();
+        const string heading = "In \"Network MCP limits (0.9.2)\", after applying REMOTE-10, replace the paragraph beginning ";
+        const string gatewayStart = "The gateway accepts up to 256 concurrent public connections";
+        const string runtimeStart = "The runtime receives the address";
+        string path = Path.Combine(root, "docs", "changes", "0.9.5", "FIX-198.md");
+        string guide = File.ReadAllText(Path.Combine(root, "docs", "limitations-and-platforms.md")).ReplaceLineEndings("\n").TrimEnd();
+        if (File.Exists(path))
+        {
+            string original = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.5", "REMOTE-10.md")).ReplaceLineEndings("\n");
+            string[] originalParagraphs = original.Replace("\n>\n", "\n\n", StringComparison.Ordinal)
+                .Split("\n\n").Select(Unquote).ToArray();
+            string[] placements = File.ReadAllText(path).ReplaceLineEndings("\n").Split("\n### ");
+            foreach (string start in new[] { gatewayStart, runtimeStart })
+            {
+                Assert.Single(originalParagraphs, paragraph => paragraph.StartsWith(start, StringComparison.Ordinal));
+                string replacement = Assert.Single(placements, part => part.StartsWith(heading + $"\"{start}\"\n\n", StringComparison.Ordinal));
+                guide += "\n\n" + Unquote(replacement[(replacement.IndexOf("\n\n", StringComparison.Ordinal) + 2)..]);
+            }
+        }
+
+        string[] paragraphs = guide.Split("\n\n").Select(Unquote).ToArray();
+        string gateway = Assert.Single(paragraphs, paragraph => paragraph.StartsWith(gatewayStart, StringComparison.Ordinal));
+        Assert.Contains("64 concurrent connections and 128 attempts", gateway, StringComparison.Ordinal);
+        Assert.Contains("136 concurrent streams and 272 starts", gateway, StringComparison.Ordinal);
+        Assert.Contains("50 concurrent streams and 100 starts", gateway, StringComparison.Ordinal);
+        Assert.Contains("144 concurrent streams", gateway, StringComparison.Ordinal);
+        string runtime = Assert.Single(paragraphs, paragraph => paragraph.StartsWith(runtimeStart, StringComparison.Ordinal));
+        Assert.Contains("three streams per source and 12 overall", runtime, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PublicMcpGuideExplainsSameCodeRetry()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("the client can resend the same authorization code while it remains valid.", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PublicMcpGuideSizesForwardingMemory()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("32 KiB per connection or 8 MiB at the 256-connection cap", guide, StringComparison.Ordinal);
+        Assert.Contains("64 KiB per connection, or 16 MiB of payload", guide, StringComparison.Ordinal);
+        Assert.Contains("384 KiB across all 12 slots", guide, StringComparison.Ordinal);
+    }
+
     private static string Unquote(string text) =>
         text.ReplaceLineEndings("\n").Replace("\n> ", "\n", StringComparison.Ordinal).TrimStart('>', ' ').ReplaceLineEndings(" ").TrimEnd();
 

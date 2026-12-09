@@ -2,7 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
 using Vericairn.Records.Tests;
@@ -31,6 +35,115 @@ public sealed partial class McpOAuthMetadataTests
         Reply refused = await SendAsync(oauth, "/oauth/authorize", query: query, peer: CapacityPeer(0));
         AssertBrowserCapacity(refused);
         AssertCapacityLog(messages, limit);
+    }
+
+    [Theory]
+    [InlineData("/oauth/token", 60, false, "token-requests-peer")]
+    [InlineData("/oauth/token", 512, true, "token-requests-total")]
+    [InlineData("/.well-known/oauth-authorization-server", 512, true, "oauth-requests-total")]
+    public async Task PublicOAuthRateRefusalsNameTheirBudgetAndScope(string path, int count, bool distinctPeers, string limit)
+    {
+        using var estate = new TestEstate(3);
+        var messages = new List<string>();
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        await using DaemonHost host = CreateHost(estate, time, messages.Add);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        bool tokenPath = path == "/oauth/token";
+        Dictionary<string, string>? form = tokenPath ? InvalidCodeRequest() : null;
+        int expectedStatus = tokenPath ? StatusCodes.Status400BadRequest : StatusCodes.Status200OK;
+        int peerCount = distinctPeers ? 32 : 1;
+
+        for (int index = 0; index < count; ++index)
+        {
+            Reply admitted = await SendAsync(oauth, path, form: form, peer: CapacityPeer(index % peerCount));
+            Assert.Equal(expectedStatus, admitted.Status);
+        }
+
+        Reply refused = await SendAsync(oauth, path, form: form, peer: CapacityPeer(0));
+        Assert.Equal(StatusCodes.Status429TooManyRequests, refused.Status);
+        Assert.Equal("60", refused.Headers.RetryAfter.ToString());
+        string line = Assert.Single(messages, line => line.StartsWith("public MCP limit", StringComparison.Ordinal));
+        Assert.Equal($"public MCP limit {limit} refused: peer=ipv4, peer-count={count / peerCount}, total-count={count}", line);
+
+        if (tokenPath)
+        {
+            Assert.Equal(StatusCodes.Status200OK, (await SendAsync(oauth, "/.well-known/oauth-authorization-server", peer: CapacityPeer(0))).Status);
+        }
+        else
+        {
+            AssertError(await SendAsync(oauth, "/oauth/token", form: InvalidCodeRequest(), peer: CapacityPeer(0)), "invalid_grant");
+        }
+    }
+
+    [Fact]
+    public async Task PublicStatelessCallsReportDeviceCapacity()
+    {
+        const string modern = "2026-07-28";
+        using var estate = new TestEstate(3);
+        var messages = new List<string>();
+        await using DaemonHost host = CreateHost(estate, log: messages.Add);
+        AdmitAdministrator(estate, host.Service);
+        McpOAuth oauth = CreateOAuth(host, estate);
+        string verifier = McpTokenStore.RandomValue(32);
+        (string transaction, string cookie) = await ProveApprovalAsync(oauth, estate, ChatGptId, ChatGptRedirect, verifier, "call-capacity");
+        Reply approved = await SendAsync(oauth, "/oauth/authorize", cookie: cookie, form: new()
+        {
+            ["transaction"] = transaction, ["action"] = "approve",
+        });
+        Assert.Equal(StatusCodes.Status302Found, approved.Status);
+        Reply exchanged = await SendAsync(oauth, "/oauth/token", form: new()
+        {
+            ["grant_type"] = "authorization_code", ["client_id"] = ChatGptId, ["resource"] = Resource,
+            ["code"] = Assert.Single(CallbackValues(approved.Headers.Location.ToString())["code"])!,
+            ["redirect_uri"] = ChatGptRedirect, ["code_verifier"] = verifier,
+        });
+        Assert.Equal(StatusCodes.Status200OK, exchanged.Status);
+
+        var source = IPAddress.Parse("192.0.2.8");
+        await using var connection = new DefaultConnectionContext { RemoteEndPoint = new IPEndPoint(source, 12345) };
+        var http = new DefaultHttpContext { RequestAborted = TestContext.Current.CancellationToken };
+        http.Features.Set<IConnectionItemsFeature>(connection);
+        http.Connection.RemoteIpAddress = source;
+        http.Request.Method = HttpMethods.Post;
+        http.Request.Scheme = "https";
+        http.Request.Host = new HostString(Authority);
+        http.Request.Path = "/mcp";
+        http.Request.ContentType = "application/json";
+        http.Request.Headers.Accept = "application/json, text/event-stream";
+        http.Request.Headers.Authorization = "Bearer " + exchanged.Value("access_token");
+        http.Request.Headers["MCP-Protocol-Version"] = modern;
+        http.Request.Headers["Mcp-Method"] = "tools/list";
+        JsonObject message = McpWire.Request("tools/list", new JsonObject
+        {
+            ["_meta"] = new JsonObject
+            {
+                ["io.modelcontextprotocol/protocolVersion"] = modern,
+                ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject(),
+            },
+        });
+        using var body = new MemoryStream(Encoding.UTF8.GetBytes(message.ToJsonString()));
+        using var response = new MemoryStream();
+        http.Request.Body = body;
+        http.Response.Body = response;
+
+        string device = Assert.Single(host.Service.Devices(), row => row.Profiles?.Contains(McpOAuth.Profile) == true).Id;
+        var calls = new List<IDisposable>();
+        try
+        {
+            for (int index = 0; index < 4; index++)
+                calls.Add(Assert.IsAssignableFrom<IDisposable>(host.Mcp.Sessions.TryCall(device)));
+
+            await host.TrackPublic(_ => oauth.InvokeAsync(http, request => host.Mcp.InvokeAsync(request,
+                _ => throw new InvalidOperationException("The public MCP endpoint should handle this request."))), direct: true)(connection);
+            Assert.Equal(StatusCodes.Status429TooManyRequests, http.Response.StatusCode);
+            Assert.Equal("5", http.Response.Headers.RetryAfter.ToString());
+            AssertCapacityLog(messages, "mcp-calls");
+            Assert.Equal(0, host.Mcp.Sessions.Count);
+        }
+        finally
+        {
+            foreach (IDisposable call in calls) call.Dispose();
+        }
     }
 
     [Theory]
@@ -108,11 +221,12 @@ public sealed partial class McpOAuthMetadataTests
     }
 
     [Fact]
-    public async Task TokenFamilyCapacityReportsOverloadForAValidCode()
+    public async Task TokenFamilyCapacityPreservesAValidCodeForOneSuccessfulRetry()
     {
         using var estate = new TestEstate(3);
         var messages = new List<string>();
-        await using DaemonHost host = CreateHost(estate, log: messages.Add);
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        await using DaemonHost host = CreateHost(estate, time, messages.Add);
         AdmitAdministrator(estate, host.Service);
         McpOAuth oauth = CreateOAuth(host, estate);
         DateTimeOffset now = host.Time.GetUtcNow();
@@ -121,7 +235,8 @@ public sealed partial class McpOAuthMetadataTests
         {
             var grant = new McpTokenGrant($"fixture-{index}", estate.BuilderId, "key", "admission", estate.OperatorId,
                 ChatGptId, Resource, "read", now.AddDays(1));
-            families.Add($"family-{index}", new(grant, null, [], [new("digest", now.AddMinutes(15), "read")]));
+            DateTimeOffset accessExpiry = now.AddMinutes(index == 0 ? 1 : 15);
+            families.Add($"family-{index}", new(grant, null, [], [new("digest", accessExpiry, "read")]));
         }
         byte[] stored = JsonSerializer.SerializeToUtf8Bytes(new McpTokenState("vericairn.mcp-token-families/1", families), ProtocolJson.Options);
         string path = Path.Combine(OAuthState(estate), McpTokenStore.FileName);
@@ -152,6 +267,13 @@ public sealed partial class McpOAuthMetadataTests
         Assert.Equal("60", refused.Headers.RetryAfter.ToString());
         AssertCapacityLog(messages, "token-families");
         Assert.Equal(stored, File.ReadAllBytes(path));
+
+        // The first access-only family expires by the time the advertised delay has passed.
+        time.Advance(TimeSpan.FromMinutes(1));
+        Reply retried = await SendAsync(oauth, "/oauth/token", form: exchange, peer: CapacityPeer(0));
+        Assert.Equal(StatusCodes.Status200OK, retried.Status);
+        Assert.Equal(StatusCodes.Status204NoContent, (await SendAsync(oauth, "/mcp", access: retried.Value("access_token"))).Status);
+        AssertError(await SendAsync(oauth, "/oauth/token", form: exchange, peer: CapacityPeer(0)), "invalid_grant");
     }
 
     private static IPAddress CapacityPeer(int index) => new([192, 0, 2, (byte)index]);
