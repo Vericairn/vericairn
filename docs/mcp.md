@@ -650,11 +650,23 @@ runtime therefore reaches nothing.
 
 **OAuth token mode (0.9.5).** A separately configured HTTPS listener accepts bearer access tokens for approved token
 devices under either revision. It serves only MCP, OAuth discovery and authorization. Discovery advertises S256, Client ID
-Metadata Documents, dynamic registration as a fallback and issuer identification in authorization responses. An administrator
-issues one approval code for an agent or service principal. Read scope exposes the read tools. Contribute scope also exposes
-the network contributor tools, whose records the runtime signs with that token device's key. A token is scoped to the listener's
-`/mcp` resource and lasts up to fifteen minutes. Refresh tokens rotate and reuse ends the family. Every request rechecks device
-standing, and revocation stops access. See [OAuth clients over public MCP](cli.md#oauth-clients-over-public-mcp-095).
+Metadata Documents, dynamic registration as a fallback and issuer identification in authorization responses. The token endpoint
+advertises only `none` for client authentication. A metadata document can declare `none` in `token_endpoint_auth_method` or
+include it in `token_endpoint_auth_methods_supported`, even if it prefers another method such as `private_key_jwt`. The runtime
+refuses documents that name a `client_secret` method or carry client secret fields. Clients exchange authorization codes with
+S256 PKCE. The token endpoint rejects client assertions with `invalid_client`.
+
+A metadata document without `application_type` is treated as native when every registered redirect uses HTTP with host
+`localhost`, `127.0.0.1` or `[::1]`. A document with both loopback HTTP and HTTPS redirects must declare `application_type`
+as `native`. During authorization, the port may vary for these loopback HTTP redirects. The rest of the registered URI must
+match exactly. The token request must repeat the authorization request's exact `redirect_uri`, including the port.
+
+An administrator issues one approval code for an agent or service principal. Consent shows the client and its origin. For a
+loopback callback, it also shows the callback origin and asks you to confirm that you started the client on this device.
+Read scope exposes the read tools. Contribute scope also exposes the network contributor tools, whose records the runtime
+signs with that token device's key. A token is scoped to the listener's `/mcp` resource and lasts up to fifteen minutes.
+Refresh tokens rotate and reuse ends the family. Every request rechecks device standing, and revocation stops access.
+See [OAuth clients over public MCP](cli.md#oauth-clients-over-public-mcp-095).
 
 **Session-based transport.** Each message is one POST of one JSON-RPC message, `application/json`, and each
 request is answered with one JSON body; a notification or a response gets `202` and no body. Batches

@@ -151,6 +151,7 @@ public sealed class McpTokenStateTests
             client_name = "Test client",
             redirect_uris = new[] { Redirect },
             application_type = application,
+            token_endpoint_auth_method = "none",
         });
 
         Assert.True(McpClientMetadata.IsDocumentId(Client));

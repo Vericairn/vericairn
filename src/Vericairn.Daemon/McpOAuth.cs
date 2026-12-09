@@ -29,6 +29,7 @@ internal sealed class McpOAuth
     private static readonly string[] GrantTypes = ["authorization_code", "refresh_token"];
     private static readonly string[] ChallengeMethods = ["S256"];
     private static readonly string[] ClientAuthentication = ["none"];
+    private static readonly string[] AuthorizationParameters = ["response_type", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
     private readonly DaemonHost host;
     private readonly McpPublicEndpoint endpoint;
     private readonly IDeviceKeyStore? custody;
@@ -272,7 +273,7 @@ internal sealed class McpOAuth
         if (client is null && id is not null && redirect is not null && McpClientMetadata.IsDocumentId(id))
             client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
 
-        if (client is null || client.Id != id || redirect is null || !client.Redirects.Contains(redirect, StringComparer.Ordinal))
+        if (client is null || client.Id != id || redirect is null || !client.MatchesRedirect(redirect))
         {
             await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
@@ -282,7 +283,8 @@ internal sealed class McpOAuth
         string? challenge = One(query["code_challenge"]);
         string? scope = ParseScope(One(query["scope"]), out bool includesRead);
         var request = new McpAuthorizationRequest(client, redirect, challenge ?? string.Empty, scope, state is { Length: <= 1024 } ? state : null, includesRead);
-        string? error = query.Any(p => p.Value.Count != 1) || challenge is not { Length: 43 } || !McpTokenStore.IsUrlValue(challenge)
+        string? error = AuthorizationParameters.Any(parameter => query[parameter].Count > 1)
+            || challenge is not { Length: 43 } || !McpTokenStore.IsUrlValue(challenge)
             || One(query["code_challenge_method"]) != "S256" || One(query["resource"]) != Resource || state is { Length: > 1024 }
             ? "invalid_request" : One(query["response_type"]) != "code" ? "unsupported_response_type" : scope == "invalid" ? "invalid_scope" : null;
         if (error is not null)
@@ -373,6 +375,13 @@ internal sealed class McpOAuth
     private async Task TokenAsync(HttpContext http)
     {
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
+        if (form is not null && (form.ContainsKey("client_assertion") || form.ContainsKey("client_assertion_type")))
+        {
+            // RFC 6749 § 5.2: an unsupported authentication method is invalid_client.
+            await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
+            return;
+        }
+
         if (form is null || One(form["client_id"]) is not string client || One(form["resource"]) != Resource
             || form.ContainsKey("client_secret") || http.Request.Headers.ContainsKey("Authorization"))
         {

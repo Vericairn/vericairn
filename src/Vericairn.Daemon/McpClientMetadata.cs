@@ -80,8 +80,9 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
 
         string? suppliedId = ReadString(document, "client_id");
         string? name = ReadString(document, "client_name");
-        string? application = ReadString(document, "application_type");
-        if (dynamic && !document.TryGetProperty("application_type", out _)) application = "web";
+        bool hasApplication = document.TryGetProperty("application_type", out JsonElement applicationType);
+        string? application = applicationType.ValueKind == JsonValueKind.String ? applicationType.GetString() : null;
+        if (dynamic && !hasApplication) application = "web";
         if ((!dynamic && suppliedId != id) || (dynamic && application is not ("web" or "native"))
             || string.IsNullOrWhiteSpace(name) || name.Length > 120 || name.Any(c => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f'
                 or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069')
@@ -96,25 +97,64 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
         foreach (JsonElement redirect in redirects.EnumerateArray())
         {
             string? text = redirect.ValueKind == JsonValueKind.String ? redirect.GetString() : null;
-            if (text is null || !SafeRedirect(text, application)) return null;
+            if (text is null || !SafeRedirect(text)) return null;
             validated.Add(text);
         }
+
+        if (!dynamic && !hasApplication && validated.All(redirect => LoopbackWithoutPort(redirect) is not null))
+            application = "native";
+        if (application != "native" && validated.Any(redirect => redirect.StartsWith("http:", StringComparison.OrdinalIgnoreCase)))
+            return null;
 
         return new McpClientMetadata(id, name, [.. validated], application);
     }
 
+    internal bool MatchesRedirect(string redirect)
+    {
+        if (Redirects.Contains(redirect, StringComparer.Ordinal)) return true;
+
+        string? loopback = LoopbackWithoutPort(redirect);
+        return loopback is not null && Redirects.Any(registered => LoopbackWithoutPort(registered) == loopback);
+    }
+
+    // Preserve the original spelling of all parts except the port (RFC 8252 § 8.4).
+    private static string? LoopbackWithoutPort(string redirect)
+    {
+        const string Scheme = "http://";
+        if (!redirect.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(redirect, UriKind.Absolute, out Uri? uri)
+            || uri.Host is not ("localhost" or "127.0.0.1" or "[::1]") || uri.Port <= 0)
+            return null;
+
+        int end = redirect.IndexOfAny(['/', '?', '#'], Scheme.Length);
+        if (end < 0) end = redirect.Length;
+        ReadOnlySpan<char> authority = redirect.AsSpan(Scheme.Length, end - Scheme.Length);
+        if (!authority.StartsWith(uri.Host, StringComparison.OrdinalIgnoreCase)) return null;
+
+        ReadOnlySpan<char> port = authority[uri.Host.Length..];
+        if (port.IsEmpty) return redirect;
+        return port[0] == ':' && port.Length > 1 && !port[1..].ContainsAnyExceptInRange('0', '9')
+            ? redirect.Remove(Scheme.Length + uri.Host.Length, port.Length)
+            : null;
+    }
+
     private static bool SupportsPublicClient(JsonElement document, bool dynamic)
     {
+        bool hasPreferred = document.TryGetProperty("token_endpoint_auth_method", out JsonElement preferred);
+        string? preferredMethod = preferred.ValueKind == JsonValueKind.String ? preferred.GetString() : null;
         if (document.TryGetProperty("client_secret", out _) || document.TryGetProperty("client_secret_expires_at", out _)
-            || document.TryGetProperty("token_endpoint_auth_method", out _) && ReadString(document, "token_endpoint_auth_method") != "none")
+            || hasPreferred && (preferredMethod is null || preferredMethod.StartsWith("client_secret", StringComparison.Ordinal)))
         {
             return false;
         }
 
-        if (dynamic || !document.TryGetProperty("token_endpoint_auth_methods_supported", out JsonElement methods)) return true;
+        // Dynamic registration chooses a single method in the registration response.
+        if (dynamic) return !hasPreferred || preferredMethod == "none";
+
+        bool supportsNone = preferredMethod == "none";
+        if (!document.TryGetProperty("token_endpoint_auth_methods_supported", out JsonElement methods)) return supportsNone;
         if (methods.ValueKind != JsonValueKind.Array) return false;
 
-        bool supportsNone = false;
         foreach (JsonElement method in methods.EnumerateArray())
         {
             if (method.ValueKind != JsonValueKind.String || method.GetString() is not string value
@@ -128,12 +168,12 @@ internal sealed record McpClientMetadata(string Id, string Name, string[] Redire
     private static string? ReadString(JsonElement document, string name) =>
         document.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static bool SafeRedirect(string text, string? application)
+    private static bool SafeRedirect(string text)
     {
         if (text.Length > 2048 || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\')
             || !Uri.TryCreate(text, UriKind.Absolute, out Uri? uri)
             || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0
-            || !(uri.Scheme == "https" && uri.Host.Length > 0 || uri.Scheme == "http" && uri.IsLoopback && application != "web"))
+            || !(uri.Scheme == "https" && uri.Host.Length > 0 || uri.Scheme == "http" && uri.IsLoopback))
         {
             return false;
         }

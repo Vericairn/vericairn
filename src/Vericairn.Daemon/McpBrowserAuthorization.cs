@@ -113,17 +113,24 @@ internal sealed class McpBrowserAuthorization(TimeProvider clock, string issuer)
     internal static Task PageAsync(HttpContext http, string id, PairingPlan? estate = null, McpApproval? approval = null, McpClientMetadata? client = null, string? redirect = null, bool denied = false)
     {
         static string Escape(string value) => WebUtility.HtmlEncode(value);
+        static string Origin(Uri uri) => new UriBuilder(uri) { Host = uri.IdnHost }.Uri.GetLeftPart(UriPartial.Authority);
+        Uri? callback = redirect is null ? null : new Uri(redirect);
         Uri? clientUri = client is not null && Uri.TryCreate(client.Id, UriKind.Absolute, out Uri? identifier)
             ? identifier
-            : redirect is null ? null : new Uri(redirect);
-        string? origin = clientUri is null ? null : new UriBuilder(clientUri) { Host = clientUri.IdnHost }.Uri.GetLeftPart(UriPartial.Authority);
+            : callback;
+        string origin = clientUri is null ? string.Empty : Origin(clientUri);
+        bool loopback = callback is { Scheme: "http", IsLoopback: true };
+        string callbackOrigin = loopback ? Origin(callback!) : origin;
+        string localCallback = callbackOrigin == origin ? string.Empty : "<dt>Local callback</dt><dd>" + Escape(callbackOrigin) + "</dd>";
+        string localWarning = loopback ? "<p>Approve only if you started this client on this device.</p>" : string.Empty;
         string message = denied ? "<p>The approval code could not be used.</p>" : string.Empty;
         string prompt = estate is null || approval is null || client is null
             ? "<label>Approval code <input name=\"approval_code\" required autocomplete=\"off\"></label> <button name=\"action\" value=\"prove\">Continue</button>"
             : "<dl><dt>Estate</dt><dd>" + Escape(estate.EstateName ?? estate.Estate) + "</dd><dt>Principal</dt><dd>"
                 + Escape(estate.PrincipalName ?? estate.Principal) + "</dd><dt>Client</dt><dd><bdi>" + Escape(client.Name)
-                + "</bdi></dd><dt>Client origin</dt><dd>" + Escape(origin ?? string.Empty) + "</dd><dt>Scope</dt><dd>" + Escape(approval.Scope) + "</dd><dt>Expires</dt><dd>" + Escape(RecordParser.FormatTimestamp(approval.ExpiresAt))
-                + "</dd></dl><p>Tool results go to this client and any model it uses.</p>"
+                + "</bdi></dd><dt>Client origin</dt><dd>" + Escape(origin) + "</dd>" + localCallback
+                + "<dt>Scope</dt><dd>" + Escape(approval.Scope) + "</dd><dt>Expires</dt><dd>" + Escape(RecordParser.FormatTimestamp(approval.ExpiresAt))
+                + "</dd></dl>" + localWarning + "<p>Tool results go to this client and any model it uses.</p>"
                 + "<button name=\"action\" value=\"approve\">Approve</button> <button name=\"action\" value=\"deny\">Deny</button>";
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
         // A same-origin form POST must carry the issuer Origin. Never send the page URL to the client callback.
