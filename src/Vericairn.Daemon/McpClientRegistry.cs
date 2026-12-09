@@ -43,7 +43,7 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
         }
     }
 
-    internal void Use(string id, DateTimeOffset until)
+    internal bool Use(string id, DateTimeOffset until)
     {
         lock (gate)
         {
@@ -52,12 +52,17 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
             Dictionary<string, ApprovedRegistration> all = Load();
             ApprovedRegistration? existing = all.GetValueOrDefault(id);
             McpClientMetadata? client = existing?.Client ?? pending.GetValueOrDefault(id)?.Client;
-            if (client is null || until <= now || existing?.Until >= until) return;
+            if (client is null || until <= now) return false;
+            if (existing?.Until >= until) return true;
 
-            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal) { [id] = new(client, until) };
+            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal)
+            {
+                [id] = new(client, until),
+            };
             McpTokenStore.WriteState(path, new RegistrationFile(next));
             approved = next;
             pending.Remove(id);
+            return true;
         }
     }
 

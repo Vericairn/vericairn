@@ -145,7 +145,7 @@ public sealed class DaemonHost : IAsyncDisposable
     private PublicMcpFailure? publicMcpFailure;
     private readonly McpPublicConnections publicConnections = new();
 
-    private DaemonHost(EstateService service, string endpointFile, string directory, DaemonOptions options, RuntimeCertificates? certificates, RuntimeIdentity? identity)
+    internal DaemonHost(EstateService service, string endpointFile, string directory, DaemonOptions options, RuntimeCertificates? certificates, RuntimeIdentity? identity)
     {
         Service = service;
         this.endpointFile = endpointFile;
@@ -157,6 +157,7 @@ public sealed class DaemonHost : IAsyncDisposable
         Pairings = new PairingRegistry(Time, service.PairingAuthorityRefusal);
         Authenticator = new RequestAuthenticator(service, options.ReplayCapacity, () => Identity?.PublicKey, Time);
         Endpoint = new DaemonEndpoint(string.Empty, string.Empty, Environment.ProcessId, string.Empty, service.Root, ApiVersion.Current);
+        Mcp = new McpEndpoint(this, options.Mcp == true, options.McpAllowedOrigins ?? []);
     }
 
     /// <summary>The service this daemon owns.</summary>
@@ -181,7 +182,7 @@ public sealed class DaemonHost : IAsyncDisposable
     internal TimeProvider Time { get; }
 
     /// <summary>Network MCP at /mcp (MCP-03): served when the operator turned it on, on the loopback and local-network listeners.</summary>
-    internal McpEndpoint Mcp { get; private set; } = null!;
+    internal McpEndpoint Mcp { get; }
 
     internal McpOAuth? OAuth { get; private set; }
 
@@ -321,8 +322,11 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         service.DesktopHandoffNode = identity?.Fingerprint;
-        var host = new DaemonHost(service, file, directory, options, certificates, identity);
-        host.Mcp = new McpEndpoint(host, options.Mcp ?? settings.Mcp, options.McpAllowedOrigins ?? settings.AllowedOrigins);
+        var host = new DaemonHost(service, file, directory, options with
+        {
+            Mcp = options.Mcp ?? settings.Mcp,
+            McpAllowedOrigins = options.McpAllowedOrigins ?? settings.AllowedOrigins,
+        }, certificates, identity);
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
@@ -602,7 +606,8 @@ public sealed class DaemonHost : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         if (publicMcpApp is not null)
             await publicMcpApp.DisposeAsync().ConfigureAwait(false);
-        await App.DisposeAsync().ConfigureAwait(false);
+        if (app is not null)
+            await app.DisposeAsync().ConfigureAwait(false);
         Certificates?.Dispose();
         DisposePublicMcpCertificate();
         schedule.Dispose();
@@ -1368,10 +1373,7 @@ public sealed class DaemonHost : IAsyncDisposable
             {
                 await registration.ConfigureAwait(false);
             }
-            if (publicMcpApp is not null)
-                await Task.WhenAll(App.StopAsync(), publicMcpApp.StopAsync()).ConfigureAwait(false);
-            else
-                await App.StopAsync().ConfigureAwait(false);
+            await Task.WhenAll(app?.StopAsync() ?? Task.CompletedTask, publicMcpApp?.StopAsync() ?? Task.CompletedTask).ConfigureAwait(false);
             if (sweeping is not null)
             {
                 await sweeping.ConfigureAwait(false);

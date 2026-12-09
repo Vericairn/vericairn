@@ -27,6 +27,80 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
+        Assert.Contains("Consent shows the client, its origin and the callback origin as written in the redirect", guide, StringComparison.Ordinal);
+        Assert.Contains("For any loopback callback over HTTP or HTTPS, consent asks you to confirm", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fix197ReplacesTheMcp04RedirectRuleInTheHeldApiGuide()
+    {
+        string root = RepositoryRoot();
+        string guidePath = Path.Combine(root, "docs", "api-v1.md");
+        string heldGuide = Unquote(File.ReadAllText(guidePath));
+        string fixPath = Path.Combine(root, "docs", "changes", "0.9.5", "FIX-197.md");
+        if (File.Exists(fixPath))
+        {
+            string mcpPath = Path.Combine(root, "docs", "changes", "0.9.5", "MCP-04.md");
+            string original = File.ReadAllText(File.Exists(mcpPath) ? mcpPath : guidePath).ReplaceLineEndings("\n");
+            const string paragraphStart = "From 0.9.5, the public HTTPS listener";
+            const string oldRule = "Authorization uses the code flow, S256 PKCE, an exact registered redirect and resource binding at authorization and exchange.";
+            string paragraph = Assert.Single(original.Split("\n\n").Select(Unquote),
+                part => part.StartsWith(paragraphStart, StringComparison.Ordinal));
+            Assert.Contains(oldRule, paragraph, StringComparison.Ordinal);
+
+            string fixFragment = File.ReadAllText(fixPath).ReplaceLineEndings("\n");
+            string placement = Assert.Single(fixFragment.Split("\n### "), part => part.StartsWith(
+                $"In \"Network MCP at /mcp (0.9.2)\", after applying MCP-04, replace the sentence beginning \"Authorization uses the code flow\" in the paragraph beginning \"{paragraphStart}\"\n\n",
+                StringComparison.Ordinal));
+            string replacement = placement[(placement.IndexOf("\n\n", StringComparison.Ordinal) + 2)..];
+            heldGuide = paragraph.Replace(oldRule, Unquote(replacement), StringComparison.Ordinal);
+        }
+
+        Assert.Contains("URI must match its registered value exactly, except that the port may vary for HTTP on the literal host `localhost` (case-insensitive), `127.0.0.1` or `[::1]`.", heldGuide, StringComparison.Ordinal);
+        Assert.Contains("The token request must repeat the exact redirect URI used at authorization, including the port.", heldGuide, StringComparison.Ordinal);
+        Assert.DoesNotContain("an exact registered redirect", heldGuide, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("docs/mcp.md", null)]
+    [InlineData("docs/api-v1.md", "docs/changes/0.9.5/FIX-197.md")]
+    public void PublicMcpGuidanceDistinguishesRepeatedKeysFromUnsupportedAuthentication(string path, string? fragment)
+    {
+        string root = RepositoryRoot();
+        string file = Path.Combine(root, path);
+        if (fragment is not null && File.Exists(Path.Combine(root, fragment))) file = Path.Combine(root, fragment);
+        string text = Unquote(File.ReadAllText(file));
+        Assert.Contains("returns `invalid_client` for an `Authorization` header", text, StringComparison.Ordinal);
+        Assert.Contains("Without that header, a form with repeated keys returns `invalid_request`.", text, StringComparison.Ordinal);
+        Assert.Contains("A well-formed form with a client secret or an assertion field returns `invalid_client`.", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("docs/mcp.md", null)]
+    [InlineData("docs/api-v1.md", "docs/changes/0.9.5/FIX-197.md")]
+    public void PublicMcpGuidanceCoversApprovalOrderingAndUndeliveredCodes(string path, string? fragment)
+    {
+        string root = RepositoryRoot();
+        string file = Path.Combine(root, path);
+        if (fragment is not null && File.Exists(Path.Combine(root, fragment))) file = Path.Combine(root, fragment);
+        string text = Unquote(File.ReadAllText(file));
+        Assert.Contains("The runtime shows a scope refusal on its own page and consumes the proven approval code.", text, StringComparison.Ordinal);
+        Assert.Contains("Choosing Deny on the consent page shows a runtime page that names the client and callback origin.", text, StringComparison.Ordinal);
+        Assert.Contains("sends `access_denied` to the current transaction's exact callback URI, including its port, only if you choose Return to client.", text, StringComparison.Ordinal);
+        Assert.Contains("admits the device, saves any dynamic registration and stores the authorization code before sending the redirect.", text, StringComparison.Ordinal);
+        Assert.Contains("A failure to send the redirect leaves the completed approval in place.", text, StringComparison.Ordinal);
+        Assert.Contains("An undelivered authorization code expires at most five minutes after approval, or sooner if the authorization expires earlier.", text, StringComparison.Ordinal);
+        Assert.Contains("A newly admitted device has no access or refresh token", text, StringComparison.Ordinal);
+        Assert.Contains("`vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`", text, StringComparison.Ordinal);
+    }
+
+    private static string Unquote(string text) =>
+        text.ReplaceLineEndings("\n").Replace("\n> ", "\n", StringComparison.Ordinal).TrimStart('>', ' ').ReplaceLineEndings(" ").TrimEnd();
+
+    [Fact]
     public void Run07DocumentsTheDiagnosticAndItsFixtureLimits()
     {
         string root = RepositoryRoot();

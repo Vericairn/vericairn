@@ -40,6 +40,31 @@ public sealed partial class NetworkMcpTokenTests
         await VerifyOAuthClientJourneyAsync(fixture, metadata);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishedClientListsAndCallsAnMcpTool(bool chatGpt)
+    {
+        await using PublicHarness fixture = await PublicHarness.StartAsync();
+        string id = McpOAuthMetadataTests.ChatGptId;
+        string redirect = McpOAuthMetadataTests.ChatGptRedirect;
+        using var callback = new TcpListener(IPAddress.Loopback, 0);
+        if (!chatGpt)
+        {
+            callback.Start();
+            id = McpOAuthMetadataTests.ClaudeId;
+            redirect = $"http://localhost:{((IPEndPoint)callback.LocalEndpoint).Port}/callback";
+        }
+
+        TokenPair tokens = await AuthorizeAsync(fixture, id, "read", requestedScope: "read contribute", redirect: redirect);
+        fixture.Http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens.Access);
+        using var wire = new McpWire(fixture.Http);
+        JsonObject tools = await ModernAsync(wire, "tools/list");
+        Assert.Contains(tools["tools"]!.AsArray(), tool => Name(tool) == "estate_status");
+        JsonObject call = await ModernAsync(wire, "tools/call", new JsonObject { ["name"] = "estate_status", ["arguments"] = new JsonObject() });
+        Assert.False(call["isError"]!.GetValue<bool>());
+    }
+
     [Fact]
     public async Task OAuthClientUsesOwnersPublicEndpointThroughTheMcpGateway()
     {
@@ -185,7 +210,8 @@ public sealed partial class NetworkMcpTokenTests
         return registration["client_id"]!.GetValue<string>();
     }
 
-    private static async Task<TokenPair> AuthorizeAsync(PublicHarness fixture, string clientId, string wanted, string? requestedScope = null)
+    private static async Task<TokenPair> AuthorizeAsync(PublicHarness fixture, string clientId, string wanted,
+        string? requestedScope = null, string redirect = Redirect)
     {
         (McpApprovalIssued? issued, Problem? problem) = await fixture.Socket.IssueMcpApprovalAsync(
             new McpAuthorizeRequest(fixture.Estate.BuilderId, fixture.Estate.OperatorId, wanted), Stop);
@@ -195,10 +221,11 @@ public sealed partial class NetworkMcpTokenTests
         string state = McpTokenStore.RandomValue(16);
         var parameters = new Dictionary<string, string?>
         {
-            ["client_id"] = clientId, ["redirect_uri"] = Redirect, ["code_challenge"] = McpTokenStore.Hash(verifier),
+            ["client_id"] = clientId, ["redirect_uri"] = redirect, ["code_challenge"] = McpTokenStore.Hash(verifier),
             ["code_challenge_method"] = "S256", ["state"] = state, ["response_type"] = "code", ["resource"] = fixture.Resource,
         };
         if (requestedScope is not null) parameters["scope"] = requestedScope;
+        if (clientId == McpOAuthMetadataTests.ChatGptId) parameters["ui_locales"] = "en-US";
         HttpClient client = fixture.Http;
         using HttpResponseMessage landing = await client.GetAsync(QueryHelpers.AddQueryString("/oauth/authorize", parameters), Stop);
         Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
@@ -218,15 +245,15 @@ public sealed partial class NetworkMcpTokenTests
         Dictionary<string, Microsoft.Extensions.Primitives.StringValues> query = QueryHelpers.ParseQuery(approved.Headers.Location!.Query);
         Assert.Equal(fixture.Issuer, query["iss"].Single());
         Assert.Equal(state, query["state"].Single());
-        Assert.Equal("mcp", query["from"].Single());
+        if (redirect == Redirect) Assert.Equal("mcp", query["from"].Single());
         Assert.True(query.TryGetValue("code", out var codes),
             $"OAuth approval returned no authorization code. Error was '{query.GetValueOrDefault("error")}' with description '{query.GetValueOrDefault("error_description")}'.");
         string code = Assert.Single(codes)!;
         using HttpResponseMessage wrong = await PostFormAsync(client, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
-            ("code", code), ("redirect_uri", Redirect), ("code_verifier", verifier), ("resource", fixture.Issuer + "/other"));
+            ("code", code), ("redirect_uri", redirect), ("code_verifier", verifier), ("resource", fixture.Issuer + "/other"));
         Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
         using HttpResponseMessage exchanged = await PostFormAsync(client, "/oauth/token", ("grant_type", "authorization_code"), ("client_id", clientId),
-            ("code", code), ("redirect_uri", Redirect), ("code_verifier", verifier), ("resource", fixture.Resource));
+            ("code", code), ("redirect_uri", redirect), ("code_verifier", verifier), ("resource", fixture.Resource));
         Assert.Equal(HttpStatusCode.OK, exchanged.StatusCode);
         JsonObject token = await JsonAsync(exchanged);
         Assert.Equal(900, token["expires_in"]!.GetValue<int>());
@@ -283,7 +310,11 @@ public sealed partial class NetworkMcpTokenTests
 
     private static async Task<JsonObject> JsonAsync(HttpResponseMessage response) => JsonNode.Parse(await response.Content.ReadAsStringAsync(Stop))!.AsObject();
 
-    private static TokenPair Pair(JsonObject body) => new(body["access_token"]!.GetValue<string>(), body["refresh_token"]!.GetValue<string>());
+    private static TokenPair Pair(JsonObject body)
+    {
+        Assert.Equal("Bearer", body["token_type"]?.GetValue<string>());
+        return new(body["access_token"]!.GetValue<string>(), body["refresh_token"]!.GetValue<string>());
+    }
 
     [GeneratedRegex("name=\"transaction\" value=\"([A-Za-z0-9_-]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex Transaction();
@@ -357,7 +388,8 @@ public sealed partial class NetworkMcpTokenTests
                     McpAllowedOrigins = allowedOrigins,
                     McpPublicConnectionPeer = connectionPeer,
                     McpTokenStore = new FileKeyStore(VericairnHome.Path()),
-                    McpClientMetadata = (id, _) => Task.FromResult<McpClientMetadata?>(id == DocumentId ? new(id, "Document client", [Redirect], null) : null),
+                    McpClientMetadata = (id, _) => Task.FromResult(id == DocumentId
+                        ? new McpClientMetadata(id, "Document client", [Redirect], null) : McpOAuthMetadataTests.PublishedMetadata(id)),
                 };
                 int port;
                 string serverName;

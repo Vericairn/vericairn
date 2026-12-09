@@ -5,6 +5,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 
@@ -30,7 +31,9 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
         {
             DateTimeOffset now = clock.GetUtcNow();
             Dictionary<string, McpTokenFamily> all = Load();
-            Dictionary<string, McpTokenFamily> next = all.Where(p => p.Value.Grant.ExpiresAt > now && p.Value.Grant.Device != grant.Device)
+            Dictionary<string, McpTokenFamily> next = all.Where(p => p.Value.Grant.ExpiresAt > now
+                && p.Value.Grant.Device != grant.Device
+                && HasRefreshOrUnexpiredAccess(p.Value, now))
                 .ToDictionary(StringComparer.Ordinal);
             if (next.Count >= FamilyLimit || grant.ExpiresAt <= now)
             {
@@ -38,8 +41,9 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
             }
 
             string id = Ulid.NewUlid(now).Value;
-            McpTokenResponse response = Issue(grant, now);
-            next.Add(id, new McpTokenFamily(grant, Hash(response.RefreshToken), [], [Access(response, now)]));
+            string? refresh = grant.AllowsRefresh ? NewRefresh() : null;
+            McpTokenResponse response = Issue(grant, now, refresh);
+            next.Add(id, new McpTokenFamily(grant, refresh is null ? null : Hash(refresh), [], [Access(response, now)]));
             Save(next);
             return response;
         }
@@ -78,9 +82,9 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
         }
     }
 
-    internal McpTokenRefresh? RefreshGrant(string secret, string client, string resource)
+    internal McpTokenRefresh? RefreshGrant(string? secret, string client, string resource)
     {
-        if (!HasShape(secret, RefreshPrefix))
+        if (secret is null || !HasShape(secret, RefreshPrefix))
         {
             return null;
         }
@@ -91,7 +95,7 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
             DateTimeOffset now = clock.GetUtcNow();
             foreach ((string id, McpTokenFamily family) in Load())
             {
-                if (family.Grant.ExpiresAt > now && family.Grant.Client == client && family.Grant.Resource == resource
+                if (family.Refresh is not null && family.Grant.ExpiresAt > now && family.Grant.Client == client && family.Grant.Resource == resource
                     && (family.Refresh == hash || family.Spent.Contains(hash, StringComparer.Ordinal)))
                 {
                     return new McpTokenRefresh(id, hash, family.Grant);
@@ -126,10 +130,11 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
                 return (null, false);
             }
 
-            McpTokenResponse response = Issue(family.Grant with { Scope = scope ?? family.Grant.Scope }, now);
+            string refreshSecret = NewRefresh();
+            McpTokenResponse response = Issue(family.Grant with { Scope = scope ?? family.Grant.Scope }, now, refreshSecret);
             next[refresh.Family] = family with
             {
-                Refresh = Hash(response.RefreshToken),
+                Refresh = Hash(refreshSecret),
                 Spent = [.. family.Spent, refresh.Hash],
                 // Keep access already in use briefly when the client refreshes. Rapid rotations keep the newest 64 at most.
                 Access = [.. family.Access.Where(a => a.ExpiresAt > now).TakeLast(63), Access(response, now)],
@@ -156,9 +161,14 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
     {
         lock (gate)
         {
-            return Load().Values.ToDictionary(family => family.Grant.Device, family => family.Grant, StringComparer.Ordinal);
+            DateTimeOffset now = clock.GetUtcNow();
+            return Load().Values.Where(family => HasRefreshOrUnexpiredAccess(family, now))
+                .ToDictionary(family => family.Grant.Device, family => family.Grant, StringComparer.Ordinal);
         }
     }
+
+    private static bool HasRefreshOrUnexpiredAccess(McpTokenFamily family, DateTimeOffset now) =>
+        family.Refresh is not null || family.Access?.Any(access => access.ExpiresAt > now) == true;
 
     private Dictionary<string, McpTokenFamily> Load()
     {
@@ -201,10 +211,12 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
         }
     }
 
-    private static McpTokenResponse Issue(McpTokenGrant grant, DateTimeOffset now)
+    private static string NewRefresh() => RefreshPrefix + RandomValue(32);
+
+    private static McpTokenResponse Issue(McpTokenGrant grant, DateTimeOffset now, string? refresh)
     {
         int seconds = (int)Math.Min(AccessLifetime.TotalSeconds, Math.Floor((grant.ExpiresAt - now).TotalSeconds));
-        return new McpTokenResponse(AccessPrefix + RandomValue(32), RefreshPrefix + RandomValue(32), seconds, grant.Scope);
+        return new McpTokenResponse(AccessPrefix + RandomValue(32), refresh, seconds, grant.Scope);
     }
 
     private static McpAccessDigest Access(McpTokenResponse response, DateTimeOffset now) => new(Hash(response.AccessToken), now.AddSeconds(response.ExpiresIn), response.Scope);
@@ -222,11 +234,20 @@ internal sealed class McpTokenStore(string directory, TimeProvider clock)
 internal sealed record McpTokenGrant(string Device, string Principal, string PublicKey, string Admission, string By, string Client, string Resource, string Scope, DateTimeOffset ExpiresAt)
 {
     public string? ClientName { get; init; }
+    public bool AllowsRefresh { get; init; } = true;
 }
 
 internal sealed record McpTokenAccess(string Family, McpTokenGrant Grant, DateTimeOffset ExpiresAt);
 internal sealed record McpTokenRefresh(string Family, string Hash, McpTokenGrant Grant);
 internal sealed record McpAccessDigest(string Hash, DateTimeOffset ExpiresAt, string Scope);
-internal sealed record McpTokenFamily(McpTokenGrant Grant, string Refresh, string[] Spent, McpAccessDigest[] Access);
+internal sealed record McpTokenFamily(McpTokenGrant Grant, string? Refresh, string[] Spent, McpAccessDigest[] Access);
 internal sealed record McpTokenState(string Format, Dictionary<string, McpTokenFamily> Families);
-internal sealed record McpTokenResponse(string AccessToken, string RefreshToken, int ExpiresIn, string Scope);
+internal sealed record McpTokenResponse(
+    [property: JsonPropertyName("access_token")] string AccessToken,
+    [property: JsonPropertyName("refresh_token"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RefreshToken,
+    [property: JsonPropertyName("expires_in")] int ExpiresIn,
+    [property: JsonPropertyName("scope")] string Scope)
+{
+    [JsonPropertyName("token_type")]
+    public string TokenType { get; } = "Bearer";
+}
