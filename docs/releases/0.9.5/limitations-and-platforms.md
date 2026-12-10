@@ -526,6 +526,11 @@ The custody guard refuses every agent launch while any person's key available to
 
 The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK` accepts these discovery limits for 0.9.5.
 
+From 0.9.5 (FIX-206), when the operating system supplies no absolute profile state directory, the runtime can
+use an explicit `VERICAIRN_HOME` for local estate reads. It skips automatic home registration and refuses agent
+launch because the custody inventory cannot cover the platform-default home. Restore an absolute operating
+system profile path before launching agents.
+
 From 0.9.4 (FIX-165), on Windows a harness command, a workspace setup command or a `check run` command that is a batch program
 (`.cmd`, `.bat`) runs through the system directory's `cmd.exe`, which reads no percent sign and no line break or other control
 character as data: an argument or a script path holding one is refused before anything starts, and so is a command longer than

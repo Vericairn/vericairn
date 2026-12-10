@@ -33,6 +33,7 @@
 - The self-contained archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes from the December 8, 2026 .NET security release. (FIX-199)
 - The framework-dependent CLI can run on .NET 11. An upgrade from 0.9.4 on format 3 keeps format 3, and the rollback point includes the on-disk live store. Export and restore report linked estate entries and invalid archive metadata. On macOS, use the matching Secure Enclave helper. An unreadable Secure Enclave runtime identity is preserved until the operator chooses explicit replacement. (FIX-174, FIX-169, FIX-175, FIX-178, FIX-181, FIX-188, FIX-189)
 - Runtime installation captures the selected Vericairn home. `runtime uninstall --json` gives the removed labels as an array. A progress follower keeps its comment attempt before sending so that an uncertain comment can be checked at the destination before resolution. (FIX-177, FIX-180)
+- Vericairn requires an absolute per-user state directory on every platform. For example, an empty Windows local application-data path previously let estate reads create a `Vericairn` directory in the checkout. Set `VERICAIRN_HOME` to an absolute directory outside the estate when no default is available. On Linux, an empty or relative `XDG_CONFIG_HOME` falls back to the profile's `.config` directory when the profile path is absolute. (FIX-206)
 - Check the upgrade with `vericairn estate upgrade --to 0.9.5 --by <principal> --check`. Follow the printed rollback and runtime steps, restart workers and upgrade every reader before using new record fields. See the [installation guide](install.md), [API compatibility notes](api-compatibility-0.9.5.md), and [platform limitations](limitations-and-platforms.md).
 
 ### Examples and references
@@ -52,6 +53,7 @@ The tally walkthrough follows a reviewed release carrier to a candidate. The sta
 - [Remote notification delivery](limitations-and-platforms.md#pairing-and-the-local-network-profile)
 - [Worker launcher limits](limitations-and-platforms.md#worker-launchers-limits-and-custody). The shipped launchers
   cannot produce a confined result on macOS or Linux. The `edit` set, narrower Codex sets, and retrieval stay refused.
+  Launch also requires an absolute platform profile state directory for custody inventory.
 - [Network MCP limits](limitations-and-platforms.md#network-mcp-limits-092), including per-address OAuth budgets,
   tokens issued before authorization code reuse, Digest challenge parameters, and the relay's connection lifetime
 - [MCP client and route qualification](limitations-and-platforms.md#mcp-client-and-route-qualification)

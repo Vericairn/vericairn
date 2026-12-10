@@ -43,7 +43,7 @@ before writing records with fields it cannot read. [Installation and upgrade](in
 
 ## This documentation set
 
-The Release build of `21289070bb8787150d08d152a56217f3b1ab295b` generated the references on December 10, 2026 UTC.
+The Release build of `b36db3ce59d5bf3de4e604f18175513643afbc4c` generated the references on December 10, 2026 UTC.
 That commit is reference generation provenance, kept as the generated files and manifest record it; it is not the
 release commit, and the release archives carry a different one. `vericairn version` prints the commit an installed
 build carries, as `0.9.5+<commit>`; compare it with the release commit in the estate's release record. The
