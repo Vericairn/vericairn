@@ -435,9 +435,9 @@ one check per signature: an agent's assignment and its run's intent, which the w
 decision, a flow-decision observation; and the single write of a sponsor's ask, an attention ask or an operator request. `goal decide`
 is not an action of the list, so its records each keep their own check. The Developer ID signing is planned with `DIST-21`, and a
 release lists a macOS version only once its candidate's signed helper passes the
-[qualification](presence-session-qualification.md) on it. Archives published in 0.9.4 and builds from source lack the Developer ID
-team identifier in their build metadata, nor does the `dotnet-vc` tool, so `vericairn doctor` calls them development builds: they open
-no presence session, keep one check per signature and honor `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
+[qualification](presence-session-qualification.md) on it. As in 0.9.4, the archives, the `dotnet-vc` tool and builds from source
+lack the Developer ID team identifier in their build metadata. `vericairn doctor` calls them development builds on its `presence`
+line. They keep one presence check per signature and honor `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
 helper beside the command line and needs a qualified macOS version to open sessions. `vericairn doctor` prints a `presence` line saying whether sessions can open and, when they cannot, why.
 
 From 0.9.4, `operator act --ready` signs its chosen records under the session action `operator act` (decision
@@ -2561,7 +2561,8 @@ decision asks, settlement review asks, and asks a person has answered remain unc
 signing authority or an unfinished ask batch leaves cleanup pending for reconciliation. The
 worker's observations remain available for review after their process warnings are withdrawn.
 
-Before a native run or an agent `goal step`, configure each launcher used on the worker's machine. Choose the model selector and an effort from that launcher's native vocabulary:
+Before a native run or an agent `goal step`, configure each launcher used on the worker's machine. Choose a model selector offered
+by the exact pinned harness version for the account the worker will use, and confirm it works with an effort from that launcher.
 
 ```sh
 vericairn worker configure --launcher codex --model <model> --effort max
@@ -2971,10 +2972,10 @@ From 0.9.5 (FIX-191), a step routed to a person can record its assignment and as
 the activation's explicit ULID encodes a date past year 9999. If too few identifiers remain to order both records
 in that second, `goal step` reports a `record.id-order` finding and records neither.
 
-From 0.9.5 (DOCS-51), the [starter flow's worked example](templates.md#the-starter-flow-094) records a service request in a
-prose-scoped work order and supplies the scheduler's permitted pattern separately with `goal propose --flow-path`. The person's
-approval pins the scheduler's draft by hash. A revision makes that approval stale and the next step asks the person again.
-The example inspects the revised approval and restores the run's position under a second Vericairn home.
+The [starter flow's worked example](templates.md#the-starter-flow-094) gives the scheduler a repository-relative grant in the work
+order's scope. The DOCS-51 replay supplies that grant separately with `goal propose --flow-path`. The operator stores the exact
+appointment file in the estate and the person's review pins the result by hash. After a revision, run `goal step` to ask for a fresh
+review and close the old ask separately. The replay inspects the revised approval and restores it under a second Vericairn home.
 
 From 0.9.4 (PROC-18) each step's timing contract decides when it may start: instantly, after a delay, at a time, on a
 schedule, within a window or on an event, as the flow declares it and a venture configures it through `template-defaults`

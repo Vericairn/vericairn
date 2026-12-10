@@ -871,8 +871,9 @@ signed with Vericairn's Developer ID and the hardened runtime, checked against i
 macOS major version the release lists as qualified. Listing a version requires the signed candidate helper to pass
 [qualification](presence-session-qualification.md) on a real Mac. The 0.9.5 workflow builds unsigned archives and lists
 no qualified versions for presence sessions. The archives, the `dotnet-vc` tool and builds from source carry no
-Developer ID team identifier in their build metadata. `vericairn doctor` calls them development builds. They open
-no presence session, keep one check per signature and honor `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
+Developer ID team identifier in their build metadata. The `presence` line in `vericairn doctor` therefore calls even the published
+macOS archive a development build. Use `vericairn version` for the installed build's version and commit. The archive keeps one
+presence check per signature and honors `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
 helper beside the command line and ignores the override; on an unlisted macOS version it keeps one check per signature. A session's
 helper starts with an empty environment and no inherited descriptor but its three standard streams. Builds carrying the team
 identifier start the runtime processes the command line launches (the daemon and its launchd or systemd service) with the .NET diagnostics channel off
