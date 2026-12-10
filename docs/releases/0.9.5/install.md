@@ -113,8 +113,9 @@ Expected observation: `estate check` ends with a line like `N records: 0 errors,
 If the manifest pins a source commit instead of a release (the default for `estate init`), the bootstrap builds Vericairn from that commit and needs the .NET SDK named by the source's `global.json`; set `VERICAIRN_SOURCE` to a clean local clone at that exact commit to build from it instead of fetching.
 
 The 0.9.5 source names SDK 10.0.405 with `latestPatch`, so any 10.0.4xx SDK from 10.0.405 on builds it. The
-bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops with `dotnet: not found` on Linux
-and macOS, or with `The term 'dotnet' is not recognized` in PowerShell, after fetching the source. Read the version
+bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops after fetching the source, with
+`dotnet: not found` on Linux (where `/bin/sh` is usually dash), `dotnet: command not found` on macOS (where
+`/bin/sh` is bash), or `The term 'dotnet' is not recognized` in PowerShell. Read the version
 from `.vericairn/toolchain/vericairn-src/global.json` once the source is fetched. Ubuntu's own `dotnet-sdk-10.0`
 package is a 10.0.1xx SDK and does not satisfy it. Microsoft's install scripts install the exact version for your
 user:

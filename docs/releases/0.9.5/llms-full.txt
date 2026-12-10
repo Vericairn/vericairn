@@ -180,8 +180,9 @@ Expected observation: `estate check` ends with a line like `N records: 0 errors,
 If the manifest pins a source commit instead of a release (the default for `estate init`), the bootstrap builds Vericairn from that commit and needs the .NET SDK named by the source's `global.json`; set `VERICAIRN_SOURCE` to a clean local clone at that exact commit to build from it instead of fetching.
 
 The 0.9.5 source names SDK 10.0.405 with `latestPatch`, so any 10.0.4xx SDK from 10.0.405 on builds it. The
-bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops with `dotnet: not found` on Linux
-and macOS, or with `The term 'dotnet' is not recognized` in PowerShell, after fetching the source. Read the version
+bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops after fetching the source, with
+`dotnet: not found` on Linux (where `/bin/sh` is usually dash), `dotnet: command not found` on macOS (where
+`/bin/sh` is bash), or `The term 'dotnet' is not recognized` in PowerShell. Read the version
 from `.vericairn/toolchain/vericairn-src/global.json` once the source is fetched. Ubuntu's own `dotnet-sdk-10.0`
 package is a 10.0.1xx SDK and does not satisfy it. Microsoft's install scripts install the exact version for your
 user:
@@ -1856,7 +1857,8 @@ judgment with this runtime. To close the work there, accept on your own judgment
 {"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
 ```
 
-An agent that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. The work then
+An agent that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work; a result
+toward a milestone work order is accepted only by the operator, whatever scopes an agent holds. The work then
 reads accepted. Accepting does not clear the result's outside exposure. MCP reach still withholds it, any agent run
 that pins it still reads, and any checked push, merge, post or release that carries it still stops for a person.
 To clear the exposure, record a rendered cut from a presence-capable device. One option is an iPhone or Android
@@ -2510,9 +2512,14 @@ On the machine you are leaving:
    In 0.9.5 the command prints the recovery device record only. It also writes the admission your device signs, and
    `git status` shows both new record files.
 2. Commit the records, then run `vericairn estate check` and expect `0 errors`.
-3. Record the history head for `--expect`: the sixteen hexadecimal digits after `head` on the `History:` line of
-   `vericairn status`, or the checkpoint id that `estate check` names in `history.remembered`. Keep it apart from
-   the export, since the new machine remembers nothing.
+3. If the estate has adopted history checkpoints, record the history head for `--expect`: the sixteen hexadecimal
+   digits after `head` on the `History:` line of `vericairn status`, or the checkpoint id that `estate check` names
+   in `history.remembered`. Keep it apart from the export, since the new machine remembers nothing. An estate that
+   has not adopted holds no checkpoint, and its line reads `History: not adopted · no heads`, so there is no head
+   to record. Either adopt first ([adopting after the upgrade](#adopting-history-checkpoints-after-the-upgrade-092)),
+   commit the adoption checkpoint and its objects, and record its head; or skip this step and run the new machine's
+   checks without `--expect`. Without a head, nothing on the new machine compares the restored copy with the
+   history you left.
 4. Export: `vericairn estate export --out my-estate.zip --by <operator id>`.
 5. Move the export and the recovery key off the machine separately, and keep the key's passphrase apart from both.
    Keep a git bundle or mirror of the repository too if you want its history, since the export carries none.
@@ -2526,10 +2533,14 @@ On the new machine:
    offline or on an isolated network, run `vericairn updates configure --enabled false` before any other command:
    `version`, `doctor` and `status` otherwise make the release check's request.
 2. `vericairn estate restore --from my-estate.zip --to <empty directory>`, then from that directory run
-   `vericairn estate check --expect <the recorded head>` and expect `history.expected` and `0 errors`.
+   `vericairn estate check --expect <the recorded head>` and expect `history.expected` and `0 errors`. If you
+   recorded no head because the estate had not adopted, run `vericairn estate check` without `--expect` and expect
+   `0 errors`: `--expect` names a checkpoint the copy must hold, and with none to match it reports the error
+   `history.expected-missing`.
 3. The restored copy is not a Git repository. A repository-synced estate keeps its history checks on the main line,
    so start one: `git init -b main`, set the repository-local identity ([section 2](#2-create-an-estate)), then
-   `git add -A && git commit -m "Restore the estate from its export"`. Run `estate check --expect` again.
+   `git add -A && git commit -m "Restore the estate from its export"`. Run `estate check` again, with
+   `--expect <the recorded head>` if you recorded one.
 4. Make a device and admit it with the recovery key:
    `vericairn devices create --principal <operator id> --name "Operator key on the new machine"`, then
    `vericairn devices admit <new device id> --by <operator id> --note "Replacement after the move." --recovery <key file>`.
@@ -33871,7 +33882,8 @@ new presence-signed judgment with this runtime, which those machines cannot
 make.
 
 The operator can close the work by accepting with `"basis": []` on their own
-judgment; an agent needs `accept-work` or `self-accept-ordinary-work`. The work
+judgment; an agent needs `accept-work` or `self-accept-ordinary-work` for ordinary
+work, and a result toward a milestone is accepted only by the operator. The work
 reads accepted, but the result stays outside-derived. MCP reach still withholds it,
 any agent run that pins it still reads, and any push, merge, post or release that
 carries it still stops for a person. No command output says that an accepted
@@ -40631,10 +40643,13 @@ until acceptance, even after a passing review. Follow
 the result or return it for another attempt.
 
 Your agent wrote its result through an MCP session the runtime did not launch, so the result is outside-derived.
-On Linux and Windows your passing review is not a cut: Linux key storage and Windows CNG cannot make a
-presence-signed rendered judgment. An acceptance whose `basis` names that review is therefore refused with
-`acceptance.cut-basis`. To close the work, accept it on your own judgment as operator with an empty basis. Save
-this as `accept.json`:
+Only a rendered cut clears that: a review rendered by the runtime and signed with verified presence by a Secure
+Enclave key on the runtime's own Mac, or a review from a phone paired through Remote. Any other passing review is
+not a cut, and an acceptance whose `basis` names it is refused with `acceptance.cut-basis`. On Linux and Windows
+every review is of this kind: Linux key storage and Windows CNG cannot make a presence-signed rendered judgment.
+On a Mac it is the same when the review was signed by a file-custody key (as with `--custody file --presence
+false` on a scratch estate) or written through a serving daemon, which never renders a cut. To close the work, accept
+it on your own judgment as operator with an empty basis. Save this as `accept.json`:
 
 ```json
 {"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
@@ -40645,8 +40660,9 @@ vericairn records new acceptance --by <operator id> --subject result:<result id>
 vericairn work observe W-1
 ```
 
-An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. W-1
-then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
+An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work; a
+result toward a milestone work order is accepted only by the operator (W-1 is ordinary, the default of `work new`).
+W-1 then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
 still reads, and any push, merge, post or release that carries it still stops for a person. Clearing the exposure
 needs a rendered cut from a phone paired through Remote or from `vericairn --embedded` on the runtime's Mac;
 [accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance) gives both routes and

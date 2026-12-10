@@ -130,10 +130,13 @@ until acceptance, even after a passing review. Follow
 the result or return it for another attempt.
 
 Your agent wrote its result through an MCP session the runtime did not launch, so the result is outside-derived.
-On Linux and Windows your passing review is not a cut: Linux key storage and Windows CNG cannot make a
-presence-signed rendered judgment. An acceptance whose `basis` names that review is therefore refused with
-`acceptance.cut-basis`. To close the work, accept it on your own judgment as operator with an empty basis. Save
-this as `accept.json`:
+Only a rendered cut clears that: a review rendered by the runtime and signed with verified presence by a Secure
+Enclave key on the runtime's own Mac, or a review from a phone paired through Remote. Any other passing review is
+not a cut, and an acceptance whose `basis` names it is refused with `acceptance.cut-basis`. On Linux and Windows
+every review is of this kind: Linux key storage and Windows CNG cannot make a presence-signed rendered judgment.
+On a Mac it is the same when the review was signed by a file-custody key (as with `--custody file --presence
+false` on a scratch estate) or written through a serving daemon, which never renders a cut. To close the work, accept
+it on your own judgment as operator with an empty basis. Save this as `accept.json`:
 
 ```json
 {"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
@@ -144,8 +147,9 @@ vericairn records new acceptance --by <operator id> --subject result:<result id>
 vericairn work observe W-1
 ```
 
-An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. W-1
-then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
+An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work; a
+result toward a milestone work order is accepted only by the operator (W-1 is ordinary, the default of `work new`).
+W-1 then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
 still reads, and any push, merge, post or release that carries it still stops for a person. Clearing the exposure
 needs a rendered cut from a phone paired through Remote or from `vericairn --embedded` on the runtime's Mac;
 [accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance) gives both routes and

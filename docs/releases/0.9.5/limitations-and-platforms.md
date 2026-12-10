@@ -210,7 +210,8 @@ new presence-signed judgment with this runtime, which those machines cannot
 make.
 
 The operator can close the work by accepting with `"basis": []` on their own
-judgment; an agent needs `accept-work` or `self-accept-ordinary-work`. The work
+judgment; an agent needs `accept-work` or `self-accept-ordinary-work` for ordinary
+work, and a result toward a milestone is accepted only by the operator. The work
 reads accepted, but the result stays outside-derived. MCP reach still withholds it,
 any agent run that pins it still reads, and any push, merge, post or release that
 carries it still stops for a person. No command output says that an accepted

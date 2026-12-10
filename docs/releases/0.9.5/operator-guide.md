@@ -981,7 +981,8 @@ judgment with this runtime. To close the work there, accept on your own judgment
 {"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
 ```
 
-An agent that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. The work then
+An agent that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work; a result
+toward a milestone work order is accepted only by the operator, whatever scopes an agent holds. The work then
 reads accepted. Accepting does not clear the result's outside exposure. MCP reach still withholds it, any agent run
 that pins it still reads, and any checked push, merge, post or release that carries it still stops for a person.
 To clear the exposure, record a rendered cut from a presence-capable device. One option is an iPhone or Android
@@ -1635,9 +1636,14 @@ On the machine you are leaving:
    In 0.9.5 the command prints the recovery device record only. It also writes the admission your device signs, and
    `git status` shows both new record files.
 2. Commit the records, then run `vericairn estate check` and expect `0 errors`.
-3. Record the history head for `--expect`: the sixteen hexadecimal digits after `head` on the `History:` line of
-   `vericairn status`, or the checkpoint id that `estate check` names in `history.remembered`. Keep it apart from
-   the export, since the new machine remembers nothing.
+3. If the estate has adopted history checkpoints, record the history head for `--expect`: the sixteen hexadecimal
+   digits after `head` on the `History:` line of `vericairn status`, or the checkpoint id that `estate check` names
+   in `history.remembered`. Keep it apart from the export, since the new machine remembers nothing. An estate that
+   has not adopted holds no checkpoint, and its line reads `History: not adopted · no heads`, so there is no head
+   to record. Either adopt first ([adopting after the upgrade](#adopting-history-checkpoints-after-the-upgrade-092)),
+   commit the adoption checkpoint and its objects, and record its head; or skip this step and run the new machine's
+   checks without `--expect`. Without a head, nothing on the new machine compares the restored copy with the
+   history you left.
 4. Export: `vericairn estate export --out my-estate.zip --by <operator id>`.
 5. Move the export and the recovery key off the machine separately, and keep the key's passphrase apart from both.
    Keep a git bundle or mirror of the repository too if you want its history, since the export carries none.
@@ -1651,10 +1657,14 @@ On the new machine:
    offline or on an isolated network, run `vericairn updates configure --enabled false` before any other command:
    `version`, `doctor` and `status` otherwise make the release check's request.
 2. `vericairn estate restore --from my-estate.zip --to <empty directory>`, then from that directory run
-   `vericairn estate check --expect <the recorded head>` and expect `history.expected` and `0 errors`.
+   `vericairn estate check --expect <the recorded head>` and expect `history.expected` and `0 errors`. If you
+   recorded no head because the estate had not adopted, run `vericairn estate check` without `--expect` and expect
+   `0 errors`: `--expect` names a checkpoint the copy must hold, and with none to match it reports the error
+   `history.expected-missing`.
 3. The restored copy is not a Git repository. A repository-synced estate keeps its history checks on the main line,
    so start one: `git init -b main`, set the repository-local identity ([section 2](#2-create-an-estate)), then
-   `git add -A && git commit -m "Restore the estate from its export"`. Run `estate check --expect` again.
+   `git add -A && git commit -m "Restore the estate from its export"`. Run `estate check` again, with
+   `--expect <the recorded head>` if you recorded one.
 4. Make a device and admit it with the recovery key:
    `vericairn devices create --principal <operator id> --name "Operator key on the new machine"`, then
    `vericairn devices admit <new device id> --by <operator id> --note "Replacement after the move." --recovery <key file>`.
