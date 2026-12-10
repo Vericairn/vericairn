@@ -2,7 +2,7 @@
 
 A CrewAI agent can work an estate through Vericairn's MCP server: read its brief, do the work and record its attempt and result, each signed by the agent's own admitted device. This guide connects CrewAI's MCP client, lists the tools, reads a brief and records an attempt and a result, calling the tools directly so you can see each step before an agent drives them.
 
-Run as written on macOS with Python 3.12 and CrewAI 1.15.33, crewai-tools 1.15.33 and the MCP Python library 1.30.0, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
+The MCP calls were exercised on macOS with Python 3.12 and CrewAI 1.15.33, crewai-tools 1.15.33 and the MCP Python library 1.30.0, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
 
 ## Before you start
 
@@ -10,9 +10,20 @@ Set up a scratch estate with an agent principal, its admitted device, a work ord
 
 Install CrewAI in a virtual environment:
 
+On Debian or Ubuntu, install `python3-venv` first, refreshing the package lists before
+the install: `sudo apt update && sudo apt install python3-venv`.
+
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install crewai 'crewai-tools[mcp]'
+.venv/bin/python -m pip install crewai 'crewai-tools[mcp]'
+```
+
+On Windows PowerShell, use the [Python installer](../install.md#prerequisites-for-the-examples)
+and run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install crewai "crewai-tools[mcp]"
 ```
 
 ## Connect, read the brief, record the work
@@ -25,6 +36,7 @@ Save this as `crewai_vericairn.py`:
 import json
 import os
 import sys
+from pathlib import Path
 
 from crewai_tools import MCPServerAdapter
 from mcp import StdioServerParameters
@@ -56,12 +68,15 @@ def main(estate: str, agent: str, work_order: str, assignment: str) -> None:
             note="Read the brief and write the greeting.",
         ))
         print("attempt", attempt)
+        notes = Path(estate, "docs", "NOTES.md")
+        notes.parent.mkdir(exist_ok=True)
+        notes.write_bytes(b"Hello from the scratch estate.\n")
 
         result = written(tools["work_result"].run(
             attempt=attempt,
             body={
                 "outcome": "completed",
-                "summary": "NOTES.md holds a one-line greeting.",
+                "summary": "docs/NOTES.md holds a one-line greeting.",
                 "outputs": [],
                 "evidence": [{"summary": "The greeting was written by the CrewAI example."}],
                 "checks": [],
@@ -78,13 +93,16 @@ main(*sys.argv[1:5])
 
 `MCPServerAdapter` starts `vericairn mcp serve` over stdio for the duration of the `with` block and gives CrewAI tools; `run()` calls one with keyword arguments and returns its text. Write tools reply with `{"written": {"path", "id", "hash"}, "problem"}`; `written()` returns the new record's id, or raises the problem the runtime reported.
 
-Run it with the vericairn command line on your `PATH`:
+Run it with `vericairn` on your `PATH`. The script writes `docs/NOTES.md` in the
+scratch estate directory you pass, a place the estate check allows:
 
 ```sh
 .venv/bin/python crewai_vericairn.py <estate directory> <agent id> W-1 <assignment id>
 ```
 
-It prints the number of tools (42 on 0.8.4, 43 on 0.9.0), the start of the brief, and the ids of the attempt and the result it recorded. `vericairn work observe W-1` shows both, signed by the agent's device.
+On Windows PowerShell, run `.\.venv\Scripts\python.exe crewai_vericairn.py`
+with the same arguments. The script prints the tool count for this build and
+connection, the start of the brief, and the ids of the attempt and result. `vericairn work observe W-1` shows both, signed by the agent's device.
 
 ## Hand the tools to your agent
 

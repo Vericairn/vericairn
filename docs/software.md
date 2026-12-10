@@ -102,18 +102,18 @@ The protection boundaries are explicit:
 | Complete originals and stable machine output | Shared first-party renderers and byte-for-byte regression checks |
 | Required attention at every frequency | Structured asks, checks, blocked results, uncertain effects and worker/budget observations in first-party surfaces |
 | Agent wording, frequency and refresh | Instructions in the captured brief; compliance by an external agent is not enforced or certified |
-| Remote | Read-only display of the effective settings in a developer build; no real-device or communication qualification claimed ([Remote](remote.md)) |
+| Remote | The developer build displays effective communication settings read-only. Its supported interventions are described in the [Remote guide](remote.md). |
 
-This document follows the published 0.9.4 behavior and labels later changes by version. It covers 0.8.0's
+This document describes 0.9.5 and identifies when earlier behavior was introduced. It covers 0.8.0's
 estate policies and duties, readable companions,
 checked changes, operator actions and cancellable client operations, with the corrections and additions of every release since 0.8.2
-described with their owning flows below; 0.8.4's templates, saved prompts, operator close and operator requests, 0.9.0's [Remote](remote.md), [community build guides](community-build-guides.md) and [efficiency adapter](efficiency-adapter.md), the [flows](templates.md#flows-092) and [large private artifacts](large-artifacts.md) added in 0.9.2, the [enrollment troubleshooting](enrollment-troubleshooting.md) added in 0.9.3, and 0.9.4's [events and presence](events-and-presence.md), [presence session qualification](presence-session-qualification.md), [automated observers](observers.md) and [progress targets](progress-targets.md), have their own guides. FIX-23 through FIX-28 are described there too. It retains FIX-19's independent workspace
+described with their owning flows below; 0.8.4's templates, saved prompts, operator close and operator requests, 0.9.0's [Remote](remote.md), [community build guides](community-build-guides.md) and [efficiency adapter](efficiency-adapter.md), the [flows](templates.md#flows-092) and [large private artifacts](large-artifacts.md) added in 0.9.2, the [enrollment troubleshooting](enrollment-troubleshooting.md) added in 0.9.3, and the guides from 0.9.4 on [events and presence](events-and-presence.md), [presence session qualification](presence-session-qualification.md), [automated observers](observers.md) and [progress targets](progress-targets.md), have their own guides. FIX-23 through FIX-28 are described there too. It retains FIX-19's independent workspace
 repositories, UPDATE-01's newer-release notice, FIX-20's command-audit corrections,
 FIX-21's concurrent TLS handshake correction and FIX-22's current required attention.
 The [API guide](api-v1.md#transports) describes certificate preparation and handshake diagnostics.
 Earlier guides retain the behavior of their own releases.
 The withdrawn 0.7.0 candidate's additions shipped in 0.7.1 with FIX-12, and the withdrawn 0.8.1 candidate's ship in 0.8.2 with FIX-53 and FIX-54; earlier sets remain frozen.
-0.9.4 retains the existing hand-over, watching, communication, measured context and explicit qualified
+This release retains the existing hand-over, watching, communication, measured context and explicit qualified
 execution contracts, and 0.7.2's corrections to identifier ordering, release gates and dispatch, notes and
 attention, export restore, record publication and recovery, workflow checks, Workbench loading and the Codex worker.
 All eight 0.7.2 NuGet packages are available after the release event's successful Trusted Publishing run.
@@ -382,11 +382,11 @@ release 0.4.2, the first published release to read it; an estate records it only
 
 A product that declares no artifacts is read by the generic rule: a platform identifier in an asset's name
 gives its platform, a CycloneDX or SPDX file is the bill of materials, a notices file is the notices, a docs
-archive is documentation, and a draft is complete when its checksum file names every other asset. From
-0.9.4 (FIX-140), with or without declared artifacts, a draft is complete only when it also attaches every file
+archive is documentation, and a draft is complete when its checksum file names every other asset.
+From 0.9.4 (FIX-140), with or without declared artifacts, a draft is complete only when it also attaches every file
 its checksum file names: a reader can download each listed file from the release itself.
 
-Before submitting, 0.9.4 offers the whole admission gate without an effect:
+Before submitting, preview the whole admission gate without dispatching a release:
 
 ```sh
 vericairn release submit --check --product <id> --version X --by <id> --commit <exact-commit> --expected <product-hash>
@@ -517,10 +517,10 @@ The "Milestone and release acceptances" section includes each operator acceptanc
 window, including one labeled `self` because the operator recorded the candidate. Other self acceptances,
 including a builder's acceptance of its own ordinary work, stay out of that section.
 
-To render the 0.9.4 notes from the estate's records, use
-`vericairn docs notes --from 0.9.3 --to 0.9.4 --out docs/releases/0.9.4`.
-The exclusive start follows 0.9.3's recorded end; the command writes its exact window to the manifest.
-The earlier set keeps its approved Security section on F-01 and its original notes window.
+To render the 0.9.5 notes from the estate's records, use
+`vericairn docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5`.
+The exclusive start follows 0.9.4's recorded end at `2026-11-23T14:17:47Z`.
+The command writes its exact window to the manifest.
 
 The product's CLI test suite checks every file of each frozen set against
 `docs/releases/frozen-sha256.json`: changed bytes, missing files and added files fail the guard. Published and withdrawn
@@ -595,7 +595,7 @@ complete it.
 ### Worked example of releasing tally 0.2.0
 
 Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its public estate records `tally` 0.1.0 and
-its later upgrade to Vericairn 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
+its later upgrade. The example uses an estate snapshot from 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
 [Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
 
 Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
@@ -827,15 +827,19 @@ identify uncovered workspace commits. It takes `docs-set` as a person to reach t
 and estate validation. It also checks the exact typed paths and the refusal to activate with prose alone.
 
 The archive test's people variant starts with the previous published CLI. Its setup omits `--flow-path`
-from the goal proposal and, for 0.9.3, `--repository` from the work assignment. After the sponsor activates
+from the goal proposal. With the CLI from 0.9.3, it also omits `--repository` from the work assignment. After the sponsor activates
 the goal, the test switches to the candidate executable. It uses the supplied `candidateVersion` and
 `candidateInputs` to preview and apply the one-way upgrade of the same estate, then continues the people
 variant with the candidate CLI.
 
-Admission of a shell-capable build with no reads and the launched read-only review of its placed work
-are pending. The fixture's agent device enrollment carries outside-derived exposure. Single-record cuts
-and rendered approval of an outward effect are planned in `GOAL-15`. The walkthrough records the
-candidate review as the release flow's review operation.
+The fixture's agent device enrollment carries outside-derived exposure. The journey exercises the
+refused admission path. It does not demonstrate admission of a shell-capable build with no reads or
+dispatch of a read-only review of the placed work. In 0.9.5 (GOAL-15), a person with verified presence can
+sign a rendered review of an exact record revision to cut that record's exposure. For a stopped checked
+change, the addressed operator reviews the pinned effect, signs the exact rendered request outcome and
+resumes or cancels the original operation. See [run admission and outward effects](holds-reads-sends.md).
+The walkthrough records the candidate review as the release flow's review operation. It does not exercise
+either rendered approval path.
 
 Phone review in the Remote example is planned for E4's journey in 0.9.6. The web client follows `DESIGN-73`.
 
@@ -1457,10 +1461,8 @@ admitted presence device created on the runtime's Mac with the Secure Enclave he
 Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
 
 The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
-for batch and individual run reconciliation. Remote in 0.9.5 offers neither instruction-file review nor
-reconciliation. Phone support for both is **planned in REMOTE-13**.
-
-The three-platform run for RUN-06 scope line 7 remains with the merge queue.
+for batch and individual run reconciliation. Use the SDK or the desktop command line for these operations.
+Remote's 0.9.5 review screen covers the rendered actions it can display in full.
 
 A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
 including writes by a person. The refusal names the attempted record. Stop the estate's daemon with
@@ -1499,9 +1501,11 @@ shows reach; it blocks nothing and refuses no run: on today's launchers a run re
 another operating-system user, one that cannot read those paths, to reduce it.
 
 **Public retrieval for research runs (RUN-04).** Shipped launchers refuse retrieval in 0.9.5 because it requires
-qualifying confinement. RUN-10's confinement redesign is planned. The RUN-04 behavior below describes 0.9.4.
+qualifying confinement. RUN-10's confinement redesign is planned. The historical RUN-04 behavior follows.
 
-In 0.9.4 a run retrieves public sources only when the brief of the
+### RUN-04 retrieval history
+
+In 0.9.4 a run retrieved public sources only when the brief of the
 assignment it runs permits it, with `"retrieval": "public"` (record format 3); no other field, text or setting permits it, and
 a run whose brief does not gets no web tool: a harness that uses one anyway is stopped as a tool outside its admitted
 inventory. Before anything is recorded, and again at the intent and before dispatch, an interim check refuses a retrieval run
@@ -2752,8 +2756,7 @@ The operator's `RunEnvironmentPolicy` must still exactly match the established i
 permission to admit it. The worker records its components, canonical `inventoryHash` and harness version in the intent.
 It repeats the entire preflight immediately before dispatch. Native preflight also checks that its evidence did not
 change while probing. The additive `RunPreflight.LocalBindingHash` compares command arguments, the files the harness
-command and Vericairn's MCP server start as, entry files, explicit MCP content and environment values locally; from
-0.9.4 (FIX-161) those two files are found by the lookup every start uses, an absolute path as given or a bare name in
+command and Vericairn's MCP server start as, entry files, explicit MCP content and environment values locally. From 0.9.4 (FIX-161) those two files are found by the lookup every start uses, an absolute path as given or a bare name in
 the absolute directories of `PATH`; from 0.9.4 (FIX-165) on Windows that is the `.exe`, else the `.com`, of an absolute path
 without an extension, and for a batch program the script itself, not the `cmd.exe` it runs in. It is never copied into the intent
 or any other record. Thus machine bindings

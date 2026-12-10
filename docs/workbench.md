@@ -175,7 +175,7 @@ neither a fixed startup-time bound nor native desktop responsiveness qualificati
 
 Keyboard-only journeys of the work loop, release flow, Goals workspace and progress report have headless tests in the three-platform workflow; a native keyboard-only run with a screen reader needs a person on each desktop and is recorded per cell in the platform obligations, as are the accessibility measurements. Workbench ships as an unsigned developer build per platform beside the command line, with no bundle, installer or signature. Projects wait for the record format to define them. The comparison is a line difference of canonical JSON, not a field-aware merge. Docking is panel placement with keyboard alternatives, not free drag-and-drop of every panel. The probe's `--open` has no value for the Documents page, the review workspace or the composer, and when no daemon answers yet a probe run can measure before the named workspace is open, so start the daemon first.
 
-Published 0.9.4 opens estates served on its own machine. On main for 0.9.5 (REMOTE-07), the opening screen
+From 0.9.5 (REMOTE-07), the opening screen
 also lists connections already paired on this machine and shows the selected connection's direct or relayed path.
 Configure and pair through the command line. See
 [Pairing and connections on the command line](api-v1.md#pairing-and-connections-on-the-command-line). The Goals workspace is a read view, with no worker launch or stop controls. Workbench has no context-allocation
@@ -192,7 +192,7 @@ package identity, byte accounting, derived presentation and complete originals.
 The package tabs show the hand-over, changes since it, and the portable machine
 package. No editable recap is requested and no work is submitted.
 
-On main for 0.9.5 (REMOTE-04), **From Remote** lists desktop tasks retained for the acting person on the
+From 0.9.5 (REMOTE-04), **From Remote** lists desktop tasks retained for the acting person on the
 serving runtime. Open one on that runtime's machine to inspect its exact subject, reason, draft and available
 evidence. An admitted device of the same person records the opening. Tasks expire after 30 days, with up
 to 32 retained per person. **Remove selected handoff** removes the task and its opening information.

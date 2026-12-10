@@ -341,7 +341,9 @@ from 0.9.3 its mode, executable or not. It includes:
   bytes and mode.
 
 It excludes keys, sessions, credentials and authority, the machine's live store and its local notes,
-the housekeeping native operations write under `.vericairn/`, and git history. It also excludes every
+the housekeeping native operations write under `.vericairn/`, and git history. It also leaves out the
+runtime's machine-local settings: the local-network listener, network MCP, the relay, the runtime identity and its
+pairings. Set them up again on the new machine, and pair each paired device again. It also excludes every
 payload held outside the estate repository: an external store's artifacts and a release's files.
 Today its summary doesn't list the external references it leaves out. From 0.9.4 `estate export`
 refuses an estate where a link, a FIFO or anything else that is not a regular file stands in place of
@@ -366,7 +368,10 @@ vericairn estate export --out estate-export.zip --by <operator-id>
 ```
 
 Then recover in an isolated place: an offline machine or an isolated network, never the live store
-or the live estate's directory. Restore the export into an empty directory and the store's backup
+or the live estate's directory. On a fresh install there, run `vericairn updates configure --enabled false` before
+any other command, so that `version`, `doctor` and `status` make no release-check request. [The
+operator guide](operator-guide.md#10-export-restore-recovery-and-divergence) gives the ordered backup and restore
+steps for a move, recovery key and Git repository included. Restore the export into an empty directory and the store's backup
 beside it, and read the restored records to see which bytes to recover:
 
 ```sh

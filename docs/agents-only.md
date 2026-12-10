@@ -25,8 +25,9 @@ operator role, administration scope or permission to accept its own result.
 ## Set up a practice estate
 
 Install the [command line](install.md) first. These examples require Bash, Git and
-Python 3, with `vericairn` on the command search path. Git Bash supplies Bash on
-Windows; the blocks are not PowerShell syntax. With the NuGet tool, replace the
+Python 3, with `vericairn` on the command search path. On Windows, install
+[Git and Python](install.md#prerequisites-for-the-examples), then open Git Bash
+to run the blocks. With the NuGet tool, replace the
 executable `vericairn` with `dotnet vc` throughout. Run the blocks in order in one
 Bash session, starting in an empty practice directory. `field` reads one field
 from a JSON receipt, so the examples use the identities your estate actually creates.
@@ -57,6 +58,10 @@ act, which is planned, would be an agent's signature without presence.
 
 ```bash
 set -euo pipefail
+if ! command -v python3 >/dev/null; then
+  python3() { python "$@"; }
+fi
+python3 --version
 field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
 }

@@ -61,6 +61,7 @@
   "llms-full.txt",
   "presence-session-qualification.md",
   "api-compatibility-0.9.4.md",
+  "api-compatibility-0.9.5.md",
   "events-and-presence.md",
   "observers.md",
   "progress-targets.md"

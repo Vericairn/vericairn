@@ -13,6 +13,10 @@ An authenticated prompt is no completion receipt. Touch ID accepting your finger
 the key make one signature; it does not say that the record was stored. Only the stored record, read back with the commands
 below, says what happened.
 
+If `devices create` reports `Access denied.` in a Windows public-key OpenSSH session,
+check the [Windows logon and key-custody limitation](limitations-and-platforms.md#windows-public-key-openssh-sessions).
+It gives the file-custody command for local enrollment and the separate network TLS requirements.
+
 ## What the command prints
 
 From 0.9.3 a command that signs with such a device announces every record it will sign before the first prompt, on standard

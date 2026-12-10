@@ -56,6 +56,20 @@ In 0.9.5 the runtime stops outward effects when their exposure holds private mat
 A person's rendered review can cut the exposure of an individual record under verified presence.
 [Admission and withholding procedure](holds-reads-sends.md)
 
+`estate_status` counts the records visible to the session and derives work
+state from that same set. A signed network bridge opens an unbound session.
+An unbound agent's writes, including its own attempts and results, are
+outside-derived and can be omitted. Its assignment can show zero attempts
+or `no attempt` even after a write succeeds, and status carries no withheld
+marker. Keep the returned record id as the write receipt. To confirm the full
+work state from the estate's local operator session, run
+`vericairn work observe <work-order key>` or `vericairn status`.
+The same applies to work state derived from any outside-derived record, including another agent's
+attempts and results and the operator's acceptance of them. Work the operator accepted with an empty
+basis can therefore read `planned` through the bridge, with its assignment at `no attempt`, while
+`vericairn status` on the runtime shows it accepted. An acceptance does not clear the result's outside
+exposure ([accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance)).
+
 ## Search (0.9.2)
 
 The `search` read tool searches the estate's machine-local keyword index of records, pinned documents and knowledge drafts.
@@ -94,10 +108,10 @@ release's publication through the `mcp-registry` workflow from 0.9.2, or a dispa
 earlier release ([MCP Registry publication](operator-actions.md#mcp-registry-publication)).
 Preparing these files does not establish that either public listing exists.
 
-With the .NET 10 SDK and published package version, the client's stdio command is:
+With the .NET 10 or .NET 11 SDK and published package version, the client's stdio command is:
 
 ```sh
-dnx dotnet-vc@0.9.4 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
+dnx dotnet-vc@0.9.5 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
 ```
 
 The registry manifest requires `estate_root` (the existing estate's root directory) and
@@ -413,6 +427,8 @@ definition's SHA-256 and the release that last changed it. A test fails when a d
 its description included, without its entry here, and when a tool has no entry or an entry names
 no tool, so every change reaches this guide with the release that makes it.
 
+### Tool definition history
+
 | Tool | Read-only | Destructive | Idempotent | Definition | Changed in |
 |---|---|---|---|---|---|
 | `asks_list` | yes | no | yes | `464e60ca1356` | 0.9.4 |
@@ -510,20 +526,87 @@ contracts; a companion does not replace required original evidence.
 
 ## Running it
 
-0.9.4 is published and its NuGet publication workflow published `dotnet-vc` at 0.9.4. With the .NET 10 SDK installed:
+After the 0.9.5 `dotnet-vc` package is published, install it with the .NET 10 or .NET 11 SDK:
 
 ```sh
-dotnet tool install --global dotnet-vc --version 0.9.4
+dotnet tool install --global dotnet-vc --version 0.9.5
 dotnet vc --estate <estate root> mcp serve --as <principal id>
 ```
 
 Claude Code: `claude mcp add vericairn -- dotnet vc --estate <estate root> mcp serve --as <principal id>`. Other harnesses use executable `dotnet` with `vc` as the first argument, followed by the arguments above. The self-contained archives still use executable `vericairn` with no `vc` argument. The worker writes that configuration for each run itself, outside the workspace: one server, `vericairn`, with the `--as` of the run's agent and the variables it needs to find the agent's key, given to Claude Code as its only MCP server (`--mcp-config` and `--strict-mcp-config`), to Codex on its command line (`-c mcp_servers.vericairn...`). Generic worker dispatch is refused because it cannot establish a complete inventory. Diagnostics go to standard error; the output stream carries only protocol messages. `dotnet vc mcp orientation --out <directory>` writes `AGENTS.md` (from the estate's identity, its qualifications of agent harnesses and the tool registry: what the estate is, the rules it enforces, how to connect, the tools and an honest agent matrix, and nothing that changes with each record, such as work orders or the pinned release, which `dotnet vc status` shows) with `CLAUDE.md` and `GEMINI.md` as pointer files that carry nothing of their own; regenerate them rather than editing, and `--check` names every copy that is missing or differs from a fresh generation. Vericairn's own repository holds its copies to the generator with a test.
 
+### Call MCP directly with Python
+
+Use the installed archive CLI and Python 3 to confirm either local stdio or a
+[signed connection](#set-up-signed-network-mcp). The script uses Python's standard
+library and makes read calls only. Save it as `mcp_status.py` outside the estate:
+
+```python
+import json
+import subprocess
+import sys
+
+with subprocess.Popen(
+    ["vericairn", *sys.argv[1:]],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
+    encoding="utf-8",
+) as server:
+    def send(method, params, request_id=None):
+        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        if request_id is not None:
+            message["id"] = request_id
+        server.stdin.write(json.dumps(message) + "\n")
+        server.stdin.flush()
+
+    def call(request_id, method, params):
+        send(method, params, request_id)
+        for line in server.stdout:
+            reply = json.loads(line)
+            if reply.get("id") != request_id:
+                continue
+            if "error" in reply:
+                raise SystemExit(reply["error"])
+            result = reply["result"]
+            if result.get("isError"):
+                raise SystemExit(result.get("content"))
+            return result
+        raise SystemExit(f"MCP server closed stdout before answering {method}")
+
+    call(1, "initialize", {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {"name": "vericairn-status-check", "version": "1"},
+    })
+    send("notifications/initialized", {})
+    tools = call(2, "tools/list", {})["tools"]
+    if "estate_status" not in {tool["name"] for tool in tools}:
+        raise SystemExit("The connection did not list estate_status")
+    status = call(3, "tools/call", {"name": "estate_status", "arguments": {}})
+    for item in status["content"]:
+        if item["type"] == "text":
+            print(item["text"])
+```
+
+For local stdio, give it the estate path. For signed network MCP, give it a
+saved connection id after `vericairn connections list` reports it current:
+
+```sh
+python3 mcp_status.py --estate "<estate directory>" mcp serve
+python3 mcp_status.py mcp serve --connection "<connection id>"
+```
+
+Use `python` in place of `python3` on Windows with the standalone installer.
+Check the output for the expected estate name. See
+[run-bound access and outside text](#run-bound-access-and-outside-text-095)
+for which records the status can show.
+
 ## Owner instructions at the estate root (0.9.3)
 
 Agent tools look for their instructions in the repository they start in. From 0.9.3 an estate's root may hold the
-owner's own `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, each a file of exactly that name. They are owner-written: no estate
-operation reads them and Vericairn never writes them. `estate check` scans them as text, as it scans `README.md`, and
+owner's own `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, each a file of exactly that name. The owner writes these files.
+`estate check` scans them and export carries exact-name regular files with their bytes and modes. As with `README.md`,
 every other unexpected entry at the root, a differently cased `agents.md` or an `AGENTS.override.md` among them, stays
 `layout.unexpected`.
 
@@ -637,9 +720,9 @@ starts again. It is off by default and never served on the local socket, where t
 user acts for any principal. `vericairn runtime status` shows `/mcp` while a daemon serves it.
 
 **Signed mode.** Each request on a signed listener is signed by one device, as the API's requests are: the
-loopback scheme `vericairn-request/1`, or on the local network mutual TLS and `vericairn-request/2`,
+loopback scheme `vericairn-request/1`, or mutual TLS and `vericairn-request/2` on the local network or a paired relay,
 with the same freshness and replay rules; a message holds at most 1 MiB, refused before it is authenticated. The device must be admitted now, permitted the
-profile it arrived on (`loopback` or `local-network`) and belong to an agent or service principal; a
+profile it arrived on (`loopback`, `local-network` or `relay`) and belong to an agent or service principal; a
 person connects an MCP client as an agent principal of their own, so its writes are never attributed
 to them. On loopback the device needs the `loopback` profile (`vericairn devices create --profile embedded
 --profile loopback`), which the API's own loopback requests do not ask for. A revoked device is refused at its next request, its sessions end and its server stream
@@ -795,6 +878,13 @@ runtime retains. Binding a review's subject to `path` would need the declaration
 so it adds nothing against a runtime that lies. Do not sign through a runtime you do not trust: reach
 only estates whose runtime you rely on to compute those fields honestly.
 
+### Set up signed network MCP
+
+Use a paired agent or service device when the client can run Vericairn. Install the CLI on the agent's machine and give
+the principal the roles its work needs. Pair on the runtime's local network and register the bridge in the client.
+For a Windows runtime or client, see [Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions).
+File custody can complete pairing when CNG is unavailable, and the signed bridge still needs a working mutual TLS connection.
+
 ```sh
 # On the runtime's machine, as the operator:
 vericairn runtime configure --local-network 192.168.1.20:7443 --mcp on
@@ -805,10 +895,77 @@ vericairn connections add 192.168.1.20:7443 --code <code> --name "Agent laptop"
 claude mcp add vericairn -- vericairn mcp serve --connection <connection id>
 ```
 
-The separate HTTPS listener serves OAuth token mode from 0.9.5 (MCP-04). It applies the same unbound
-session exposure rules as signed network MCP. A self-run relay gateway can forward public TLS to the runtime. The
-`<harness> over MCP HTTP` rows stay non-claims until qualified. See
-[limitations](limitations-and-platforms.md#network-mcp-limits-092) and
+From 0.9.5, the signed bridge can use a saved paired relay connection with a usable ticket. For that route, pair on the
+local network while the runtime has an active relay registration and give the device the `relay` profile. Use the same
+`mcp serve --connection` command away from the local network.
+
+The DOCS-13 framework guides use stdio. To use their examples through the signed bridge, keep `vericairn` as the command
+and set its arguments to `["mcp", "serve", "--connection", connection]`, where `connection` is the saved connection id.
+Give the script a local scratch directory for `docs/NOTES.md` in place of the estate path.
+
+| Framework guide | Where to set the arguments |
+| --- | --- |
+| [LangGraph](frameworks/langgraph.md) | The `vericairn` entry in `MultiServerMCPClient`, with `transport` set to `stdio` |
+| [CrewAI](frameworks/crewai.md) | `StdioServerParameters`, passed to `MCPServerAdapter` |
+| [AutoGen](frameworks/autogen.md) | `StdioServerParams`, passed to `McpWorkbench` |
+
+Keep the examples' tool arguments. On first connection, [list tools and call `estate_status`](#call-mcp-directly-with-python)
+to confirm the estate. The reply reflects the [records visible to the session](#run-bound-access-and-outside-text-095).
+The bridge signs the requests and prepares and signs eligible contributor records using the paired device.
+
+### Set up OAuth token mode
+
+Use the separate HTTPS listener (MCP-04) for a Streamable HTTP client that can authorize with OAuth. It applies the same
+unbound session exposure rules as signed network MCP.
+
+1. Choose a DNS name and port the client and its authorization browser can reach. Supply a PEM certificate chain for
+   that name that both trust and its matching PEM key. On Unix, keep the key file at mode `600` or `400`.
+2. On the runtime's machine, set `--mcp on --public-endpoint <host:port> --public-certificate <pem> --public-key <pem>`
+   with `vericairn runtime configure`. Restart the runtime and check the listener with `vericairn runtime status`.
+3. Set the client's Streamable HTTP server URL to the listener's HTTPS `/mcp` address and let it discover OAuth. On the
+   runtime's machine, the administrator issues a read approval with
+   `vericairn mcp authorize --principal <agent id> --by <administrator id> --scope read`.
+4. In the client browser flow, use the one-time approval code and confirm the displayed client, estate, principal, scope
+   and expiry. List tools and call `estate_status`. Use `contribute` scope only for a client that needs the remote
+   contributor tools. Inspect the device with `vericairn mcp clients` and end access with `vericairn devices revoke <device>`.
+
+For a framework's direct HTTP adapter, use the same URL and read calls if the adapter supports OAuth discovery, public-client
+registration and S256 PKCE. Check the [framework qualification limits](limitations-and-platforms.md#mcp-client-and-route-qualification)
+before relying on this setup.
+
+The self-run MCP gateway (REMOTE-10) can forward the client's TLS connection to this listener over the runtime's outbound
+relay connection. The runtime retains the certificate key. See [gateway setup](cli.md#public-mcp-through-a-relay-gateway-095).
+
+#### Token mode on a private overlay
+
+For a tailnet or other private overlay, give the runtime a DNS name that resolves to its overlay address. Add
+`--public-bind <overlay address:port>` to the direct endpoint configuration, with the same port as `--public-endpoint`.
+Use brackets around an IPv6 bind address. Supply the overlay's certificate and key for that DNS name. With an internal CA,
+install trust for the CA in both the client and the browser. Restart the runtime and authorize from a machine that can
+resolve the name and reach the overlay address. The client's own MCP requests must have that route as well as the browser.
+
+The listener accepts connections addressed to that interface, and the overlay's access rules govern which peers can reach
+it. Keep the endpoint off public forwarding routes if it should stay private. HTTPS still authenticates the runtime and
+protects the exchange in transit. OAuth still applies approval, scope and revocation to each device. The overlay leaves
+an approved client and any model it uses able to receive the tool results its scope allows.
+
+### Live compatibility observations (MCP-04)
+
+Every row records an observation on the 0.9.5 release fixes as merged.
+See [MCP client and route qualification](limitations-and-platforms.md#mcp-client-and-route-qualification) for what these
+observations cover and when they will be rechecked.
+
+| Route | Client | Observation date | Observed result |
+| --- | --- | --- | --- |
+| Direct public endpoint | ChatGPT connector (`chatgpt.com`) | December 9, 2026 | Authorized with its Client ID Metadata Document, listed tools with `estate_status` present and `work_attempt` absent, and called `estate_status`. Revocation took effect at once. |
+| Direct public endpoint | Claude Code 2.1.322 | December 9, 2026 | Authorized with its Client ID Metadata Document on an ephemeral loopback callback, listed tools with `estate_status` present and `work_attempt` absent, and called `estate_status`. |
+| Direct public endpoint | Codex CLI 0.174.0-alpha.17 | December 9, 2026 | Authorized with its Client ID Metadata Document on a loopback callback, listed 42 tools with `estate_status` present and `work_attempt` absent, and called `estate_status`. |
+| Private WireGuard overlay with an internal CA | Vericairn OAuth smoke client (`tests/mcp-oauth/mcp_oauth.py`) | December 9, 2026 | Completed OAuth, `tools/list` and `estate_status` under MCP revisions `2025-11-25` and `2026-07-28`. |
+| Direct public endpoint, one shared address (FIX-198) | Claude Code and Codex CLI | December 9, 2026 | Claude Code stayed connected while Codex signed in and called `estate_status` from the same Mac, with a browser open. The reserve band answered HTTP `429` with `Retry-After: 5`. |
+
+The `<harness> over MCP HTTP` rows stay non-claims until qualified.
+
+See [limitations](limitations-and-platforms.md#network-mcp-limits-092) and
 [API compatibility for 0.9.2](api-compatibility-0.9.2.md#network-mcp-over-streamable-http-mcp-03).
 
 ### Public endpoint connection limits
