@@ -918,16 +918,16 @@ Subject type: null; subject hash required: false; introduced in record format: 3
 
 Reserved for later releases: &#91;&#34;object&#34;&#93;.
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;08T02&#58;35&#58;34Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T16&#58;40&#58;18Z.
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/record-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:a8b7a90fcb818188a13d3e8343501e8e70841af75bd3dba14ee26673c599a7e3`.
+Input digest: `sha256:f3ddebc18147ec913ef80450205f98f044563c1a39e79d656b7633c089dbf7e5`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;record&#45;types&#46;json | `sha256:20ec564e9d3a96323ee75c7900c6d6c12dd2bf5fdc0575b3cd8d691291f9fbfb` | 115095 |
+| inputs&#47;record&#45;types&#46;json | `sha256:0d334e81abe4b022b73a531b148eea39fe15d7c0554205128bf1de2ef71ea900` | 115095 |

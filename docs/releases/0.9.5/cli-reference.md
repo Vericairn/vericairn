@@ -3075,16 +3075,16 @@ Options:
 - `--reason <reason>`: Why&#46;
 - `--grace <grace>`: Seconds the harness has to stop once the stop is transmitted before its process tree is killed&#59; the worker&#39;s default&#44; ten&#44; when omitted&#46;
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;08T02&#58;35&#58;34Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T16&#58;40&#58;18Z.
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/cli-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:a1c0048a251f69f6253b82d34e3390ecd0b7cbdd37c64fe2937d62d554b6ba8d`.
+Input digest: `sha256:65fdcebb6683005252c48f6892832006df0781578a3d0f04b1c8eead18ff333d`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2bae9b2d71ee4f7c11daf00bc5dd219bc215103604310c568b82ce6c13a7e50d` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:aface77208c70554041b3ae9d6538948ae51c55d6f1c59d6298b7320825e0ce5` | 183087 |

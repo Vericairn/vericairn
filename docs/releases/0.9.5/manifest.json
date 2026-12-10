@@ -1,9 +1,9 @@
 {
   "format": "vericairn.docs/1",
   "version": "0.9.5",
-  "commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
-  "generatedAt": "2026-12-08",
-  "generator": "vericairn-docs generate 0.9.5-dev\u002B9afadb87b44ca35a4024164481f6cf3157a3e95e",
+  "commit": "21289070bb8787150d08d152a56217f3b1ab295b",
+  "generatedAt": "2026-12-10",
+  "generator": "vericairn-docs generate 0.9.5-dev\u002B21289070bb8787150d08d152a56217f3b1ab295b",
   "recordFormat": {
     "reads": [
       1,
@@ -16,14 +16,14 @@
   "companions": {
     "format": "vericairn.software-companions/1",
     "scope": "references",
-    "provenanceAt": "2026-12-08T02:35:34Z",
+    "provenanceAt": "2026-12-10T16:40:18Z",
     "repository": "Vericairn/vericairn",
     "implementation": "vericairn.software.companions/1",
     "implementationHash": "sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1",
     "inputs": [
       {
         "path": "inputs/commands.json",
-        "hash": "sha256:2bae9b2d71ee4f7c11daf00bc5dd219bc215103604310c568b82ce6c13a7e50d",
+        "hash": "sha256:aface77208c70554041b3ae9d6538948ae51c55d6f1c59d6298b7320825e0ce5",
         "bytes": 183087
       },
       {
@@ -33,7 +33,7 @@
       },
       {
         "path": "inputs/record-types.json",
-        "hash": "sha256:20ec564e9d3a96323ee75c7900c6d6c12dd2bf5fdc0575b3cd8d691291f9fbfb",
+        "hash": "sha256:0d334e81abe4b022b73a531b148eea39fe15d7c0554205128bf1de2ef71ea900",
         "bytes": 115095
       }
     ],
@@ -43,13 +43,13 @@
         "generator": "vericairn.software/cli-reference",
         "contract": 1,
         "source": "inputs/commands.json",
-        "inputDigest": "sha256:a1c0048a251f69f6253b82d34e3390ecd0b7cbdd37c64fe2937d62d554b6ba8d",
+        "inputDigest": "sha256:65fdcebb6683005252c48f6892832006df0781578a3d0f04b1c8eead18ff333d",
         "inputs": [
           "inputs/commands.json"
         ],
         "parameters": {
           "audience": "Internal",
-          "build-commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
+          "build-commit": "21289070bb8787150d08d152a56217f3b1ab295b",
           "format": "1",
           "selection": "list",
           "source": "inputs/commands.json"
@@ -60,13 +60,13 @@
         "generator": "vericairn.software/cli-client-outcomes",
         "contract": 1,
         "source": "inputs/commands.json",
-        "inputDigest": "sha256:76b5f2a2eb872fa90844f3498efcc2c31b9b429fae69772c162ee714ef4a5666",
+        "inputDigest": "sha256:8d410f5f4de30e13764d137e99c8c0be463bcf2080735a379ca091a6a2f69261",
         "inputs": [
           "inputs/commands.json"
         ],
         "parameters": {
           "audience": "Internal",
-          "build-commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
+          "build-commit": "21289070bb8787150d08d152a56217f3b1ab295b",
           "format": "1",
           "selection": "list",
           "source": "inputs/commands.json"
@@ -77,13 +77,13 @@
         "generator": "vericairn.software/record-reference",
         "contract": 1,
         "source": "inputs/record-types.json",
-        "inputDigest": "sha256:a8b7a90fcb818188a13d3e8343501e8e70841af75bd3dba14ee26673c599a7e3",
+        "inputDigest": "sha256:f3ddebc18147ec913ef80450205f98f044563c1a39e79d656b7633c089dbf7e5",
         "inputs": [
           "inputs/record-types.json"
         ],
         "parameters": {
           "audience": "Internal",
-          "build-commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
+          "build-commit": "21289070bb8787150d08d152a56217f3b1ab295b",
           "format": "1",
           "selection": "list",
           "source": "inputs/record-types.json"
@@ -94,13 +94,13 @@
         "generator": "vericairn.software/api-reference",
         "contract": 1,
         "source": "inputs/openapi.json",
-        "inputDigest": "sha256:6d13a4d02b80cbd220d1a1fff8ae1f680fcb3e6957823e3c3d7d065d8481d0dc",
+        "inputDigest": "sha256:a999afc5851f75d05e93cd00f2aab3a194d80708c932698cb77b1ffa6fd3420a",
         "inputs": [
           "inputs/openapi.json"
         ],
         "parameters": {
           "audience": "Internal",
-          "build-commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
+          "build-commit": "21289070bb8787150d08d152a56217f3b1ab295b",
           "format": "1",
           "selection": "list",
           "source": "inputs/openapi.json"
@@ -111,7 +111,7 @@
         "generator": "vericairn.software/reference-index",
         "contract": 1,
         "source": "reference-inventory.json",
-        "inputDigest": "sha256:4404820e32494808ca5539de010e7a4ac88384a27be33d2055461dbcc82e5b66",
+        "inputDigest": "sha256:df1fced511f780e06ec385e9798908f014c425d1cab51adfa7a48283775037b4",
         "inputs": [
           "api-reference.md",
           "cli-reference.md",
@@ -120,7 +120,7 @@
         ],
         "parameters": {
           "audience": "Internal",
-          "build-commit": "9afadb87b44ca35a4024164481f6cf3157a3e95e",
+          "build-commit": "21289070bb8787150d08d152a56217f3b1ab295b",
           "format": "1",
           "register": "none",
           "selection": "list",
@@ -131,22 +131,22 @@
     "referenceInputs": [
       {
         "path": "api-reference.md",
-        "hash": "sha256:e84c3496d82f415b431f826d819a8cd1ef6ec1fda343b07b9056897b4f0901ee",
+        "hash": "sha256:d01fe58e226171a9f5124258a0d9054c02e64f4d4438ebf75cdfaea2176e04e2",
         "bytes": 907235
       },
       {
         "path": "cli-reference.md",
-        "hash": "sha256:925ec41bdbeb94bf9dd4ea49bffdd36513a0281f6612a5d6ac858c48f88af8ab",
+        "hash": "sha256:c8053ade0d366efe96e9abb36e28e2718dfc1229130649fd5157759fe1c6b6b5",
         "bytes": 176422
       },
       {
         "path": "record-reference.md",
-        "hash": "sha256:a76dfb0aadb3a4d6fd89a9de807e83da6a16f5e9d4f7b0d8e21ef46b656b165e",
+        "hash": "sha256:a636e5b938979ac62a61bd91fc8e1f75d843bc60dd20b6872cfd6f554a9ed5a2",
         "bytes": 113371
       },
       {
         "path": "reference-inventory.json",
-        "hash": "sha256:1b099bfabbbbc0170682a5effc912c71d3daf40d7a586d0047e6997cb141e9fc",
+        "hash": "sha256:7c58a0b7c7b1fe0465f7a6a89a8f0a10d18fa6ba89bb1261e577fe50dae46e58",
         "bytes": 39952
       }
     ]

@@ -1231,7 +1231,8 @@ when both went to the same approver, even after approval. Use `goal show` and
 the review record to verify the run position and exact approval on the restored estate.
 See [export and restore](operator-guide.md#10-export-restore-recovery-and-divergence).
 
-From 0.9.5 (GOAL-15), `goal propose --check` reports the proposal's input exposure and reachable step verdicts before recording it.
+From 0.9.5 (GOAL-15), `goal propose --check` reports the proposal's input exposure and
+reachable step verdicts before recording the goal.
 Uncovered workspace history counts as outside text. See [the admission check](holds-reads-sends.md#preview-and-act-on-a-refusal).
 
 ## Client and extension contract

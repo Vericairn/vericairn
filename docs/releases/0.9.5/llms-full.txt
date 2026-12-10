@@ -49,7 +49,7 @@ before writing records with fields it cannot read. [Installation and upgrade](in
 
 ## This documentation set
 
-The Release build of `9afadb87b44ca35a4024164481f6cf3157a3e95e` generated the references on December 8, 2026 UTC.
+The Release build of `21289070bb8787150d08d152a56217f3b1ab295b` generated the references on December 10, 2026 UTC.
 That commit is reference generation provenance, kept as the generated files and manifest record it; it is not the
 release commit, and the release archives carry a different one. `vericairn version` prints the commit an installed
 build carries, as `0.9.5+<commit>`; compare it with the release commit in the estate's release record. The
@@ -10509,19 +10509,19 @@ Options:
 - `--reason <reason>`: Why&#46;
 - `--grace <grace>`: Seconds the harness has to stop once the stop is transmitted before its process tree is killed&#59; the worker&#39;s default&#44; ten&#44; when omitted&#46;
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;08T02&#58;35&#58;34Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T16&#58;40&#58;18Z.
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/cli-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:a1c0048a251f69f6253b82d34e3390ecd0b7cbdd37c64fe2937d62d554b6ba8d`.
+Input digest: `sha256:65fdcebb6683005252c48f6892832006df0781578a3d0f04b1c8eead18ff333d`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2bae9b2d71ee4f7c11daf00bc5dd219bc215103604310c568b82ce6c13a7e50d` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:aface77208c70554041b3ae9d6538948ae51c55d6f1c59d6298b7320825e0ce5` | 183087 |
 
 <!-- File: api-reference.md -->
 
@@ -17519,11 +17519,11 @@ The retained OpenAPI document supplies every field below. Field paths are JSON P
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/api-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:6d13a4d02b80cbd220d1a1fff8ae1f680fcb3e6957823e3c3d7d065d8481d0dc`.
+Input digest: `sha256:a999afc5851f75d05e93cd00f2aab3a194d80708c932698cb77b1ffa6fd3420a`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
@@ -18451,19 +18451,19 @@ Subject type: null; subject hash required: false; introduced in record format: 3
 
 Reserved for later releases: &#91;&#34;object&#34;&#93;.
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;08T02&#58;35&#58;34Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T16&#58;40&#58;18Z.
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/record-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:a8b7a90fcb818188a13d3e8343501e8e70841af75bd3dba14ee26673c599a7e3`.
+Input digest: `sha256:f3ddebc18147ec913ef80450205f98f044563c1a39e79d656b7633c089dbf7e5`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;record&#45;types&#46;json | `sha256:20ec564e9d3a96323ee75c7900c6d6c12dd2bf5fdc0575b3cd8d691291f9fbfb` | 115095 |
+| inputs&#47;record&#45;types&#46;json | `sha256:0d334e81abe4b022b73a531b148eea39fe15d7c0554205128bf1de2ef71ea900` | 115095 |
 
 <!-- File: record-format.md -->
 
@@ -30205,15 +30205,15 @@ Caller cancellation &#40;including Ctrl&#43;C for ordinary requests&#41; and a p
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/cli-client-outcomes/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:76b5f2a2eb872fa90844f3498efcc2c31b9b429fae69772c162ee714ef4a5666`.
+Input digest: `sha256:8d410f5f4de30e13764d137e99c8c0be463bcf2080735a379ca091a6a2f69261`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2bae9b2d71ee4f7c11daf00bc5dd219bc215103604310c568b82ce6c13a7e50d` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:aface77208c70554041b3ae9d6538948ae51c55d6f1c59d6298b7320825e0ce5` | 183087 |
 
 <!-- File: api-compatibility-0.8.0.md -->
 
@@ -38528,7 +38528,8 @@ when both went to the same approver, even after approval. Use `goal show` and
 the review record to verify the run position and exact approval on the restored estate.
 See [export and restore](operator-guide.md#10-export-restore-recovery-and-divergence).
 
-From 0.9.5 (GOAL-15), `goal propose --check` reports the proposal's input exposure and reachable step verdicts before recording it.
+From 0.9.5 (GOAL-15), `goal propose --check` reports the proposal's input exposure and
+reachable step verdicts before recording the goal.
 Uncovered workspace history counts as outside text. See [the admission check](holds-reads-sends.md#preview-and-act-on-a-refusal).
 
 ## Client and extension contract

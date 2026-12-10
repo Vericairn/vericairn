@@ -26,12 +26,12 @@ Caller cancellation &#40;including Ctrl&#43;C for ordinary requests&#41; and a p
 
 ## Generation basis
 
-Build commit: `9afadb87b44ca35a4024164481f6cf3157a3e95e`.
+Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
 
 Generator: `vericairn.software/cli-client-outcomes/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:76b5f2a2eb872fa90844f3498efcc2c31b9b429fae69772c162ee714ef4a5666`.
+Input digest: `sha256:8d410f5f4de30e13764d137e99c8c0be463bcf2080735a379ca091a6a2f69261`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2bae9b2d71ee4f7c11daf00bc5dd219bc215103604310c568b82ce6c13a7e50d` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:aface77208c70554041b3ae9d6538948ae51c55d6f1c59d6298b7320825e0ce5` | 183087 |
