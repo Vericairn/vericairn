@@ -37,7 +37,8 @@ public static class VericairnHome
             return System.IO.Path.GetFullPath(overridden);
         }
 
-        return DefaultPath();
+        return DefaultPath() ?? throw new IOException(
+            $"The operating system did not provide a per-user state directory. Set {EnvironmentVariable} to a directory outside the estate.");
     }
 
     internal static bool SamePath(string left, string right)
@@ -156,28 +157,32 @@ public static class VericairnHome
 #pragma warning restore SYSLIB1054
 
     /// <summary>The platform's normal home, even when the active home is overridden.</summary>
-    internal static string DefaultPath()
+    internal static string? DefaultPath()
     {
         string? xdg = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? null : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
         return string.IsNullOrWhiteSpace(xdg) ? PlatformDefaultPath() : System.IO.Path.GetFullPath(System.IO.Path.Combine(xdg, "vericairn"));
     }
 
     /// <summary>The regular user-profile location, independent of environment overrides.</summary>
-    internal static string PlatformDefaultPath()
+    internal static string? PlatformDefaultPath()
     {
         if (OperatingSystem.IsWindows())
         {
-            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vericairn");
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return ProfileStatePath(localAppData, "Vericairn");
         }
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (OperatingSystem.IsMacOS())
         {
-            return System.IO.Path.Combine(home, "Library", "Application Support", "Vericairn");
+            return ProfileStatePath(home, FilePath.Combine("Library", "Application Support", "Vericairn"));
         }
 
-        return System.IO.Path.Combine(home, ".config", "vericairn");
+        return ProfileStatePath(home, FilePath.Combine(".config", "vericairn"));
     }
+
+    internal static string? ProfileStatePath(string profileDirectory, string stateDirectory) =>
+        FilePath.IsPathFullyQualified(profileDirectory) ? FilePath.Combine(profileDirectory, stateDirectory) : null;
 
     /// <summary>The platform name recorded in device records.</summary>
     public static string Platform() =>

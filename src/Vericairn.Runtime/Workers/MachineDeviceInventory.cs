@@ -21,13 +21,13 @@ internal sealed class MachineDeviceInventory
 
     // Test sources replace the roots and platform metadata together. A scoped home never falls
     // through to the machine-default registry or stores.
-    internal sealed record Source(string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform);
+    internal sealed record Source(string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform, bool RegistryRequired = false);
     internal static readonly AsyncLocal<Source?> SourceOverride = new();
     private static readonly NativeDeviceInventory EmptyNative = new([], []);
 
     private static Source CurrentSource() => SourceOverride.Value ?? (VericairnHome.Scoped() is not null
         ? new(null, null, NativeSource.Value ?? (() => EmptyNative))
-        : new(VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read));
+        : new(VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read, RegistryRequired: true));
 
     private static string RegisteredHomes(string registryHome) => Path.Combine(InventoryDirectory(registryHome), "homes");
 
@@ -116,6 +116,10 @@ internal sealed class MachineDeviceInventory
         {
             homes.Add(registryHome);
             ReadRegisteredHomes(registryHome, homes);
+        }
+        else if (source.RegistryRequired)
+        {
+            unavailable.Add("the platform-default Vericairn home");
         }
         if (source.DefaultHome is string defaultHome) homes.Add(defaultHome);
         foreach (string candidate in homes)

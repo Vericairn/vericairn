@@ -88,6 +88,31 @@ public sealed class MachineDeviceInventoryTests
         finally { MachineDeviceInventory.SourceOverride.Value = previous; }
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("relative-profile")]
+    public void AProfileWithoutAnAbsoluteHomeAllowsEstateReadsButRefusesAgentAdmission(string profile)
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        string? home = VericairnHome.ProfileStatePath(profile, "Vericairn");
+        Assert.Null(home);
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        MachineDeviceInventory.SourceOverride.Value = new(home, home, () => new([], []), RegistryRequired: true);
+        try
+        {
+            using var embedded = EstateService.OpenOneShot(run.Estate.Root);
+            Assert.Equal(0, embedded.Check().Errors);
+            Assert.False(embedded.Status().HasErrors);
+
+            RunResponse? refused = RunAdmissionServiceTests.Admission(run, new object())
+                .Prepare(Request(run), null, out var admitted, out _, out _);
+            Assert.Null(admitted);
+            Assert.Contains("could not inventory the platform-default Vericairn home", refused?.Problem?.Message, StringComparison.Ordinal);
+            Assert.Empty(run.Service.Runs().Runs);
+        }
+        finally { MachineDeviceInventory.SourceOverride.Value = previous; }
+    }
+
     [Fact]
     public void ALinkedHomeIsCheckedWhenItIsInAKnownLocation()
     {

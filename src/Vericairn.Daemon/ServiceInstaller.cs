@@ -53,7 +53,9 @@ public static class ServiceInstaller
 
     // A previous installation had one label per estate and ran on the platform default home.
     internal static ServicePlan? LegacyPlanHere(string root) =>
-        VericairnHome.SamePath(VericairnHome.Path(), VericairnHome.DefaultPath()) ? PlanHere(root, legacy: true) : null;
+        VericairnHome.DefaultPath() is string defaultHome && VericairnHome.SamePath(VericairnHome.Path(), defaultHome)
+            ? PlanHere(root, legacy: true)
+            : null;
 
     private static ServicePlan PlanHere(string root, bool legacy, bool createHome = false)
     {
