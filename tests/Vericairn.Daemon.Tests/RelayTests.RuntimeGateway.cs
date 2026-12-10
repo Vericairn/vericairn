@@ -113,9 +113,44 @@ public partial class RelayTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PublicRelayStreamsLeavePairedCapacityAvailable(bool acme)
+    [InlineData("192.0.2.1", "::ffff:192.0.2.1", "192.0.2.2", "ipv4")]
+    [InlineData("2001:db8:1:1::1", "2001:db8:1:1::2", "2001:db8:1:2::1", "ipv6-/64")]
+    public void AcmeForwardingsRefuseOneSourceAndLeaveSlotsForAnother(string source, string samePeer, string otherPeer, string peerClass)
+    {
+        var messages = new List<string>();
+        var forwards = new RuntimeRelay.GatewayForwardings(acme: true, new McpPublicLimitLog(TimeProvider.System, messages.Add));
+        var pending = new List<TaskCompletionSource>();
+
+        for (int index = 0; index < 3; index++) Open(source);
+        Open(samePeer);
+        Assert.Equal(3, pending.Count);
+        Assert.Equal($"public MCP limit gateway-acme-peer-streams refused: peer={peerClass}, peer-count=3, total-count=3",
+            Assert.Single(messages));
+
+        Open(otherPeer);
+        Assert.Equal(4, pending.Count);
+
+        pending[0].SetResult();
+        Open(samePeer);
+        Assert.Equal(5, pending.Count);
+
+        for (int index = 10; index < 18; index++) Open($"192.0.2.{index}");
+        Open("192.0.2.18");
+        Assert.Equal(13, pending.Count);
+        Assert.Equal("public MCP limit gateway-acme-streams refused: peer=ipv4, total-count=12", messages[1]);
+
+        void Open(string address) => forwards.Open(IPAddress.Parse(address), () =>
+        {
+            var forward = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Add(forward);
+            return forward.Task;
+        });
+    }
+
+    [Theory]
+    [InlineData(false, 144, "gateway-streams")]
+    [InlineData(true, 12, "gateway-acme-streams")]
+    public async Task PublicRelayStreamsLeavePairedCapacityAvailable(bool acme, int capacity, string limitName)
     {
         if (acme) TestPrerequisites.RequireLoopback();
         DaemonTestHome.Ensure();
@@ -132,9 +167,15 @@ public partial class RelayTests
         responder?.Start();
         int? port = (responder?.LocalEndpoint as IPEndPoint)?.Port;
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var log = new ConcurrentQueue<string>();
         using var runtime = new RuntimeRelay(RelayStateDirectory(estate), new Uri("https://relay.invalid"), service, TimeProvider.System,
-            message => { if (message == "relay registration current") registered.TrySetResult(); }, relay.ConnectAsync, GatewayDomain, port);
+            message =>
+            {
+                log.Enqueue(message);
+                if (message == "relay registration current") registered.TrySetResult();
+            }, relay.ConnectAsync, GatewayDomain, port);
         if (!acme) runtime.EnableGatewayMcp();
+        await using RelayListener? gatewayListener = runtime.GatewayListener;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
@@ -158,13 +199,21 @@ public partial class RelayTests
             }, stop);
 
             // Fill the public allowance with ordinary streams and leave each stream open.
-            for (int index = 1; index <= McpPublicConnections.TotalLimit; index++)
+            for (int index = 1; index <= capacity; index++)
             {
+                if (acme && index == 4)
+                {
+                    await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: RelayProtocol.RandomId(), ServerName: name)
+                    {
+                        SourceAddress = "::ffff:192.0.2.1",
+                    }, stop);
+                }
+
                 string nonce = RelayProtocol.RandomId();
-                IPAddress source = IPAddress.Parse($"192.0.2.{index}");
+                string source = acme && index <= 3 ? "192.0.2.1" : $"192.0.2.{index}";
                 await RelayProtocol.SendAsync(control, new RelayMessage("gateway-stream", Nonce: nonce, ServerName: name)
                 {
-                    SourceAddress = source.ToString(),
+                    SourceAddress = source,
                 }, stop);
                 WebSocket stream = await relay.NextAsync(stop);
                 heldSockets.Add(stream);
@@ -175,16 +224,14 @@ public partial class RelayTests
                 {
                     heldSockets.Add(await responder.AcceptTcpClientAsync(stop));
                 }
-                else
-                {
-                    ConnectionContext connection = Assert.IsAssignableFrom<ConnectionContext>(await runtime.GatewayListener!.AcceptAsync(stop));
-                    heldConnections.Add(connection);
-                    Assert.Equal(source, Assert.IsType<IPEndPoint>(connection.RemoteEndPoint).Address);
-                    Assert.False(connection.Items.ContainsKey(RelayListener.TicketDevice));
-                }
             }
 
-            // With a shared pool the fifth paired stream would exceed sixteen streams in use.
+            if (acme)
+            {
+                Assert.Contains("public MCP limit gateway-acme-peer-streams refused: peer=ipv4, peer-count=3, total-count=3", log);
+            }
+
+            // With a shared pool these paired streams would compete with the full public pool.
             for (int index = 0; index < 5; index++)
             {
                 if (index == 4)
@@ -210,6 +257,21 @@ public partial class RelayTests
                 heldConnections.Add(connection);
                 Assert.Equal(device, connection.Items[RelayListener.TicketDevice]);
                 Assert.Null(connection.RemoteEndPoint);
+            }
+
+            Assert.Contains($"public MCP limit {limitName} refused: peer=ipv4, total-count={capacity}", log);
+
+            if (gatewayListener is not null)
+            {
+                // Drain only after all streams have been opened and paired joins have worked. The queued streams must all survive.
+                var sources = new HashSet<IPAddress>(Enumerable.Range(1, capacity).Select(index => IPAddress.Parse($"192.0.2.{index}")));
+                for (int index = 0; index < capacity; index++)
+                {
+                    ConnectionContext connection = Assert.IsAssignableFrom<ConnectionContext>(await gatewayListener.AcceptAsync(stop));
+                    heldConnections.Add(connection);
+                    Assert.True(sources.Remove(Assert.IsType<IPEndPoint>(connection.RemoteEndPoint).Address));
+                    Assert.False(connection.Items.ContainsKey(RelayListener.TicketDevice));
+                }
             }
         }
         finally

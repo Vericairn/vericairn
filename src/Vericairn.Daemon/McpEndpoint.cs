@@ -294,7 +294,7 @@ internal sealed class McpEndpoint
         using IDisposable? slot = Sessions.TryCall(device.Identity);
         if (slot is null)
         {
-            await Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", $"A device runs at most {McpSessions.CallsPerDevice} MCP requests at once and all devices {McpSessions.CallsPerRuntime}; retry when one finishes.", [])).ConfigureAwait(false);
+            await CapacityProblem(context, "mcp-calls", $"A device runs at most {McpSessions.CallsPerDevice} MCP requests at once and all devices {McpSessions.CallsPerRuntime}; retry when one finishes.").ConfigureAwait(false);
             return;
         }
 
@@ -338,7 +338,7 @@ internal sealed class McpEndpoint
         McpSession? session = Sessions.Open(device, profile, negotiated);
         if (session is null)
         {
-            await Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", $"The runtime holds {McpSessions.PerRuntime} MCP sessions, as many as it keeps; retry when one ends.", [])).ConfigureAwait(false);
+            await CapacityProblem(context, "mcp-sessions", $"The runtime holds {McpSessions.PerRuntime} MCP sessions, as many as it keeps; retry when one ends.").ConfigureAwait(false);
             return;
         }
 
@@ -406,7 +406,7 @@ internal sealed class McpEndpoint
         using IDisposable? slot = Sessions.TryCall(device.Identity);
         if (slot is null)
         {
-            await Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", $"A device runs at most {McpSessions.CallsPerDevice} MCP requests at once and all devices {McpSessions.CallsPerRuntime}; retry when one finishes.", [])).ConfigureAwait(false);
+            await CapacityProblem(context, "mcp-calls", $"A device runs at most {McpSessions.CallsPerDevice} MCP requests at once and all devices {McpSessions.CallsPerRuntime}; retry when one finishes.").ConfigureAwait(false);
             return;
         }
 
@@ -440,7 +440,7 @@ internal sealed class McpEndpoint
         using IDisposable? slot = host.EventStreams.TryAcquire(device.Identity, device.Principal);
         if (slot is null)
         {
-            await Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", $"A device holds at most {EventRoutes.StreamsPerDevice} streams at once, event streams and MCP streams together, one principal's devices {EventRoutes.StreamsPerPrincipal} and all devices {EventRoutes.StreamsPerRuntime}; close one first.", [])).ConfigureAwait(false);
+            await CapacityProblem(context, "mcp-streams", $"A device holds at most {EventRoutes.StreamsPerDevice} streams at once, event streams and MCP streams together, one principal's devices {EventRoutes.StreamsPerPrincipal} and all devices {EventRoutes.StreamsPerRuntime}; close one first.").ConfigureAwait(false);
             return;
         }
 
@@ -596,7 +596,7 @@ internal sealed class McpEndpoint
             using IDisposable? slot = host.EventStreams.TryAcquire(device.Identity, device.Principal);
             if (slot is null)
             {
-                await Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", $"A device holds at most {EventRoutes.StreamsPerDevice} streams at once, event streams and MCP server streams together, one principal's devices {EventRoutes.StreamsPerPrincipal} and all devices {EventRoutes.StreamsPerRuntime}; close one first.", [])).ConfigureAwait(false);
+                await CapacityProblem(context, "mcp-streams", $"A device holds at most {EventRoutes.StreamsPerDevice} streams at once, event streams and MCP server streams together, one principal's devices {EventRoutes.StreamsPerPrincipal} and all devices {EventRoutes.StreamsPerRuntime}; close one first.").ConfigureAwait(false);
                 return;
             }
 
@@ -882,6 +882,16 @@ internal sealed class McpEndpoint
     }
 
     private static Task Problem(HttpContext context, int status, Problem problem) => DaemonHost.WriteProblemAsync(context, status, problem);
+
+    private Task CapacityProblem(HttpContext context, string limit, string message)
+    {
+        if (DaemonHost.OnPublicMcp(context))
+        {
+            host.PublicLimits.Write(limit, McpPublicPeer.Of(context.Connection.RemoteIpAddress));
+            context.Response.Headers.RetryAfter = McpPublicConnections.RetryAfter;
+        }
+        return Problem(context, StatusCodes.Status429TooManyRequests, new Problem("refused", message, []));
+    }
 
     private static async Task WriteAsync(HttpResponse response, string text, CancellationToken cancellationToken)
     {

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -22,6 +23,7 @@ internal sealed class McpOAuth
     private const string AuthorizePath = "/oauth/authorize";
     private const string TokenPath = "/oauth/token";
     private const string RegisterPath = "/oauth/register";
+    private const string BasicChallenge = "Basic realm=\"MCP OAuth\"";
     internal const int BodyLimit = 16 * 1024;
     private static readonly string[] Scopes = ["read", "contribute"];
     private static readonly string[] BearerMethods = ["header"];
@@ -29,6 +31,25 @@ internal sealed class McpOAuth
     private static readonly string[] GrantTypes = ["authorization_code", "refresh_token"];
     private static readonly string[] ChallengeMethods = ["S256"];
     private static readonly string[] ClientAuthentication = ["none"];
+    private static readonly string[] AuthorizationParameters = ["response_type", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
+    // Fixed challenges for the IANA HTTP authentication schemes.
+    private static readonly Dictionary<string, string> RefusalChallenges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Basic"] = BasicChallenge,
+        ["Bearer"] = "Bearer realm=\"MCP OAuth\"",
+        ["Concealed"] = "Concealed",
+        ["Digest"] = "Digest realm=\"MCP OAuth\"",
+        ["DPoP"] = "DPoP",
+        ["GNAP"] = "GNAP",
+        ["HOBA"] = "HOBA",
+        ["Mutual"] = "Mutual",
+        ["Negotiate"] = "Negotiate",
+        ["OAuth"] = "OAuth",
+        ["PrivateToken"] = "PrivateToken",
+        ["SCRAM-SHA-1"] = "SCRAM-SHA-1",
+        ["SCRAM-SHA-256"] = "SCRAM-SHA-256",
+        ["vapid"] = "vapid",
+    };
     private readonly DaemonHost host;
     private readonly McpPublicEndpoint endpoint;
     private readonly IDeviceKeyStore? custody;
@@ -113,14 +134,16 @@ internal sealed class McpOAuth
             return;
         }
 
-        McpPublicThrottle throttle = path switch
+        (McpPublicThrottle throttle, string budget) = path switch
         {
-            McpEndpoint.Path => mcpThrottle,
-            TokenPath => tokenThrottle,
-            _ => oauthThrottle,
+            McpEndpoint.Path => (mcpThrottle, "mcp-requests"),
+            TokenPath => (tokenThrottle, "token-requests"),
+            _ => (oauthThrottle, "oauth-requests"),
         };
-        if (!throttle.Admit(McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (throttle.Refusal(peer, out McpPublicUsage usage) is string limit)
         {
+            host.PublicLimits.Write(budget + "-" + limit, peer, usage.Peer, usage.Total);
             http.Response.Headers.RetryAfter = "60";
             http.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             return;
@@ -168,10 +191,14 @@ internal sealed class McpOAuth
         }
         catch (Exception exception) when (!http.Response.HasStarted &&
             exception is not Microsoft.AspNetCore.Http.BadHttpRequestException &&
-            exception is (InvalidOperationException or IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException))
+            exception is (InvalidOperationException or IOException or UnauthorizedAccessException or JsonException
+                or System.Security.Cryptography.CryptographicException or System.Data.Common.DbException))
         {
             host.Log("MCP public endpoint could not complete a request: " + exception.GetType().Name);
-            await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+            if (path == AuthorizePath)
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+            else
+                await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
         }
     }
 
@@ -251,8 +278,11 @@ internal sealed class McpOAuth
             return;
         }
 
-        if (!registrations.Add(client, McpPublicPeer.Of(http.Connection.RemoteIpAddress)))
+        IPAddress peer = McpPublicPeer.Of(http.Connection.RemoteIpAddress);
+        if (!registrations.Add(client, peer, out string? limit))
         {
+            if (limit is not null) host.PublicLimits.Write(limit, peer);
+            http.Response.Headers.RetryAfter = "60";
             await ErrorAsync(http, StatusCodes.Status429TooManyRequests, "temporarily_unavailable").ConfigureAwait(false);
             return;
         }
@@ -268,33 +298,47 @@ internal sealed class McpOAuth
         IQueryCollection query = http.Request.Query;
         string? id = One(query["client_id"]);
         string? redirect = One(query["redirect_uri"]);
-        McpClientMetadata? client = id is null || redirect is null ? null : registrations.Find(id);
-        if (client is null && id is not null && redirect is not null && McpClientMetadata.IsDocumentId(id))
-            client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
-
-        if (client is null || client.Id != id || redirect is null || !client.Redirects.Contains(redirect, StringComparer.Ordinal))
+        McpClientMetadata? client = null;
+        if (id is not null && redirect is not null)
         {
-            await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            if (McpClientMetadata.IsDocumentId(id))
+            {
+                client = await fetchMetadata(id, http.RequestAborted).ConfigureAwait(false);
+                if (client is null || client.Id != id)
+                {
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
+                    return;
+                }
+            }
+            else
+            {
+                client = registrations.Find(id);
+            }
+        }
+
+        if (client is null || client.Id != id || redirect is null || !client.MatchesRedirect(redirect))
+        {
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
         string? state = One(query["state"]);
         string? challenge = One(query["code_challenge"]);
         string? scope = ParseScope(One(query["scope"]), out bool includesRead);
-        var request = new McpAuthorizationRequest(client, redirect, challenge ?? string.Empty, scope, state is { Length: <= 1024 } ? state : null, includesRead);
-        string? error = query.Any(p => p.Value.Count != 1) || challenge is not { Length: 43 } || !McpTokenStore.IsUrlValue(challenge)
+        string? error = AuthorizationParameters.Any(parameter => query[parameter].Count > 1)
+            || challenge is not { Length: 43 } || !McpTokenStore.IsUrlValue(challenge)
             || One(query["code_challenge_method"]) != "S256" || One(query["resource"]) != Resource || state is { Length: > 1024 }
             ? "invalid_request" : One(query["response_type"]) != "code" ? "unsupported_response_type" : scope == "invalid" ? "invalid_scope" : null;
         if (error is not null)
         {
-            await browser.RedirectAsync(http, request, null, error).ConfigureAwait(false);
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, error).ConfigureAwait(false);
             return;
         }
 
-        string? transaction = browser.Begin(http, request);
+        string? transaction = browser.Begin(http, new(client, redirect, challenge!, scope, state, includesRead), out string? limit);
         if (transaction is null)
         {
-            await browser.RedirectAsync(http, request, null, "temporarily_unavailable").ConfigureAwait(false);
+            await AuthorizationCapacityAsync(http, limit!).ConfigureAwait(false);
             return;
         }
 
@@ -306,10 +350,16 @@ internal sealed class McpOAuth
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
         string? transaction = form is null ? null : One(form["transaction"]);
         string? action = form is null ? null : One(form["action"]);
-        if (transaction is null || action is not ("prove" or "approve" or "deny")
-            || browser.Flow(http, transaction, consume: action != "prove") is not { } flow)
+        if (transaction is not null && action == "return")
         {
-            await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            if (!browser.TryReturnDenied(http, transaction))
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            return;
+        }
+
+        if (transaction is null || action is not ("prove" or "approve" or "deny") || browser.Flow(http, transaction) is not { } flow)
+        {
+            await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
@@ -322,9 +372,12 @@ internal sealed class McpOAuth
                 return;
             }
 
-            if (flow.Request.Scope == "contribute" && approval.Scope != "contribute" && !flow.Request.IncludesRead)
+            if (flow.Request.Scope == "contribute" && !flow.Request.IncludesRead && approval.Scope != "contribute")
             {
-                await browser.RedirectAsync(http, flow.Request, null, "access_denied").ConfigureAwait(false);
+                if (browser.Consume(transaction, flow))
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
+                else
+                    await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
                 return;
             }
 
@@ -332,16 +385,104 @@ internal sealed class McpOAuth
             if (flow.Approval is not null || browser.Confirm(transaction, flow, approval))
                 await McpBrowserAuthorization.PageAsync(http, transaction, host.Service.PairingPlan(approval.Principal), approval, flow.Request.Client, flow.Request.Redirect).ConfigureAwait(false);
             else
-                await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
-        if (action == "deny" || flow.Approval is not { } accepted || host.Service.PairingAuthorityRefusal(accepted.Authority) is not null)
+        if (flow.Approval is not { } accepted || host.Service.PairingAuthorityRefusal(accepted.Authority) is not null)
         {
-            await browser.RedirectAsync(http, flow.Request, null, "access_denied").ConfigureAwait(false);
+            if (browser.Consume(transaction, flow))
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status403Forbidden, "access_denied").ConfigureAwait(false);
+            else
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
         }
 
+        if (action == "deny")
+        {
+            if (browser.Decline(transaction, flow))
+                await McpBrowserAuthorization.DeclinedPageAsync(http, transaction, flow.Request).ConfigureAwait(false);
+            else
+                await McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
+            return;
+        }
+
+        (string? location, McpTokenGrant? grant, string? error, bool atCapacity) = browser.Commit(transaction, flow,
+            () => CommitApproval(flow.Request.Client, accepted), http.RequestAborted);
+        if (atCapacity)
+        {
+            await AuthorizationCapacityAsync(http, "outstanding-code-exchanges").ConfigureAwait(false);
+            return;
+        }
+
+        if (error is not null)
+        {
+            int status = error switch
+            {
+                "invalid_request" => StatusCodes.Status400BadRequest,
+                "access_denied" => StatusCodes.Status403Forbidden,
+                _ => StatusCodes.Status503ServiceUnavailable,
+            };
+            await McpBrowserAuthorization.ErrorPageAsync(http, status, error).ConfigureAwait(false);
+            return;
+        }
+
+        if (accepted.Renew is null) NoteNewClient(grant!);
+        http.RequestAborted.ThrowIfCancellationRequested();
+        http.Response.Redirect(location!);
+        await http.Response.CompleteAsync().ConfigureAwait(false);
+    }
+
+    private Task AuthorizationCapacityAsync(HttpContext http, string limit)
+    {
+        ReportCapacity(http, limit);
+        return McpBrowserAuthorization.ErrorPageAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable",
+            retryLater: true);
+    }
+
+    private void ReportCapacity(HttpContext http, string limit)
+    {
+        host.PublicLimits.Write(limit, McpPublicPeer.Of(http.Connection.RemoteIpAddress));
+        // An entry can outlive this backoff hint.
+        http.Response.Headers.RetryAfter = "60";
+    }
+
+    private McpTokenGrant? CommitApproval(McpClientMetadata client, McpApproval accepted)
+    {
+        if (accepted.ExpiresAt <= host.Time.GetUtcNow()) return null;
+        McpTokenGrant? grant = AdmitClient(client, accepted);
+        if (grant is null || McpClientMetadata.IsDocumentId(client.Id)) return grant;
+
+        try
+        {
+            if (!registrations.Use(client.Id, accepted.ExpiresAt))
+                throw new InvalidOperationException("The MCP client registration expired before approval completed.");
+        }
+        catch
+        {
+            if (accepted.Renew is null) RevokeAfterRegistrationFailure(grant);
+            throw;
+        }
+
+        return grant;
+    }
+
+    private void RevokeAfterRegistrationFailure(McpTokenGrant grant)
+    {
+        try
+        {
+            WriteOutcome revoked = host.Service.DeviceRevoke(new(grant.Device, grant.By, "MCP client registration could not be saved."));
+            if (!revoked.Ok) host.Log("MCP public endpoint could not revoke the new device after registration failed.");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException
+            or JsonException or System.Security.Cryptography.CryptographicException or System.Data.Common.DbException)
+        {
+            host.Log("MCP public endpoint could not revoke the new device after registration failed: " + exception.GetType().Name);
+        }
+    }
+
+    private McpTokenGrant? AdmitClient(McpClientMetadata client, McpApproval accepted)
+    {
         McpTokenDevice? device;
         if (accepted.Renew is { } renew)
         {
@@ -351,30 +492,55 @@ internal sealed class McpOAuth
         else
         {
             (device, _) = host.Service.CreateMcpTokenDevice(accepted.Principal, accepted.Authority, custody);
-            if (device is not null) host.Service.NoteMcpTokenClient(device.Device, accepted.Authority.Principal, reissued: false);
         }
 
-        if (device is null || device.Principal != accepted.Principal)
-        {
-            await browser.RedirectAsync(http, flow.Request, null, "access_denied").ConfigureAwait(false);
-            return;
-        }
+        if (device is null || device.Principal != accepted.Principal) return null;
 
-        var grant = new McpTokenGrant(device.Device, device.Principal, device.PublicKey, device.Admission, accepted.Authority.Principal,
-            flow.Request.Client.Id, Resource, accepted.Scope, accepted.ExpiresAt)
+        return new McpTokenGrant(device.Device, device.Principal, device.PublicKey, device.Admission, accepted.Authority.Principal,
+            client.Id, Resource, accepted.Scope, accepted.ExpiresAt)
         {
-            ClientName = flow.Request.Client.Name,
+            ClientName = client.Name,
+            AllowsRefresh = client.AllowsRefresh,
         };
-        registrations.Use(flow.Request.Client.Id, accepted.ExpiresAt);
-        string? code = browser.Complete(flow.Request, grant);
-        await browser.RedirectAsync(http, flow.Request, code, code is null ? "temporarily_unavailable" : null).ConfigureAwait(false);
+    }
+
+    private void NoteNewClient(McpTokenGrant grant)
+    {
+        try
+        {
+            host.Service.NoteMcpTokenClient(grant.Device, grant.By, reissued: false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException
+            or JsonException or System.Data.Common.DbException)
+        {
+            host.Log("MCP public endpoint could not record a new client notice: " + exception.GetType().Name);
+        }
     }
 
     private async Task TokenAsync(HttpContext http)
     {
+        if (http.Request.Headers.ContainsKey("Authorization"))
+        {
+            int status = StatusCodes.Status400BadRequest;
+            if (AuthenticationHeaderValue.TryParse(One(http.Request.Headers.Authorization), out AuthenticationHeaderValue? authentication))
+            {
+                http.Response.Headers.WWWAuthenticate = RefusalChallenges.GetValueOrDefault(authentication.Scheme, BasicChallenge);
+                status = StatusCodes.Status401Unauthorized;
+            }
+
+            await ErrorAsync(http, status, "invalid_client").ConfigureAwait(false);
+            return;
+        }
+
         IFormCollection? form = await FormAsync(http).ConfigureAwait(false);
-        if (form is null || One(form["client_id"]) is not string client || One(form["resource"]) != Resource
-            || form.ContainsKey("client_secret") || http.Request.Headers.ContainsKey("Authorization"))
+        if (form is not null && (form.ContainsKey("client_secret") || form.ContainsKey("client_assertion") || form.ContainsKey("client_assertion_type")))
+        {
+            // RFC 6749 § 5.2: an unsupported authentication method is invalid_client.
+            await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_client").ConfigureAwait(false);
+            return;
+        }
+
+        if (form is null || One(form["client_id"]) is not string client || One(form["resource"]) != Resource)
         {
             await ErrorAsync(http, StatusCodes.Status400BadRequest, "invalid_request").ConfigureAwait(false);
             return;
@@ -385,14 +551,15 @@ internal sealed class McpOAuth
         switch (One(form["grant_type"]))
         {
             case "authorization_code":
-                McpTokenGrant? grant = browser.Exchange(One(form["code"]) ?? string.Empty, client, One(form["redirect_uri"]) ?? string.Empty,
-                    Resource, One(form["code_verifier"]) ?? string.Empty);
-                if (grant is not null)
+                (response, string? issuedDevice, bool atCapacity) = browser.Exchange(One(form["code"]) ?? string.Empty, client,
+                    One(form["redirect_uri"]) ?? string.Empty, Resource, One(form["code_verifier"]) ?? string.Empty, IssueTokenFamily);
+                if (atCapacity)
                 {
-                    response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
-                        device => HeldKey(device) is null ? null : tokens.Create(grant));
-                    if (response is not null) host.Mcp.Sessions.EndDevice(grant.Device);
+                    ReportCapacity(http, "token-families");
+                    await ErrorAsync(http, StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable").ConfigureAwait(false);
+                    return;
                 }
+                if (issuedDevice is not null) host.Mcp.Sessions.EndDevice(issuedDevice);
                 break;
             case "refresh_token":
                 McpTokenRefresh? refresh = tokens.RefreshGrant(One(form["refresh_token"]) ?? string.Empty, client, Resource);
@@ -421,8 +588,15 @@ internal sealed class McpOAuth
         }
 
         http.Response.Headers.Pragma = "no-cache";
-        await http.Response.WriteAsJsonAsync(new { access_token = response.AccessToken, refresh_token = response.RefreshToken,
-            token_type = "Bearer", expires_in = response.ExpiresIn, scope = response.Scope }, http.RequestAborted).ConfigureAwait(false);
+        await http.Response.WriteAsJsonAsync(response, http.RequestAborted).ConfigureAwait(false);
+    }
+
+    private (McpTokenResponse? Response, bool AtCapacity) IssueTokenFamily(McpTokenGrant grant)
+    {
+        bool atCapacity = false;
+        McpTokenResponse? response = host.Service.WithMcpTokenDevice(grant.Device, grant.Admission, grant.PublicKey,
+            device => HeldKey(device) is null ? null : tokens.Create(grant, out atCapacity));
+        return (response, atCapacity);
     }
 
     private static string? One(StringValues values) => values.Count == 1 && !string.IsNullOrEmpty(values[0]) ? values[0] : null;

@@ -27,8 +27,10 @@ public sealed class McpClientsCommandTests
         var keys = new FileKeyStore(VericairnHome.Path());
         (McpTokenDevice? reader, Problem? readProblem) = service.CreateMcpTokenDevice(estate.BuilderId, authority, keys);
         (McpTokenDevice? editor, Problem? editProblem) = service.CreateMcpTokenDevice(estate.BuilderId, authority, keys);
+        (McpTokenDevice? accessOnly, Problem? accessOnlyProblem) = service.CreateMcpTokenDevice(estate.BuilderId, authority, keys);
         Assert.True(reader is not null, readProblem?.Message);
         Assert.True(editor is not null, editProblem?.Message);
+        Assert.True(accessOnly is not null, accessOnlyProblem?.Message);
         service.Dispose();
 
         string directory = Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!;
@@ -39,26 +41,39 @@ public sealed class McpClientsCommandTests
             Format = "vericairn.mcp-token-families/1",
             Families = new Dictionary<string, object>
             {
-                ["reader"] = Entry(reader, "Library client", "read", now.AddDays(1)),
-                ["editor"] = Entry(editor, "Archive client", "contribute", now.AddDays(-1)),
+                ["reader"] = Entry(reader, "Library client", "read", now.AddDays(1), now.AddMinutes(-1)),
+                ["editor"] = Entry(editor, "Archive client", "contribute", now.AddDays(-1), now.AddDays(-1)),
+                ["accessOnly"] = Entry(accessOnly, "Catalog client", "read", now.AddDays(1), now.AddMinutes(-1), refreshable: false),
             },
         };
-        File.WriteAllBytes(Path.Combine(directory, "mcp-token-families.json"), JsonSerializer.SerializeToUtf8Bytes(state, ProtocolJson.Options));
+        File.WriteAllBytes(Path.Combine(directory, McpTokenStore.FileName), JsonSerializer.SerializeToUtf8Bytes(state, ProtocolJson.Options));
 
-        string output = CliHarness.Ok("--estate", estate.Root, "mcp", "clients").Out;
-        string read = Assert.Single(output.Split('\n'), line => line.Contains(reader.Device, StringComparison.Ordinal));
-        string edit = Assert.Single(output.Split('\n'), line => line.Contains(editor.Device, StringComparison.Ordinal));
+        string[] lines = CliHarness.Ok("--estate", estate.Root, "mcp", "clients").Out.ReplaceLineEndings("\n").Split('\n');
+        string read = Assert.Single(lines, line => line.Contains(reader.Device, StringComparison.Ordinal));
+        string edit = Assert.Single(lines, line => line.Contains(editor.Device, StringComparison.Ordinal));
+        string exhausted = Assert.Single(lines, line => line.Contains(accessOnly.Device, StringComparison.Ordinal));
         Assert.Contains("authorized  Library client  read  expires", read, StringComparison.Ordinal);
         Assert.Contains("expired  Archive client  contribute  expires", edit, StringComparison.Ordinal);
+        Assert.EndsWith("no local token family", exhausted, StringComparison.Ordinal);
 
         JsonElement listing = CliHarness.Ok("--estate", estate.Root, "--json", "mcp", "clients").Json;
         JsonElement row = Assert.Single(listing.EnumerateArray(), item => item.GetProperty("id").GetString() == reader.Device);
         Assert.Equal("admitted", row.GetProperty("admission").GetString());
         Assert.Equal("Library client", row.GetProperty("authorization").GetProperty("clientName").GetString());
+        JsonElement exhaustedRow = Assert.Single(listing.EnumerateArray(), item => item.GetProperty("id").GetString() == accessOnly.Device);
+        Assert.Equal("no local token family", exhaustedRow.GetProperty("authorization").GetProperty("state").GetString());
     }
 
-    private static object Entry(McpTokenDevice device, string name, string scope, DateTimeOffset expiresAt) => new
+    private static object Entry(McpTokenDevice device, string name, string scope, DateTimeOffset expiresAt,
+        DateTimeOffset accessExpiresAt, bool refreshable = true) => new
     {
-        Grant = new { device.Device, Client = "https://client.example/" + scope, ClientName = name, Scope = scope, ExpiresAt = expiresAt },
+        Grant = new
+        {
+            device.Device, Client = "https://client.example/" + scope, ClientName = name, Scope = scope,
+            ExpiresAt = expiresAt, AllowsRefresh = refreshable,
+        },
+        Refresh = refreshable ? McpTokenStore.Hash(McpTokenStore.RandomValue(32)) : null,
+        Spent = Array.Empty<string>(),
+        Access = new[] { new McpAccessDigest(McpTokenStore.Hash(McpTokenStore.RandomValue(32)), accessExpiresAt, scope) },
     };
 }

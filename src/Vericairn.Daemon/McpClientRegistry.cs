@@ -18,17 +18,19 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
     private readonly Dictionary<string, PendingRegistration> pending = new(StringComparer.Ordinal);
     private Dictionary<string, ApprovedRegistration>? approved;
 
-    internal bool Add(McpClientMetadata client, IPAddress peer)
+    internal bool Add(McpClientMetadata client, IPAddress peer) => Add(client, peer, out _);
+
+    internal bool Add(McpClientMetadata client, IPAddress peer, out string? limit)
     {
         lock (gate)
         {
             DateTimeOffset now = clock.GetUtcNow();
             Prune(now);
-            if (pending.Count >= PendingLimit || pending.Count + Load().Count >= RegisteredLimit
-                || pending.Values.Count(r => r.Peer.Equals(peer)) >= PendingPeerLimit)
-            {
-                return false;
-            }
+            limit = pending.Count >= PendingLimit ? "pending-registrations-total"
+                : pending.Count + Load().Count >= RegisteredLimit ? "registrations-total"
+                : pending.Values.Count(r => r.Peer.Equals(peer)) >= PendingPeerLimit ? "pending-registrations-peer"
+                : null;
+            if (limit is not null) return false;
 
             return pending.TryAdd(client.Id, new PendingRegistration(client, peer, now.AddDays(1)));
         }
@@ -43,7 +45,7 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
         }
     }
 
-    internal void Use(string id, DateTimeOffset until)
+    internal bool Use(string id, DateTimeOffset until)
     {
         lock (gate)
         {
@@ -52,12 +54,17 @@ internal sealed class McpClientRegistry(string directory, TimeProvider clock)
             Dictionary<string, ApprovedRegistration> all = Load();
             ApprovedRegistration? existing = all.GetValueOrDefault(id);
             McpClientMetadata? client = existing?.Client ?? pending.GetValueOrDefault(id)?.Client;
-            if (client is null || until <= now || existing?.Until >= until) return;
+            if (client is null || until <= now) return false;
+            if (existing?.Until >= until) return true;
 
-            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal) { [id] = new(client, until) };
+            var next = new Dictionary<string, ApprovedRegistration>(all, StringComparer.Ordinal)
+            {
+                [id] = new(client, until),
+            };
             McpTokenStore.WriteState(path, new RegistrationFile(next));
             approved = next;
             pending.Remove(id);
+            return true;
         }
     }
 

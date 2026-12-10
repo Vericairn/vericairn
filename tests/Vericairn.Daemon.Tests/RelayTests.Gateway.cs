@@ -214,7 +214,8 @@ public partial class RelayTests
     public async Task GatewayRateLimitLeavesOtherOwnersReachableAndResets()
     {
         var clock = new ManualTime(DateTimeOffset.UtcNow);
-        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(clock, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using ECDsa first = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using ECDsa second = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string firstAddress = AddressOf(first);
@@ -227,12 +228,14 @@ public partial class RelayTests
         deadline.CancelAfter(GatewayTestDeadline);
         CancellationToken stop = deadline.Token;
 
-        for (int call = 0; call < 32; call++)
+        for (int call = 0; call < 272; call++)
         {
-            await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop, GatewaySource(call / 8));
+            await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop, GatewaySource(call / 100));
         }
-        await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(firstName)), stop, GatewaySource(4));
-        await OpenGatewayAsync(relay, secondControl, second, secondAddress, secondName, stop, GatewaySource(4));
+        await RefuseGatewayAsync(relay, TlsRecord(22, GatewayClientHello(firstName)), stop, GatewaySource(3));
+        Assert.Equal("Public MCP gateway limit gateway-name-starts-total refused: peer=ipv6-/64, count=272, capacity=272",
+            Assert.Single(log.Warnings));
+        await OpenGatewayAsync(relay, secondControl, second, secondAddress, secondName, stop, GatewaySource(3));
         clock.Advance(TimeSpan.FromSeconds(10));
         await OpenGatewayAsync(relay, firstControl, first, firstAddress, firstName, stop, GatewaySource(0));
     }
@@ -240,7 +243,8 @@ public partial class RelayTests
     [Fact]
     public async Task GatewayBoundsConcurrentClientHellosBeforeReadingTheServerName()
     {
-        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain);
+        var log = new GatewayRefusalLogger();
+        await using var relay = new InProcessRelay(TimeProvider.System, gatewayDomain: GatewayDomain, gatewayLogger: log);
         using ECDsa owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         string address = AddressOf(owner);
         string name = GatewayName(owner);
@@ -261,6 +265,8 @@ public partial class RelayTests
                 await refused.WaitAsync(TimeSpan.FromSeconds(2), stop);
                 Assert.Equal(0, await extra.ReadAsync(new byte[1], stop));
             }
+            Assert.Equal("Public MCP gateway limit gateway-streams-total refused: peer=ipv4, count=256, capacity=256",
+                Assert.Single(log.Warnings));
 
             (Stream first, Task closed) = pending[0];
             first.Dispose();
