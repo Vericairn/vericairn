@@ -34639,6 +34639,17 @@ or stop, or pairing form. Select a paired connection at startup to open its esta
 releases, Documents, Goals and progress. Consult the estate's qualification records for native desktop, screen-reader or
 interactive-presence observations. Projects are not a record type. Record comparison is a line difference of canonical JSON, and docking is panel placement with keyboard alternatives. The probe has no direct open option for every workspace and can run before a newly started daemon has supplied a page; start the daemon first.
 
+**TPL-13 on macOS.** In 0.9.4 the operator inspected the published Workbench and found that Goals omits
+the flow ID, version and hash. Step rows omit the results or reviews that settled them. Use
+`vericairn --json goal show <goal>` for those pins. At the default window width,
+Cmd+G focuses a record box outside the visible window. Widen the window to enter the record ID. Center tabs
+lack a close control or shortcut. These limits also apply in 0.9.5. FIX-205 tracks them for 0.9.6.
+
+**Stale flow approvals.** `status` and the stop lists in Workbench and Remote show no stop for a stale
+approval until `goal step` routes a fresh assignment. Use `goal show` or `goal next` to see the stale step.
+`recover inspect` can list the approval assignments under `Work in progress` with `no attempt` even after
+approval. Check `goal show` and the exact review record for the approval itself.
+
 FIX-13 reduces Workbench's first-screen work by sharing status and progress observations, avoiding a
 duplicate refresh after daemon startup and reusing parsing and hashes for unchanged original bytes.
 First-screen API reads no longer grow with unshown record history, but opening still validates every
@@ -34646,6 +34657,12 @@ record once. Large estates can still take time. Wait for loading before treating
 headless tests establish no fixed native startup-time bound or desktop responsiveness qualification.
 
 MCP supports stateless revision 2026-07-28 and session-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 over stdio, with `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list` and `prompts/get`, and from 0.9.2, with a running daemon, `resources/subscribe` and `resources/unsubscribe` ([MCP subscription limits](#mcp-subscription-limits-092)). Resources and prompts are read-only. Sampling is not implemented; from 0.9.2 the daemon also serves Streamable HTTP ([Network MCP limits](#network-mcp-limits-092)). The contributor writes are `work_attempt`, `work_progress`, `work_result`, `work_amend` and `document_review`. From 0.8.0 it also exposes bounded policy and writing-exception writes after authority checks, and `work_review` only to an admitted operator connection. The runtime checks current authority and exact bounds again at each call. Communication and context tools read; they do not change preferences or grant authority. Goal and ask tools do not activate, fund, accept, step or answer. There is no harness-qualification or worker-launch MCP tool. The orientation's observed MCP harness matrix is distinct from RUN-03's native worker qualification.
+
+**File outputs.** MCP's `work_result` records a file output by hash. No MCP tool stores the output's bytes
+in the estate. A required file output can show as satisfied while the estate lacks its bytes, and an export
+then carries the record with the hash alone. Before approving a file output, use `vericairn objects put` to
+store the exact workspace file and compare the returned hash with the result. See
+[Store and approve the exact draft](templates.md#store-and-approve-the-exact-draft).
 
 Workbench adds local communication and hand-over/resume views. It has no context-allocation editor, pinned-original retrieval control or harness-qualification form. The communication qualification report covers headless fixture behavior, not native desktop, screen-reader, live harness, Remote or compaction qualification. Optional progress frequency changes presentation, while required attention remains visible; an external agent's compliance with the brief's wording and refresh instruction is not enforced.
 
@@ -38203,15 +38220,25 @@ The flow ships with Vericairn and appears in `templates list` on a fresh estate.
 **TPL-13 qualification.** In 0.9.4 the published Community CLI ran this flow with
 a real harness and a person's approval. It showed a stale approval after a
 revision, then exported and restored the approved appointment on a second
-machine. Workbench inspection was still pending. The live steps below use
-0.9.5 custody and path rules.
+machine. The operator also opened the restored estate in Workbench on macOS
+in 0.9.4.
+Goals showed the completed draft and approval steps and who did each. The
+first approval's record showed who approved it, which result revision they
+approved and which revision superseded that result. The CLI supplied the flow
+pin and the exact result or review that settled each step. See the
+[macOS Workbench findings for 0.9.6](limitations-and-platforms.md#workbench-mcp-and-living-documents).
+The live steps below use 0.9.5 custody and path rules.
 
 #### Run the starter with a local harness
 
 Use a fresh 0.9.5 estate on a Mac with a Secure Enclave for this example. Set
 `scratch` to an absolute scratch directory outside any repository or estate.
 Run the example from the estate directory. Follow [estate creation](operator-guide.md#2-create-an-estate) and
-[device admission](operator-guide.md#3-principals-devices-and-admission). Set
+[device admission](operator-guide.md#3-principals-devices-and-admission). With
+the published build, add `--release` to `estate init` to pin the verified
+release. Before publication, `estate init --release` refuses. To try the flow
+with an unpublished build, omit `--release` to initialize with a source commit
+pin. `runtime status` then reports that the pin names no release. Set
 `operator` to the principal ID from `estate init`. Create and admit the
 operator's device with `--custody secure-enclave --presence`. Record a scheduler
 principal of kind `agent` with role `contributor` and `agent.product` matching
@@ -38317,21 +38344,37 @@ vericairn work observe SR-0001
 vericairn --json goal show "$goal"
 ```
 
+Even one small appointment draft can use a large token budget. During qualification
+in 0.9.4, one draft reported about 1.05 million tokens in five wall minutes and
+raised `burn-rate`, `scope-read` and `audit-unverified` warnings.
+Check the usage and warnings in `worker runs` before approving the draft.
+
+- For `burn-rate`, compare the reported usage and rate with your budget. If the
+  run is still spending too quickly, request a stop with `worker stop <run> --by <operator>`.
+  Add `--budget tokens=<limit>` to the next `goal propose` to set a soft token limit.
+- For `scope-read`, check the invocation in the local run log and determine
+  what it read outside the workspace. Investigate unexpected reads before approving.
+- For `audit-unverified`, review the available run log and workspace changes
+  against the assignment brief. Hold approval while the activity the audit
+  could not verify remains unexplained.
+
 #### Store and approve the exact draft
 
 The scheduler records an attempt through MCP's `work_attempt` and a completed
 result through `work_result`. The result names the JSON output `appointment`
-with its SHA-256, media type `application/json` and repository-relative file
-location. Set `draftResult` and `draftResultHash` to the ID and **result record
-hash** in the `draft` step's `result` in the JSON goal view. Read the result to
-obtain the separate **appointment file hash** in `body.outputs`.
+with its SHA-256 and media type `application/json`. Its repository-relative
+`location` is optional. Set `draftResult` and `draftResultHash` to the ID and
+**result record hash** in the `draft` step's `result` in the JSON goal view.
+Read the result to obtain the separate **appointment file hash** in `body.outputs`.
 
 `worker runs` identifies the run and its branch. For the default branch
 `work/sr-0001-draft`, set `runWorkspace` to
 `$workspaceRoot/<estate-id>/work-sr-0001-draft`, using the ID printed at
 estate creation or in `estate/manifest.json`. For another branch, flatten its
 slashes to hyphens in that last directory name. Set `appointmentPath` to the
-result's file location, `appointments/SR-0001.proposed.json` in this example.
+result's `location` if present. Otherwise look in the workspace at the path
+from the work order's intent, `appointments/SR-0001.proposed.json` in this
+example. If the file is absent there, ask the scheduler where it wrote it.
 
 ```sh
 vericairn records show "$draftResult"
@@ -38370,9 +38413,11 @@ awaits evaluation and acceptance. A review with outcome `findings` sends the dra
 When the scheduler supersedes its result, store and verify the revised file
 against the new `appointment` output hash before reviewing. `goal show` marks
 the approval stale and `estate check` reports the earlier review as `record.subject-stale`.
-The flow asks again only through `goal step`, never unattended. The new
-assignment pins the revised result. Record a new review using that result's
-ID and record hash.
+`status` and the stop lists in Workbench and Remote show no stop for the stale
+approval before `goal step` routes a fresh assignment. Use `goal next` to see
+the stale step and its route. The flow asks again only through `goal step`, never
+unattended. The new assignment pins the revised result. Record a new review
+using that result's ID and record hash.
 
 The original approval ask stays open beside the new ask. Use
 `vericairn ask --to "$approver"` to find the ask that names the old assignment.
@@ -38398,6 +38443,34 @@ This generated replay tests an older prose-scoped goal, the separate
 `--flow-path` grant and the custody refusal. It uses a stand-in launcher and
 fixture keys. The live procedure above uses the operator's real harness and
 stores the draft bytes before approval.
+
+Substitute the IDs and hashes returned by the preceding commands and keep the
+JSON files and export in `${scratch}`. The first `goal propose` is refused with
+`flow.permitted-paths`. For `${untypedGoal}`, use an already recorded older goal
+with the same prose scope and no typed path. Skip that activation probe if the
+estate has no such goal. The second proposal's `--flow-path` supplies the grant.
+`${launcherCommand}` is the stand-in executable or its JSON argument array,
+and `${custodyExpiry}` is a future UTC timestamp for the custody refusal probe.
+
+Use the successful draft step's run and assignment IDs for `${draftRun}` and
+`${draftAssignment}`. From `--json goal show`, take `${attempt}` and
+`${attemptHash}` from the draft step's attempt and `${draftResult}` and
+`${draftResultHash}` from its result. Use the `approve-draft.json` body from
+the live procedure for the first approval, with a summary of the visit reviewed.
+
+Save the revised Wednesday morning visit in `appointment-revised.json`, then store it with
+`objects put`. Copy the completed result body to `result-revised.json`, update
+its summary and set the `appointment` output hash to the new file's hash. The
+result command supersedes the draft and keeps the same attempt pin. Its receipt
+gives `${revision}` and `${revisionHash}`. The next `goal step` gives
+`${secondApprovalAssignment}`, which pins the revised result. Save the passing
+review body as `approve-revision.json`, with a summary of the revised visit.
+Review the new result by its ID and record hash and use the review's ID for
+`${reapproval}`.
+
+Switch to a second, fresh Vericairn home for `estate restore`. Use an empty
+destination directory for `${estate}`, then run `recover inspect` and
+`goal show` from the restored estate in that second home.
 
 <!-- example:E3 -->
 ```sh
@@ -38443,14 +38516,16 @@ vericairn goal show '${goal}'
 ```
 <!-- /example:E3 -->
 
-`goal show` gives the exact starter flow revision, the steps that passed, and
+`goal show` gives the exact starter flow revision, the steps that passed and
 the review that approved the latest draft. `records show` on that review
-identifies the approver and the result revision. In Workbench, open the goal in
-the Goals workspace to see its step states. Use **Open Record** on the goal to
-read the flow pin in the Source pane, and on each review to read its signer and
-the exact result it reviewed. MCP's `goal_get` and `work_observe` tools read the
-same history. After restore, `recover inspect` lists both devices with their
-keys absent. The run position and exact approval survive the restore.
+identifies the approver and the result revision. On macOS, open Goals with
+Cmd+Shift+G to see the step states and actors. To inspect a review record,
+widen the window if needed, then use Cmd+G to focus the record box and open the
+review by ID. MCP's `goal_get` and `work_observe` tools read the same history.
+After restore, `recover inspect` lists both devices with their keys absent.
+It can also list both approval assignments as `Work in progress` with `no attempt`
+when both went to the same approver, even after approval. Use `goal show` and
+the review record to verify the run position and exact approval on the restored estate.
 See [export and restore](operator-guide.md#10-export-restore-recovery-and-divergence).
 
 From 0.9.5 (GOAL-15), `goal propose --check` reports the proposal's input exposure and reachable step verdicts before recording it.

@@ -966,6 +966,17 @@ or stop, or pairing form. Select a paired connection at startup to open its esta
 releases, Documents, Goals and progress. Consult the estate's qualification records for native desktop, screen-reader or
 interactive-presence observations. Projects are not a record type. Record comparison is a line difference of canonical JSON, and docking is panel placement with keyboard alternatives. The probe has no direct open option for every workspace and can run before a newly started daemon has supplied a page; start the daemon first.
 
+**TPL-13 on macOS.** In 0.9.4 the operator inspected the published Workbench and found that Goals omits
+the flow ID, version and hash. Step rows omit the results or reviews that settled them. Use
+`vericairn --json goal show <goal>` for those pins. At the default window width,
+Cmd+G focuses a record box outside the visible window. Widen the window to enter the record ID. Center tabs
+lack a close control or shortcut. These limits also apply in 0.9.5. FIX-205 tracks them for 0.9.6.
+
+**Stale flow approvals.** `status` and the stop lists in Workbench and Remote show no stop for a stale
+approval until `goal step` routes a fresh assignment. Use `goal show` or `goal next` to see the stale step.
+`recover inspect` can list the approval assignments under `Work in progress` with `no attempt` even after
+approval. Check `goal show` and the exact review record for the approval itself.
+
 FIX-13 reduces Workbench's first-screen work by sharing status and progress observations, avoiding a
 duplicate refresh after daemon startup and reusing parsing and hashes for unchanged original bytes.
 First-screen API reads no longer grow with unshown record history, but opening still validates every
@@ -973,6 +984,12 @@ record once. Large estates can still take time. Wait for loading before treating
 headless tests establish no fixed native startup-time bound or desktop responsiveness qualification.
 
 MCP supports stateless revision 2026-07-28 and session-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 over stdio, with `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list` and `prompts/get`, and from 0.9.2, with a running daemon, `resources/subscribe` and `resources/unsubscribe` ([MCP subscription limits](#mcp-subscription-limits-092)). Resources and prompts are read-only. Sampling is not implemented; from 0.9.2 the daemon also serves Streamable HTTP ([Network MCP limits](#network-mcp-limits-092)). The contributor writes are `work_attempt`, `work_progress`, `work_result`, `work_amend` and `document_review`. From 0.8.0 it also exposes bounded policy and writing-exception writes after authority checks, and `work_review` only to an admitted operator connection. The runtime checks current authority and exact bounds again at each call. Communication and context tools read; they do not change preferences or grant authority. Goal and ask tools do not activate, fund, accept, step or answer. There is no harness-qualification or worker-launch MCP tool. The orientation's observed MCP harness matrix is distinct from RUN-03's native worker qualification.
+
+**File outputs.** MCP's `work_result` records a file output by hash. No MCP tool stores the output's bytes
+in the estate. A required file output can show as satisfied while the estate lacks its bytes, and an export
+then carries the record with the hash alone. Before approving a file output, use `vericairn objects put` to
+store the exact workspace file and compare the returned hash with the result. See
+[Store and approve the exact draft](templates.md#store-and-approve-the-exact-draft).
 
 Workbench adds local communication and hand-over/resume views. It has no context-allocation editor, pinned-original retrieval control or harness-qualification form. The communication qualification report covers headless fixture behavior, not native desktop, screen-reader, live harness, Remote or compaction qualification. Optional progress frequency changes presentation, while required attention remains visible; an external agent's compliance with the brief's wording and refresh instruction is not enforced.
 
