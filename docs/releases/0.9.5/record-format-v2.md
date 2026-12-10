@@ -834,6 +834,10 @@ and its key is the only one whose custody is `offline` (`device.recovery`).
   a device that is not a recovery device and was admitted, by admissions that count, when the review was written. A
   review without a signature clears nothing, since anyone able to add records can write one in the operator's name
   while the charter leaves signatures optional.
+  The operator authored the admission or revocation, so the review's `independence` is `self`:
+  `vericairn records new review --by <operator> --subject admission:<id>:<hash> --body <review file>`, with
+  `"independence": "self"` and `"outcome": "pass"` in the body. A review labelled `operator` is refused
+  (`review.independence`).
 - Losing every device without a recovery device leaves the estate readable and its history verifiable, but no device can
   be admitted in it again, so nothing in it can be signed by an admitted device again; where the charter requires
   signatures, nothing can be authored in it at all. The way on is a new estate that adopts the old one's records, said

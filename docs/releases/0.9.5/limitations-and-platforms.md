@@ -189,9 +189,39 @@ vericairn runtime configure --local-network off --relay off --mcp off --mcp-gate
 vericairn runtime serve --no-loopback
 ```
 
-Run `vericairn runtime status` from a second shell as the same user. The
-walkthrough did not exercise this named-pipe route in OpenSSH. Use the embedded
+Run `vericairn runtime status` from a second shell as the same user. The second
+clean-machine walkthrough ran this named-pipe route in a public-key OpenSSH
+session: CLI writes and local stdio MCP worked against the daemon, and
+`runtime stop` stopped it. It serves no network MCP. The TLS failure still reads
+only `Access denied.` on the command line and in `daemon.log`. Use the embedded
 runtime for local work if the foreground start fails.
+
+### Accepting outside-derived results on Linux and Windows
+
+A result an agent writes through an MCP session the runtime did not launch, or
+during a reading run, is outside-derived. Only a rendered cut clears that
+exposure: a review or acceptance rendered by the runtime, signed with verified
+presence and observed in its own journal. Only a Mac's Secure Enclave key, on the
+runtime's own Mac, or an iPhone or Android phone paired through Remote can sign
+one. Linux file and secret-service custody and Windows CNG cannot. On Linux and
+Windows an acceptance whose basis names the operator's ordinary passing review
+of such a result is refused with `acceptance.cut-basis`. The refusal asks for a
+new presence-signed judgment with this runtime, which those machines cannot
+make.
+
+The operator can close the work by accepting with `"basis": []` on their own
+judgment; an agent needs `accept-work` or `self-accept-ordinary-work`. The work
+reads accepted, but the result stays outside-derived. MCP reach still withholds it,
+any agent run that pins it still reads, and any push, merge, post or release that
+carries it still stops for a person. No command output says that an accepted
+result is still outside-derived. To clear the exposure, use a phone paired through
+Remote, with one presence check per decision for text material it can render
+(repository ranges and change-set decisions need the Mac desktop), or
+`vericairn --embedded` on the runtime's Mac with no unconfined reading run open.
+A record signed on another machine and synced does not cut. A Windows
+public-key OpenSSH session cannot serve the TLS listener Remote needs (above),
+so use a console or Remote Desktop logon, or a Linux host for the runtime. The
+[operator guide](operator-guide.md#6-review-and-acceptance) shows the acceptance.
 
 ### Windows Smart App Control
 

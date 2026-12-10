@@ -315,7 +315,7 @@ A rotation makes the new key beside the old one, records a revision signed by th
 vericairn devices recovery --principal <operator id> --name "Recovery key, kept in the safe" --output <a new file outside the estate>
 ```
 
-You type a passphrase of at least twelve characters, or pass it on the first line of standard input with `--passphrase-stdin`. The key is made in memory and written once, encrypted, to the new file, with owner-only permissions on Unix (inherited directory ACLs on Windows), and no key store ever holds it; your admitted device admits the recovery device at once. Move the file off the machine. When every other device of yours is lost, `vericairn devices admit <new device> --by <operator id> --note "..." --recovery <file>` admits a replacement and `vericairn devices revoke <lost device> --by <operator id> --reason "..." --recovery <file>` revokes a lost one, each opening the key in memory with its passphrase. A recovery device signs only device records, admissions and revocations, and, in an estate that has adopted history checkpoints, the closing written with a revocation it signs; each admission, revocation or closing it signs shows in `status` and `estate check` as unreviewed (`recovery.unreviewed`) until you record a review of that exact record from another device. A recovery device is never the estate's first authority. Losing every device without one leaves the estate readable and its history verifiable, but signed authoring and new admissions require an admitted signing key. An optional-signature charter can still permit unsigned records; it does not restore admission authority.
+You type a passphrase of at least twelve characters, or pass it on the first line of standard input with `--passphrase-stdin`. The key is made in memory and written once, encrypted, to the new file, with owner-only permissions on Unix (inherited directory ACLs on Windows), and no key store ever holds it; your admitted device admits the recovery device at once. In 0.9.5 the command prints only the recovery device record; `git status` shows the admission it also wrote. Move the file off the machine. When every other device of yours is lost, `vericairn devices admit <new device> --by <operator id> --note "..." --recovery <file>` admits a replacement and `vericairn devices revoke <lost device> --by <operator id> --reason "..." --recovery <file>` revokes a lost one, each opening the key in memory with its passphrase. A recovery device signs only device records, admissions and revocations, and, in an estate that has adopted history checkpoints, the closing written with a revocation it signs; each admission, revocation or closing it signs shows in `status` and `estate check` as unreviewed (`recovery.unreviewed`) until you record a review of that exact record from another device, with `independence` set to `self` since you authored it ([section 10](#10-export-restore-recovery-and-divergence) shows the command). A recovery device is never the estate's first authority. Losing every device without one leaves the estate readable and its history verifiable, but signed authoring and new admissions require an admitted signing key. An optional-signature charter can still permit unsigned records; it does not restore admission authority.
 
 **Requiring signatures.** To make signing mandatory, revise the charter so that `policies.signatures` is `required`: author a new estate record that supersedes the current one (`records new estate --by <operator id> --supersedes <current estate record id> --body charter.json`) with the same name, slug, purpose, operator and record format and the new policy. From then on a record without a signature from an admitted device is refused, and a clone without a key is read-only. A record's date is what its author wrote, so the policy binds the records dated after the charter revision: an unsigned record dated earlier is read under the earlier policy, which from record format 2 no longer reaches admissions (above), until the estate adopts history checkpoints (below). Do this only after your own device is admitted. Once signatures are required, a later charter revision counts only when the root operator, the operator the estate's first charter names, signs it from an admitted device. Any other revision is reported as a `signature.charter` error and changes nothing, and a revision that names another operator is refused (`estate.operator`).
 
@@ -968,6 +968,31 @@ vericairn records new acceptance --by <operator id> --subject work-order:<order 
 
 From 0.9.2, an acceptance by a principal other than the operator rests only on reviews that passed: a new one whose basis names a review with outcome `findings` or `fail` is refused (`acceptance.basis-outcome`), whatever authority scope it holds. The operator's acceptance is unchanged; it may rest on any review of the subject, or on none, on the operator's own judgment. The rule is prospective. Acceptances already in the estate keep their reading and still accept their subject; `estate check` and `records validate` report each one that names such a review as information, with the review and its outcome.
 
+**Accepting an agent's outside-derived result (0.9.5).** A result that an agent writes through an MCP session the
+runtime did not launch, or that is written during a reading run, is outside-derived
+([Holds, reads and sends](holds-reads-sends.md)). Only a current rendered cut of the exact revision can be its
+acceptance basis: a review rendered by this runtime, signed with verified presence and observed in its own journal.
+An acceptance whose `basis` names any other review of it, such as your ordinary passing review, is refused with
+`acceptance.cut-basis`. On Linux and Windows the runtime's own keys cannot make a rendered cut. Linux file and
+secret-service custody and Windows CNG enforce no presence. The refusal still asks for a new presence-signed
+judgment with this runtime. To close the work there, accept on your own judgment as operator with an empty basis:
+
+```json
+{"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
+```
+
+An agent that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. The work then
+reads accepted. Accepting does not clear the result's outside exposure. MCP reach still withholds it, any agent run
+that pins it still reads, and any checked push, merge, post or release that carries it still stops for a person.
+To clear the exposure, record a rendered cut from a presence-capable device. One option is an iPhone or Android
+phone paired through [Remote](remote.md), with one presence check per decision for text material the phone can
+render. Repository ranges and change-set decisions need the Mac desktop. The other is `vericairn --embedded` on the
+runtime's own Mac, with a Secure Enclave key and no unconfined reading run open
+([section 28](#exposure-stops-and-merge-range-review)). The runtime must observe the write in its own journal: a
+record signed on another machine and synced does not cut. A Windows public-key OpenSSH session cannot serve the
+TLS listener that Remote needs. Use a console or Remote Desktop logon, or a Linux host for the runtime
+([Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions)).
+
 ### Closing finished steps (0.8.4)
 
 The per-release closing scripts are retired. `vericairn operator close` lists every latest
@@ -1599,7 +1624,56 @@ vericairn recover compare --with <another copy>
 vericairn estate reconcile
 ```
 
-An export carries records, objects, manifest and documents with an inventory, and no keys or authority; a restore verifies the inventory and produces a repository-synced estate without importing a private key. A device already admitted in those records can sign when its key is held locally; otherwise signed authoring requires a new device and admission. Optional-signature policy may still permit unsigned records. `recover inspect` says what this copy holds, which devices can author from here, work in progress and unresolved effects; `recover compare` lists records only in this copy, only in the other, or (never expected) differing. Two copies that both added records merge in git as file additions; what cannot merge by itself, divergent revisions of one record, duplicate keys, duplicate results, is listed by `estate reconcile` and settled with a reconciliation record.
+An export carries records, objects, manifest and documents with an inventory, and no keys or authority; a restore verifies the inventory and produces a repository-synced estate without importing a private key. The restored directory is not a Git repository until you initialize one. A device already admitted in those records can sign when its key is held locally; otherwise signed authoring requires a new device and an admission signed by an admitted device of yours or by your recovery key, as the move procedure below shows. Optional-signature policy may still permit unsigned records. `recover inspect` says what this copy holds, which devices can author from here, work in progress and unresolved effects; `recover compare` lists records only in this copy, only in the other, or (never expected) differing. Two copies that both added records merge in git as file additions; what cannot merge by itself, divergent revisions of one record, duplicate keys, duplicate results, is listed by `estate reconcile` and settled with a reconciliation record.
+
+**Back up for a move to a new machine.** Admitting a device on the new machine needs an admitted device of yours or
+your recovery key, and the export carries neither. Make the recovery key while you still hold an admitted device.
+On the machine you are leaving:
+
+1. Make a recovery device if the estate has none ([section 3](#3-principals-devices-and-admission), Emergency access):
+   `vericairn devices recovery --principal <operator id> --name "Recovery key, kept off-machine" --output <a new file outside the estate>`.
+   In 0.9.5 the command prints the recovery device record only. It also writes the admission your device signs, and
+   `git status` shows both new record files.
+2. Commit the records, then run `vericairn estate check` and expect `0 errors`.
+3. Record the history head for `--expect`: the sixteen hexadecimal digits after `head` on the `History:` line of
+   `vericairn status`, or the checkpoint id that `estate check` names in `history.remembered`. Keep it apart from
+   the export, since the new machine remembers nothing.
+4. Export: `vericairn estate export --out my-estate.zip --by <operator id>`.
+5. Move the export and the recovery key off the machine separately, and keep the key's passphrase apart from both.
+   Keep a git bundle or mirror of the repository too if you want its history, since the export carries none.
+6. Note the machine-local settings to set up again. The export leaves out keys and the runtime's own settings: the
+   local-network listener, network MCP, the relay, the runtime identity and its pairings. Paired devices pair
+   again with the new runtime.
+
+On the new machine:
+
+1. Install the command line ([Route B](install.md#2-route-b-direct-download-of-the-command-line)). For a recovery
+   offline or on an isolated network, run `vericairn updates configure --enabled false` before any other command:
+   `version`, `doctor` and `status` otherwise make the release check's request.
+2. `vericairn estate restore --from my-estate.zip --to <empty directory>`, then from that directory run
+   `vericairn estate check --expect <the recorded head>` and expect `history.expected` and `0 errors`.
+3. The restored copy is not a Git repository. A repository-synced estate keeps its history checks on the main line,
+   so start one: `git init -b main`, set the repository-local identity ([section 2](#2-create-an-estate)), then
+   `git add -A && git commit -m "Restore the estate from its export"`. Run `estate check --expect` again.
+4. Make a device and admit it with the recovery key:
+   `vericairn devices create --principal <operator id> --name "Operator key on the new machine"`, then
+   `vericairn devices admit <new device id> --by <operator id> --note "Replacement after the move." --recovery <key file>`.
+   `estate check` then warns `recovery.unreviewed` for that admission.
+5. Review the recovery-signed admission from the new device. You authored the admission, so `independence` is
+   `self`, and `operator` is refused:
+
+   ```sh
+   vericairn records new review --by <operator id> --subject admission:<admission id>:<admission hash> --body review.json
+   ```
+
+   ```json
+   {"independence": "self", "outcome": "pass", "summary": "I admitted my replacement device with the recovery key after the move.", "findings": []}
+   ```
+
+   `vericairn records hash <file>` prints the admission's hash. The warning clears, and `estate check` reports
+   `0 errors, 0 warnings`.
+6. Set up the runtime's settings again (sections 11 and 14), and create and admit new devices for your agents from
+   your new device. Revoke the devices you left behind if you no longer hold their keys (section 3), and commit.
 
 From 0.9.5 (FIX-181), estate readers refuse symbolic links and Windows junctions under `estate/`, `objects/` and `records/`, including links to other entries in the clone. The layout scan reports each linked entry it encounters as `layout.symlink` and continues to check the other entries. Export refuses links among the files it carries. These findings and refusals name the entry in the clone. Retirement and document link checks also refuse a link on a referenced path, including in directories the scan skips.
 

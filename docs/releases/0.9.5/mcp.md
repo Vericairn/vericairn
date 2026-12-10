@@ -64,6 +64,11 @@ or `no attempt` even after a write succeeds, and status carries no withheld
 marker. Keep the returned record id as the write receipt. To confirm the full
 work state from the estate's local operator session, run
 `vericairn work observe <work-order key>` or `vericairn status`.
+The same applies to work state derived from any outside-derived record, including another agent's
+attempts and results and the operator's acceptance of them. Work the operator accepted with an empty
+basis can therefore read `planned` through the bridge, with its assignment at `no attempt`, while
+`vericairn status` on the runtime shows it accepted. An acceptance does not clear the result's outside
+exposure ([accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance)).
 
 ## Search (0.9.2)
 
@@ -896,7 +901,7 @@ local network while the runtime has an active relay registration and give the de
 
 The DOCS-13 framework guides use stdio. To use their examples through the signed bridge, keep `vericairn` as the command
 and set its arguments to `["mcp", "serve", "--connection", connection]`, where `connection` is the saved connection id.
-Give the script a local scratch directory for `NOTES.md` in place of the estate path.
+Give the script a local scratch directory for `docs/NOTES.md` in place of the estate path.
 
 | Framework guide | Where to set the arguments |
 | --- | --- |

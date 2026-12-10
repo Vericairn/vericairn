@@ -28,9 +28,11 @@ uses the human operator as reviewer.
 ## Set up a practice estate
 
 Install the [command line](install.md) first. These examples require Bash, Git and
-Python 3, with `vericairn` on the command search path. On Windows, install
-[Git and Python](install.md#prerequisites-for-the-examples), then open Git Bash
-to run the blocks. With the NuGet tool, replace the
+Python 3, with `vericairn` on the command search path. The blocks are Bash only:
+there is no PowerShell form, and Windows PowerShell cannot run them. On Windows,
+install [Git and Python](install.md#prerequisites-for-the-examples). The Git for
+Windows installer includes Git Bash. Open **Git Bash** from the Start menu and run
+the blocks there; it finds `vericairn` and `python` through your user Path. With the NuGet tool, replace the
 executable `vericairn` with `dotnet vc` throughout. Run the blocks in order in one
 Bash session, starting in an empty practice directory. `field` reads one field
 from a JSON receipt, so the examples use the identities your estate actually creates.

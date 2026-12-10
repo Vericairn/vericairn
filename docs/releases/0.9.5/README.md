@@ -43,7 +43,10 @@ before writing records with fields it cannot read. [Installation and upgrade](in
 
 ## This documentation set
 
-The Release build of `9afadb87b44ca35a4024164481f6cf3157a3e95e` generated the references on December 8, 2026 UTC. The
+The Release build of `9afadb87b44ca35a4024164481f6cf3157a3e95e` generated the references on December 8, 2026 UTC.
+That commit is reference generation provenance, kept as the generated files and manifest record it; it is not the
+release commit, and the release archives carry a different one. `vericairn version` prints the commit an installed
+build carries, as `0.9.5+<commit>`; compare it with the release commit in the estate's release record. The
 manifest declares 66 required documents, and the references cover 234 CLI commands, 184 OpenAPI operations and 49 record
 types. The set keeps the maintained guides, generated reference inventory and retained generator inputs.
 The estate's release record establishes the release commit, artifact hashes, qualification,

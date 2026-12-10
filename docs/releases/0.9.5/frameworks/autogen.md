@@ -10,7 +10,8 @@ Set up a scratch estate with an agent principal, its admitted device, a work ord
 
 Install AutoGen in a virtual environment:
 
-On Debian or Ubuntu, install `python3-venv` first.
+On Debian or Ubuntu, install `python3-venv` first, refreshing the package lists before
+the install: `sudo apt update && sudo apt install python3-venv`.
 
 ```sh
 python3 -m venv .venv
@@ -72,13 +73,15 @@ async def main(estate: str, agent: str, work_order: str, assignment: str) -> Non
             "note": "Read the brief and write the greeting.",
         }))
         print("attempt", attempt)
-        Path(estate, "NOTES.md").write_bytes(b"Hello from the scratch estate.\n")
+        notes = Path(estate, "docs", "NOTES.md")
+        notes.parent.mkdir(exist_ok=True)
+        notes.write_bytes(b"Hello from the scratch estate.\n")
 
         result = written(await workbench.call_tool("work_result", {
             "attempt": attempt,
             "body": {
                 "outcome": "completed",
-                "summary": "NOTES.md holds a one-line greeting.",
+                "summary": "docs/NOTES.md holds a one-line greeting.",
                 "outputs": [],
                 "evidence": [{"summary": "The greeting was written by the AutoGen example."}],
                 "checks": [],
@@ -95,8 +98,8 @@ asyncio.run(main(*sys.argv[1:5]))
 
 `McpWorkbench` starts `vericairn mcp serve` over stdio for the duration of the `async with` block; `list_tools()` lists the server's tools and `call_tool()` calls one, returning a result whose parts carry the text. Write tools reply with `{"written": {"path", "id", "hash"}, "problem"}`; `written()` returns the new record's id, or raises the problem the runtime reported.
 
-Run it with `vericairn` on your `PATH`. The script writes `NOTES.md` in the
-scratch estate directory you pass:
+Run it with `vericairn` on your `PATH`. The script writes `docs/NOTES.md` in the
+scratch estate directory you pass, a place the estate check allows:
 
 ```sh
 .venv/bin/python autogen_vericairn.py <estate directory> <agent id> W-1 <assignment id>

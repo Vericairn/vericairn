@@ -48,7 +48,7 @@ and the existing containment limits still apply.
 ## Prerequisites for the examples
 
 - On Windows, run the standalone installer from [Git for Windows](https://git-scm.com/install/win). Choose the option that makes Git available from the command line and third-party programs. For the Python examples, run the standalone installer from [Python’s Windows downloads](https://www.python.org/downloads/windows/) and select **Add python.exe to PATH**. Open a new terminal and check `git --version` and `python --version`. Open Git Bash for the walkthroughs that use Bash.
-- On Debian or Ubuntu, install Git and Python for the examples with `sudo apt install git python3`. Install `python3-venv` too when a guide creates a Python virtual environment.
+- On Debian or Ubuntu, refresh the package lists first with `sudo apt update`, then install Git and Python for the examples with `sudo apt install git python3`. A fresh image can report `has no installation candidate` until the lists are refreshed. Install `python3-venv` too when a guide creates a Python virtual environment.
 - On macOS, check `git --version` and follow the prompt to install the Command Line Tools if needed. For the Python examples, check `python3 --version` and use the [Python installer for macOS](https://www.python.org/downloads/macos/) if needed.
 
 ## 1. Route A: as part of an estate, through its bootstrap
@@ -112,6 +112,36 @@ Expected observation: `estate check` ends with a line like `N records: 0 errors,
 
 If the manifest pins a source commit instead of a release (the default for `estate init`), the bootstrap builds Vericairn from that commit and needs the .NET SDK named by the source's `global.json`; set `VERICAIRN_SOURCE` to a clean local clone at that exact commit to build from it instead of fetching.
 
+The 0.9.5 source names SDK 10.0.405 with `latestPatch`, so any 10.0.4xx SDK from 10.0.405 on builds it. The
+bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops with `dotnet: not found` on Linux
+and macOS, or with `The term 'dotnet' is not recognized` in PowerShell, after fetching the source. Read the version
+from `.vericairn/toolchain/vericairn-src/global.json` once the source is fetched. Ubuntu's own `dotnet-sdk-10.0`
+package is a 10.0.1xx SDK and does not satisfy it. Microsoft's install scripts install the exact version for your
+user:
+
+```sh
+curl -sSLo dotnet-install.sh https://dot.net/v1/dotnet-install.sh
+bash dotnet-install.sh --version 10.0.405 --install-dir "$HOME/.dotnet"
+export DOTNET_ROOT="$HOME/.dotnet"
+export PATH="$DOTNET_ROOT:$PATH"
+./bootstrap estate check
+```
+
+```powershell
+Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+powershell -ExecutionPolicy Bypass -File .\dotnet-install.ps1 -Version 10.0.405 -InstallDir "$env:LOCALAPPDATA\Microsoft\dotnet"
+$env:DOTNET_ROOT = "$env:LOCALAPPDATA\Microsoft\dotnet"
+$env:Path = "$env:DOTNET_ROOT;$env:Path"
+.\bootstrap.ps1 estate check
+```
+
+A per-user install needs `DOTNET_ROOT` as well as `PATH`. Without it the build succeeds, but the built command line
+stops with `You must install .NET to run this application` and `.NET location: Not found`. Add both lines to your
+shell profile to keep them. On Windows, the SDK 10.0.405 installer from the
+[.NET 10.0 downloads](https://dotnet.microsoft.com/download/dotnet/10.0) installs for every user and needs neither
+setting. An estate that only needs to run Vericairn can use a release pin instead (`estate init --release`, or the
+[verified upgrade](#6-pinning-and-upgrading-a-published-release)), or Route B.
+
 If Git reports `reference is not a tree` or `unable to read tree`, the bootstrap could not check out the pinned source after fetching. Check `vericairn.repository` and `vericairn.commit` in `estate/manifest.json`. Verify access to that source repository and ask the estate operator for a ref that carries the exact commit if it is unavailable from the remote. If you already have the commit locally, check it out in a clean clone and point the bootstrap to the clone:
 
 ```sh
@@ -130,7 +160,7 @@ Install the .NET SDK required by that clone's `global.json` and rerun the bootst
 1. After publication, open the 0.9.5 entry on the [release page](https://github.com/Vericairn/vericairn/releases) and download the distributable for your platform and `SHA256SUMS`.
 2. Verify the download. Linux: `sha256sum -c SHA256SUMS --ignore-missing`. macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`. Windows PowerShell: `(Get-FileHash .\vericairn-0.9.5-win-x64.zip).Hash` and compare with the line in `SHA256SUMS`. The expected hashes are in the estate's published release record, which is the authority: a tag can be moved, a record cannot.
 3. Unpack: `tar -xzf vericairn-0.9.5-<platform>.tar.gz -C <directory>` on Linux and macOS; `Expand-Archive` on Windows. The archive holds `bin/vericairn` (with `bin/vericairn-enclave` beside it on macOS), `LICENSE`, `NOTICE`, the third-party notices and `licenses/` with the license and notice texts of every component the command line bundles.
-4. Run `<directory>/bin/vericairn version` (`bin\vericairn.exe` on Windows). It prints `0.9.5+<commit>`.
+4. Run `<directory>/bin/vericairn version` (`bin\vericairn.exe` on Windows). It prints `0.9.5+<commit>`, the source commit the archive was built from. Compare it with the release commit in the estate's published release record. The commit named in this documentation set's overview is the build that generated its references, and can differ. For a recovery offline or on an isolated network, run `vericairn updates configure --enabled false` before this step: `version`, `doctor` and `status` otherwise check GitHub for a newer release ([release check](#release-check-and-upgrades)).
 5. Put the unpacked directory’s `bin` on your `PATH` using the examples below. Every command takes `--estate <path>`; without it the current directory is the estate. Keep `vericairn-enclave` beside `vericairn`: the command line looks for the helper next to itself, and without it Secure Enclave custody is unavailable. From 0.9.4 the command line signs each record through the helper's `sign-record`, which an earlier release's helper lacks: beside one, every Secure Enclave signature fails with `the device's key store refused to sign, InvalidOperationException` and nothing is written, so when you upgrade, replace the helper with the command line from the same archive. From 0.9.5 the command line asks the helper for its version and the commands it serves before its first signature, and refuses a helper that serves no `sign-record` or is older than the helper version it was built with: the refusal names the helper's version and the command line's, says that the helper comes from the same release archive, and nothing is signed. `vericairn doctor` prints a `helper` line with the helper's version beside the command line's, flagged `mismatch` when they do not match.
 
 For an archive unpacked to `vericairn` in your home directory:

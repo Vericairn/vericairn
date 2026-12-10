@@ -43,6 +43,11 @@ vericairn devices create --principal <operator id> --name "My key"
 vericairn devices admit <operator device id> --by <operator id> --note "My own device."
 ```
 
+`estate init --release` pins the published release and reads it from GitHub. Before the release is published, or
+without network access to GitHub, it refuses with `The published release could not be read from GitHub` and changes
+nothing. Run the same command without `--release`. The estate then pins the running build's own source commit, which
+`vericairn version` prints, and needs no network ([creating an estate](operator-guide.md#2-create-an-estate)).
+
 `estate init` prints the operator's id. On a Mac with a Secure Enclave, `devices create` makes your key there and asks for Touch ID or your login password, as a person's device does wherever its custody enforces presence; `--custody file --presence false` makes a file key for a scratch estate. In a Windows public-key OpenSSH session,
 add `--custody file` to both `devices create` commands, then use the local stdio
 route. See [Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions)
@@ -63,17 +68,20 @@ From 0.9.4, when a signed command your agent runs fails at once, before any dial
 
 ```sh
 vericairn work new --by <operator id> --key W-1 --title "Write a greeting" --intent "Try an agent framework." \
-  --scope "A one-line greeting in NOTES.md" --deliverable "NOTES.md" --exit-question "Does NOTES.md hold a greeting?"
+  --scope "A one-line greeting in docs/NOTES.md" --deliverable "docs/NOTES.md" --exit-question "Does docs/NOTES.md hold a greeting?"
 vericairn work assign W-1 --contributor <agent id> --by <operator id> --brief brief.json
 ```
 
 with `brief.json`:
 
 ```json
-{"outcome": "NOTES.md holds a one-line greeting.", "sources": [], "permittedChanges": ["path:NOTES.md"],
+{"outcome": "docs/NOTES.md holds a one-line greeting.", "sources": [], "permittedChanges": ["path:docs/NOTES.md"],
  "prohibitedEffects": ["no publication"], "workspace": ["a scratch clone"], "limits": ["ten minutes"],
- "expectedOutputs": ["NOTES.md"], "reviewCriteria": ["a greeting exists"], "recovery": "Read this brief."}
+ "expectedOutputs": ["docs/NOTES.md"], "reviewCriteria": ["a greeting exists"], "recovery": "Read this brief."}
 ```
+
+The deliverable sits under `docs/`, because the estate check allows only its own entries at the estate's root: a
+`NOTES.md` there reads `ERROR layout.unexpected` in `estate check` and `status`.
 
 `work assign` prints the assignment's id. The agent's device key is held on this machine, so its records are signed by its own key when your code runs `vericairn mcp serve --as <agent id>`.
 
@@ -94,7 +102,7 @@ binds local MCP calls to that run. Brief reach and triage require the binding.
 
 ## After your agent records its result
 
-The operator reads the agent's result and inspects `NOTES.md` against the
+The operator reads the agent's result and inspects `docs/NOTES.md` against the
 brief. Use the result id from the tool response or `vericairn work observe W-1`
 and read its recorded hash with `vericairn records show <result id>`.
 
@@ -105,7 +113,7 @@ with the recorded values:
 {
   "independence": "operator",
   "outcome": "pass",
-  "summary": "Read the exact result and checked that NOTES.md contains the one-line greeting required by the brief.",
+  "summary": "Read the exact result and checked that docs/NOTES.md contains the one-line greeting required by the brief.",
   "findings": [],
   "read": [{"type": "result", "id": "<result id>", "hash": "<result hash>"}]
 }
@@ -120,3 +128,27 @@ The observation lists the review. The assignment still reads `awaiting review`
 until acceptance, even after a passing review. Follow
 [review and acceptance](operator-guide.md#6-review-and-acceptance) to accept
 the result or return it for another attempt.
+
+Your agent wrote its result through an MCP session the runtime did not launch, so the result is outside-derived.
+On Linux and Windows your passing review is not a cut: Linux key storage and Windows CNG cannot make a
+presence-signed rendered judgment. An acceptance whose `basis` names that review is therefore refused with
+`acceptance.cut-basis`. To close the work, accept it on your own judgment as operator with an empty basis. Save
+this as `accept.json`:
+
+```json
+{"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
+```
+
+```sh
+vericairn records new acceptance --by <operator id> --subject result:<result id>:<result hash> --body accept.json
+vericairn work observe W-1
+```
+
+An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work. W-1
+then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
+still reads, and any push, merge, post or release that carries it still stops for a person. Clearing the exposure
+needs a rendered cut from a phone paired through Remote or from `vericairn --embedded` on the runtime's Mac;
+[accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance) gives both routes and
+the Windows OpenSSH limit. On the runtime's own Mac, a review recorded with `vericairn --embedded`, signed by a
+Secure Enclave key with verified presence while no unconfined reading run is open, is a rendered cut and can be the
+acceptance's basis.
