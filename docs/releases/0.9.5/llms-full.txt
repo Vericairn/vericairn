@@ -49,10 +49,10 @@ before writing records with fields it cannot read. [Installation and upgrade](in
 
 ## This documentation set
 
-The Release build of `e6acdc8a9aea110b8754a611197eb0aceb7345b9` generated the references on December 10, 2026 UTC.
-The generated files and manifest retain that commit as the reference source. The release archives identify
-the release commit, which includes this frozen set. `vericairn version` prints the commit an installed build
-carries, as `0.9.5+<commit>`; compare it with the release commit in the estate's release record. The
+The Release build of `b36db3ce59d5bf3de4e604f18175513643afbc4c` generated the references on December 10, 2026 UTC.
+That commit is reference generation provenance, kept as the generated files and manifest record it; it is not the
+release commit, and the release archives carry a different one. `vericairn version` prints the commit an installed
+build carries, as `0.9.5+<commit>`; compare it with the release commit in the estate's release record. The
 manifest declares 66 required documents, and the references cover 234 CLI commands, 184 OpenAPI operations and 49 record
 types. The set keeps the maintained guides, generated reference inventory and retained generator inputs.
 The estate's release record establishes the release commit, artifact hashes, qualification,
@@ -2772,10 +2772,13 @@ From 0.9.5 (FIX-180), `runtime install` captures the effective Vericairn home in
 
 `runtime status` looks for the estate's endpoint in the selected Vericairn home. It shows the serving daemon's home as `home` in text or `vericairnHome` in JSON. When an older daemon omits its home, status reports the home that contains its endpoint file. If that endpoint answers and names another home, status exits with an error and names both homes. When no daemon answers, text status names the home it checked.
 
-From 0.9.5 (FIX-206), when Windows supplies an empty or relative application-data path, set `VERICAIRN_HOME`
-to an absolute directory outside the estate. Without an explicit home, Vericairn reports that it could not
-locate per-user state. With that home set, `estate check` and `status` can read the estate without creating a
-`Vericairn` directory in the checkout. Legacy service lookup requires a valid default home.
+From 0.9.5 (FIX-206), Vericairn requires an absolute per-user state directory on every platform. For example,
+when Windows supplied an empty local application-data path, estate reads could create a `Vericairn` directory
+in the checkout. When the operating system supplies no valid default, set `VERICAIRN_HOME` to an absolute
+directory outside the estate so `estate check` and `status` can read it and leave the checkout untouched.
+On Linux, an empty or relative `XDG_CONFIG_HOME` falls back to the profile's `.config` directory if the profile
+has an absolute path. If `runtime install --plan` reports an invalid profile path, fix the operating system's
+profile path before installing the service. Legacy service lookup requires a valid default home.
 
 A service installed before 0.9.5 continues to use the default home. When `runtime install` finds that service on the default home, it names the old label and asks you to uninstall it first. Uninstall on the default home removes the old and current labels when present. It reports each label removed, as a list in the `uninstalled` field of `runtime uninstall --json`.
 
@@ -10514,19 +10517,19 @@ Options:
 - `--reason <reason>`: Why&#46;
 - `--grace <grace>`: Seconds the harness has to stop once the stop is transmitted before its process tree is killed&#59; the worker&#39;s default&#44; ten&#44; when omitted&#46;
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T20&#58;04&#58;03Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T21&#58;40&#58;12Z.
 
 ## Generation basis
 
-Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
+Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
 
 Generator: `vericairn.software/cli-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:88ef4e54e1eb0b7bd53c90d12f1ea5187a8e823bbab3f15cae01666cc19bb9d7`.
+Input digest: `sha256:07e5994bc80b9a6c04ebd1729e530f11d414c91a58a4dd53a36c68ae24814e59`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2777069c961f362bc8b1837c95cdadaa5704fd6be2e4b0b272f3c71c2e4a9081` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:0121171cc807eec63f86af337405bf836210755199bf386c431d218081655634` | 183087 |
 
 <!-- File: api-reference.md -->
 
@@ -17524,11 +17527,11 @@ The retained OpenAPI document supplies every field below. Field paths are JSON P
 
 ## Generation basis
 
-Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
+Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
 
 Generator: `vericairn.software/api-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:d4424570b35000c06948d51db112bdbcd0081d2726f533d6340dd44bfa3001fa`.
+Input digest: `sha256:f4f65f95cd76290d9992873441991d0be374fc6bfaf0699a49f1e6539beca770`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
@@ -18456,19 +18459,19 @@ Subject type: null; subject hash required: false; introduced in record format: 3
 
 Reserved for later releases: &#91;&#34;object&#34;&#93;.
 
-Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T20&#58;04&#58;03Z.
+Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T21&#58;40&#58;12Z.
 
 ## Generation basis
 
-Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
+Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
 
 Generator: `vericairn.software/record-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:74ecb138254d48c426e51b5e11dbaac7d260c6fd27fbb47314f8555b6ac982a6`.
+Input digest: `sha256:5f097af7566ed7b8f8d74fd85331a2a785b3229c4382a84668eff40287a2fa31`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;record&#45;types&#46;json | `sha256:7dcd6ba2e5452ccb58768683622372a4c533058d289f4c9e0b9c639b402cb785` | 115095 |
+| inputs&#47;record&#45;types&#46;json | `sha256:b9b3686d8c4f07cba6bd390a7a28677f4726f5c974c08a1ea9ac922694744293` | 115095 |
 
 <!-- File: record-format.md -->
 
@@ -30210,15 +30213,15 @@ Caller cancellation &#40;including Ctrl&#43;C for ordinary requests&#41; and a p
 
 ## Generation basis
 
-Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
+Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
 
 Generator: `vericairn.software/cli-client-outcomes/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:cb8916af919865b4fb702f7e327632efc1e652b7560d944937dc07217118ec63`.
+Input digest: `sha256:37dc232eace432787af877a725a4261786f055174d5264abd2138d54ced39870`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:2777069c961f362bc8b1837c95cdadaa5704fd6be2e4b0b272f3c71c2e4a9081` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:0121171cc807eec63f86af337405bf836210755199bf386c431d218081655634` | 183087 |
 
 <!-- File: api-compatibility-0.8.0.md -->
 
@@ -33594,7 +33597,7 @@ The inventory's build commit is distinct from the candidate commit that contains
 - The self-contained archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes from the December 8, 2026 .NET security release. (FIX-199)
 - The framework-dependent CLI can run on .NET 11. An upgrade from 0.9.4 on format 3 keeps format 3, and the rollback point includes the on-disk live store. Export and restore report linked estate entries and invalid archive metadata. On macOS, use the matching Secure Enclave helper. An unreadable Secure Enclave runtime identity is preserved until the operator chooses explicit replacement. (FIX-174, FIX-169, FIX-175, FIX-178, FIX-181, FIX-188, FIX-189)
 - Runtime installation captures the selected Vericairn home. `runtime uninstall --json` gives the removed labels as an array. A progress follower keeps its comment attempt before sending so that an uncertain comment can be checked at the destination before resolution. (FIX-177, FIX-180)
-- Vericairn rejects empty or relative Windows application-data paths. Set `VERICAIRN_HOME` to an absolute directory outside the estate so `estate check` and `status` can run with a missing profile path and leave the checkout untouched. (FIX-206)
+- Vericairn requires an absolute per-user state directory on every platform. For example, an empty Windows local application-data path previously let estate reads create a `Vericairn` directory in the checkout. Set `VERICAIRN_HOME` to an absolute directory outside the estate when no default is available. On Linux, an empty or relative `XDG_CONFIG_HOME` falls back to the profile's `.config` directory when the profile path is absolute. (FIX-206)
 - Check the upgrade with `vericairn estate upgrade --to 0.9.5 --by <principal> --check`. Follow the printed rollback and runtime steps, restart workers and upgrade every reader before using new record fields. See the [installation guide](install.md), [API compatibility notes](api-compatibility-0.9.5.md), and [platform limitations](limitations-and-platforms.md).
 
 ### Examples and references
@@ -34208,7 +34211,8 @@ The custody inventory reads the active home, the platform and XDG default homes,
 
 From 0.9.5 (FIX-206), when the operating system supplies no absolute profile state directory, the runtime can
 use an explicit `VERICAIRN_HOME` for local estate reads. It skips automatic home registration and refuses agent
-launch because the custody inventory cannot cover the platform-default home.
+launch because the custody inventory cannot cover the platform-default home. Restore an absolute operating
+system profile path before launching agents.
 
 From 0.9.4 (FIX-165), on Windows a harness command, a workspace setup command or a `check run` command that is a batch program
 (`.cmd`, `.bat`) runs through the system directory's `cmd.exe`, which reads no percent sign and no line break or other control

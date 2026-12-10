@@ -528,7 +528,8 @@ The custody inventory reads the active home, the platform and XDG default homes,
 
 From 0.9.5 (FIX-206), when the operating system supplies no absolute profile state directory, the runtime can
 use an explicit `VERICAIRN_HOME` for local estate reads. It skips automatic home registration and refuses agent
-launch because the custody inventory cannot cover the platform-default home.
+launch because the custody inventory cannot cover the platform-default home. Restore an absolute operating
+system profile path before launching agents.
 
 From 0.9.4 (FIX-165), on Windows a harness command, a workspace setup command or a `check run` command that is a batch program
 (`.cmd`, `.bat`) runs through the system directory's `cmd.exe`, which reads no percent sign and no line break or other control
