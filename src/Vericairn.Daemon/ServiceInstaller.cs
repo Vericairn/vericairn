@@ -64,6 +64,10 @@ public static class ServiceInstaller
         var findings = new FindingList();
         EstateManifest manifest = EstateManifest.Load(root, findings) ?? throw new InvalidOperationException(string.Join("; ", findings.Select(f => f.Message)));
         string platform = VericairnHome.Platform();
+        string userHome = VericairnHome.GetProfilePath(Environment.SpecialFolder.UserProfile);
+        if (!VericairnHome.IsAbsolutePath(userHome))
+            throw new IOException("The operating system did not provide an absolute user profile directory for the runtime service. Fix your user profile settings and retry.");
+
         uint? user = platform is "macos" or "linux" ? GetUid() : null;
         string home = Path.GetFullPath(VericairnHome.Path());
         if (createHome && platform is "macos" or "linux" or "windows" && !Directory.Exists(home))
@@ -73,7 +77,7 @@ public static class ServiceInstaller
             OwnerOnlyState.CreateDirectory(home, home);
         }
 
-        return Plan(platform, root, manifest.Estate, CurrentLauncher(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), home, user,
+        return Plan(platform, root, manifest.Estate, CurrentLauncher(), userHome, home, user,
             PresenceSessionBuild.Current.RuntimeEnvironment, legacy);
     }
 
@@ -171,8 +175,8 @@ public static class ServiceInstaller
             case "linux":
             {
                 string label = "vericairn-runtime-" + estateId.ToLowerInvariant() + suffix;
-                string? xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-                string unitPath = Path.Combine(string.IsNullOrWhiteSpace(xdg) ? Path.Combine(userHome, ".config") : xdg, "systemd", "user", label + ".service");
+                string configHome = VericairnHome.GetXdgConfigHome() ?? Path.Combine(userHome, ".config");
+                string unitPath = Path.Combine(configHome, "systemd", "user", label + ".service");
                 // A colon disables ExecStart's environment expansion. The paths are literal arguments.
                 string prefix = arguments.Any(argument => argument.Contains('$', StringComparison.Ordinal)) ? ":" : string.Empty;
                 string exec = prefix + string.Join(' ', arguments.Select(SystemdQuote));

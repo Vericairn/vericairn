@@ -20,6 +20,11 @@ public static class VericairnHome
     /// </summary>
     internal static Func<string?>? Scope { get; set; }
 
+    // Tests can supply OS inputs without changing the process environment or querying the machine profile.
+    internal static readonly AsyncLocal<Func<Environment.SpecialFolder, string>?> ProfileLookup = new();
+    internal static readonly AsyncLocal<Func<string?>?> XdgConfigLookup = new();
+    internal static readonly AsyncLocal<string?> StatePlatformOverride = new();
+
     /// <summary>The scope's own home when the calling code runs in one, which a process it starts is given; null otherwise.</summary>
     internal static string? Scoped() => Scope?.Invoke() is { Length: > 0 } scoped ? System.IO.Path.GetFullPath(scoped) : null;
 
@@ -38,7 +43,7 @@ public static class VericairnHome
         }
 
         return DefaultPath() ?? throw new IOException(
-            $"The operating system did not provide a per-user state directory. Set {EnvironmentVariable} to a directory outside the estate.");
+            $"The operating system did not provide a per-user state directory. Set {EnvironmentVariable} to an absolute directory outside the estate.");
     }
 
     internal static bool SamePath(string left, string right)
@@ -159,21 +164,21 @@ public static class VericairnHome
     /// <summary>The platform's normal home, even when the active home is overridden.</summary>
     internal static string? DefaultPath()
     {
-        string? xdg = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? null : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        return string.IsNullOrWhiteSpace(xdg) ? PlatformDefaultPath() : System.IO.Path.GetFullPath(System.IO.Path.Combine(xdg, "vericairn"));
+        string? xdg = StatePlatform is "windows" or "macos" ? null : GetXdgConfigHome();
+        return xdg is null ? PlatformDefaultPath() : FilePath.GetFullPath(FilePath.Combine(xdg, "vericairn"));
     }
 
     /// <summary>The regular user-profile location, independent of environment overrides.</summary>
     internal static string? PlatformDefaultPath()
     {
-        if (OperatingSystem.IsWindows())
+        if (StatePlatform == "windows")
         {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string localAppData = GetProfilePath(Environment.SpecialFolder.LocalApplicationData);
             return ProfileStatePath(localAppData, "Vericairn");
         }
 
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (OperatingSystem.IsMacOS())
+        string home = GetProfilePath(Environment.SpecialFolder.UserProfile);
+        if (StatePlatform == "macos")
         {
             return ProfileStatePath(home, FilePath.Combine("Library", "Application Support", "Vericairn"));
         }
@@ -181,8 +186,23 @@ public static class VericairnHome
         return ProfileStatePath(home, FilePath.Combine(".config", "vericairn"));
     }
 
-    internal static string? ProfileStatePath(string profileDirectory, string stateDirectory) =>
-        FilePath.IsPathFullyQualified(profileDirectory) ? FilePath.Combine(profileDirectory, stateDirectory) : null;
+    private static string StatePlatform => StatePlatformOverride.Value ?? Platform();
+
+    internal static string GetProfilePath(Environment.SpecialFolder folder) =>
+        ProfileLookup.Value is { } lookup ? lookup(folder) : Environment.GetFolderPath(folder);
+
+    internal static string? GetXdgConfigHome()
+    {
+        string? xdg = XdgConfigLookup.Value is { } lookup ? lookup() : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        // The XDG Base Directory specification treats a relative directory as unset.
+        return IsAbsolutePath(xdg) ? xdg : null;
+    }
+
+    internal static bool IsAbsolutePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && FilePath.IsPathFullyQualified(path);
+
+    private static string? ProfileStatePath(string profileDirectory, string stateDirectory) =>
+        IsAbsolutePath(profileDirectory) ? FilePath.Combine(profileDirectory, stateDirectory) : null;
 
     /// <summary>The platform name recorded in device records.</summary>
     public static string Platform() =>

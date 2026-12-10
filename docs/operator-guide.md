@@ -1896,10 +1896,13 @@ From 0.9.5 (FIX-180), `runtime install` captures the effective Vericairn home in
 
 `runtime status` looks for the estate's endpoint in the selected Vericairn home. It shows the serving daemon's home as `home` in text or `vericairnHome` in JSON. When an older daemon omits its home, status reports the home that contains its endpoint file. If that endpoint answers and names another home, status exits with an error and names both homes. When no daemon answers, text status names the home it checked.
 
-From 0.9.5 (FIX-206), when Windows supplies an empty or relative application-data path, set `VERICAIRN_HOME`
-to an absolute directory outside the estate. Without an explicit home, Vericairn reports that it could not
-locate per-user state. With that home set, `estate check` and `status` can read the estate without creating a
-`Vericairn` directory in the checkout. Legacy service lookup requires a valid default home.
+From 0.9.5 (FIX-206), Vericairn requires an absolute per-user state directory on every platform. For example,
+when Windows supplied an empty local application-data path, estate reads could create a `Vericairn` directory
+in the checkout. When the operating system supplies no valid default, set `VERICAIRN_HOME` to an absolute
+directory outside the estate so `estate check` and `status` can read it and leave the checkout untouched.
+On Linux, an empty or relative `XDG_CONFIG_HOME` falls back to the profile's `.config` directory if the profile
+has an absolute path. If `runtime install --plan` reports an invalid profile path, fix the operating system's
+profile path before installing the service. Legacy service lookup requires a valid default home.
 
 A service installed before 0.9.5 continues to use the default home. When `runtime install` finds that service on the default home, it names the old label and asks you to uninstall it first. Uninstall on the default home removes the old and current labels when present. It reports each label removed, as a list in the `uninstalled` field of `runtime uninstall --json`.
 

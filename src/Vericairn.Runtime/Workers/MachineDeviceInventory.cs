@@ -117,10 +117,6 @@ internal sealed class MachineDeviceInventory
             homes.Add(registryHome);
             ReadRegisteredHomes(registryHome, homes);
         }
-        else if (source.RegistryRequired)
-        {
-            unavailable.Add("the platform-default Vericairn home");
-        }
         if (source.DefaultHome is string defaultHome) homes.Add(defaultHome);
         foreach (string candidate in homes)
             ReadHome(candidate);
@@ -193,6 +189,10 @@ internal sealed class MachineDeviceInventory
                 ? "belongs to a person and can sign unattended" : "has no verified owner and may be able to sign as a person unattended";
             string location = key.Path is null ? "" : $" at '{key.Path}'";
             refusals.Add((key.Device, $"Device {key.Device} in {key.Kind} custody{location} {reason}. Move the key into verified presence-enforcing custody or run the worker as a user that cannot use it."));
+        }
+        if (source.RegistryRequired && source.RegistryHome is null)
+        {
+            refusals.Add(("unknown", $"The worker could not inventory the platform-default Vericairn home because the operating system did not provide an absolute profile directory. Fix the profile or run the worker under an account with a usable profile. You can set {VericairnHome.EnvironmentVariable} to an absolute directory outside the estate for commands that do not require custody checks."));
         }
         foreach (string custody in unavailable.Order(StringComparer.Ordinal))
         {
