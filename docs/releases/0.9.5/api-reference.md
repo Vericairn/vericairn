@@ -6992,11 +6992,11 @@ The retained OpenAPI document supplies every field below. Field paths are JSON P
 
 ## Generation basis
 
-Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
+Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
 
 Generator: `vericairn.software/api-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:a999afc5851f75d05e93cd00f2aab3a194d80708c932698cb77b1ffa6fd3420a`.
+Input digest: `sha256:d4424570b35000c06948d51db112bdbcd0081d2726f533d6340dd44bfa3001fa`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|

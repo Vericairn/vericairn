@@ -474,15 +474,15 @@ The categories and exact names below come from this build's retained inventory a
 
 ## Generation basis
 
-Build commit: `21289070bb8787150d08d152a56217f3b1ab295b`.
+Build commit: `e6acdc8a9aea110b8754a611197eb0aceb7345b9`.
 
 Generator: `vericairn.software/reference-index/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:df1fced511f780e06ec385e9798908f014c425d1cab51adfa7a48283775037b4`.
+Input digest: `sha256:8fb0fed14dbd5f8812ee354aa5adfc982dfa7a465f79f877858a0a747f9a8c82`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| api&#45;reference&#46;md | `sha256:d01fe58e226171a9f5124258a0d9054c02e64f4d4438ebf75cdfaea2176e04e2` | 907235 |
-| cli&#45;reference&#46;md | `sha256:c8053ade0d366efe96e9abb36e28e2718dfc1229130649fd5157759fe1c6b6b5` | 176422 |
-| record&#45;reference&#46;md | `sha256:a636e5b938979ac62a61bd91fc8e1f75d843bc60dd20b6872cfd6f554a9ed5a2` | 113371 |
-| reference&#45;inventory&#46;json | `sha256:7c58a0b7c7b1fe0465f7a6a89a8f0a10d18fa6ba89bb1261e577fe50dae46e58` | 39952 |
+| api&#45;reference&#46;md | `sha256:c011de531bb0551c900b254799d3ff99f2c736cc798e838f558f277132c0de4d` | 907235 |
+| cli&#45;reference&#46;md | `sha256:17a6433291c2f2c5efcb0b0267875dbd0eb8ace43e79b44d6dd7a282d76c81d7` | 176422 |
+| record&#45;reference&#46;md | `sha256:52d566d5609bd7ec039881bfc2bfce6c0a1c00609ce0e21e1f4a9be0d4e1051e` | 113371 |
+| reference&#45;inventory&#46;json | `sha256:5ea42f55d8a9f56766810050075b992f685fa36e090d88570446fa9cf4d9da3b` | 39952 |
