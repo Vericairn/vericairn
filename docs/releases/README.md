@@ -133,8 +133,8 @@ gives every current limit.
   informational findings, none blocking the release, and the operator's acceptance
   `01M85HANZXZCJZSGX8MEGM8M74` followed. Its assets are exactly the reviewed candidate's.
 - **Known issues.** None blocks the release. The Reviewer's four warnings: a release basis's evidence records
-  git commit ids that the checked push's secret scan reads as access tokens (`sourcegraph-access-token`), as the
-  33 findings that stopped the estate's checked push of 0.9.4's candidate records show, and 0.9.4's own scan
+  git commit ids that one of the checked push's access-token rules can flag. That rule caused the 33 findings
+  that stopped the estate's checked push of 0.9.4's candidate records, and 0.9.4's own scan
   finds them again, so such a push goes outside the checked flow until FIX-168, placed in 0.9.5, admits exactly
   those revisions. On macOS the 0.9.4 command line signs each record through its helper's new `sign-record`,
   which an earlier release's `vericairn-enclave` lacks: beside one, every Secure Enclave signature fails with

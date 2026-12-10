@@ -28,8 +28,9 @@ uses the human operator as reviewer.
 ## Set up a practice estate
 
 Install the [command line](install.md) first. These examples require Bash, Git and
-Python 3, with `vericairn` on the command search path. Git Bash supplies Bash on
-Windows; the blocks are not PowerShell syntax. With the NuGet tool, replace the
+Python 3, with `vericairn` on the command search path. On Windows, install
+[Git and Python](install.md#prerequisites-for-the-examples), then open Git Bash
+to run the blocks. With the NuGet tool, replace the
 executable `vericairn` with `dotnet vc` throughout. Run the blocks in order in one
 Bash session, starting in an empty practice directory. `field` reads one field
 from a JSON receipt, so the examples use the identities your estate actually creates.
@@ -58,13 +59,19 @@ agents, and nothing else changes.
 
 ```bash
 set -euo pipefail
+if ! command -v python3 >/dev/null; then
+  python3() { python "$@"; }
+fi
+python3 --version
 field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
 }
 mkdir people-only-estate
 cd people-only-estate
-git init --quiet
+git init --quiet -b main
 git config core.autocrlf false
+git config user.name "Practice Operator"
+git config user.email "practice@example.invalid"
 mkdir -p .vericairn/guide docs
 printf '.vericairn/\n' > .gitignore
 vericairn updates configure --enabled false
@@ -106,8 +113,10 @@ vericairn estate check
 ```
 
 Every listed practice device should be admitted, and the check should report zero
-errors and warnings. Receipts under `.vericairn/guide` are local scratch; the
-records themselves are authored only by Vericairn.
+errors and warnings. Before the first commit, `INFO history.rolled-back` may say
+the check is unavailable because the clone has no main line. The check has no
+Git history yet against which to compare the remembered checkpoint. Receipts
+under `.vericairn/guide` are local scratch.
 
 ## Work a task through review and acceptance
 
@@ -166,7 +175,13 @@ result=$(field id < .vericairn/guide/result.json)
 result_hash=$(field hash < .vericairn/guide/result.json)
 ```
 
-The result is now a claim awaiting review. The operator reads the stored result and
+The result is now a claim awaiting review. The brief holds a path and this local
+exercise has no typed repository change, so the result command warns that the
+assignment stays active until the work order is accepted. Continue to the
+review and acceptance below. In repository work, a result's typed change can
+release the paths once the change is integrated.
+
+The operator reads the stored result and
 the actual output, then records a review of that exact result hash. The expected
 hash also guards against the result changing before the review is recorded. In real work,
 the reviewer performs these checks using their own admitted device; changing the
@@ -212,12 +227,12 @@ vericairn estate check
 ```
 
 The observation should show a completed, accepted result with its review and
-acceptance; the estate check should still have zero errors and warnings. This
-accepts the result, not a release, and it does not close the work order: `GUIDE-1`
-stays planned until a review of the work order and an acceptance of it close it, as
-[review and acceptance](operator-guide.md#6-review-and-acceptance) describes. A review
-used as an acceptance basis must judge the same subject: do not reuse this result
-review to accept a work-order record.
+acceptance; the estate check should still have zero errors and warnings. The
+acceptance names the exact result, and `status` shows `GUIDE-1` as `accepted`
+because that result is the current result for the work order. A review used as
+an acceptance basis must judge the acceptance's exact subject. If you separately
+accept the work-order record on a review, review the work-order revision itself.
+See [review and acceptance](operator-guide.md#6-review-and-acceptance).
 Changed output needs a new result and a fresh review and acceptance of its hash.
 A failed check calls for a `partial` or `blocked` result with limitations and a
 next step; a review with findings calls for another attempt, not a passing label.

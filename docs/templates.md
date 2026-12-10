@@ -499,8 +499,7 @@ every template.
   the close is that operator's own authentic `operator-request-close` with
   outcome `done`, pinning a revision of the request with the same step and
   command, made no earlier than the goal revision that gave the run its current
-  flow pin, subject and options, every step the step waits on done, and, from
-  0.9.4 (FIX-144), every optional step it waits on skipped, by the operator's
+  flow pin, subject and options, every step the step waits on done, and, from 0.9.4 (FIX-144), every optional step it waits on skipped, by the operator's
   dismissal, by a revision that turned it off or with the skipped step that
   feeds it, and no later than the time the run is read. Anything else leaves
   `{request}` unbound.
@@ -586,8 +585,8 @@ every template.
   reserved step. The
   [operator guide](operator-guide.md#stops-and-their-surfaces-092) shows the
   request that carries it.
-- `when` is the step's timing contract; a step without one is instant. From
-  0.9.4 (PROC-18) it starts one way, at most one of: `instant: true`, as soon
+- `when` is the step's timing contract; a step without one is instant.
+  From 0.9.4 (PROC-18) it starts one way, at most one of: `instant: true`, as soon
   as what it waits on is done and its preconditions hold; `delay`,
   `{"after": "PT2H", "from": "<point>"}`, a duration after `close`, the close of
   the steps it waits on and the default, `activation`, the run's activation,
@@ -920,6 +919,10 @@ nothing. In this build only an operator records a review of another's work as a
 person, so the approver is a person with the operator role.
 
 The flow ships with Vericairn and appears in `templates list` on a fresh estate.
+
+**Pending (TPL-13).** The starter flow still awaits qualification on a named Community build, including export and
+restore on a second operator-controlled machine.
+
 This worked example uses a fictional pool service business and one request,
 SR-0001. Start with an operator and a scheduler agent, each with an admitted
 device, and a separate Git repository named `vericairn-example-services-workspace`.
@@ -1074,5 +1077,5 @@ its migration and authored sections. Four first-party
 [presentation templates](presentation-templates.md) add communication, context,
 commit and review forms with explicit, reversible estate adoption. Process-profile
 adoption remains separate work. The [format-3 additions](record-format-v3.md#template-instances-and-section-evidence)
-and [generated record reference](reference/record-reference.md) describe the
-retained record fields and readable companions.
+and the generated record reference describe the retained record fields and readable companions.
+For the current build’s field descriptions, run `vericairn records describe` with the record type.

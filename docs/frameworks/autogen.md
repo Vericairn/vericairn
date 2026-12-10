@@ -2,7 +2,7 @@
 
 A AutoGen agent can work an estate through Vericairn's MCP server: read its brief, do the work and record its attempt and result, each signed by the agent's own admitted device. This guide connects AutoGen's MCP client, lists the tools, reads a brief and records an attempt and a result, calling the tools directly so you can see each step before an agent drives them.
 
-Run as written on macOS with Python 3.12 and AutoGen AgentChat 0.7.5, autogen-ext 0.7.5 and the MCP Python library 1.30.0. autogen-ext 0.7.5 does not import with version 2 of the MCP library, so the install pins `mcp<2`, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
+The MCP calls were exercised on macOS with Python 3.12 and AutoGen AgentChat 0.7.5, autogen-ext 0.7.5 and the MCP Python library 1.30.0. autogen-ext 0.7.5 does not import with version 2 of the MCP library, so the install pins `mcp<2`, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
 
 ## Before you start
 
@@ -10,9 +10,19 @@ Set up a scratch estate with an agent principal, its admitted device, a work ord
 
 Install AutoGen in a virtual environment:
 
+On Debian or Ubuntu, install `python3-venv` first.
+
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install autogen-agentchat 'autogen-ext[mcp]' 'mcp<2'
+.venv/bin/python -m pip install autogen-agentchat 'autogen-ext[mcp]' 'mcp<2'
+```
+
+On Windows PowerShell, use the [Python installer](../install.md#prerequisites-for-the-examples)
+and run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install autogen-agentchat "autogen-ext[mcp]" "mcp<2"
 ```
 
 ## Connect, read the brief, record the work
@@ -26,6 +36,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 from autogen_ext.tools.mcp import McpWorkbench, StdioServerParams
 
@@ -61,6 +72,7 @@ async def main(estate: str, agent: str, work_order: str, assignment: str) -> Non
             "note": "Read the brief and write the greeting.",
         }))
         print("attempt", attempt)
+        Path(estate, "NOTES.md").write_bytes(b"Hello from the scratch estate.\n")
 
         result = written(await workbench.call_tool("work_result", {
             "attempt": attempt,
@@ -83,13 +95,16 @@ asyncio.run(main(*sys.argv[1:5]))
 
 `McpWorkbench` starts `vericairn mcp serve` over stdio for the duration of the `async with` block; `list_tools()` lists the server's tools and `call_tool()` calls one, returning a result whose parts carry the text. Write tools reply with `{"written": {"path", "id", "hash"}, "problem"}`; `written()` returns the new record's id, or raises the problem the runtime reported.
 
-Run it with the vericairn command line on your `PATH`:
+Run it with `vericairn` on your `PATH`. The script writes `NOTES.md` in the
+scratch estate directory you pass:
 
 ```sh
 .venv/bin/python autogen_vericairn.py <estate directory> <agent id> W-1 <assignment id>
 ```
 
-It prints the number of tools (42 on 0.8.4, 43 on 0.9.0), the start of the brief, and the ids of the attempt and the result it recorded. `vericairn work observe W-1` shows both, signed by the agent's device.
+On Windows PowerShell, run `.\.venv\Scripts\python.exe autogen_vericairn.py`
+with the same arguments. The script prints the tool count for this build and
+connection, the start of the brief, and the ids of the attempt and result. `vericairn work observe W-1` shows both, signed by the agent's device.
 
 ## Hand the tools to your agent
 

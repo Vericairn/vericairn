@@ -1,6 +1,17 @@
-# The operator's guide, Vericairn 0.9.4
+# The operator's guide, Vericairn 0.9.5
 
-This guide walks the journeys an operator and the agents working for them perform with the 0.9.4 command line, Workbench and the MCP server. Commands, API operations and record bodies are generated in `cli-reference.md`, `api-reference.md` and `record-reference.md`; the format rules are in `record-format-v1.md`, `record-format-v2.md` and `record-format-v3.md`, related by `record-format.md`. Commands below assume you are inside the estate directory or pass `--estate <path>`; `--json` selects machine-readable output. With the NuGet tool, use `dotnet vc` wherever an example says `vericairn`. Sections 2 to 12 cover established journeys; sections 13 to 16 cover Workbench, MCP and documents; sections 17 to 19 cover goals, the configured worker and pairing. Sections 20 to 23 cover measured context, hand-over, communication and watching; sections 24 and 25 cover release notices and current attention. Sections 26 to 29 cover policies, readable companions, checked changes and client interruption; sections 30 and 31 cover durable operator requests and the support bundle.
+This guide walks the journeys an operator and the agents working for them perform with the 0.9.5 command line, Workbench and the MCP server. Commands, API operations and record bodies are generated in `cli-reference.md`, `api-reference.md` and `record-reference.md`; the format rules are in `record-format-v1.md`, `record-format-v2.md` and `record-format-v3.md`, related by `record-format.md`. Commands below assume you are inside the estate directory or pass `--estate <path>`; `--json` selects machine-readable output. With the NuGet tool, use `dotnet vc` wherever an example says `vericairn`. Sections 2 to 12 cover established journeys; sections 13 to 16 cover Workbench, MCP and documents; sections 17 to 19 cover goals, the configured worker and pairing. Sections 20 to 23 cover measured context, hand-over, communication and watching; sections 24 and 25 cover release notices and current attention. Sections 26 to 29 cover policies, readable companions, checked changes and client interruption; sections 30 and 31 cover durable operator requests and the support bundle.
+
+0.9.5 checks what an agent run can hold, read and send before launch. The runtime checks exact repository configuration
+and instruction-file reviews, and a goal preview gives the basis for dispatch. A person can review and sign exact rendered
+material, and checked outward effects can stop at intent for the operator. Remote adds paired relay connections, notifications
+and reminders, approved Android presence, interventions and handoffs to Workbench. Network MCP serves signed connections and
+a separate HTTPS OAuth listener, with optional forwarding through a self-run relay gateway. See [Holds, reads and sends](holds-reads-sends.md),
+[Remote](remote.md), [The MCP server](mcp.md) and the [0.9.5 compatibility notes](api-compatibility-0.9.5.md).
+The 0.9.5 archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes from the
+December 8, 2026 security release (FIX-199).
+
+## Earlier releases
 
 0.9.4 is the release after 0.9.3. It readies an estate for work that goes on between the commands a person runs. A
 standing agent carries each occurrence its triggers make due, within its caps, and every output it raises lands as a
@@ -24,8 +35,8 @@ carry behavior annotations (MCP-07), with CODE-81, FIX-134, FIX-137, FIX-138, FI
 FIX-150, FIX-154, FIX-156, FIX-157, FIX-159, CI-08, CI-09, DOCS-35, DOCS-41, DOCS-45, DOCS-46 and DOCS-48. It runs git on
 a repository it did not create without letting that repository's configuration start a program (FIX-147), gives the
 secret scan of a checked push only the inputs it writes itself (FIX-160) and starts every program by its resolved
-absolute path (FIX-161), as its release notes' Security section describes. Every distributable is still built with SDK
-10.0.404 and embeds the .NET and ASP.NET Core 10.0.15 runtimes.
+absolute path (FIX-161), as its release notes' Security section describes. Its distributables used SDK 10.0.404 and embedded the
+.NET and ASP.NET Core 10.0.15 runtimes.
 In 0.9.3 Vericairn corrected what the estates reported in 0.9.2 and readied the release flow for the next release.
 Export and restore kept each file's executable mode (FIX-112), a timestamp in the wrong form was refused with the form
 required (FIX-114), `doctor --json` returned one documented result and every command that takes `--json` wrote JSON
@@ -42,10 +53,11 @@ DOCS-32), an estate's root could hold its owner's agent instruction files (CODE-
 commit the merge queue already tested (CI-07), with FIX-118 and FIX-133. It read a key only in the form Vericairn makes
 (FIX-132), as its release notes' Security section describes. Earlier published releases, and the withdrawn candidates
 0.5.0, 0.5.1, 0.6.0, 0.7.0 and 0.8.1, are recorded in their own frozen sets.
-0.9.4 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3; an estate at format 3
-upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2 or 0.9.3 without a format step. The format-3 upgrade
-from 0.7.3 preserves historical records and requires explicit adoption afterwards. The features and corrections
-of 0.8.0 through 0.9.3 remain. Earlier sets stay frozen.
+## Record formats and starting workflows
+
+0.9.5 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate at format 3
+upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3 or 0.9.4 without changing its format. The format-3 upgrade
+from 0.7.3 preserves historical records and requires explicit adoption afterwards. Earlier features and corrections remain.
 
 NuGet availability follows publication and a successful package workflow. The remaining limits are in
 `limitations-and-platforms.md`.
@@ -54,8 +66,7 @@ For a complete starting workflow, choose [people only](people-only.md),
 [people and agents](people-and-agents.md), or [agents only](agents-only.md).
 Each guide covers setup, the daily loop, roles, review and acceptance, with a local worked example
 and an explicit account of what stays with a person. Agents-only use today delegates ordinary work;
-a person still accepts releases, publishes, spends and holds credentials. Charter mode fields,
-mode-specific checks, delegated reserved acts and human checkpoints are planned.
+a person still accepts releases, publishes, spends and holds credentials. The same authority rules apply in each mode.
 
 ## 1. What you are working with
 
@@ -75,11 +86,13 @@ Three clients share one runtime. The command line is what this guide shows first
 ## 2. Create an estate
 
 From 0.8.3, `estate init` uses the running build's exact source commit, as reported by
-`vericairn --version`, when `--commit` is omitted. Earlier releases require `--commit`; with 0.8.2, add
+`vericairn --version`, when `--commit` is omitted. Earlier releases require `--commit`. To run the example in 0.8.2, add
 `--commit e000a12ea980a4ac0c7e7a127a714f6423e27d7f` to the command below.
 
 ```sh
-mkdir my-estate && cd my-estate && git init
+mkdir my-estate && cd my-estate && git init -b main
+git config user.name "Your Name"
+git config user.email "you@example.invalid"
 vericairn estate init --name "My Venture" --slug my-venture --purpose "What this estate exists to do." \
   --operator-name "Your Name" --organization "Your Organization"
 vericairn status
@@ -91,9 +104,14 @@ without a recorded commit requires this option; omitting it refuses before any m
 are written. The default comes from the build's version metadata, so the estate's Git history does
 not choose the pin.
 
-`estate init` writes two records and the manifest, which validate together: the operator principal (you), the charter (name, purpose, operator, policies: `signatures: optional` at first) and the estate manifest, which is a file of the repository rather than a record. It prints your principal id. Keep that id; every record you author names it with `--by`. The manifest pins the Vericairn source commit for the estate's bootstrap; the ordinary way to run the tool against the estate is the binary you installed with `--estate`, and the verified upgrade in section 9 can later move that source pin to a published release. `--profile local-only` keeps the records in this machine's live store instead of files; the default, `repository-synced`, is the profile the first-party estate uses. A new estate starts at record format 3, the newest format 0.9.4 writes, which the manifest's `recordFormat` states; an estate begun under an earlier release moves to it by the upgrade of section 9.
+`estate init` writes two records and the manifest, which validate together: the operator principal (you), the charter (name, purpose, operator, policies: `signatures: optional` at first) and the estate manifest, which is a file of the repository rather than a record. It prints your principal id. Keep that id; every record you author names it with `--by`. The manifest pins the Vericairn source commit for the estate's bootstrap; the ordinary way to run the tool against the estate is the binary you installed with `--estate`, and the verified upgrade in section 9 can later move that source pin to a published release. `--profile local-only` keeps the records in this machine's live store instead of files; the default, `repository-synced`, is the profile the first-party estate uses. A new estate starts at record format 3, the newest format 0.9.5 writes, which the manifest's `recordFormat` states; an estate begun under an earlier release moves to it by the upgrade of section 9.
 
 Expected observation: `status` shows the estate's name, the operator principal, no work orders yet, and `estate check` reports `2 records: 0 errors, 0 warnings`. The manifest is not a third record.
+
+Before the first commit, a clone with signed history can report `INFO history.rolled-back` with `Unavailable: this clone has no main line`. The check needs a committed main line to compare with the machine's remembered checkpoint. Set the repository-local Git identity shown above before the first commit, using the name and address you want Git to record.
+
+The product README's quick start shows how to install the NuGet tool, create an estate and see its status.
+Its links point to the guide sections for the published release it names.
 
 From 0.8.4, both forms of `estate init` also write `bootstrap` and `bootstrap.ps1` at the estate root.
 These are the first-party copies embedded in the installed command line, whose source of truth is
@@ -215,19 +233,71 @@ with `builder.json`:
 
 `devices create` generates the key, records the device signed by its own key, and proves possession of that key. Once admitted, the device can sign records that principal authors from this machine. `devices admit` records the admission; `devices revoke <device> --by --reason` ends it from now on, leaving earlier records attributable; in an estate that has adopted history checkpoints the revocation carries a closing, from which on what the device signs, other than its own revocation, counts only when the closing witnesses it or an anchor lists it, whatever date it states ([closings](#closings-and-authority-at-a-records-time-092)). `devices list` shows each device by its identity with its current name, custody, presence, admission and whether its key is held here.
 
-**Custody.** A new device gets the strongest custody its machine offers unless `--custody` names one: `cng`, the platform key store, on Windows; `secure-enclave` on a Mac with a Secure Enclave and the `vericairn-enclave` helper beside the command line, where the key is generated inside the enclave and kept as an enclave-wrapped blob that signs nothing on any other Mac; `secret-service` on Linux where a secret service runs and `secret-tool` is installed; otherwise `file`, a file in per-user state. Unix file permissions are owner-only; Windows files inherit their directory ACLs. In an estate still at record format 1 the default is the strongest custody format 1 can name, and the Secure Enclave and presence wait for the upgrade to format 2 (section 9). Each custody's strength is recorded with it: a key in an owner-only file can be used by any process of the same operating-system user, a secret-service key is readable by them while the keyring is unlocked, and CNG and Secure Enclave keys cannot be exported.
+From 0.9.5 (ID-17), run `vericairn devices reach <device> --since <time>` to inspect available signatures by a suspected device, including superseded records and earlier keys. The cutoff is inclusive. A record is listed unless a counting checkpoint signed by another device witnesses its exact id and hash before the cutoff. A checkpoint can witness the version in its own inventory or through checkpoints it follows by hash. Checkpoints signed by any revision of the suspected device supply no cutoff evidence.
+
+The text and JSON reports label each row by its evidence. **Witnessed after the cutoff** (`witnessed-after-cutoff`) means the first qualifying checkpoint is dated at or after the cutoff. **Unwitnessed** (`unwitnessed`) includes a backdated record with no qualifying checkpoint, or a row drawn only from the presence ledger with no qualifying witness. **Listed on the record's own claimed time** (`claimed-time`) means the record claims a time at or after the cutoff and has no qualifying witness. **Signed after the cutoff by this machine's ledger** (`ledger-time`) means an independent checkpoint witnessed the content before the cutoff, but this machine logged the device's signing at or after it; a checkpoint pins content, not signatures. The record and checkpoint times are their authors' claims. The presence ledger gives this machine's logged signing time and the session's announced list where available. The report also shows when a record is outside the witnessed history of a signed device closing dated at or after the cutoff. Older records can arrive from another copy after a closing.
+
+`devices revoke` reports the writing runtime process and the server that handled the write, where applicable. `devices reach` asks a serving daemon for the revocations it sees and for its observations. A live answer identifies the daemon by its current journal epoch, even when the journal has no retained event for that record. Without a daemon, the embedded runtime reads this copy and the local journal snapshot. A revocation's stated record and effective times come from its author. Observation times come from the observer's clock. Absence of an observation leaves that observer's status unknown. An authorized client can query another serving daemon through the API or SDK. See [Devices reach](cli.md#vericairn-devices-reach-095) for the JSON form.
+
+**Custody.** A new device gets the platform default unless `--custody` names one: `cng`, the platform key store, on Windows; `secure-enclave` on a Mac with a Secure Enclave and the `vericairn-enclave` helper beside the command line, where the key is generated inside the enclave and kept as an enclave-wrapped blob that signs nothing on any other Mac; `secret-service` on Linux where a secret service runs and `secret-tool` is installed; otherwise `file`, a file in per-user state. Unix file permissions are owner-only; Windows files inherit their directory ACLs. In an estate still at record format 1 the default is the strongest custody format 1 can name, and the Secure Enclave and presence wait for the upgrade to format 2 (section 9).
+
+In a Windows public-key OpenSSH session, `devices create --custody file` works
+when the CNG user store is unavailable. See [Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions).
+Each custody's strength is recorded with it: a key in an owner-only file can be used by any process of the same operating-system user, a secret-service key is readable by them while the keyring is unlocked, and CNG and Secure Enclave keys cannot be exported.
+
+From 0.9.5 (FIX-169), the `vericairn-enclave` helper and the command line come from the same release archive, and the command line
+checks that before it signs. Before its first signature with a Secure Enclave key, and before it makes one, it asks the helper for its
+version and the commands it serves (`vericairn-enclave version`). A helper that serves no `sign-record`, or whose version is older than
+the helper version the command line was built with, is refused before anything is signed or asked of you: the refusal names the
+helper's version, the command line's and the helper version it needs, says that the helper comes from the same release archive as the
+command line, and ends "Nothing was signed." A helper from before 0.9.5 answers with its usage line instead of a version; one that also
+lacks `sign-record` comes from a release before 0.9.4. Up to 0.9.4 a command line beside an older helper failed every Secure Enclave
+signature with `the device's key store refused to sign, InvalidOperationException` and wrote nothing. On a Mac, `vericairn doctor`
+prints a `helper` line after `enclave`, and `doctor --json` a `helper` probe: the helper's version beside the command line's and the
+helper version it expects, flagged `mismatch` when the helper is older, newer or lacks a command. A helper that is beside the command
+line but cannot be started, such as one without execute permission, is refused the same way, as one that did not answer, and
+`devices create` refuses before it makes a key rather than taking another custody. To recover, put the `vericairn-enclave` from the
+archive the command line came from beside it and run the command again; keys stay where they are.
+
+From 0.9.5 (FIX-175), a present macOS helper must complete its availability check. A failure to start, an unexpected exit,
+a signal or a timeout makes `devices create` refuse before making a key. Exit 3 means no Secure Enclave is available to the
+process. A Mac with that result or with no helper uses file custody by default. `doctor` marks an unusable Secure Enclave
+default as unavailable. The daemon refuses to start if the helper fails while it reads its held Secure Enclave identity.
+It preserves the key and identity file, so paired devices keep their pin. Put the helper from this command line's release
+archive beside it and retry. The refusal omits the helper's path.
 
 **Presence.** A person's device needs its owner's presence wherever its custody enforces it, which on a desktop only Secure Enclave
 custody does (Touch ID or the login password); `--presence false` declines it. Each signature with such a key is covered by a
 presence check at the key's machine: up to 0.9.3 its own, one prompt for every signature; from 0.9.4 its own or a presence session's,
 one check over a list of an operator action's signatures that the action announces before the check
-([presence sessions](#presence-sessions-094)). From 0.9.0 a phone paired with Remote holds a second device, its presence key, in
-`ios-secure-enclave` or `android-keystore` custody with presence required, and only that key signs the phone's decisions, one check
-each ([Remote](remote.md#keys-and-custody)); the phone's request key states presence none. An agent's or a service's device signs
-unattended and never claims presence, and no custody claims presence it cannot enforce. Presence on Windows is not built yet, so a
-Windows device states presence none. Nothing binds a presence key to Vericairn's helper: a program running as you can use the key
+([presence sessions](#presence-sessions-094)). An agent's or service's device signs unattended. A Windows device states presence `none`. Nothing binds a presence key to Vericairn's helper: a program running as you can use the key
 itself, so refuse a dialog you did not expect. Tests without an interactive desktop do not qualify the presence prompt; consult the
 estate's platform qualifications for observations on the intended machine.
+
+A paired phone's request key has presence `none` and signs authorized requests without a prompt. From 0.9.5, the runtime
+recognizes an Android presence device as `required` when it can verify the key's retained attestation and certificate status.
+All iPhone and iPad presence keys are `declared`, as are earlier Android presence keys without verified attestation.
+A pairing before 0.9.5 took other stated presence custody on the device's word, so devices admitted that way are also
+`declared`. Those phones retain request access. See [Remote signing limits](limitations-and-platforms.md#remote-accessibility-and-signing)
+for signing options.
+
+To replace an older Android pairing, update Remote and run
+`vericairn devices pair --principal <principal> --by <administrator>` on the runtime for the same principal. On the Remote
+home screen, choose **Add**, enter the same address and the new code, and pair. On the runtime, use `vericairn devices list`
+to confirm the new presence device is `required`, then revoke both old device ids. A phone with only a request key can
+instead use **Add presence key** inside a decision with a new code. Remote builds from 0.9.0 through 0.9.4 can still pair a request key with a 0.9.5 runtime. See [Remote pairing and custody](remote.md#pairing-a-phone).
+
+From 0.9.5 (FIX-182), the runtime checks verified presence on a person's decision, acceptance or reviewed act when
+the charter sets `policies.presence` to `per-signature` or `per-action`, the request is authenticated by a device
+signature, or the local signing device is a phone, was paired, or declares presence. A person's flow decision
+recorded as a step result follows the same rule. A pause pinned to the active goal status and a reviewed run-stop
+request always require verified presence.
+
+If a presence trigger applies to an agent's decision, the person records it using their presence device. An agent
+can still accept ordinary work under the estate's acceptance policy, including self-acceptance when the estate
+grants `self-accept-ordinary-work`. If a person's write returns `presence-required`, review and sign with an admitted
+device reported as `required`. Use a desktop presence device or pair an eligible Android phone again and confirm
+its presence in the device list.
 
 **Rename and rotate.** From record format 2 a device keeps its identity, its first record, across renames and key rotations, made on the machine that holds its key:
 
@@ -271,6 +341,14 @@ From 0.9.4 the helper reads the record before it signs it and opens the dialog's
 `sign Vericairn record <type> <short hash>:`, before the action's sentence; a digest it cannot read as a record, such as a request's,
 opens with `sign an unread Vericairn digest:`. When the action ends it says how many it signed (`runtime: Signed 4 of 4.`). A command that signs
 nothing with presence prints nothing of this.
+
+From 0.9.5 (FIX-158), a single-record write such as `records new` or `work assign` checks the body's fields, types, lengths and
+record-specific rules, the subject rules the record alone decides (whether it has one, its type and its pinned hash) and its own
+bytes with the estate check's content scan, before asking the signing device. Such an error is reported without a presence
+prompt. After signing, the runtime checks references and rules that depend on other records or signatures against the current
+estate under the write lock, before storing the record. For example, the runtime reports `product.changes` under the lock
+when a product's checked-changes declaration names a service or another non-repository resource. For a batch write, the
+content scan under that lock reports the findings from all its proposed records together.
 
 The count stays true for what the action signs. When it must sign more than it announced, for example observing a pull request
 again because its checks are still running, it announces the addition, with why, before the first of the added prompts. When its
@@ -357,7 +435,7 @@ one check per signature: an agent's assignment and its run's intent, which the w
 decision, a flow-decision observation; and the single write of a sponsor's ask, an attention ask or an operator request. `goal decide`
 is not an action of the list, so its records each keep their own check. The Developer ID signing is planned with `DIST-21`, and a
 release lists a macOS version only once its candidate's signed helper passes the
-[qualification](presence-session-qualification.md) on it. The published 0.9.4 archives and builds from source lack the Developer ID
+[qualification](presence-session-qualification.md) on it. Archives published in 0.9.4 and builds from source lack the Developer ID
 team identifier in their build metadata, nor does the `dotnet-vc` tool, so `vericairn doctor` calls them development builds: they open
 no presence session, keep one check per signature and honor `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
 helper beside the command line and needs a qualified macOS version to open sessions. `vericairn doctor` prints a `presence` line saying whether sessions can open and, when they cannot, why.
@@ -456,6 +534,36 @@ Witnessing grants nothing, so any admitted device, an agent's included, may sign
 
 **What a removal leaves, and what anchors decide.** A witnessed record that is removed is absent, and every rule reads the copy without it: a removed revocation leaves its device admitted on that copy, bounded only by a closing of the device or of its key ([closings](#closings-and-authority-at-a-records-time-092)). So while `history.removed` stands the runtime refuses every write that would leave it standing, and release submission waits. Acknowledging the removal settles the error and decides nothing else: it lists the witnessed version's id and hash with a reason, the estate reads on without the record, and a record under that id, written again or present with other bytes, is part of the unwitnessed tail and counts by its own rules until a checkpoint lists it. An anchor, likewise, exempts the exact bytes it lists from the signature requirement, from a closing's refusal except for a device revision, and from `history.altered` when only authors who may not anchor list other bytes for that id; every other rule still judges them, so an unsigned checkpoint, policy record or device revision, or an unsigned revision of a required charter, counts for nothing anchored or not. It authenticates nothing: the record's author is still the claim its `by` makes, checked against that principal's roles and grants as any author's is, and its date is read as any counting record's. A device revision a closing refused changes no key or name, anchored or not. The runtime refuses an anchor of bytes not present, of a signed record no closing refuses or of a device revision a closing refused, and an acknowledgement of a record present with the listed hash or of a version no head witnesses. Anchors you add by hand, and acknowledgements, go in a checkpoint of yours written with `records new history-checkpoint`, which the runtime checks as it checks every checkpoint ([record format 3](record-format-v3.md#history-checkpoints-092)).
 
+**Acknowledging a deletion no checkpoint witnessed (0.9.5).** The root operator can acknowledge a Git deletion in a
+repository-synced estate that has adopted history checkpoints. Upgrade every participating reader to 0.9.5 or later before
+writing the acknowledgment. Use a complete clone whose local main line contains the deletion.
+
+1. Run `vericairn estate check` and use the full commit and path from `history.deleted-in-git`. If the check names a merge,
+   you may name the branch's deleting commit when the merge reaches it through a parent that already lacks the path and both
+   commits show the same record id and content hash deleted at that path, and no commit between them adds the path back. A
+   record restored after the acknowledged deletion and deleted again, in a merge or not, is a new deletion and warns.
+2. Read the deleted record from a parent of the commit you chose that still held the file. Use
+   `git show '<parent>:<record path>'` to save a copy outside `records/`. Read its `id` and use its verified content `hash`, the
+   value computed by `vericairn records hash <file>`. The file must parse as a record and its declared hash must agree with the
+   computed hash. In the new body, set `trigger` to `manual` and add a `removed` entry with the `id`, `hash`, full `commit` and
+   a non-blank `reason`. Sort multiple entries by id.
+3. Run `vericairn estate checkpoint --check --json` to get the current `heads`, in full, and the expected counts. Put the
+   heads' `{id, hash}` pins in `previous`, sorted by id. Read the inventories of those heads and their predecessors to find
+   what they still witness after acknowledged witnessed removals. For each present record the heads do not witness, write a
+   line with its path relative to `records/`, a space and its content hash. Sort by record id, use UTF-8 and end each line
+   with a line feed. Split at line boundaries to keep each inventory object at most 8 MiB. Store each object as
+   `objects/<lowercase SHA-256 hex>` and list its `sha256:<hex>` hash in `inventory`, in line order. Use `[]` if there are no
+   new records to witness.
+4. Combine the records still witnessed by the previous heads with the new inventory, one `{hash, id}` pair per record. Set
+   `records` to the number of pairs and `recordSetHash` to `sha256:<hex>` of the canonical UTF-8 JSON array of those pairs,
+   sorted by id, with keys in `hash`, `id` order and no whitespace or final newline. The deleted record contributes no pair.
+   See the [checkpoint entry format](record-format-v3.md#history-checkpoints-092).
+5. Write the body with `vericairn records new history-checkpoint --by <root operator> --body <checkpoint-body.json>` and sign
+   with an admitted device that requires your presence. Run `vericairn estate check` again. It reports `history.deleted-in-git`
+   as acknowledged, naming the commit it found and the acknowledging checkpoint. It also names the checkpoint's commit if
+   it differs. An entry without the root operator's required presence signature is reported as `history.git-removal-author`.
+   Other unwitnessed deletions still warn, including a later separate deletion after restoring the same record.
+
 **Adopting checkpoints.** A new estate adopts at birth: when your first device admits itself (`devices admit <device id> --by <operator id>`, the estate's first authority) while the estate holds nothing but what `estate init` wrote, the runtime writes the adoption checkpoint in the same step, signed by that device. It witnesses those records and anchors the ones `estate init` wrote without a signature, your principal, the charter and any release observation, and `devices admit` prints it after the admission, marked `(history checkpoint, trigger adoption)`. An estate that already holds other records adopts as your explicit step after its upgrade to 0.9.2 or later: read what adoption would witness and anchor, then sign it once.
 
 ```sh
@@ -542,6 +650,12 @@ vericairn records new decision --by <operator id> --body decision.json
 ```
 
 `decidedAt` records when the operator already gave the answer. It must be at or before the record's own `at`; equal times are allowed. A new decision or revision dated after its record is refused with both timestamps. Existing decisions remain readable: `estate check` and `records validate` report this mismatch as a warning, with both timestamps, and it does not prevent further valid records from being written.
+
+From 0.9.5 (FIX-186), [Remote](remote.md#decisions-and-acceptances) uses the runtime's clock for the timestamps in the
+answers, acceptances and acts it signs. A phone clock that differs by up to ten minutes can still sign. On a current
+connection, Remote reports a difference over ten minutes and stops before signing. A larger difference can make the TLS
+credential appear too early or expired and prevent a connection. Remote estimates the difference when it can identify a
+time mismatch. A refusal without usable time information can still show the usual connection or pairing message.
 
 `stake` is `low`, `medium`, `high` or `critical`; at medium and above the recorder asks with a recommendation first and at most three questions at a time. `notAuthorized` lists what the answer does not authorize, so that no one reads more into it, and may be empty. A revision of a decision keeps its `statement` byte for byte: the operator's words are protected, a revision corrects what surrounds them, and different words are a new decision. A decision may also name the asks it `answers`, the `obligations` it leaves (each with a key, a summary, an owner and how it is resolved; a `discharge` record settles one) and the living `documents` it changes (section 16). An estate still at record format 1 refuses these fields, and its decisions need none of them.
 
@@ -650,6 +764,9 @@ for each 16; while an agent run this machine's worker started is unsettled under
 From Remote, open **Answer asks with their recommendations** in Attention: the phone's presence key signs each decision, one check
 each, and the act refuses before any signature if an ask changed, and stops before the next signature if one changes during it.
 
+This action needs a presence device accepted by the runtime. For a phone whose presence device is `declared`, review
+and sign on the desktop. See [Remote custody](remote.md#keys-and-custody).
+
 ### Sign every ready item in one reviewed act (0.9.4)
 
 From 0.9.4 (OPS-24), one reviewed act signs every operator item whose command is ready and that you select, instead of one command
@@ -690,6 +807,12 @@ for each 16, in the order shown, each just before its own check: 40 ready items 
 this machine's worker started is unsettled under your user, each record asks its own check. Workbench (Work → Operator act: ready
 items) and Remote (Attention → Ready items: one reviewed act) show the same list; on Remote the phone's presence key signs each record
 with its own check.
+
+This action needs a presence device accepted by the runtime. A phone whose presence device is `declared` uses the
+desktop route. See [Remote custody](remote.md#keys-and-custody).
+
+From 0.9.5, Remote shows progress while it prepares a signed submission, waits for your presence and submits.
+The progress indicator stays active through the final check. You can start another submission once Remote has the result.
 
 ## 5. The work loop: order, brief, assignment, attempt, result
 
@@ -801,7 +924,13 @@ vericairn work result <attempt id> --by <builder id> --body result.json
 {"outcome": "completed", "summary": "What was done and how it was verified.", "outputs": [{"name": "widget.txt", "hash": "sha256:...", "bytes": 123, "location": "widget.txt"}], "evidence": [{"summary": "Continuous integration run 123 passed on three platforms."}], "checks": [{"name": "tests", "outcome": "passed", "summary": "42 tests."}], "limitations": ["What the result does not establish."], "unresolvedEffects": [], "nextStep": "What follows."}
 ```
 
-An output's `location` is a repository-relative path. From 0.9.2 a new result whose output location carries a URL scheme, such as `https:` or `file:`, is refused (`result.output-scheme`); put the reference in `evidence`, whose `location` may be a URL, and name an output held elsewhere by its hash and bytes without a `location`. Results already in the estate keep their reading, and `estate check` reports each one as a warning naming its outputs with a scheme.
+An output's `location` is a repository-relative path. From 0.9.2 a new result whose output location carries a URL scheme, such as `https:` or `file:`, is refused (`result.output-scheme`); put the reference in `evidence`, whose `location` may be a URL, and name an output held elsewhere by its hash and bytes without a `location`.
+Results already in the estate remain readable. From 0.9.5 (FIX-151), such a result reads as information when a signed checkpoint
+witnessed its exact bytes no later than the first checkpoint that lists the migration that introduced signed history in 0.9.2 (an upgrade checkpoint, or the
+adoption checkpoint in an estate that first adopted signed history then). The finding names the migration, that first checkpoint
+and the checkpoint that witnessed the result. No claimed record time decides it, so a result written between the migration and
+that first checkpoint reads the same, and the finding says so. A result without that evidence still carries the warning, and a new result
+with a URL scheme in an output location is refused.
 
 Outcomes are `completed`, `partial`, `blocked` or `abandoned`; a partial result with a next step is how an agent hands over cleanly. `vericairn work brief W-1` includes the measured mandatory originals, complete withheld list and latest result's next step. It can read verified document originals as well as records; a missing required source refuses preparation rather than silently shortening the brief. Section 20 covers context allocation and pinned retrieval. `vericairn work observe W-1` shows the assignments, attempts, results, amendments, reviews and acceptances of an order. A change of scope is an amendment (`work amend <assignment> --by --body`), which authorizes nothing until a decision admits it. An agent can also make progress claims through MCP; section 23 distinguishes those claims from observation and acceptance.
 
@@ -820,6 +949,10 @@ vericairn records new review --by <reviewer id> --subject result:<result id>:<re
 `independence` must match the facts: `self` when the reviewer authored the subject, `independent-agent` for a different agent principal, `operator` for the operator; the tool refuses a mislabeled review. Outcomes are `pass`, `findings` or `fail`.
 
 A result review may also list the exact records it read in `read` (`[{"type": "result", "id": "...", "hash": "sha256:..."}]`). From 0.9.2 (FIX-94), what a review needs depends only on its result. A review of a result without duties needs no `--expected` and no device, with or without `read`. Given `--expected`, the review is refused unless that is the result's current hash. A review of a result with duties is signed duty evidence, with or without `read`. It needs `--expected` with the current result hash and an admitted device of the reviewer whose key this runtime holds. A missing hash or device is refused by name, while a stale hash is a conflict. `work review` always records a signed review, so it always needs both. [Inspecting estate policies](policies.md) describes duty evidence.
+
+After a review, `work observe` lists its outcome and hash. The assignment can
+still read `awaiting review` until acceptance. Inspect the recorded review before deciding whether to
+accept the result.
 
 An acceptance closes a result or a work order, pinned to its exact hash:
 
@@ -894,6 +1027,12 @@ The overrides also apply to the clones you register with `sources clone`, which 
 and the overlap check read, to a checked push's own reads of the clone, and to the clone the secret scan reads before a checked
 push, whose history reads show a submodule's change as its two commit ids. What this changes for the repository's own settings
 and yours is listed in the [limitations guide](limitations-and-platforms.md#reading-repositories-vericairn-did-not-create-094).
+
+From 0.9.5 (CODE-88), source inspection, adoption, observation and clone registration use a temporary Git view that Vericairn owns. These commands report the SHA-256 of the exact configuration and the names of settings they ignored, with subsection names masked because they can contain credentials. They accept `--boundary <directory>` when Git metadata legitimately lives elsewhere under an operator-selected directory. Without that option the repository root is the boundary. A registered clone has to remain readable within its own root because later reads use that boundary. Source reads name and refuse an outside Git redirection, an unsafe index path or a working-tree entry they cannot copy as a bounded regular file.
+
+A worker acquires the named base commit into its own repository without submodules or repository-defined programs. If it finds any Git settings outside the allow-list, including an ordinary clone's upstream settings, a human operator must sign a passing `review` of the exact repository resource revision. Run `vericairn records new review --by <operator-id> --subject resource:<resource-id>:<resource-hash> --body <review.json>` with the operator's admitted device. Set `outcome` to `pass` and include `independence`, `summary` and `findings` as for other reviews. Set `repositoryConfiguration.config` to the reported SHA-256 and, when present, `repositoryConfiguration.worktreeConfig` to the reported worktree configuration hash. An edit to either configuration file requires review of the new bytes. Ignored settings stay ignored during acquisition.
+
+Before upgrading from an earlier release, retain any running worker's work through its existing runtime. A workspace with an alternate object store is refused for reuse or retention under 0.9.5 because the alternate can point outside the workspace. Preserve existing commits and files and prepare a new independent workspace for a later run.
 
 A check runs a command in a repository and records a verification of the exact commit (command, environment, exit code, duration, output as an object):
 
@@ -1004,15 +1143,15 @@ publishes a release automatically.
 From 0.9.2 a release can run as a goal on the software pack's release flow, which orders the steps below and checks the traps of
 earlier releases before each ([the software release and upgrade flows](#the-software-release-and-upgrade-flows-092)).
 
-A release of a software product is recorded as intent before effect, through a release provider: a module that builds a release on a destination, observes the run and the draft, and names the operator's manual publication without ever running it. 0.9.4 carries one, the GitHub Releases provider (`github-releases`), which dispatches a GitHub Actions workflow and observes it through the GitHub CLI logged in as you on the runtime's machine; Vericairn never sees or stores the token, and never publishes. `vericairn release providers` lists the providers and adapters this build carries, each with the settings it declares, their defaults and the setting that names the destination.
+A release of a software product is recorded as intent before effect, through a release provider: a module that builds a release on a destination, observes the run and the draft, and names the operator's manual publication without ever running it. 0.9.5 carries one, the GitHub Releases provider (`github-releases`), which dispatches a GitHub Actions workflow and observes it through the GitHub CLI logged in as you on the runtime's machine; Vericairn never sees or stores the token, and never publishes. `vericairn release providers` lists the providers and adapters this build carries, each with the settings it declares, their defaults and the setting that names the destination.
 
 A release goes through the provider its request names (`--provider`) or the one its product declares, and is refused when neither does. A product declares how its releases are made in the optional `release` object of its product record: the destination (the provider and the settings the product fixes, for GitHub at least `repository`), the checksum asset, and the artifacts a complete release carries, each a name with `{version}` and optionally `{platform}`, a role (distributable, bill of materials, notices, documentation or other) and its platforms. Without declared artifacts, a generic rule reads the draft: a platform identifier in an asset's name gives its platform, and a draft is complete when its checksum file names every other asset. From 0.9.4 (FIX-140) a draft is complete only when it also attaches every file its checksum file names; once its run has succeeded, a draft that leaves one out is observed as a known failure naming each missing file, no candidate is recorded, and `release submit --check` names those files until the retry gives a reconciliation. `software.md` has the record's shape. Published releases before 0.4.2 refuse a product record that declares a release profile, so an estate records one only after every clone that writes to it runs 0.4.2 or later.
 
 ```sh
 vericairn release providers
-vericairn release submit --check --product <product id> --version 0.9.4 --commit <exact-commit> --expected <current-product-hash> --by <builder id>
-vericairn release submit --product <product id> --version 0.9.4 --commit <exact-commit> --expected <current-product-hash> --by <builder id> [--provider github-releases] [--repository owner/name] [--ref main] [--workflow release.yml] [--setting name=value]
-vericairn release observe --version 0.9.4 --product <product id> --by <builder id> --qualified linux-x64 --qualified osx-arm64 --qualified win-x64 --limitation "..."
+vericairn release submit --check --product <product id> --version 0.9.5 --commit <exact-commit> --expected <current-product-hash> --by <builder id>
+vericairn release submit --product <product id> --version 0.9.5 --commit <exact-commit> --expected <current-product-hash> --by <builder id> [--provider github-releases] [--repository owner/name] [--ref <release ref>] [--workflow release.yml] [--setting name=value]
+vericairn release observe --version 0.9.5 --product <product id> --by <builder id> --qualified linux-x64 --qualified osx-arm64 --qualified win-x64 --limitation "..."
 ```
 
 From 0.8.3, `release submit --check` uses the intended submission's options and reports
@@ -1041,6 +1180,10 @@ refuses missing required settings, checks built-in conditions, living documents 
 run outcomes and candidates from complete drafts, then publication only after operator acceptance.
 While a run or draft is pending it records no candidate; recovery of a missing receipt can still record
 uncertainty. Platform qualification and artifact hashes belong to the observed release record.
+
+From 0.9.5 (GOAL-15), the release workflow dispatch records its exposure at intent. A stopped dispatch
+waits in the operator queue. Package unlisting and deprecation record their exposure before returning the
+account-holder instructions. On a stop, they return the operation and hold the instructions for the operator.
 
 FIX-15 claims `<provider>:<destination>:v<version>` under the service gate before calling the provider,
 then releases the gate during provider I/O so unrelated requests can answer. A receiptless `not-started`
@@ -1125,8 +1268,8 @@ The operator accepts the exact candidate before publishing:
 
 ```sh
 vericairn records new acceptance --by <operator id> --subject release:<candidate id>:<candidate hash> --body accept-release.json
-gh release edit v0.9.4 -R owner/name --draft=false --latest
-vericairn release observe --version 0.9.4 --product <product id> --by <builder id>
+gh release edit v0.9.5 -R owner/name --draft=false --latest
+vericairn release observe --version 0.9.5 --product <product id> --by <builder id>
 vericairn release list
 ```
 
@@ -1287,7 +1430,7 @@ against the manifest's hash as before. Do not author a product release record fo
 
 An upgrade also keeps generated registers valid when the target's generators write different bytes
 (FIX-83). In 0.9.0 the work-order register adds a Disclosure section and the release register adds
-line, channel, end-of-support and backport sections, so members 0.8.4 wrote no longer match. The
+line, channel, end-of-support and backport sections, so members written by the earlier generators no longer match. The
 plan lists each declared generated member whose file holds exactly what an earlier implementation of
 its generator wrote for the same records, input digest included; `--check` names them and writes
 nothing. Applying rewrites only those members to the current generator's bytes, in the same change
@@ -1322,7 +1465,7 @@ migration record before it replaces the manifest, and replaces it atomically: an
 between the two resumes from that migration record when run again, and until then opening the estate
 warns `upgrade.incomplete`. A legacy release pin with no migration record is refused; a fresh `init --release` pin has its exact dependency observation instead.
 
-An estate running 0.7.3 at format 2 applies `record-format-3`. The plan names that step, the
+An estate at format 2 that upgrades from 0.7.3 applies `record-format-3`. The plan names that step, the
 published target and its artifact hashes. Applying it appends the migration record and changes the
 manifest's release pin and `recordFormat` to 3 after the steps succeed. Existing record bytes, hashes,
 signatures and original format rules are preserved. Reapplying the installed target makes no change;
@@ -1366,6 +1509,22 @@ to the commit with their exact bytes (`git -c core.autocrlf=false stash --includ
 back beside the live store, and start the previous release with `./bootstrap runtime start`. After a one-way upgrade, the way back
 leaves every record written since the upgrade behind. Commit or stash your own changes before upgrading: the restore point's commit
 holds only what was committed, and the output says when the working tree was not clean.
+
+From 0.9.5 (FIX-174), the restore point exports the live store from its file on disk, whichever runtime applies the upgrade. In 0.9.4, upgrading a repository-synced estate from the command line with no daemon serving it kept no live store: that command opens
+the estate read-only, and the export came from an in-memory stand-in, which wrote no file. The records themselves stayed in the
+repository, from which the previous release rebuilds its index. Every SQLite database beside the live store, such as the daemon's
+event journal `events.db` and a local-only estate's `objects.db`, is exported the same way, as one file read through SQLite, never
+as its files copied while a runtime holds them open. Before the upgrade writes anything, each copy must exist, pass SQLite's
+integrity check and hold as many rows in each table as the database it copies. When one does not, the upgrade, one-way or not, is
+refused with nothing changed. The message names the database, what failed and how to proceed. The copies are made while the upgrade
+holds the clone's writer lock, `live.lock`, alone, as `vericairn estate cache rebuild` does, so no writable session opens until the
+restore point is recorded. While a daemon, an MCP server (`vericairn mcp serve`, as an AI client or a run starts it) or another
+command has the estate open for writing, the upgrade is refused with nothing changed: run it through the daemon serving the estate,
+or after stopping the daemon and closing any MCP server. For a damaged repository-synced
+live store, rebuild it with `vericairn estate cache rebuild` and run the upgrade again. A damaged search index can be moved aside
+with its sidecars and rebuilt with `vericairn search index --rebuild`. The way back names each database's `-wal` and `-shm` files
+to remove before you copy the exported state back, and the live store too when the clone kept none before the upgrade: the previous
+release builds it again from the repository.
 
 ### The serving runtime after an upgrade (0.9.2)
 
@@ -1442,6 +1601,26 @@ vericairn estate reconcile
 
 An export carries records, objects, manifest and documents with an inventory, and no keys or authority; a restore verifies the inventory and produces a repository-synced estate without importing a private key. A device already admitted in those records can sign when its key is held locally; otherwise signed authoring requires a new device and admission. Optional-signature policy may still permit unsigned records. `recover inspect` says what this copy holds, which devices can author from here, work in progress and unresolved effects; `recover compare` lists records only in this copy, only in the other, or (never expected) differing. Two copies that both added records merge in git as file additions; what cannot merge by itself, divergent revisions of one record, duplicate keys, duplicate results, is listed by `estate reconcile` and settled with a reconciliation record.
 
+From 0.9.5 (FIX-181), estate readers refuse symbolic links and Windows junctions under `estate/`, `objects/` and `records/`, including links to other entries in the clone. The layout scan reports each linked entry it encounters as `layout.symlink` and continues to check the other entries. Export refuses links among the files it carries. These findings and refusals name the entry in the clone. Retirement and document link checks also refuse a link on a referenced path, including in directories the scan skips.
+
+A record write can proceed when `objects/` or a folder under `estate/` links outside the clone and the write needs no files through that link. The write reads and writes nothing through the link. Estate check, status and export refuse the link and name its path in the clone.
+
+When a load encounters a result output or template link outside those three trees, it reports the link as a warning if it resolves entirely inside the clone. The load names the linked entry and skips the target bytes. Validation continues with the rules that can run without those bytes. An unrelated in-clone link in the template catalog leaves retained regular files and built-in flows available. If a flow pin cannot resolve after links were skipped, the goal is shown as unavailable, the findings name the skipped paths, and admission refuses run goals and dependent decision results, flow-decision observations, closings, assignments and operator requests whose checks need the unavailable flow. The load refuses links that leave the clone, dangling links, and links it cannot resolve within the clone.
+
+Activating a standing agent requires its flow and the flows of active standing agents over the same subject so their roles can be checked. When an agent disposes of a standing output or answers a guarded ask, admission requires the standing goal's pinned flows to check its independence. If a required flow is unavailable, the refusal names the proposed record's path. A skipped template link is also reported by path.
+
+Admission checks template defaults against their exact template. If the template or an extended base becomes unavailable while a defaults write is being prepared, admission refuses the write and names the proposed record's path. Defaults already stored keep an availability warning when their template is unavailable.
+
+You can select a clone through a link to its root or one of its parent directories, including for document commands. Each load, check, status or export holds the same resolved clone root for its repository file reads. Document commands require the exact spelling of the clone path. Local context reads and search verify the pinned content. These readers require regular files and refuse links and special files such as FIFOs below the selected root. A restore refuses links carried as archive members and a link at the destination itself. You can reach the destination's parent through a link. On Windows, restore can traverse directories above the selected parent without permission to list them.
+
+The layout walk uses metadata to check the names, sizes and types of the entries it visits. Outside `objects/`, it opens recognized text files and the owner's root instruction files within the size limit. Under `objects/`, it opens files within the object size limit whose names are 64 lowercase hexadecimal digits. It rechecks the size of each opened file before reading its contents. The walk uses only metadata for its checks of `.DS_Store` residue, files already over the size limit, objects with invalid names and other non-text files. On Windows, a process with a file open for writing blocks estate readers that request access to its contents. The walk can still inspect the entry's metadata. If Workbench loses its read during refresh, it marks its retained view as cached.
+
+On Unix, estate readers open files without waiting on a substituted FIFO. After verifying that the opened descriptor is a regular file, they use blocking mode on that descriptor so object checks can hash, rewind and reread its contents on both .NET 10 and .NET 11. A reader requesting a shared `flock` lock refuses a file another process holds under an exclusive `flock` lock.
+
+From 0.9.5 (FIX-189), on macOS and Linux an estate reader releases its shared file lock before closing the descriptor, even when a concurrently started process still holds a copy of it.
+
+From 0.9.5 (FIX-188), if export verification finds a damaged or encrypted ZIP entry or malformed export metadata, restore names the entry and reports that nothing was restored. If an entry changes after verification, restore stops before writing it or any later entry. The destination, any directories created for the restore, and any files already restored remain. Retry with a fresh export into an empty directory. On Unix, files created through an opened estate directory use blocking mode, so writes after a seek land at the requested position on .NET 10 and .NET 11.
+
 From 0.9.4, when two record files carry one identifier, the estate reads neither of them, whatever their dates, paths or contents,
 and none of the records of their line: every record joined to either through `supersedes`. The runtime refuses such a record when
 it is written, so two copies only meet when one was written by hand or a file was copied and the original left behind. Before 0.9.4
@@ -1490,9 +1669,10 @@ such permission, so an export made there records the POSIX `bootstrap` script as
 other file as not. On Linux and macOS a restore creates an executable member with execute permission,
 filtered by the umask like every file it creates, and an ordinary member without it, as the next paragraph shows; on Windows it
 applies no mode. The verified inventory alone decides the mode, never the archive entry's attributes.
-A mode other than those two, such as a link's, a directory's or one with setuid, refuses the export
-with `export.entry-mode` before anything is written, so a restore still creates only regular files
-within the destination. An export written by an earlier release records no mode and restores as it
+An unsupported mode string, such as a link's, a directory's or one with setuid, gives
+`export.entry-mode` at the member path before anything is written. From 0.9.5 (FIX-188), a present
+inventory mode of any JSON type other than string, including `null`, gives `export.format` at
+`export/inventory.json`. Restore writes archive members as regular files and creates directories as needed to place them. An export written by an earlier release records no mode and restores as it
 always did. A copy restored by an earlier release has lost `bootstrap`'s executable permission: run
 `vericairn --estate <restored copy> estate bootstrap` there, which reports `unchanged` for identical
 bytes and restores the permission ([section 2](#2-create-an-estate)).
@@ -1550,9 +1730,9 @@ Objects are content-addressed bytes beside the records: `objects put <file>`, `o
 An object holds at most 8 MiB (8,388,608 bytes), and an export carries nothing held outside the estate repository. From 0.9.2, [Large private artifacts](large-artifacts.md) shows how to keep a private artifact above that limit in a private store with exact-byte custody, using existing records, and how to prove a cold recovery by reading its bytes back.
 
 An export also leaves out the housekeeping that native operations write under `.vericairn/`, such as
-`.vericairn/record-staging/.gitignore`. From 0.9.4 (FIX-135) it carries your agent instruction files at the root, each one
-present with its bytes and mode, and the restore writes them back exactly; an export refuses an estate where a link, a FIFO
-or anything else that is not a regular file stands in place of one of them, and writes nothing. An export written before 0.9.4 lacks them, so keep them with your own capture
+`.vericairn/record-staging/.gitignore`. From 0.9.4 (FIX-135) it carries your regular agent instruction files at the root with their exact names, bytes and modes.
+Export skips an exact-name directory, which the estate check reports. If an exact name denotes a link, FIFO or another
+special file, export refuses before writing anything. An export written before 0.9.4 lacks them, so keep them with your own capture
 while you keep such an export. A restored copy therefore holds three inventories: the exported payload, which
 `export/inventory.json` lists; supplemental private or external sources, which you restore from your own capture; and the
 housekeeping that writes add once you use the copy. [The three inventories of a cold
@@ -1585,7 +1765,7 @@ A local-only estate's database is never moved, deleted or rebuilt as a cache, an
 
 From 0.9.2 (FIX-99), one writer at a time writes a working tree. Every runtime that writes records takes an exclusive write lock in the working tree's own `.vericairn/write-lock/` directory, whether it is a daemon or an embedded command and whatever its Vericairn home. It holds the lock from judging the write against the tree's current record files until the records and their companions are stored. A second writer therefore judges against the records the first one stored, and the ordinary rules refuse it before it writes anything, for example with `operation.duplicate-identity`. A writer that cannot take the lock within 30 seconds is refused with a `conflict` that names the holder: its process id, host, a digest of its Vericairn home and when it took the lock. The holder records these beside the lock in `holder.json`, never as a path. The operating system releases the lock when its process ends, so a stopped command leaves no lock behind. A local-only estate keeps its records in the live store under the Vericairn home, so its writers take the same lock beside that store instead.
 
-The lock covers one working tree on one machine. It is separate from the per-home `live.lock`, which guards a cache rebuild, and it makes no claim across clones or machines. Two clones still meet at merge, where duplicates are reported for reconciliation. Keep to one writer anyway: route writes through one daemon per working tree, or run embedded commands from one home, and do not edit record files while a writer runs. A runtime of a release before 0.9.2 takes no lock, so do not run one beside 0.9.4 on the same tree.
+The lock covers one working tree on one machine. It is separate from the per-home `live.lock`, which guards a cache rebuild, and it makes no claim across clones or machines. Two clones still meet at merge, where duplicates are reported for reconciliation. Keep to one writer anyway: route writes through one daemon per working tree, or run embedded commands from one home, and do not edit record files while a writer runs. A runtime of a release before 0.9.2 takes no lock, so do not run one beside 0.9.5 on the same tree.
 
 Duplicates written before this rule, by two writers of an earlier release or by two merged clones, are never repaired automatically. While such an error stands, the runtime refuses further writes. To recover:
 
@@ -1620,6 +1800,21 @@ vericairn runtime install
 From 0.9.2 (OPS-05) `runtime status` also shows the serving daemon's release against the estate's pin, with a `mismatch:` line and the commands that settle it while they differ; `--json` adds `servingRelease`, `pin`, `pinnedRelease` and `mismatch`. An upgrade replaces a daemon of an older release than its new pin ([section 9](#the-serving-runtime-after-an-upgrade-092)).
 
 `runtime serve` runs the daemon in the foreground until stopped; `start` runs it in the background with streams of its own, its output going to `daemon.log` beside the estate's live store, and waits until it answers; when the daemon stops before it serves, `start` exits with an error that quotes what the daemon wrote to its log and says where the log is; `stop` asks it to stop (closing a client never does). `install --plan` prints the per-user service unit (a launchd agent, a systemd user unit or a logon task) and the commands without installing; `install` registers it so the daemon starts at login; `uninstall` removes it. The daemon serves a local socket (or a named pipe on Windows), whose trust boundary is the operating-system user, and a loopback TLS endpoint pinned to its own certificate, where requests are signed by an admitted device. A configured local-network listener adds mutual TLS for paired devices (section 19); `--no-loopback` disables loopback only, not that listener. Signing and authority are checked by the runtime; `api-v1.md` has the details and `api-reference.md` every operation. Workbench's runtime workspace (section 13) does the same through this command line and shows the plan before it installs or uninstalls.
+
+On a headless Linux host using systemd, enable lingering for the service account
+with `loginctl enable-linger <user>` if the user unit should start at boot and
+stay running after logout. Install the unit as that user with `vericairn runtime install`.
+The Windows install plan creates a task for interactive logon. For a public-key
+OpenSSH session, see [Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions)
+before starting the daemon.
+
+From 0.9.5 (FIX-180), `runtime install` captures the effective Vericairn home in the service unit. Its label includes the estate and a hash of the home, so installations for different homes have distinct names. For an existing home, symlinks, Windows junctions, and case or Unicode variants that resolve to the same directory share the label. A macOS firmlink spelling through `/System/Volumes/Data` and a Linux bind mount each get their own label. `runtime install --plan` shows the captured home.
+
+`runtime status` looks for the estate's endpoint in the selected Vericairn home. It shows the serving daemon's home as `home` in text or `vericairnHome` in JSON. When an older daemon omits its home, status reports the home that contains its endpoint file. If that endpoint answers and names another home, status exits with an error and names both homes. When no daemon answers, text status names the home it checked.
+
+A service installed before 0.9.5 continues to use the default home. When `runtime install` finds that service on the default home, it names the old label and asks you to uninstall it first. Uninstall on the default home removes the old and current labels when present. It reports each label removed, as a list in the `uninstalled` field of `runtime uninstall --json`.
+
+To move a service to an estate's own home, run `vericairn --estate <clone> runtime uninstall` with `VERICAIRN_HOME` unset. Then set `VERICAIRN_HOME` to the estate's home and run `vericairn --estate <clone> runtime install --plan` and `vericairn --estate <clone> runtime install` with the same setting. Use that home for subsequent status and uninstall commands for this service.
 
 From 0.8.0 loopback checks the signing time and the device's current admission before reading a request body. Both device-signed profiles cap bodies at 8 MiB (8,388,608 bytes), or a lower configured server limit, and allow at most 30 seconds to read one, shortened when the signature expires sooner. Signature verification follows the read; the headers alone do not authenticate a body. Admission and freshness are checked again, and a key rotation during a loopback read requires signing afresh. Size refusal is `413`; timeout is `401`. Refused bodies are discarded only within 64 KiB and ten seconds after the response completes. The local socket keeps its configured body limit, 30,000,000 bytes by default; pairing messages are limited to 16 KiB.
 
@@ -1662,7 +1857,7 @@ socket keeps two more for itself, so paired devices never lock out the runtime m
 
 From 0.9.4 the journal also carries `presence` events: an agent session holding work lapsed, the runtime asked about it, or the
 lapse is over. A `presence` event names the session by an opaque digest and the assignment and ask among its sources. See
-[events and presence](events-and-presence.md) for the whole picture, built and planned.
+[events and presence](events-and-presence.md) for the event types and delivery rules.
 
 From 0.9.4 `vericairn progress target follow` is such a follower: it reads only the kinds its target's triggers name, reads each
 event's subject from the records before acting, keeps its cursor on this machine and resumes there.
@@ -1701,8 +1896,8 @@ vericairn communication show --recipient <person>
 ```
 
 Routing passes over an away person to the next available principal of the role; when no other is available the step is still
-given to them and asked, shown as away until their return. Quiet hours change delivery only, and this build delivers no
-notifications; Remote's notifications in 0.9.5 apply them. When no launcher here starts an agent's harness, `goal step` can give
+given to them and asked, shown as away until their return. Quiet hours change delivery only. Remote follows the runtime's notification stream for eligible notices and reminders,
+including categories that can break through quiet hours. When no launcher here starts an agent's harness, `goal step` can give
 a step to the agent's live session (`routedWith: session`), unless the step's exposure reads; a step the session records no
 attempt on within five minutes counts as a lapse. As a run is neither admitted nor launched while the estate reports an error,
 no step is given to a session then either. See [events and presence](events-and-presence.md#routing-and-reassignment-094).
@@ -1712,6 +1907,15 @@ no step is given to a session then either. See [events and presence](events-and-
 `vericairn status` renders the work orders with their kinds and states, the releases, the assignments with their attempts and outcomes, the living documents that are due and why (section 16), and counts of decisions, document revisions, resources and verifications; record-derived state agrees for the same records. Living-document checks also read covered files and installed contributions, so those findings can differ by machine. `vericairn decisions` lists decisions; `records describe` explains any record type and marks the format that introduced each field; `records validate` parses and validates everything; `estate check` adds the repository checks, living documents due at `warn` or `refuse`, generated regions edited by hand, and records a recovery device signed that no operator has reviewed; `doctor` checks the machine. Through the API, `GET /v1/records?type=<type>` lists the current records of one type, which is how Workbench reads products, operations and reviews and how the MCP tool `records_list` answers an agent; `GET /v1/documents` lists the living documents.
 
 `vericairn progress` is the report of where the estate stands, work orders by state, published releases and their contents, planned releases, eligible work and what waits on the operator. `--json` gives `vericairn.progress/1`. Record-derived lines name their supporting records; latest local progress claims and worker observations are labelled separately and can differ by machine. The normal report includes repository-check findings; the generated document region omits those checks. Reading a report records and accepts nothing. `status --observe --by <person>` explicitly records a person's observation; ordinary status reads do not (section 21).
+
+From 0.9.5 (FIX-151), the estate check reports a stale subject as information when a decision answers its ask, an ask records its
+withdrawal, a record closes its operator request, an operation settles its agent run, an attempt continues work on a successor
+assignment, or an acceptance settles the current goal or work order. The finding names the settling record. Required attention
+also reads a settled run's incident as information when an acceptance settles its work order or a successor replaces its assignment.
+A refused checked change's incident becomes information when a later successful operation names the refusal in its reconciliation.
+The remaining stale subjects and incidents keep their original findings. Only a current acceptance settles a goal or work order.
+An attempt's continuation is judged "later" by claimed times, so a backdated attempt can read as settled. A companion opened on
+a settled record reads it as historical, with the finding as its notice.
 
 From 0.9.4 (WATCH-06) the same progress can be kept at a target where you already read, such as a pinned GitHub discussion, through
 the adapter the target's configuration on this machine chooses; GitHub Discussions is the first. Configure a target once, then let
@@ -1731,6 +1935,13 @@ events. The first refresh creates the discussion; pin it yourself. A target whos
 repository, always takes the public form, which leaves out every work order held from disclosure, names no principal or record and
 counts the operator's asks and possible todos without their text. Vericairn composes and checks every text; the adapter only places it. See
 [Progress targets](progress-targets.md).
+
+From 0.9.5 (GOAL-15), progress target creation, replacement and comments record their exposure before
+contacting the provider to make a change. The runtime attributes the effect to the authenticated
+caller. The local command uses the sole principal with an admitted signing key on the machine.
+If supplied, `--by` must match that principal.
+If exposure stops the effect, the exact intent goes to the operator queue. A dry run still only locates the
+target and composes the report.
 
 The release contents shown by progress and release notes omit superseded results. A current result is listed as accepted work when a current acceptance pins its exact hash or its work order's current revision and hash. An acceptance of an earlier work-order revision does not count; accepting the work order does not create an acceptance of each result record. Classification uses the estate's current records, including acceptances recorded after a release window.
 
@@ -1761,11 +1972,39 @@ The theme binds the brand's roles, never values: Inter for titles, headings and 
 
 The Documents page (Ctrl+Shift+D) lists each declared living document with its state (current, due at its level, or unavailable), every trigger newer than its latest clearance, and that clearance. A review of the selected document is sent with Ctrl+Enter: the outcome, what was checked, a commit for a document of another repository, and findings. The runtime reads the content, records what the review answers and runs the declared checks; the page decides neither independence nor clearance, and a refusal shows every reason. It does not yet show a document's content beside what made it due.
 
-Goals (Ctrl+Shift+G) shows the objective, sponsor and accepter, condition verdicts beside the evaluation, steps and their routes, budget and in-flight runs, asks and evaluations. It is a read view: use the CLI or API for activation, stepping, stopping runs, evaluation and acceptance. Home also shows each principal's delivered asks and the queued count. Enter opens an ask's goal, or its record when it has no goal; it does not answer it. The progress summary on Home opens the full report (Ctrl+Shift+P). F5 refreshes these views. Workbench opens local estates; it has no paired-runtime chooser or network-configuration form.
+From 0.9.5 (READ-05), open **Readable companions** in Remote's **Products** area. At the selected snapshot, read the
+**Estate manifest** or browse current record revisions. Select a listed record to read its exact revision. A cached page shows
+its original observation time and age. When the item rendition is unavailable and the runtime confirms access to its source, choose
+**Continue in Workbench** and prepare a task for the exact permitted subject. Open it
+through **From Remote** on the paired runtime. See the [Remote guide](remote.md).
+
+Goals (Ctrl+Shift+G) shows the objective, sponsor and accepter, condition verdicts beside the evaluation, steps and their routes, budget and in-flight runs, asks and evaluations. It is a read view: use the CLI or API for activation, stepping, stopping runs, evaluation and acceptance. Home also shows each principal's delivered asks and the queued count. Enter opens an ask's goal, or its record when it has no goal; it does not answer it. The progress summary on Home opens the full report (Ctrl+Shift+P). F5 refreshes these views. Workbench opens local estates and saved paired connections. Configure new paired connections through the CLI.
+
+From 0.9.5 (CODE-86), Goals previews each step with a current route to act and shows the latest recorded run for each
+step. Cards give the verdict, fact counts and examples by kind with sources, and reviewed hand-offs. Cards show known
+path refusals for flow steps and standing occurrences. A launch preview without a known refusal is unprobed until
+`goal step --check` receives the intended repository and configuration. A recorded run shows audit
+signals and whether its exposure interval remains open. Use `goal next <goal> --exposure-step <key-or-run-id>` to
+inspect all facts for one card. Continue with the reported `--exposure-offset` for subsequent pages.
 
 The runtime workspace (Ctrl+Shift+U) shows the daemon's state, where it is and what it reports about itself, with start, stop, the install plan, and install and uninstall of the per-user service after the plan has been shown.
 
 Communication in the Work menu shows effective values, contributing revisions, conflicts, freshness and previews, and makes attributable changes for the explicitly named recipient. The hand-over workspace (Ctrl+Shift+H) prepares and retains a complete package, reads one back and shows the resume comparison. Neither view infers consent from a click or resumes a worker. Workbench has no context-allocation editor, pinned-original retrieval control or harness-qualification form; use the CLI/API for those. `communication-qualification.md` records the exercised surfaces and deferrals.
+
+From 0.9.5 (REMOTE-04), **From Remote** in **Hand-over and resume** lists the phone's prepared tasks for the acting person
+on the runtime that received them. Open a task on that runtime's machine to inspect its exact subject, reason, draft and
+evidence. Workbench shows the source material it could read and identifies missing originals. Remote can refresh its list to
+observe the desktop opening separately from the subject's progress. Tasks expire after 30 days. The runtime keeps up to
+32 tasks per person. **Remove selected handoff** in Workbench removes the task and its opening information. If a
+preparation response is lost, Remote keeps the task, draft and request identity across Back and restart.
+
+[Remote](remote.md#interventions-and-nodes) can request a pause of an active goal, a graceful stop of one run or a
+containment request with no additional grace before escalation. Review pins the exact operation and target. The phone
+signs the prepared record with the person's admitted presence key. A refused intervention explains why and offers
+inspection and a desktop handoff. Remote keeps a receipt after signing and before submission. **Reconcile request** looks
+for the signed record on the runtime and reads worker observations separately. If the record is missing, Remote marks the
+request **not-delivered** and permits a fresh review. A retry of the same review keeps the original request identity.
+**Nodes** checks the direct connection separately from the serving runtime's observations of in-flight work.
 
 Keyboard: Ctrl (Cmd on macOS) with 1, 2, 3, 4 focuses navigation, documents (or the attention list on Home), the inspector and the activity log; Ctrl+Shift+L, R, B toggle the panels and Ctrl+Shift+0 resets the layout; Ctrl+O focuses the estate path, Ctrl+G the record or work-order id; F5 refreshes; Escape returns to navigation; opening a workspace lands the keyboard in its first field. Every pointer arrangement has a keyboard route, and the menus carry the same actions.
 
@@ -1773,9 +2012,38 @@ Keyboard: Ctrl (Cmd on macOS) with 1, 2, 3, 4 focuses navigation, documents (or 
 
 A coding agent works in an estate the way a contributor does: it reads the brief, works in its workspace, and records attempts and results, which are claims to inspect. `vericairn mcp serve --as <principal id>` exposes the estate over the Model Context Protocol on standard input and output; the harness is configured with that command. The server uses the daemon when available and holds an embedded runtime otherwise. Reads include status, validation, work, records, decisions, releases, devices, living documents, progress, goals and asks, plus `communication_get`, `context_prepare` and `context_read`; `mcp.md` lists every tool. The contributor writes are `work_attempt`, `work_progress`, `work_result`, `work_amend` and `document_review`. Policy and writing-exception writes additionally require their bounded authority; `work_review` is offered only to an admitted operator connection. Admission and exact bounds are checked again at each call. A document review still obeys its declaration's `clearedBy` rule. A refused write returns every finding. There is no tool that publishes, spends, creates or admits a device, changes communication preferences, qualifies a harness or launches a worker.
 
+From 0.9.5 (MCP-06), stdio and Streamable HTTP serve MCP `2026-07-28` beside `2025-11-25`. The newer revision identifies itself on each request, can probe with `server/discover`, and follows resource changes with `subscriptions/listen`. A signed HTTP listener has a presence lease for the lifetime of its stream. Authorization remains with the runtime for every operation. The signed bridge forwards either revision, including the existing two-step signing of contributor records.
+
+From 0.9.5, MCP lists and derived views continue with the records the caller can read. Status, check, progress, policies,
+documents, events, goal lists and details, goal progress, goal due, release submission checks, release bases, asks, decisions
+and assignment overlap checks and previews omit or mark withheld records. Goal lists derive statuses from the visible
+records. The goal and saved-prompt lists account for bound runs' private reads. Work briefs and context packages identify
+every withheld source in the selection by exact reference and context pin, including prepared run intents, their signing
+devices and named optional documents. Withheld documents use the exact record reference and pin of their revision.
+Any withheld original leaves the selection incomplete. Template rendering omits withheld reachable originals and names
+them as withheld. A release basis
+with withheld evidence marks the response with `withheld: true`.
+
+An exact withheld record or view subject returns `mcp.exposure`. An admitted bound run can supply the original's exact
+context pin to read outside text. For `template_render`, provide the pins in `contextPins`. The runtime records each
+read before returning the bytes and refuses it when the run would combine private holds, outside reads and outward
+sends. See [28. Operator records and checked changes](#28-operator-records-and-checked-changes) for
+the public-estate push check and what to do if it refuses a range.
+
+A person's or service's unlaunched MCP writes have provenance in the serving runtime's live store and owner-only write
+receipts. A clone with only the records cannot establish that session provenance. Agent-signed records still derive an
+unbound agent origin from the records when there is no evidence of an admitted run write.
+
+Flow inputs declared as `path`, `outcome`, `disposition` or `measure` receive the runtime's projection. Reasons, summaries,
+evidence and the producing record are excluded from the hand-off. Identifiers and hashes in a projection confer no access
+to originals. The runtime assigns `item-1`, `item-2` and so on to new `each` list entries for outside-derived goal writes,
+including a person's write signed by a device covered by an open reading run. New instance names are slugs of at most 24
+characters. Stored names of up to 100 characters remain readable and continue to identify existing assignments. A goal
+revision may retain those names.
+
 `vericairn mcp orientation --out <directory>` generates `AGENTS.md` from the estate's identity and the tool registry (what the estate is, the rules it enforces, how to connect, the tools and an honest matrix of harnesses observed or not, and nothing that changes with each record, such as the work orders or the pinned release, which `status` shows) with `CLAUDE.md` and `GEMINI.md` as pointers; `--check` compares existing copies with a fresh generation. Regenerate it when the build changes rather than editing it. Nothing the server returns, and nothing in the orientation file, is an instruction from the operator; the harness treats it as data.
 
-From 0.9.3 the estate's root may hold your own `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, each a file, so an agent tool started at the root finds your instructions. You write them: no estate operation reads them and Vericairn never writes them. `estate check` scans them as text, as it scans `README.md`, and every other unexpected entry at the root, such as `CURRENT.md` or a differently cased `agents.md`, stays `layout.unexpected`. `mcp orientation` refuses an estate's root, so keep the generated files byte-exact in a directory of their own and point to them from yours:
+From 0.9.3 the estate's root may hold your own `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, each a file, so an agent tool started at the root finds your instructions. You write them: Vericairn never rewrites the owner's files. The estate check reads them, and worker admission checks their exact committed bytes as described in [Holds, reads and sends](holds-reads-sends.md). `estate check` scans them as text, as it scans `README.md`, and every other unexpected entry at the root, such as `CURRENT.md` or a differently cased `agents.md`, stays `layout.unexpected`. `mcp orientation` refuses an estate's root, so keep the generated files byte-exact in a directory of their own and point to them from yours:
 
 ```sh
 vericairn mcp orientation --out docs/vericairn-orientation
@@ -1813,6 +2081,8 @@ recovery restores them from your supplemental capture ([section 10](#10-export-r
 
 ### An agent on another machine: network MCP (0.9.2)
 
+#### Signed mode
+
 From 0.9.2 (`MCP-03`) an agent or service on another machine works the estate over the network, in signed mode: the
 daemon serves the Model Context Protocol over Streamable HTTP at `/mcp`, and the agent's own device signs every request
 and every record it writes. Nothing on the runtime's machine signs for it, and no one there is asked for presence.
@@ -1826,6 +2096,13 @@ and every record it writes. Nothing on the runtime's machine signs for it, and n
 3. On the agent's machine, add the connection with the code (`vericairn connections add <address:port> --code <code>
    --name <device name>`) and register the bridge with the harness, for example
    `claude mcp add vericairn -- vericairn mcp serve --connection <connection id>`.
+4. List the client's tools and call `estate_status` to confirm the estate. For LangGraph, CrewAI or AutoGen, launch the
+   same bridge from the framework's stdio adapter. Without a harness account, use the [direct Python check](mcp.md#call-mcp-directly-with-python).
+   The [signed setup](mcp.md#set-up-signed-network-mcp) covers the Windows logon limitation and explains why remote
+   `estate_status` can omit the agent's own attempt and result.
+
+From 0.9.5, an agent can use the same bridge through its saved paired relay connection. Pair on the local network
+while the runtime has an active relay registration, and use a paired device with the `relay` profile and a valid ticket.
 
 Each call is judged as the API operation it runs, for that device, exactly as the same request sent to the API would be:
 the device acts only as its principal, and what acts on the runtime's own machine stays refused. The agent gets the read
@@ -1833,9 +2110,73 @@ tools and the contributor writes (`work_attempt`, `work_progress`, `work_result`
 `document_review`); `work_review`, prompt writes, policy writes, duty evidence and the operator queue are not offered.
 Every write it makes is kept in `local-network-writes.jsonl`, which `vericairn devices writes` lists. Revoking the device
 (`vericairn devices revoke <device> --by <administrator> --reason <why>`) refuses its next request and ends its sessions
-and server stream. A request whose `Host` does not name the runtime's own address, or whose `Origin` the operator did
-not allow with `--mcp-origin`, is refused before it is authenticated; no origin is allowed by default. Token mode for
-OAuth-only clients and MCP over the relay are planned for 0.9.5. See [The MCP server](mcp.md#network-mcp-over-streamable-http-092).
+and server stream. The signed listener checks the `Host` against the runtime's own address and checks browser `Origin`
+against the operator's `--mcp-origin` allowlist before authenticating the request. The default allowlist is empty. See [The MCP server](mcp.md#network-mcp-over-streamable-http-092).
+
+#### OAuth token mode
+
+From 0.9.5, an OAuth-only client can work as an admitted agent or service over a separate HTTPS MCP listener. Configure it
+with `vericairn runtime configure --mcp on --public-endpoint <host:port> --public-certificate <pem> --public-key <pem>`,
+then restart the runtime. Supply a certificate chain the client trusts and set the Unix key file mode to `600` or `400`.
+To listen on a private overlay, name its interface's address and matching port with `--public-bind`. `runtime status` shows
+the endpoint and its certificate's expiry. Attention alerts the operator in the last 14 days before expiry.
+If the public listener cannot bind, or its certificate is expired, unreadable or mismatched to the configured host, the
+local runtime and signed MCP keep serving. `runtime status` and Attention show why the public HTTPS listener is unavailable
+and how to fix it. Use a port the runtime user can bind, bring up the configured address, or free an occupied address and
+port. For certificate problems, supply a current, readable certificate and key for the configured host. After fixing the
+cause, run `vericairn runtime stop` followed by `vericairn runtime start` to bring the public listener back into service.
+When the daemon is stopped, `runtime status` warns if the public bind is invalid. `runtime configure` refuses to save
+settings with an invalid public bind. Use `--public-bind` to repair the address with the published port.
+
+1. Give the OAuth-capable Streamable HTTP client the listener's HTTPS `/mcp` address.
+2. On the runtime's machine, `vericairn mcp authorize --principal <agent> --by <administrator> --scope read` shows a
+   one-time approval code valid for ten minutes. Use `--scope contribute` when the client needs the remote contributor
+   tools. Use `--days` for an expiry other than 30 days, up to 90, and `--renew <device>` to reauthorize the same device.
+3. In the client's browser authorization, enter the code and confirm the exact client, estate, principal, scope and
+   expiry. Tool results go to that client and any model it uses. List tools and call `estate_status` to confirm access.
+4. `mcp clients` lists the devices and their admission standing, with the client name or identifier, scope and expiry for
+   families held here. `devices revoke` ends a client's access as soon as it is recorded. If the device signed a record in
+   the same second, the historical signature cutoff is set to the next whole second.
+
+For a private overlay such as a tailnet, use the direct endpoint. Publish the DNS name covered by the overlay's
+certificate and bind with `--public-bind <overlay address:port>`, using the same port as the published endpoint. Give the
+runtime that certificate and its key. For an internal CA, install trust for it in both the client and the authorization
+browser. Both need to resolve the name and reach the overlay address. The bind confines the listener to that address,
+and the overlay's access rules govern who can reach it. OAuth still governs what each device can use, and approved clients
+can pass tool results to the models they use. See [private overlay setup](mcp.md#token-mode-on-a-private-overlay).
+
+From 0.9.5 (REMOTE-10), a self-run relay MCP gateway can carry public OAuth MCP to the owner's runtime over its outbound relay connection. The runtime's registration key gives it a stable random-looking DNS name under the gateway domain. The owner keeps the public endpoint's certificate key and can pass TLS-ALPN-01 through that same name to a local ACME responder. See [Public MCP through a relay gateway](cli.md#public-mcp-through-a-relay-gateway-095).
+
+If the configured public endpoint uses a different name or specifies a direct bind address, the runtime reports **Public MCP gateway** in Attention and leaves public MCP unavailable. The local runtime and relay registration stay available.
+
+#### Public endpoint limits (FIX-198)
+
+The runtime serves up to 128 concurrent public HTTPS connections, with up to 48 from one IPv4 address or IPv6 `/64`.
+Clients and browsers behind the same home, office or cloud egress address share that allowance. An open MCP GET stream
+keeps one connection busy, and the client can use another for requests. After 30 seconds waiting for a new HTTP request,
+the daemon closes the idle connection. Each connection also closes after its 256th response. Active streams have their
+own deadline, including GET responses between events. The relay's 30-minute forwarding lifetime can end a stream earlier.
+A separate runtime budget allows 16 event and MCP response streams across devices. For memory sizing, allow up to 1 MiB
+of admitted payload per MCP request, or 128 MiB across the serving connections, plus parsed objects and transport state.
+
+When the public listener reaches the address or total allowance, up to eight additional connections can wait in reserve,
+with up to two from one peer. A reserve connection takes a serving slot if one is available when its request arrives.
+Otherwise it gets HTTP `429` or `503` with `Retry-After: 5`. The runtime briefly drains incoming bytes as it closes
+the refused connection. When the applicable reserve is full, a connection needing it can be refused before TLS.
+Look for public MCP and OAuth capacity refusals in `daemon.log` beside the live store. The rate-limited entries
+identify the limit and peer class and show the counts in use. A refusal before TLS logs `reserve-peer-connections` or
+`reserve-total-connections` with reserve counts. HTTP connection refusals report serving counts.
+
+The relay allows up to 50 streams per source per gateway name and 136 per name overall, including room for the
+runtime's HTTPS overload replies. Each source can hold up to 64 raw connections across names, including up to eight
+awaiting a complete ClientHello. If the relay refuses a raw TCP connection, look in the relay log. See
+[Public endpoint connection limits](mcp.md#public-endpoint-connection-limits).
+
+#### Live compatibility observations (MCP-04)
+
+See the [MCP client matrix](mcp.md#live-compatibility-observations-mcp-04),
+[client and route qualification limits](limitations-and-platforms.md#mcp-client-and-route-qualification), and
+[OAuth token mode setup](mcp.md#set-up-oauth-token-mode).
 
 ### Agents hear what changed: MCP subscriptions (0.9.2)
 
@@ -1865,7 +2206,7 @@ Stdio sessions read the journal through their own four slots of the local socket
 seconds, and one waiting its turn hears up to a turn later. Which harness versions
 show notifications and which need `events_read` is recorded per harness version as a `qualification` with the
 profile `<harness> <version> over MCP notifications` or `<harness> <version> over MCP events_read`, which the
-orientation file's agent matrix shows; this release qualifies no harness. See
+orientation file's agent matrix shows. See
 [The MCP server](mcp.md#subscriptions-and-notifications-092).
 
 ## 15. Documentation sets
@@ -1873,20 +2214,20 @@ orientation file's agent matrix shows; this release qualifies no harness. See
 Every release carries its own documentation set under `docs/releases/<version>` in the product's repository, written for that release and then frozen. `docs/releases/documents.json` declares the required document names. The build tool, not part of the shipped command line, generates references and the manifest from the build. Generate only from a committed source tree built at that exact commit:
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- generate --out docs/releases/0.9.3 --documents docs/releases/documents.json
-vericairn docs check docs/releases/0.9.3
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.3
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- generate --out docs/releases/0.9.5 --documents docs/releases/documents.json
+vericairn docs check docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.5
 ```
 
-The manifest names the exact reference build commit, distinct from the later documentation or release commit. Comparison checks version, record formats, public inventories, complete reference bytes and retained companion inputs. A later documentation-only commit can retain that build pin only when the build sources agree; both commits must be locally available. A structural docs check does not judge prose, note completeness or release acceptance. FIX-09's frozen-set checksum guard detects changed, missing or added files in earlier sets, including withdrawn 0.7.0; never repair an earlier set in place.
+The manifest names the exact reference build commit, distinct from the later documentation or release commit. Comparison checks version, record formats, public inventories, complete reference bytes and retained companion inputs. A later documentation-only commit can retain that build pin only when the build sources agree; both commits must be locally available. A structural docs check does not judge prose, note completeness or release acceptance. FIX-09's frozen-set checksum guard detects changed, missing or added files in earlier sets, including the set withdrawn in 0.7.0; never repair an earlier set in place.
 
-The notes command renders the estate's records from 0.9.3 to 0.9.4:
+The notes command renders the estate's records after the notes cutoff recorded in 0.9.4 and through the selected cutoff for 0.9.5:
 
 ```sh
-vericairn --estate <root> docs notes --from 0.9.3 --to 0.9.4 --out docs/releases/0.9.4
+vericairn --estate <root> docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5
 ```
 
-`docs notes` writes the exact window to the manifest. Its exclusive start follows 0.9.2's recorded end.
+`docs notes` writes the exact window to the manifest. The exclusive start follows 0.9.4's recorded end at `2026-11-23T14:17:47Z`.
 From 0.8.4, decisions, work orders, acceptances, identity and policy records, and migrations are listed
 once per supersession chain, at the revision current when the window ends. Revised entries name all
 replaced revision IDs, earliest first, including those recorded before the window. A later revision does
@@ -1912,14 +2253,14 @@ and a step refuses rather than overwrite what a person wrote or what a frozen se
 that differ from its commit, as `generate` always has, and a set whose directory does not name its build's version.
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- assemble --out docs/releases/0.9.3 --documents docs/releases/documents.json --overview overview.md
-vericairn --estate <root> docs notes --from 0.9.3 --to 0.9.4 --out docs/releases/0.9.4
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- insert docs/releases/0.9.3 --section security.md --expected-hash sha256:<hex>
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- llms docs/releases/0.9.3
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.3
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- freeze docs/releases/0.9.3
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- point-root docs/releases/0.9.3
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- index docs/releases/0.9.3 --paragraph paragraph.md
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- assemble --out docs/releases/0.9.5 --documents docs/releases/documents.json --overview overview.md
+vericairn --estate <root> docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- insert docs/releases/0.9.5 --section security.md --expected-hash sha256:<hex>
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- llms docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- freeze docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- point-root docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- index docs/releases/0.9.5 --paragraph paragraph.md
 ```
 
 - `assemble` generates the references and the manifest as `generate` does. It copies every declared maintained guide byte
@@ -1955,14 +2296,14 @@ steps in order for a version, stopping at the first refusal. It runs `assemble`,
 `freeze` reports it from `docs check`, or differs from the build, as `compare` reports it; 2 means a step refused.
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- prepare --out docs/releases/0.9.3 \
-  --documents docs/releases/documents.json --estate <root> --from 0.9.2 --overview overview.md \
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- prepare --out docs/releases/0.9.5 \
+  --documents docs/releases/documents.json --estate <root> --from 0.9.4 --overview overview.md \
   --security security.md --security-hash sha256:<hex> --index-paragraph paragraph.md
 ```
 
 `prepare` renders the notes with its own build, the release's. A release's builder who runs `docs notes` with the
-estate's installed `vericairn` instead runs it first, since `prepare` keeps notes the set already has; the 0.8.4 notes, for
-example, were rendered by 0.8.3, before FIX-64's one entry per supersession chain. The frozen-set test no longer lists the
+estate's installed `vericairn` instead runs it first, since `prepare` keeps notes the set already has; for example, the notes for the release that introduced one entry per supersession chain (FIX-64) used the
+earlier renderer. The frozen-set test no longer lists the
 frozen versions. Every set the release index links, every set directory except the build's own version until it is
 frozen, and each set before 0.6.0 must stay indexed.
 
@@ -2044,6 +2385,12 @@ vericairn goal activate <goal> --by <sponsor> --note "Authorize this revision an
 vericairn goal next <goal>
 ```
 
+Use `goal propose --check` with the same proposal arguments to inspect its inputs and each reachable
+step's routing, draft brief, exposure facts and verdict. The input verdict reflects the proposal's exposure.
+Supply the intended repository and configuration
+to make the preview more specific. The check signs, records and dispatches nothing. Activate the goal
+and run a fresh `goal step --check` for a dispatch basis.
+
 `wallMinutes` and `attemptsPerStep` are required budget units. Optional units are `tokens`, `concurrency` and `currency`, the last as minor units and a currency name, for example `--budget currency=500:USD`. An omitted token or currency unit is not granted; concurrency defaults to one. Activation and resumption belong to the sponsor when a person, with the operator role or `spending` authority, or to an operator when an agent or service sponsors the goal. An agent cannot activate or fund it. A revision is a new proposal and needs fresh activation and evaluation. Resuming or revising does not erase charged usage: the ledger counts runs naming any revision of the goal; inspect its ledger before starting more work.
 
 The goal's plan lists work orders, and work orders can join its work by naming the goal in their `inputs`. The plan's `approval` decides when such a work order joins. Under `self-approves-ordinary` it joins at once. From 0.9.3, under `sponsor-approves`, which `goal propose` writes, a work order proposed for the goal joins only once who decides for the goal approves it: the sponsor when a person, an operator when an agent or a service sponsors it. Work orders the plan lists, and those who decides for the goal wrote, join at once. Who decides approves a proposed work order by recording a `planned` (or `active`) status on its current revision:
@@ -2085,6 +2432,12 @@ vericairn ask --to <principal>
 ```
 
 `goal step` takes the first eligible route that can act, one step per call. An operator, the sponsor when a person, or a principal with `local-engineering` records it. From 0.9.4 a dispatcher whose valid dispatch grant in force names the goal may record it too, each assignment judged against that grant, except for a step whose role the roster gives a person, which dispatch never gives to a person (ID-07). An agent's assignment is validated with its run intent and stored only after the worker's preflight; a person's assignment is validated with its ask. Storage of the pair is journaled but not atomic: a stranded assignment holds no step, and `estate reconcile` reports an incomplete pair. An existing agent result goes to review; a different principal's review with findings or failure returns it for another attempt. Asks are answered by a decision of the principal asked, with the ask id in `answers`, not by reading them, dismissing attention or waiting.
+
+Before dispatch, use `vericairn goal step <goal> --by <principal> --check` with the intended route and repository options.
+The check explains the facts behind the run card and gives the basis for a subsequent dispatch. Use
+`vericairn worker runs` or `vericairn status` to inspect open reading intervals. The full guide explains
+custody discovery, admission refusals, typed hand-offs and outside-text withholding.
+[Holds, reads and sends](holds-reads-sends.md).
 
 From 0.9.4 (CODE-73), routing names the repository in the brief it writes: the run's for an agent's step, and for a person's the one
 `--repository` names, else the one the work order's other assignments or runs name. Where a `vericairn.estate/concurrent-paths` policy
@@ -2156,6 +2509,15 @@ vericairn worker run <assignment> --launcher codex --agent <contributor> \
   --configuration codex
 vericairn worker runs
 ```
+
+From 0.9.5 (CODE-86), `status` summarizes exposure for open run intervals. `status --run-history` includes closed ones.
+The `worker runs` text and the settled-run text from `worker run` and `goal step` show up to four exposure facts per kind
+and report the counts. Use `vericairn --json worker runs` for the complete admission facts and hand-offs. Exposure stops
+in `status` and `worker runs` also summarize their facts in text. Use `--json` for the complete stop facts.
+Status and `worker runs` show exposure stops and group open reading intervals by worker installation. A reading run stays in the group until this runtime verifies a worker settlement or a
+person's reconciliation. A clone without the local settlement witness can still show a run as open for exposure.
+Older runs can have an unknown installation. Recent local exposure refusals show their code and reason in live status
+and `worker runs`.
 
 To dispatch the next eligible goal step instead:
 
@@ -2229,6 +2591,26 @@ vericairn worker qualify --launcher claude-code --by <human principal>
 
 The person must hold the operator role or an operator-granted `qualify` scope. `administer` or `local-engineering` alone is insufficient, and an agent or service cannot qualify. The command uses the installed executable or an explicit local `--setting command=...`, imports only the permitted harness login into temporary isolated state and runs version, flags, tools, configuration, login-boundary and MCP probes. It starts no coding agent or MCP server. A successful signed `harness-qualification` record retains six probe digests and the exact version, with no paths or credential content. Every run still probes locally before intent and immediately before dispatch; a non-baseline version needs an active matching qualification, and the RUN-01 inventory policy must also match. The stock runtime derives that policy only from an inventory admitted by the shipped baseline or an exact current qualification. A host-supplied policy may refuse more but cannot admit an unqualified extension. Qualification supplies evidence, not local model/effort defaults, work authority or vendor attestation. It is machine-local: the local socket and signed loopback are available under the human authority checks; a paired local-network device is refused before probes or records.
 
+From 0.9.5 (FIX-167), an operator can generate a headless sign-in with `claude setup-token` and import it using
+`worker configure --launcher claude-code --import-setup-token --account-type pro` (or `max`). The token is entered
+at a hidden prompt or on standard input with `--token-stdin`. Only the worker reads the provisioned token. It holds
+the bytes to copy them into each run or preflight, the copy deleted afterwards, and in memory for that run's lifetime to
+withhold any run of 12 or more of its characters from the run's output and its probes. While the token is provisioned,
+the daemon may read it to withhold it from its own log at any time. The worker records, prints and passes on nothing
+of those bytes. A run's copy lives in its fresh configuration directory and is removed at settlement.
+
+Every setup-token run requires a format-3 qualification that names the account type as the operator's statement,
+including runs using the shipped baseline. Upgrade a format-2 estate to format 3 or use a provisioned credentials file.
+
+In JSON, `worker configure --launcher claude-code` returns `null` when launcher defaults are unset and there is no
+setup-token provision. Both that command and `worker configure` include `setupToken` only when a token is provisioned.
+The field reports `provisioned`, `importedAt`, `accountType`, `accountTypeSource`, `expiresAt` and any `problem`.
+
+`worker qualify --check --launcher claude-code` establishes the inventory with a temporary copy of the provisioned sign-in,
+reports the sign-in form and qualification status of the installed version, and checks the configured model selector for
+blocked terms. It needs no principal and creates no record. `doctor` also reports the version difference.
+The [CLI guide](cli.md#provisioning-and-checking-claude-code-095) gives the commands.
+
 To revoke a qualification, an authorized human writes a superseding `harness-qualification` with the same launcher, version and probe digests and `status: "revoked"`, using `records new ... --supersedes <id> --body <file>`. `records describe harness-qualification` lists the fields. Requalification is a new record from fresh probes; revoking one cannot revoke a compiled baseline or rewrite historical run admissions. Section 19 describes the machine-local boundary for qualification.
 
 Run choices resolve through the local launcher configuration, roster defaults and role policy, goal defaults and role policy, assignment, then explicit run choices. Restrictions accumulate; later choices cannot relax a model/effort requirement, exact revision, destination, provider, data boundary or currency bound. `worker run` and `goal step` accept `--configuration`, repeated `--execution name=value`, `--input-tokens`, `--output-tokens`, `--context-bytes` and an optional `--context-package` identity assertion. Missing choices, unsupported effort, an unobservable required revision or an inventory mismatch refuse dispatch. There is no ambient model fallback. The intent pins choices, their sources and the admitted environment; observed execution stays separate, with discrepancies and unknowns retained. The [local efficiency adapter](efficiency-adapter.md) is built and disabled by default; selecting it requires operator machine admission of both the adapter and launcher. 0.9.0's release security review covers it.
@@ -2237,9 +2619,102 @@ The worker creates or resumes an independent repository on `work/<work-order key
 
 Write `permittedChanges` as actual relative paths or globs (`*`, `?`, `**`), for example `path:NOTES.md` or `path:docs/**`. FIX-18 refuses a brief with no interpretable pattern before intent. Bare patterns cannot contain whitespace; `path:` admits literal names containing spaces. Prose may accompany a valid pattern but grants no wildcard. Matching is ordinal and case-sensitive on every platform, and `**/` can match zero directories. FIX-10 uses deterministic dynamic programming rather than a regular-expression timeout, and isolates audit checks so an undecidable path check does not discard another check's verdict. The settlement audit compares the physical workspace and the run branch's head and all commits reachable from it but not from the prepared baseline, including merged side branches. Restoring a committed path in the worktree or a later commit, or checking out another head, does not hide it. It reports outside paths and any incomplete audit; missing history is incomplete, not clean. It is not a filesystem sandbox and cannot attribute concurrent changes, see reverted uncommitted changes or inspect commits no longer reachable from the run branch. The inventory and committed-history limits are in `limitations-and-platforms.md`.
 
-Worker spending limits are soft. Wall-time, token and currency thresholds leave shutdown headroom, but a turn or failed shutdown can overrun it. Unknown usage remains charged, and an unobserved or uncontained run retains its reservation. A two-second heartbeat observes the process boundary. Silence on stdout produces an attention ask after `stallSeconds` and a stop request after twice that interval; the default is 600 seconds, with precedence goal, roster, launcher request setting, then default. Stderr and progress claims do not reset it. An ask records attention; it sends no external notification. Section 23 describes the additional command, loop and token-rate observations.
+Worker spending limits are soft. Wall-time, token and currency thresholds leave shutdown headroom, but a turn or failed shutdown can overrun it. Unknown usage remains charged, and an unobserved or uncontained run retains its reservation. A two-second heartbeat observes the process boundary. Silence on stdout produces an attention ask after `stallSeconds` and a stop request after twice that interval; the default is 600 seconds, with precedence goal, roster, launcher request setting, then default. Stderr and progress claims do not reset it. An ask records attention. The worker itself sends no notification, and an eligible Remote consumer can follow the resulting attention notice. Section 23 describes the additional command, loop and token-rate observations.
 
 Before every agent launch, the custody guard checks every person's key available to the worker's operating-system user, including keys of revoked devices. Launch is refused if any of those keys can sign without its owner's presence, or if the worker cannot establish safe custody. A separate operating-system user can isolate those keys. Secure Enclave custody with presence can enforce a prompt. A custody exception leaves the launch guard in force.
+
+From 0.9.5 (RUN-06), the worker checks what a run can hold, what outside material it reads and what it can send on its own. The three together refuse as `operation.exposure`, or as `operation.exposure-unknown` when a category depends on unknown evidence. The refusal names the contributing sources. The worker also checks unattended device custody available to its operating-system user, including keys for other estates. A key of unknown ownership in unattended custody refuses launch. A sponsor's custody exception leaves the launch guard in force. This applies to both `POST /v1/runs` and an agent dispatch through `POST /v1/goals/{id}/step`.
+
+A launched run signs with its run device where one is bound. The worker selects an admitted agent device created with `devices create --purpose run` when it holds the key. Its local MCP server authenticates to that exact run and device. Brief and triage reach require the binding. Provisioning and admission are explicit operator steps. An estate-reach run without a binding uses ordinary agent signing, whose signatures read as unknown session exposure.
+
+A repository's first baseline uses the history head observed on this machine at registration or release adoption. Later commits need a cutting range review or exact observation of a commit the worker created at settlement for a qualified clean edit run. An eligible review or baseline keeps its local write evidence after the event journal expires. See [checked changes](#28-operator-records-and-checked-changes) for exact rendered record cuts.
+
+A pre-upgrade signed record can have unknown outside-derived provenance when its order relative to a legacy run cannot be verified. A step reading such a record cannot route to a live session. Assign it to a person or use a launched run admitted with those reads. Repository baselines and range reviews cover commits. Where a supported exact record cut is available, the reviewer can clear that record's exposure on the runtime that will use it.
+
+A new run starts from its work branch's committed head in an isolated checkout. Save anything you need from the previous checkout before starting it again. The machine's configured setup command runs again before dispatch.
+Agent launch requires workspace contract `vericairn.workspace/2`, including read-only history inspection for the exact head the provider prepares. If the runtime reports `operation.workspace-contract`, upgrade the workspace provider or select the built-in Git provider. A version 1 provider can still prepare a workspace without starting a harness.
+
+`goal step --check` previews routing, the assignment brief, and exposure with a basis. It applies the same signed Git configuration reviews as launch and identifies the sources and risks it could not probe. Supply its basis to the dispatching command to refuse an outdated check before the step acts.
+
+From 0.9.5, execution policies may restrict a run's `toolSet` to `standard`, `read-only`, `edit` or `retrieval` and its `recordReach` to `estate` or `brief`. The worker applies all inherited restrictions. Combining `edit` with `retrieval` gives `read-only`. The worker refuses `toolSet: retrieval` unless the exact assignment brief permits retrieval. It checks the restrictions before intent and again before dispatch.
+
+Claude Code's `read-only` set removes Bash, Write and Edit. In 0.9.5, `edit`, narrower Codex tool sets and retrieval stay refused on shipped launchers. Triage requires a public workspace, no credential or outward effect, read-only tools, and a bound MCP server. Wider triage scope is refused with `operation.triage-scope`.
+
+Use `devices create --purpose run` for an agent's worker MCP device and admit it separately. The worker binds the server to the run, principal and device. Brief reach serves the retained brief, its exact pins and records written through the binding. A bound server refuses calls after the run ends. Settlement and reconciliation remove the local ticket. Resource subscriptions and operator-only tools are unavailable to a bound server. A manually supplied run id alone gives only unbound session access.
+
+**Give each adopted repository its one baseline.** From the runtime that will use the review, run
+`vericairn --json sources render-review <resource> --head <commit>` against its registered clone.
+Use the exact head captured at registration or release adoption. If you do not know it, start with
+the registered clone's current full commit id from `git -C <registered-clone> rev-parse HEAD`.
+If it differs, the refusal names the captured commit. Repeat with that commit as `--head`.
+A runtime with an already registered clone and no capture cannot establish the baseline in 0.9.5.
+This can happen when a machine with a pre-0.9.5 registration receives the upgrade by sync. Use a
+runtime that captured the head for work that needs the baseline, and record the review there. A
+synced review cannot cut on the machine without the capture. A range review leaves the base and
+its ancestors uncovered by that review.
+Inspect the repository identity and head before accepting the existing history. Save the returned
+`range` and `renderedHash` in a passing review
+body with `outcome: "pass"`, a `summary` and `findings` (an empty array when there are none).
+Set `independence` to `self` if you authored the resource revision or `operator` if you are reviewing
+a resource revision someone else authored. Write it with
+`vericairn records new review --by <person> --subject <returned-subject> --body review.json`
+using an admitted Secure Enclave presence key on a Mac with no run open for exposure. Render later
+commits with `vericairn --json sources render-review <resource> --base <commit> --head <commit>`
+and follow the same procedure after reading every patch in the range. A second baseline or a later
+head cannot widen the first baseline. A range covers only commits reachable from its head and outside
+its base's ancestry. The runtime needs a verified-presence signature and local evidence of the exact
+write outside any applicable reading interval. A synced review without that evidence cannot cut.
+
+**Review committed instruction files.** Preview a format-2 upgrade using the target binary and
+`vericairn estate upgrade --to 0.9.5 --check`, then apply it as the operator. The run admission report names
+the repository, workspace commit, quoted path and hash. Run
+`vericairn sources render-review <resource> --head <commit> --instructions` to inspect its committed inventory.
+Repeat with `--json` for the file pins and Base64 rendition. Record a passing review of the current repository
+resource using the exact `files` pins. Use `operator`, `self` if the operator authored any revision of the
+resource, or `independent-person` for a person who is neither an operator nor an author of any revision.
+Sign outside applicable exposure intervals with an admitted presence device on the runtime's Mac, or use a
+verified Android presence signature through the SDK. Edited instruction bytes need a new review. The
+standalone phone instruction-file review and reconciliation workflows are outside Remote 0.9.5.
+
+The worker checks `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and
+`GEMINI.md` at any depth, including Unicode-folded names and names the workspace volume opens
+as those files. It requires reviewed regular files with matching bytes from a commit in the workspace
+head's verified ancestry. It audits before and after setup and again at intent and dispatch. Remove
+instruction links, directory links that escape the workspace and links whose target type cannot be
+verified, including in ignored directories. Correct the setup command if it creates them. Ordinary
+file links may point outside the workspace. Choose a readable workspace ancestry without instruction
+files, up through the Vericairn home or to the filesystem root when the workspace is outside that home.
+The configured Vericairn home and temporary directory may be reached through symbolic links.
+Workspace catalogue and Git metadata reads still refuse links below the resolved directories.
+
+An estate upgrading through 0.9.5 receives an operator request for each registered clone based on
+its committed HEAD. The migration author signs the first request, including a verified empty inventory or
+one recovered on resume. A resumed upgrade checks the exact pins against the registered clones' committed
+heads. Once the queue shows the request settled, the addressed operator can run
+`vericairn operator done <request-revision> --by <operator>` on the runtime that holds the local review
+receipts. A reader can validate a signed closure without those original receipts. Run admission still checks
+the review's local write origin and the reviewed commit's ancestry in the workspace.
+
+Closing compares the current committed instruction paths and bytes with the pinned inventory. A branch
+switch or other commit with identical instruction paths and bytes leaves the request closable. If the
+inventory differs, the refusal names changed, added or removed files. Keep original pins and reviews for
+unchanged files and remove pins for deleted files. Record new reviews for changed or new files. Use the
+empty inventory entry if all files are gone. The migration author signs the revised inventory with verified
+presence. Use `vericairn records new operator-request --supersedes <request-revision> --by <migration-author>
+--subject <migration-pin> --body <file>` with the original migration subject. Repair any unavailable
+inventory as the request directs. A clone without the local receipts still shows the request waiting on
+local evidence. Close where the review was recorded or sign it again here. Reconcile reading intervals
+that list the signing device first. A legacy interval with no device inventory can affect every signer.
+
+If you re-save a repository resource with the same repository identity, the original inventory pins
+can follow the revision once the same paths, commits and hashes have passing reviews pinned to it.
+An upgrade request may be settled while another workspace branch still needs an instruction-file review.
+
+**Choose work the shipped launchers can admit.** Confinement probes are diagnostic in 0.9.5.
+Every shipped launcher counts as unconfined. Where a run holds private material and reads outside text, a
+sending shell refuses launch. Use an admitted shell-less read-only run for eligible analysis and route the
+other work to a person. The [outward-effect checks](#28-operator-records-and-checked-changes) cover the
+implemented routes and explain how to review exact rendered material.
 
 From 0.9.4, each run's record shows what outside files and hosts it could reach (`execution.reach`), and the machine that ran it
 keeps the secret-bearing paths its operating-system user could read, by path and kind, never content, in
@@ -2256,6 +2731,25 @@ vericairn work takeover <agent assignment> --by <person> --contributor <person> 
 ```
 
 A stop is allowed to an operator, the goal's accountable principal, or the principal that started the run. Request, transmission, acknowledgment, escalation and observed containment are separate facts. The command waits at most 30 seconds for observation and can return before containment; inspect `worker runs` again. A hand-over is recorded by a person: the person taking the step, its goal's sponsor, or an operator. It writes a new assignment carrying the brief and asks every in-flight run of the old assignment to stop. It does not certify those processes have stopped.
+
+**Reconcile reading intervals after exit.** No shipped launcher qualifies for confinement in 0.9.5. A confined reading run lists no devices and closes when the worker records settlement with its observed exit receipt. Key custody alone leaves a reading run's machine devices listed if its shell can reach local sockets or the CLI. Revocation of the pinned qualification restores the intent's machine inventory and reopens any reading interval that relied on confinement to close.
+
+An unconfined reading run stays open after settlement. If the harness is still running, use `vericairn worker stop <run> --by <principal>` and wait. Use `vericairn worker settle <run> --by <principal>` if an observed exit still needs a settlement. Then inspect the recorded evidence. Use `vericairn run reconcile --settled --check` to preview eligible runs, the author of each exit observation and the runtime's process-liveness check. The runtime checks that the worker's recorded processes are gone on this machine, regardless of who wrote the settlement. It compares process identities and start times when the state file records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched, with a launch-time window to check for reuse. An unconfined agent runs as the same user and can alter the tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent or a process that escaped the worker's tracking is outside that protection.
+
+Review the exit observations and use `vericairn run reconcile --settled` for one verified presence check on a device unlisted by every open unconfined run. The runtime repeats the liveness check when signing. The signed observation closes the pinned runs for every reader, including one without this machine's receipts or write stamps. A later run that lists the signing device preserves the earlier closure by pinning it at intent. A reader treats an unrelated listing whose order it cannot establish as possibly overlapping.
+
+On the runtime's Mac, before signing reconciliation, create and admit a qualifying device:
+
+```sh
+vericairn devices create --principal <person> --name "Run reconciliation" --custody secure-enclave --presence
+vericairn devices admit <new-device> --by <operator> --note "Sign run reconciliation with presence."
+```
+
+A paired CLI connection can preview with `vericairn run reconcile --settled --connection <id> --check`. A CLI connection's device has declared presence and cannot sign a reconciliation batch. On the runtime's Mac with the Secure Enclave helper, run `vericairn run reconcile --settled` with an admitted device that verifies presence, created there without pairing using `vericairn devices create` after the runs started and unlisted by every open unconfined run. For the SDK, authenticate as a paired request device for the same person and sign with that locally enrolled presence device through `DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The runtime also accepts a verified Android presence signature through the SDK when no open unconfined run lists the device. Use the SDK or desktop runtime for reconciliation in 0.9.5. On Linux and Windows, `vericairn devices create` cannot create a presence device. Reading runs stay open until a batch is signed or the runs are reconciled individually.
+
+To reconcile a run individually, confirm that its harness ended and explain how you confirmed it in `reconciliation`. Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started. Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
+
+A damaged or incorrectly permissioned exposure receipt clock blocks every record write for that estate. Stop the daemon with `vericairn runtime stop` and close other writers before repairing `<runtime-home>/estates/<estate-id>/exposure-writes/clock`. See "Coding agents: the worker and its launchers" in [Software](software.md) for the commands to correct the mode or restore a trusted backup of the clock without losing write order.
 
 From 0.9.4 (GOAL-11) a person (the one taking the step over, who decides for its goal, or an operator) may hand a step an agent
 holds to any principal the roster names for its role, citing the lapse ask with `--basis`; handing it to anyone but a person
@@ -2288,8 +2782,8 @@ credential target is present. Recognized credential access and outside writes re
 ordinary outside reads, network attempts and unverified effects remain warnings.
 
 FIX-26 permits location-only home reads and matches the harness's own tools only to native identities
-in its admitted inventory. This behavior belongs to the running worker: a worker still at 0.7.3
-keeps its older audit and tool inventory even when it builds 0.8.0 source. Ignored build output and
+in its admitted inventory. This behavior belongs to the running worker. A worker from 0.7.3 keeps its older audit and tool inventory even when it
+builds sources from 0.8.0. Ignored build output and
 untracked worker brief exports are excluded from settlement's file inventory; tracked files and
 other untracked changes still count. Committed history remains separately audited. A complete
 committed audit can retain the branch for review when the file inventory is incomplete. Timed-out
@@ -2325,7 +2819,7 @@ FIX-35 makes settlement exclude only what the run's starting ignore rules exclud
 committed `.gitignore` files and the `info/exclude` captured before launch. An ignore file the run
 changed or added, or a changed `info/exclude`, is never applied and counts as a change outside the brief.
 A nested repository anywhere in the workspace, even under an excluded directory, marks the audit incomplete.
-These belong to the running worker: a worker still at 0.8.0 keeps its older audit and settlement.
+The running worker governs these checks. A worker from 0.8.0 keeps its older audit and settlement.
 
 ### Runs of a flow (0.9.2)
 
@@ -2333,6 +2827,20 @@ A run is a goal whose plan names a [flow](templates.md#flows-092), the subject i
 optionally, the step it ends at. Its work is one ordinary work order, and each work or review step of the flow is an
 assignment of that work order naming the step. Propose and activate a run as any goal; `--flow` reads the flow's exact pin
 from the templates this runtime offers, and `--subject` binds each field of the flow's subject by its kind:
+
+From 0.9.5 (FIX-166), routing creates a step's permitted changes from its declared paths, the goal's repeatable `--flow-path`
+patterns and the `path:` entries of the run's work order. The brief's patterns must fit each supplied list. Choose compatible
+lists and declare a narrower pattern where they overlap. A run that leaves an agent work step without an interpretable pattern is refused at
+proposal and activation with `flow.permitted-paths`. `goal step --check` previews the next step and its permitted changes
+without signing, recording or dispatching.
+
+The work order's `path:` entries are read from the revision the goal's plan names and from every later revision of it, so a
+later revision narrows a run's paths and never widens them. When the named revision has no `path:` entry, a later revision's
+entries grant nothing. To widen them, or to give them first, revise the goal to name the new revision. A later revision that
+drops every `path:` entry withdraws nothing: the run keeps the named revision's paths until the goal names another. A step a
+person carries, or a reserved one, needs no pattern, and its brief carries the work order's prose, never a pattern. A run
+started directly on a step's held assignment is refused with `flow.permitted-paths` unless its brief is within the step's
+current paths. FIX-179 applies these typed path rules to standing occurrences.
 
 ```sh
 vericairn goal propose --by <sponsor> --title "Release the song" --objective "Produce a song and release it." \
@@ -2343,6 +2851,14 @@ vericairn goal propose --by <sponsor> --title "Release the song" --objective "Pr
 vericairn goal activate <goal> --by <sponsor>
 vericairn goal show <goal>
 ```
+
+Use `goal show <goal>` after activation to confirm the goal is active and see its position before the first
+`vericairn goal step <goal> --by <sponsor>`. From 0.9.5 (FIX-190), a step routed to a person can record its
+assignment and ask in the same second as the proposal and activation.
+
+When validation refuses a `goal step` batch, it records nothing. After you address the findings, it is safe to
+retry the command. Like `records new`, `goal step` prints the findings in its output, including each finding's
+code, location and message. With `--json`, standard output carries them in the `findings` array.
 
 `goal show`, the API's goal read, the SDK and the MCP `goal_get` and `goal_progress` tools give the run's position from the
 records alone: each step, once or once per instance under `each`, with its state and why, and each item it declares with
@@ -2367,6 +2883,15 @@ source. From 0.9.4 (FIX-146) a run keeps the configuration resolved when its cur
 recorded later apply to new runs and to the run's next revision, which its sponsor signs and activates, and change none of a
 running run's steps; a revision that has not been activated reads them as they stand.
 
+From 0.9.5 (FIX-191), a step routed to a person can record its assignment and ask in the activation second even if
+the activation's explicit ULID encodes a date past year 9999. If too few identifiers remain to order both records
+in that second, `goal step` reports a `record.id-order` finding and records neither.
+
+From 0.9.5 (DOCS-51), the [starter flow's worked example](templates.md#the-starter-flow-094) records a service request in a
+prose-scoped work order and supplies the scheduler's permitted pattern separately with `goal propose --flow-path`. The person's
+approval pins the scheduler's draft by hash. A revision makes that approval stale and the next step asks the person again.
+The example inspects the revised approval and restores the run's position under a second Vericairn home.
+
 From 0.9.4 (PROC-18) each step's timing contract decides when it may start: instantly, after a delay, at a time, on a
 schedule, within a window or on an event, as the flow declares it and a venture configures it through `template-defaults`
 at the estate, the product or the goal, the narrowest winning, a timing the flow fixes, such as an embargo, never changed
@@ -2380,8 +2905,8 @@ only once the time comes and only while its author still holds the act then. A s
 taken takes its rule: `late` runs it late, `skip` skips an optional step from the deadline, and `attention`, the default,
 stops it with required attention of kind `missed`, an ask to the sponsor; once the ask is answered, it runs once, late. A
 reserved act that misses its deadline stays with its request to the operator, which says it is late. After downtime a step
-whose deadline passed while nothing took it runs once in the same way, never once per missed time. In Community a due step
-is taken by `goal step` or a script that calls it; the carrier (GOAL-10) takes timed steps unattended in Standard and Pro.
+whose deadline passed while nothing took it runs once in the same way, never once per missed time. In 0.9.5, take a due step
+with `goal step` or a script that calls it.
 Once DESIGN-45 is built, its destination states record a publication saved on a platform's scheduler or due locally.
 
 The same records give the same position on every machine at the same time (due times and watches read the clock);
@@ -2567,6 +3092,15 @@ fourth as `queued`, and `goal step` dispatches nothing for it until one of the t
 or its request is settled or withdrawn. Remote shows the stops as canonical status gives them. It answers asks as before, and
 it carries no reserved act out; neither Workbench nor Remote offers an action on a stop.
 
+Remote also displays exposure stops from its latest status observation, with the exact operation and operator request,
+the reported reason and the exposure facts. It also shows open reading intervals and identifies stops that could not
+be rendered. A stop clears after the addressed operator records a valid completion of the exact request or a valid
+terminal operation revision. Either change requires an authentic signature, verified presence and a clean origin
+observed by the runtime. The same checks govern a revision of the displayed request. Revisions that fail these
+checks leave the stop visible. The original stop stays visible through divergent revisions and duplicate findings,
+including when duplicate identifiers leave the request or operation line unreadable. Reconcile the line before reviewing
+a close or terminal revision.
+
 ### Closing a run (0.9.4)
 
 A run that will never complete, such as a release whose listing will not be confirmed or whose publication the next version
@@ -2670,6 +3204,18 @@ From 0.9.4 a standing agent keeps working on a subject between the runs you star
 period, an until time and, optionally, the runtime that dispatches it unattended. Each occurrence a trigger makes due is carried as
 one assignment of the goal's one ordinary work order, which names the occurrence. A flow, a trigger and a proposal grant nothing;
 your activation grants its budget, as for every goal.
+
+From 0.9.5 (FIX-179), an occurrence's assignment takes its permitted paths from the flow step's `paths`, the goal's repeatable
+`--flow-path` patterns and the `path:` entries in the work order revision named by the goal. Each supplied list limits the
+brief, and later revisions of the order can only narrow its paths. Goals recorded earlier keep using their explicit `path:`
+entries within those limits. Proposal, activation, resume and dispatch to an agent refuse with `flow.permitted-paths` when no
+interpretable pattern fits. `goal show`, `goal next`, `goal due` and `status` warn when an active standing goal lacks matching
+paths for an agent. For an order with only prose in `scope`, set paths on the step or goal, or revise the goal to name an order
+revision with explicit `path:` entries.
+
+A held assignment must fit the current paths before it can run, and `goal next` reports when the next assignment no longer
+fits. An eligible person can carry it with `work takeover`. If the brief already carries path patterns, a goal revision can
+clear the path refusal by supplying typed declarations that cover all of them.
 
 ```sh
 vericairn goal propose --by <you> --kind stewardship --standing example/researcher@1.0.0 --work-order RES-1 \
@@ -2840,6 +3386,12 @@ comes from the records alone, each reserved step waits on the operator as [stops
 each step names its traps: the checks of earlier releases' lessons, read from the records where a record says it, or named as
 the check the step's action runs before it acts. `goal show` lists each step's traps, with `check` for one its action runs.
 
+From 0.9.5 (DOCS-49), the [tally release walkthrough](software.md#worked-example-of-releasing-tally-020) follows a prose-scoped carrier on the software release flow. It shows a refused activation, a routed brief with typed paths, repository and instruction-file reviews, and a saved `goal step --check --json` preview passed back with `--basis` at each agent dispatch. It follows the documentation and submission gates through review and acceptance of the exact candidate. The reviewer reads that candidate with `record_get`, passing the candidate record ID in `id` from the reviewer's MCP session. The walkthrough also shows how to withdraw the draft.
+
+The CLI journey and the Workbench release check use the same tally checkout path on Linux, macOS and Windows, applying each platform's directory separators.
+
+The package smoke runs each journey variant in its own test process so the tally variants and the services variant can run concurrently within the smoke step's deadline. Its report gives the time allowed and the time taken by each completed variant, and names the attempt and last started step on timeout.
+
 The release flow's subject binds the carrier by its original identity, the identity placements name, the product, the
 version and the repository its release is published from:
 
@@ -2868,11 +3420,10 @@ vericairn goal propose --by <sponsor> --title "Release 1.2.0" --objective "Relea
 | `docs-after` | release manager | No living document of the product due, after `docs pass <version>`; from 0.9.4 counted only once the steps before it are done, so never before the publication is observed | |
 | `close` | decider | The carrier's acceptance | `placed-work-accepted`, `nothing-due` |
 
-The traps carry the lessons of 0.8.1 to 0.8.4. A guide still naming the release before last, as 0.8.4's notes-window
-sentence named 0.8.2, stops `docs-before-freeze` with its location. A set frozen before that pass, as 0.8.4's first one was,
-cannot be made: `docs-set` waits on it and takes the check as its input, so a newer check makes the set stale. Notes rendered
-before the carrier's work closed, as 0.8.3's were, and an ask about the carrier, such as one approving a security section, that
-still waits, open or notified, hold the set. A withdrawn ask no longer holds it. The flow cannot prove an approval: whether a
+If a guide still names an earlier release as current, `docs-before-freeze` reports the location and stops.
+`docs-set` waits for the check and takes it as input. A newer check makes the set stale. The set also waits if the notes
+were rendered before the carrier's work closed, or if an ask about the carrier remains open or notified. This includes
+an ask for approval of the Security section. A withdrawn ask no longer holds it. The flow cannot prove an approval: whether a
 release needs a security section, what the deciding decision says and why an ask was withdrawn, the records do not tell, so the
 release manager asks whenever a fix is under a disclosure hold. From 0.9.4 (FIX-137), the set can carry a held fix's guide text through a checked push only once you approve the Security
 section for that fix in the forms the push reads. The release manager asks you about the carrier with a question that begins
@@ -2885,10 +3436,9 @@ your answer. The set's push must carry nothing but documentation, a version chan
 held fixes, whose commit subjects begin with their key and a colon; every other push that would add the held text stays refused
 until the release is published ([changes](changes.md#disclosure-holds-090)). A document changed after its clearing review, as in 0.8.2 and 0.8.3, stops `reviews-at-commit`. A
 withdrawn candidate's draft left at the provider stops `gate`, as do the objections `release submit --check` names, such as a
-client of another build than the serving runtime (0.8.4's stale daemon) or a clone without a default head (0.8.3). An uncertain
+client of another build than the serving runtime or a clone without a default head. An uncertain
 submission stops `submit` until a reconciliation reads the release record. The publication command is computed only once the
-operator's acceptance names the candidate, never early, as it was for 0.8.3; a candidate of another channel than stable never
-shows this command. The publication is the candidate's own revision, so the steps that used the candidate stay done. A check of
+operator's acceptance names the candidate. Only stable candidates display this command. The publication is the candidate's own revision, so the steps that used the candidate stay done. A check of
 the guides counts only when it names the earlier releases the records give, so one made with `--previous` never completes the step.
 
 Accepting and publishing stay the operator's. `accept` shows
@@ -2942,7 +3492,7 @@ destinations are that estate's own, so it is never part of the software pack.
 
 ## 19. Pairing, local-network connections and revocation
 
-Pairing connects another machine to a serving runtime; it does not clone the estate. The listener is off unless configured. Configure it on the runtime's machine and restart:
+Pairing connects another machine to a serving runtime; it does not clone the estate. The listener is off unless configured. For a Windows runtime or client, check the [public-key OpenSSH limitation](limitations-and-platforms.md#windows-public-key-openssh-sessions). Configure the listener on the runtime's machine and restart:
 
 ```sh
 vericairn runtime configure --local-network <private IP address:port>
@@ -2952,7 +3502,31 @@ vericairn runtime status
 vericairn devices pair --principal <principal id> --by <operator or administrator>
 ```
 
-A public or wildcard address needs the explicit `--allow-public` option; the normal profile uses a reachable private address. There is no peer discovery, firewall setup or relay. `runtime configure --local-network off`, followed by a restart, disables this listener. `--no-loopback` alone does not. The administrator issuing the code needs an admitted signing device on the runtime's machine. The code admits one device for the chosen principal and profiles (`local-network` by default); it has 16 secret characters displayed in four groups of four, expires after ten minutes, and is invalidated after five failed confirmations. Do not put the code in a record or repository.
+A public or wildcard address needs the explicit `--allow-public` option; the normal profile uses a reachable private address. Configure your own firewall and use a known runtime address. `runtime configure --local-network off`, followed by a restart, disables this listener. `--no-loopback` alone does not. The administrator issuing the code needs an admitted signing device on the runtime's machine. The code admits one device for the chosen principal and profiles (`local-network` by default); it has 16 secret characters displayed in four groups of four, expires after ten minutes, and is invalidated after five failed confirmations. Do not put the code in a record or repository.
+
+From 0.9.5, `vericairn runtime configure --relay <https-url>` sets the relay used at the runtime's next start. Use
+`--relay off` to stop registering at the next start. Pair on the local network. A paired device permitted the
+relay profile can refresh its ticket over an authenticated runtime connection.
+
+The release workflow builds `vericairn-relay` per platform beside the command line
+(`vericairn-relay-<version>-<platform>.tar.gz`, or `.zip` on Windows), listed in `SHA256SUMS`. Run it with an
+HTTPS Kestrel endpoint and a certificate clients trust for the relay's host. The program forwards the bytes of a
+separate authenticated TLS connection between the device and its runtime.
+
+A relay address is the hash of the runtime's registration key, so only that key's holder can register it; a
+runtime whose key changes moves to the new address, and its next ticket carries it. The relay bounds open
+connections (4,096, and 256 per client) and registrations (256, and 32 per client) in total and per client,
+counting an IPv6 client by its /64 and every client behind one NAT address as one. Each registration keeps up to
+16,384 revocations, about 4 MB at most with its connections, so the registration total bounds the relay's memory
+(about 1 GB at the default); set `Relay:Registrations` and `Relay:RegistrationsPerClient` on the command line
+(`--Relay:RegistrationsPerClient=128`) or in the environment (`Relay__RegistrationsPerClient=128`) to change them,
+for example on a host whose many estates register from one address.
+
+Joins whose ticket does not verify draw on a budget of their own for each address in each ten-second window: past
+32 from one client, or past 256 in total for a client that has failed at least once, that client is refused before
+any signature check until the window ends. A client that has not failed in the window is always verified, so a
+flood from other clients never closes an address to it. The relay allows a runtime clock up to five seconds ahead
+of its own.
 
 Since 0.6.1 the code is bound to the issuing device's admission and the operator-role revision or `administer` grant used to issue it. Loopback uses the requesting device; the local socket uses the admitted device selected to sign admissions. Revoking the issuing device or losing or expiring that authority ends the code and its open exchanges; another device or grant cannot keep it alive. Readmission or restoring authority does not revive it: issue a new code. A rename, key rotation retaining admission, or authority revision that retains the role or scope without an expiry gap leaves it valid. The runtime checks again under the estate write lock before writing either pairing record; the admission note and issuance log name the issuing device and authority, never the code.
 
@@ -2963,13 +3537,21 @@ vericairn connections add <runtime address:port> --code <pairing code> --name "M
 vericairn connections list
 ```
 
-The client proves the code before making its device key, verifies the runtime's identity and certificate binding, and saves the connection and identity pin in local configuration. No private key crosses the network. Normal connections use mutual TLS 1.2, a fresh runtime-identity proof bound to the connection, and device-signed requests bound to that runtime identity. An arbitrary TLS certificate cannot replace this proof. TLS 1.2 handshake certificates are visible to network observers, even though application messages are encrypted.
+Where the platform signing store is unavailable, add `--custody file` to the
+pairing command. On Windows, keep the [public-key OpenSSH TLS limitation](limitations-and-platforms.md#windows-public-key-openssh-sessions)
+in mind when checking the saved connection.
+
+The client proves the code before making its device key, verifies the runtime's identity and certificate binding,
+and saves the connection and identity pin in local configuration. No private key crosses the network. Normal
+connections use mutual TLS 1.2, a fresh runtime-identity proof bound to the connection, and device-signed requests
+bound to that runtime identity. An arbitrary TLS certificate cannot replace this proof. TLS 1.2 handshake
+certificates are visible to network observers, even though application messages are encrypted.
 
 Synchronize clocks. Requests can be at most five minutes old, cannot predate this runtime instance's startup cutoff, and can be at most five seconds ahead. A slow client can fail just after a restart. Replay protection holds within one runtime instance; its process-local replay cache is lost on restart. The startup cutoff rejects older signatures, but a request signed ahead of the clock within the permitted five-second lead can be replayed after a restart before its signing time. Do not treat this as durable exactly-once execution; `api-v1.md` describes the bound.
 
 From 0.9.2 a request to the local-network listener, or to loopback, cannot make the runtime reload the estate before its signature is checked; the runtime reads a device's standing from a model it keeps for the records as they are, and revoking a device still ends its access from the next request.
 
-The saved connection is used by the SDK (`RuntimeConnections.Connect`); the CLI's ordinary estate commands and Workbench have no saved-connection selector. A paired device acts for its own principal. The runtime signs its requested records with that principal's locally held admitted key; absent such a key, optional-signature policy may allow unsigned records, while required signatures refuse them. A key requiring presence is not used to answer a paired device's write. `vericairn devices writes [<device>]` lists the local audit of intents and outcomes. Local-machine actions such as launching a worker, issuing a pairing code, submitting or observing releases through the provider, exporting files, rotating runtime certificates or creating local device keys are refused over this profile; the API reference and `api-v1.md` enumerate the routes.
+Use `RuntimeConnections.Connect` from the SDK, or select a saved connection from Workbench's opening screen. Ordinary CLI estate commands run against the selected local estate. A paired device acts for its own principal. The runtime signs its requested records with that principal's locally held admitted key; absent such a key, optional-signature policy may allow unsigned records, while required signatures refuse them. A paired request never prompts a presence key on the runtime's machine. For an eligible reviewed write, the client can submit a separately prepared record signed by the person's verified presence device. `vericairn devices writes [<device>]` lists the local audit of intents and outcomes. Local-machine actions such as launching a worker, issuing a pairing code, submitting or observing releases through the provider, exporting files, rotating runtime certificates or creating local device keys are refused over this profile; the API reference and `api-v1.md` enumerate the routes.
 
 `POST /v1/harness-qualifications` is also machine-local. A paired local-network device receives `401` / `denied` before a probe or record write, even when acting for an authorized human or supplying a local command override. Use the runtime's local socket or signed loopback with the existing human qualification authority. Worker configuration is a local CLI operation with no HTTP or MCP write route.
 
@@ -2981,7 +3563,200 @@ vericairn runtime rotate --compromised
 vericairn connections remove <connection id>
 ```
 
-Revocation is checked on the next request, including on an existing connection, and again under the write lock before an authenticated write. Rotation of a device key or withdrawal of its local-network profile also prevents a request authenticated under the old state from writing. Disconnecting or removing a saved connection revokes nothing and keeps the key in local custody. `runtime rotate` replaces the TLS certificate without changing the identity pin; `--compromised` also closes open connections and pending handshakes. If the runtime identity key may have leaked, `runtime rotate --identity` replaces that identity and every client must pair again. These commands are run on the runtime's machine. [Remote](remote.md), the phone companion, connects through this profile only; the relay that would reach a runtime from elsewhere is a design.
+Revocation is checked on the next request, including on an existing connection, and again under the write lock before an authenticated write. Rotation of a device key or withdrawal of its local-network profile also prevents a request authenticated under the old state from writing. Disconnecting or removing a saved connection revokes nothing and keeps the key in local custody. `runtime rotate` replaces the TLS certificate without changing the identity pin; `--compromised` also closes open connections and pending handshakes. If the runtime identity key may have leaked, `runtime rotate --identity` replaces that identity and every client must pair again. Run the rotation commands on the runtime's machine.
+
+From 0.9.5 (REMOTE-07), pairing takes place on the local network. A runtime with an active relay registration gives a
+device permitted the relay profile its first ticket, relay address and URL. A paired client tries the runtime's local-network
+address first, then the relay if that address does not reach the paired runtime or the runtime confirms that the device lacks
+the local-network profile. A successful check over either authenticated
+path renews a 24-hour ticket once eight hours have passed since issue. The runtime issues up to three tickets per device in an
+hour, including the first ticket. A device paired without the relay profile must pair again
+on the local network to use the relay. When revocation closes a device's relay path, the device sees `unavailable` away from
+the runtime's local network. Remote and Workbench show the path their paired client takes beside the connection state.
+`connections list` shows the path of its check. On Workbench's opening screen, choose a connection already paired on this
+machine to reach its estate.
+Remote checks the paired runtime before reading a policy or preparing its read-only desktop handoff on either path.
+If Remote cannot open the checked connection, it shows the runtime as unavailable and keeps any earlier observation marked as cached.
+A connection opened by a companion read updates the displayed path when it switches between direct and relayed.
+
+From 0.9.5 (FIX-178), startup of the local-network profile preserves a saved Secure Enclave runtime identity
+when its key cannot be read, and refuses with a remedy for the failure: use the Mac that holds the key, restore its blob or
+record from a backup, or settle the helper. To keep serving here with a new identity, stop the runtime and run
+`vericairn runtime rotate --identity --replace-unreadable`, which also covers a machine with no usable Secure Enclave, where
+the new identity takes the custody the machine offers. It keeps the replaced record beside the new one and removes no key
+blob. Start the runtime again after rotation. Every paired device must pair again. See the CLI reference's "Recovering a
+runtime identity".
+
+### Remote navigation and exact reviews
+
+From 0.9.5 (REMOTE-16), Remote's Home shows the selected estate and a compact connection row. Expand the row to inspect the connection, refresh or switch estates. Open the labeled drawer to reach Attention, Work, Products, Nodes, Handoffs and Preferences. Notification permission, access and Communication are under Preferences. Back names the preceding screen and restores the originating row and scroll. Pairing Cancel names the screen where you chose Add. When you open a work notice from Attention, Back restores that notice's Open subject action and scroll position.
+See [Remote navigation and review limits](limitations-and-platforms.md#remote-navigation-and-review) and
+[Remote accessibility and signing limits](limitations-and-platforms.md#remote-accessibility-and-signing).
+
+Decision reviews show the question and choices, exact target, complete evidence, answer and stake, estate basis and proposed record in reading order. The exact subject names the key and title of the work the decision belongs to, including an ask about that work's result. Editing the answer or stake clears confirmation. If a live recheck finds a changed revision before submission, the proposed record is rebuilt for that revision and the confirmation explains why it must be given again. Declining presence also clears confirmation and explains why beside it. Intervention reviews show the acting account and runtime, exact target revision, dispatch state, effect, reversibility and uncertainty. Sign and submit, Refresh review, Reconcile, Defer and Request changes each show feedback below their own action. Reconcile request does the same in the intervention review and Work. Attention acknowledgment feedback follows the exact notice revision. Screen readers announce these outcomes. If a reconciliation read fails, both screens keep the last observation alongside the read result.
+
+Readable companions gives the catalog, collection and item distinct headings. Back rechecks access and restores the originating collection or exact item selection, action and scroll position when it is still available. If a connection check, such as the one when Remote returns to the foreground, finds the companion unavailable while its desktop task form is open, Remote closes the form without preparing a task and shows the unavailable explanation from the companion's heading.
+
+Choosing a destination in the drawer starts at its heading. Back from Preferences restores the menu button and the previous screen's scroll position. In Work details, switching accounts opens the selected account's Work list or its retained Work detail at the heading and top. Switching from the Work list to an account with a retained Work detail opens that detail the same way. Back from that detail leads to the selected account's Work list at its heading and top. Successful pairing opens Home for the paired account. On Android, Back dismisses the keyboard before it leaves the form.
+
+In a decision review, its original draft material and exact approval, each evidence file's heading includes its
+title when supplied. Unnamed files and repeated titles have distinct numbered headings, including canonically
+equivalent spellings. Each file retains its own hash and full readable contents.
+
+When a decision has an exact approval rendering, Sign and submit opens that material on its own screen. Confirm
+the exact approval to continue to the presence prompt. The screen identifies the pinned estate and runtime
+fingerprint, acting account, phone device and presence key. It gives the proposed record, each related record and
+each evidence file its own heading, with hashes and readable contents. Back discards the preparation and restores
+the originating signing action and scroll position. In Attention, this includes later approvals from Answer asks
+with their recommendations and Ready items. The confirmation reset explains that the exact approval closed before
+confirmation.
+
+A declined presence prompt gives its own reason. Back, Cancel and declined presence keep the choices for unchanged
+items in the batch, including exclusions and dismissal reasons. Review the current choices and confirm again.
+Opening the menu over the approval ends it: it can no longer be confirmed, and closing the menu returns to the
+originating review with the reason. Choosing a drawer destination also discards the preparation. Signing status
+and the outcome appear beside Sign and submit on the decision. Remote reveals a declined signing outcome there at
+standard and enlarged text sizes.
+
+Each signature belongs to the review you confirmed, from the moment you choose to sign. That review ends for good
+if Remote goes to the background, the account or view changes, another screen replaces it, the menu opens over it,
+its Attention section is collapsed, or its confirmation or an input changes. The reads before preparation, the
+start of the presence prompt, accepting the signature, keeping the original and sending it each check it.
+
+If it ends before the signature leaves the phone, Remote starts no presence prompt, cancels one it started on
+Android, discards a signature that completes afterwards and sends nothing. An original already kept for that
+signature returns to a draft. If the phone cannot record that, the original stays blocked from resubmission as
+uncertain, with the storage problem and an instruction to reconcile it, never as refused. The reason appears
+beside the action and the cleared confirmation, the draft or batch choices remain, and only a new confirmation
+signs again. If the review ends after the signed record has left the phone, it stops nothing: Remote shows and
+keeps the runtime's answer, whether a receipt, a refusal with its reasons, or an uncertain outcome to reconcile.
+
+On iOS, Remote checks the review immediately before the Secure Enclave call that shows the system prompt, and
+cannot cancel that prompt. If the review ends between that check and the prompt, or while the prompt is showing,
+the prompt still appears or stays until you answer it; only its result is discarded, and nothing is sent. A
+batch's selections, actions, reasons and stake cannot be edited while its act signs. The presence prompt itself
+does not count as leaving the review.
+
+To ask the worker to stop a run, select it under **Intervene on a run**, choose **Review stop** and inspect the **Stop run** review. The original request remains available for reconciliation and shows the runtime's recorded state. Remote uses stop wording in new and retained outcomes.
+
+When a first review cannot be read, Home and Attention show and announce Workbench directions beside the notice's
+Open subject action. The directions identify the subject. A failed or missing Work read also reveals its outcome
+beside the same notice's Open subject action. A policy condition opens Policy review at once, and a failed read
+explains its currentness there beside the original condition.
+
+Connection and review disclosures, the selected rows in lists and pickers, and checked controls keep readable text and indicators in both themes, including during pointer and touch interaction. Multiline fields grow with the draft and scroll with the page.
+
+The intervention run picker shows and speaks each run's label, including its last observed state.
+
+TalkBack receives the native button role for Remote actions. VoiceOver reads picker purpose and selected value and
+gives expanded or collapsed state in the hint. TalkBack gets the picker label, selected value and current expanded
+or collapsed state in its spoken description. Disabled rows and actions preserve the current selection or value
+when a screen reader sends an activation. Open work actions speak the key, title and state of their row. Open
+assignment actions speak the key, contributor and state. When those details match, including canonically
+equivalent spellings, the action also speaks its row's position among the matches. Spoken action descriptions
+include the visible name before any extra hint.
+
+On iOS, swipe through a card's summary and its individual actions, including the Guide disclosure for a possible
+todo. A selected card speaks its selection in the summary. Primary Attention summaries speak their heading level.
+Each informational Attention row speaks its full summary. The estate picker opens a native list with selectable
+rows and speaks the current selection. The iPhone handset checks use accessibility elements to reach Next action,
+Guide and Review containment, and verify the new selection after switching estates.
+
+The iPhone handset check compares the displayed Attention, Possible todos, Work and assignment cards with the
+scratch runtime's inventories. It checks each expected card's actions and uses the runtime's acknowledgment state
+to verify whether each Attention card exposes Acknowledge.
+
+### Notifications and account access
+
+From 0.9.5 (REMOTE-05), Remote follows notifications for the selected paired account over the local network or its
+paired relay connection. Open **Preferences** to turn them on, choose attention categories and choose whether the
+in-app notice shows a category. The phone's system alert uses a fixed message. Tapping an alert checks the event
+through the account that received it. Remote keeps each account's stream checkpoint on the phone so a preference
+save, account switch or app restart can resume held notices. Dismissing it in Remote changes only the phone's
+list. The phone retains receipts for the current replay checkpoint, up to the journal's 100,000-event bound per
+pairing. It also keeps up to 1,024 recent receipts per pairing for 24 hours. If a condition clears and returns,
+its new occurrence can alert again. The Notifications panel reports a replay-history reset once if the phone
+repairs that file. It keeps the newest 1,024 readable receipts.
+
+The runtime uses the person's communication settings, coalesces updates to each notice by subject, kind and
+category within two minutes, delivers the latest pending state when the two minutes end, keeps at most three open
+asks in a delivery and starts releasing held notices when quiet hours end. An ask or operator request and its
+matching Attention item use one alert and one ask slot in live delivery and catch-up. The runtime admits up to 12
+ordinary notices per person in a rolling two-minute window, shared across their devices. The runtime coalesces and
+admits an occurrence once per person, and every following device can receive it without another slot.
+
+Each device catches up independently at up to 32 older occurrences per second, with live notices ahead of
+catch-up. Each device has its own rolling two-minute catch-up allowance of 12 ordinary and 60 breakthrough
+notices, with one slot in each allowance kept for notices other than asks. Catch-up leaves the person's live
+allowance available. Excess history goes into a count by category that points to Attention, then the stream can
+advance past it. It shares admission of occurrences it delivers with the person's other devices. Catch-up delivers
+the latest state in the history for each notice and skips notices the history clears or acknowledges. The phone
+uses its receipts to suppress alerts for occurrences it already received.
+
+Decision-needed, incident, uncertain-effect, failed-check and blocked notices go ahead of information in the
+ordinary allowance. At its limit, Remote shows a count-only summary at most once every two minutes. The summary
+clears when the stream holds no waiting notices. For live delivery the runtime keeps separate queues of up to 512
+ordinary notices, 512 breakthrough notices and the 512 newest open asks per stream. It retains coalesced updates
+ahead of new notices, folds older overflow asks into the count-only summary and keeps one slot in each allowance
+available for notices other than asks. Trimmed notices remain visible in Attention.
+
+Breakthrough categories pass through quiet hours for the first notice about a subject when the breakthrough
+allowance has room. They use the same coalescing window and a separate rolling allowance of 60 notices per person
+every two minutes, shared across devices. At the breakthrough limit, Remote shows one summary per two minutes that
+counts readable notices waiting in that stream and older overflow asks assigned to that allowance. Incident
+notices break through by default. An unreadable personal setting leaves that person without quiet hours. If
+delivery settings as a whole are unavailable, Remote shows that state and breakthrough notices can still arrive.
+
+**Preferences and access** lists the selected person's devices and their admission standing. Select a device and
+describe the change to record an ask for the estate administrator. An administrator applies access changes on the
+runtime.
+
+If a policy read finds the runtime unavailable or the device denied, the Notifications panel shows that delivery
+is paused and clears its notices. A successful refresh resumes delivery for the account.
+
+While delivery is active, the Notifications panel identifies whether its stream follows the local network or the relay when the runtime reports the path.
+
+Select a paired estate and account in the Remote header and refresh it before relying on its views. For a shared
+phone, review **Sign out of this phone** before handing it over. This clears the phone's connections, notification
+preferences and alerts, local cache, drafts and all request and presence keys in Remote's key store, including
+keys from previous pairings. Device admissions, outstanding requests and history remain on the estate. Remote work
+continues. For a lost or retired phone, an administrator revokes both its request and presence devices. Pair a
+replacement with a new code.
+
+On Android, open **Preferences** from the drawer and choose at least one category. Select **Enable notifications**
+and save, or use the button in the phone permission panel to enable delivery and save the selected categories.
+Android 13 and later asks for permission. On Android and iOS, Remote waits for the answer to the permission prompt
+before reporting that notifications are off and directing you to Settings. System notifications use a generic
+message. Remote announces feed failures, including an unreadable saved checkpoint, from any screen. Remote
+confirms the account preferences beside **Save notification preferences**. This confirmation appears even while
+posting permission is blocked.
+
+Remote refreshes its connection when reopened and labels an older observation as cached. Forms scroll with the
+keyboard, and connection details and preferences have their own scrollable screens. Android Back returns from a
+review to its preceding view. After signing out from Add estate, Remote shows first pairing without a header Back
+or a Cancel action.
+
+An intervention review starts with the operation, pinned revision and expected effect alongside the acting account
+and runtime. The request button becomes available once the operation, pinned revision, expected effect, acting
+account and runtime have all been in view. The first tap shows progress. Remote keeps the request action visible
+and disabled, brings the completed outcome or refusal beneath it into view and announces the result to screen
+readers. Changing a decision's stake clears the review confirmation and explains why. Ask answer titles use the
+question when it fits the record format.
+
+Tapping a system alert opens checked Attention for the paired account that received it. An alert received while
+the exact approval waits for confirmation closes the preparation and keeps the original draft. A stale or
+unavailable event gives a currentness explanation. Back from Attention opened through **Open notice** in
+Preferences restores that action and its scroll position. When iOS asks for notification permission on launch or
+resume, the prompt opens over the current screen and returns there.
+
+On Android and iOS, tap outside a text field to close the keyboard. While the keyboard is open, Remote scrolls the
+focused field into view. When the last pairing field has focus, Remote keeps the pairing actions and Shared phone
+disclosure with it if they fit.
+
+The compact connection disclosure updates its TalkBack and VoiceOver labels as the observation ages and the connection becomes cached.
+
+Adding a presence key changes the signing identity. If you had confirmed the review, Remote clears the
+confirmation and shows why beside the checkbox.
 
 FIX-21, retained from 0.7.3, corrects the concurrent certificate first-use race present since 0.6.1. Loaded and
 rotated certificates have their typed extension caches initialized before TLS listeners receive them,
@@ -3094,7 +3869,7 @@ Hand-over is generated from the records: goals, work, assignments, attempts, res
 
 Resume compares retained identities with the current copy, including added, superseded, missing or changed records, the full estate pin and observations. An imported record cannot hide behind an older timestamp. The comparison never rewrites the baseline, starts a worker, grants authority or creates an acceptance. Even an unchanged comparison cannot establish that the external world is unchanged. Review current authority and reconcile uncertain effects under their original identities before continuing. A valid comparison exits 0; current errors or missing/changed originals exit 1; an invalid baseline exits 2.
 
-An ordinary status read, agent read or repository probe records no human observation. `status --observe --by` is the explicit human-only operation; the runtime supplies the timestamp and snapshot identities. Without a recorded observation, its freshness is unknown. Format-1 estates must upgrade before that write. Workbench provides the local hand-over and resume view; transferring the package to another copy is an explicit file transfer. This does not implement Remote, mobile access or harness compaction/session recovery.
+An ordinary status read, agent read or repository probe records no human observation. `status --observe --by` is the explicit human-only operation; the runtime supplies the timestamp and snapshot identities. Without a recorded observation, its freshness is unknown. Format-1 estates must upgrade before that write. Workbench provides the local hand-over and resume view; transferring the package to another copy is an explicit file transfer. See [Remote handoffs](remote.md#desktop-tasks) for a task prepared by the phone on its paired runtime. A hand-over package carries estate work state. Harness compaction and session recovery are separate.
 
 ## 22. Personal communication and delegation
 
@@ -3118,6 +3893,10 @@ Depth changes the explanatory lead, not protected decisions, results, findings, 
 ## 23. Watching claims and observed runs
 
 An agent can call MCP `work_progress` on its own attempt. Interim notes replace local live state without adding records; a completed phase is recorded once. An identical completed retry returns the existing phase, while changed content for the same completion is refused. Claims do not prove liveness, change scope, stop a budget counter or accept work. Hand-over retains completed records; interim notes remain local.
+
+From 0.9.5, retry a withheld phase completion through the bound run, unbound stdio session or authenticated network device
+that wrote it. An identical retry returns the original record. After an `mcp.exposure` refusal, use a new phase to report
+further progress.
 
 For a configured native run, WATCH-01 observes supported harness invocation events. Recognizable network commands, credential-store access, outside paths, unadmitted tools and execution discrepancies produce signals. Raw inputs remain in local output logs; records hold fixed summaries and hashes. Lifecycle events are deduplicated by invocation identity and canonical input, with a bounded recent cache. Opaque or malformed inputs make the audit incomplete; independent recognizable checks still run. Events can arrive after an action starts, so this is observation and stopping, not prevention of every effect or a filesystem sandbox.
 
@@ -3157,7 +3936,7 @@ isolation, credential separation and the settlement scope audit remain necessary
 commands without executing them; they establish no new live-harness or platform qualification.
 [Command observations](software.md#command-observations-070) gives the complete recognized forms and limits.
 
-Warnings create attention; credential access, confidently identified outside write targets, unadmitted tool/execution changes, critical loops and critical rates request containment through the existing stop path. Attention is deduplicated by signal kind and severity. A failed attention write does not delay a critical stop; an unresolved write appears as `attention recording pending` and needs reconciliation. The final scope audit happens after containment and can only report past changes. Inspect `worker runs`, `progress` and Workbench for observations, asks and stop facts. Reservations remain until observed settlement; claims and a root process exit cannot establish whole-boundary containment. Remote watching is not built.
+Warnings create attention; credential access, confidently identified outside write targets, unadmitted tool/execution changes, critical loops and critical rates request containment through the existing stop path. Attention is deduplicated by signal kind and severity. A failed attention write does not delay a critical stop; an unresolved write appears as `attention recording pending` and needs reconciliation. The final scope audit happens after containment and can only report past changes. Inspect `worker runs`, `progress` and Workbench for observations, asks and stop facts. Reservations remain until observed settlement; claims and a root process exit cannot establish whole-boundary containment. Remote can display eligible notices and the serving runtime's observations. See [Remote interventions and nodes](remote.md#interventions-and-nodes).
 
 Settlement withdraws the run's still-open or notified process attention asks, including stall and
 command-audit asks, as no longer needed. Withdrawals pin the exact settlement and preserve the question
@@ -3286,6 +4065,27 @@ Workbench and Remote also shows this machine's security-report observations, whi
 ([security reports](#security-reports-hold-releases-092)). No reader can infer another machine's unrecorded
 facts. The estate observation's existing status-hash contract is unchanged; these API v1 projections add
 no record fields, CLI commands or permissions.
+
+From 0.9.5 (WATCH-04), the daemon's live UTC clock drives reminders for opted-in supervised
+windows and dated duties. Human status shows each reminder's text, original UTC window and
+scheduled zone. The Attention API shows the exact schedule revision, delivery attempts and
+the recipient's acknowledgement. Completion still requires the work's normal evidence. An
+advance or opening reminder scheduled inside quiet hours is raised at their start. A missed
+reminder waits until quiet hours end, including when the daemon wakes during quiet hours
+after closing, unless its category is set to break through. The runtime and phone apply
+ordinary and breakthrough allowances. The phone gives missed and blocked reminders priority
+over information when catching up and keeps the newest within each priority. When its allowance
+is full, the phone saves queued alerts before advancing its checkpoint. It rechecks each queued
+notice or reminder before posting it. If the runtime is briefly unreachable, the phone keeps
+the alert queued and retries the check. A runtime refusal ends the watch and shows its message.
+A source record with an error suppresses the reminders that depend on it. A missing charter
+suppresses all reminders.
+[Events and presence](events-and-presence.md#persistent-reminders) explains the schedule and
+walks through reconciliation after an uncertain delivery and a missed window.
+
+From 0.9.5, an ask in Remote's **Attention** screen opens with its question and recommendation. The card
+shows how many more asks are waiting when the queue is nonempty and gives the subject when available.
+**Open subject** and **Acknowledge** stay above the list, and the review identifies the exact ask and subject.
 
 ## 26. Policies, writing entries and recurring duties
 
@@ -3427,6 +4227,98 @@ rules; passing checks supply neither acceptance nor publication authority.
 From 0.9.4 each of these commands, run on its own, lists its operation's records by kind under one presence check where sessions are on,
 renewing before the effect when fewer than three minutes of the session remain and the session's limit is at least three minutes.
 
+From 0.9.5, the public-estate push check refuses ranges carrying outside-derived or unverified
+records. Keep refused records out of the published range. An eligible reviewed cut can clear exposure for its exact material.
+
+### Exposure stops and merge-range review
+
+From 0.9.5 (GOAL-15), checked pushes, pull request openings and merges record the effect's exposure at intent.
+If the effect holds private material and reads outside text, its exact intent goes to the operator queue and the
+provider receives no write. This includes merge-queue enqueue. In 0.9.5 the stop is unconditional.
+The release has no autonomy setting. Decision `01M8PDHJ29GY6SY21W10T9G0J3` authorizes this behavior
+ahead of DESIGN-67. Use `vericairn status` or `vericairn operator list` to find the operation and request.
+On the dispatching runtime, the addressed operator reviews and closes the exact request with verified
+presence using `vericairn operator done <request> --by <operator>`. Then use
+`vericairn changes observe --operation <operation> --by <operator> --resume` to dispatch the pinned intent
+through the usual checks. Use `--cancel "<reason>"` on the same command to abandon it and record why.
+A retry before dispatch can use the same close while it covers the exposure finding. If the runtime
+finds added exposure facts, it records a new stop for review and the previous close cannot resume it.
+If more than one request pins a stopped intent, `estate check` reports `operator-request.duplicate-stop`
+and resume refuses until the duplicate is resolved.
+
+The runtime accounts for the runs whose listed devices sign the effect, the producing step of a
+bound run, and the recorded run ranges that overlap the commits the effect carries. Progress reports
+account for the exact signed records whose text they include. Release dispatch accounts for the
+pinned repository commit on which the workflow runs. Generated release notes use a local receipt
+that identifies their exact bytes and the records quoted in them. Changed note bytes need a new
+receipt from the renderer.
+
+A checked merge reads the exact target head and the pull request head before merging or enqueuing.
+If it would introduce uncovered commits to the target or cannot verify the range, the merge stops
+with `operation.range-review`. Inspect the recorded heads, render and review the incoming commits
+on the runtime that will dispatch the merge, then retry with the reconciliation for the held attempt.
+When `operator record` creates a commit, its checked change can account for that exact commit from
+the verified parent, signed record, generated register members and any locally written receipts it carries.
+The runtime uses its own Git identity for these commits and checks the exact message, opening text and
+record exposure. Any other incoming commit still needs its own coverage before the runtime merges or
+enqueues the change.
+
+Commits that `operator record` made with the operator's Git identity before the upgrade use ordinary
+range coverage. An unfinished action with such a commit can stop at `operation.range-review` when
+you resume it. `operator record` reports “The incoming commits need a range review before merging.
+Review the exact range and retry the merge.” The signed record, branch and open pull request are
+retained. Finish the action from the original clone.
+
+1. Take the operation ID from the `changes observe` command printed by the stop, or from the request's
+   subject in `vericairn --json operator list`. Run `vericairn records show <operation>` and read
+   `repository`, `base`, `head`, `product` and `pullRequest` in `body.target`. If `base` is missing,
+   run `git merge-base <target-head> <head>` in the registered clone using the recorded `targetHead`.
+   If the stop has no `targetHead`, restore the host's target-head observation and retry the checked merge
+   to get a stop with the exact range.
+2. On the runtime that will dispatch the merge, run
+   `vericairn --json sources render-review <repository> --base <base> --head <head>` and read every patch.
+   Save the returned `range` and `renderedHash` in a review body with `outcome` set to `pass`, a `summary`,
+   `findings` (an empty array if there are none), and `independence` set to `self` if you authored the
+   repository resource revision or `operator` if someone else did. Save the body outside the clone.
+   On the dispatching runtime's Mac, settle any open unconfined reading run that lists the signing key.
+   Then sign the review with verified presence using
+   `vericairn --embedded records new review --by <operator> --subject <returned-subject> --body <review-file>`.
+3. Retry the held merge with
+   `vericairn changes merge --product <product> --pull-request <number> --head <head> --by <operator> --reconciliation "Reviewed the incoming commits in <review-id>"`.
+   If it enqueues the change, use `vericairn changes observe --operation <merge-operation> --by <operator>`
+   on the operation returned by this retry until it records the merge.
+4. Run `vericairn operator unfinished --finish --by <operator>` to complete the original action
+   after its target checks pass.
+
+Use `vericairn --embedded` on the runtime's Mac for an interactive rendered cut. The command shows the exact
+review, acceptance, decision, adoption or request outcome and its material before asking the admitted presence
+key to sign. Desktop and Remote escape Unicode format characters, invisible fillers and
+variation selectors before hashing the rendering. A cut whose earlier rendering used those
+characters literally needs a fresh review on the runtime that will use it.
+The runtime writes `renderedHash` and compares the rendering whenever the cut is used. It checks
+its own journal for the device that reviewed and signed and for reading runs that could drive that key. A synced
+record alone cannot clear exposure. For an exact policy approval, first use `policies hash --body <file> --retain`
+to store the canonical definition that the decision's requirement names, then review the definition when signing.
+
+Remote shows complete supported text material for an eligible phone to review before its presence prompt.
+Committed ranges, document-changing decisions, and other payloads whose complete material needs a reader are held
+for desktop review. A verified phone can review committed instruction text through the prepared signing SDK.
+Use the desktop or the prepared signing SDK for instruction-file reviews in 0.9.5.
+The [tally release example](software.md#worked-example-of-releasing-tally-020) uses rendered baseline, range and
+instruction-file reviews.
+Its agent preview reports the missing instruction-file review first. After the exact review is recorded,
+the preview can report `file-owner-only` if the worker can still use a person's unattended signing key.
+An ordinary decision still answers its ask. An answer without a rendered cut carries the outside exposure of
+its ask, including for decisions that predate the upgrade to 0.9.5.
+
+In 0.9.5, release publication remains an account-holder step (PROC-07). The protected package publication
+workflow (DIST-01, CI-08) runs outside the runtime. Package observations record its outcome (DIST-02).
+
+The 0.9.5 runtime's checked outbound routes cover repository changes, release dispatch, package unlisting and
+deprecation instructions, and progress reports. Conversation and advisory writes, outbound filings and
+exchange exports, autonomous flow effects, browser dispatch, agents-mode checkpoint asks, live-store
+apply and restore, and scheduled-post arming are outside those routes.
+
 From 0.9.4 (CODE-81), declare the names of the models your agents run on as [blocked terms](policies.md#blocked-terms-090), and
 a checked push refuses a commit whose message names one, trailers included, before anything is pushed; a checked merge refuses
 a pull request whose title would put one in the merge commit, or, through a merge queue, whose description would. To require an exact trailer line on every pushed commit, such as
@@ -3497,6 +4389,16 @@ each finding's message, which may quote a record. It then redacts every string b
 refuses: credentials in the formats it knows, values under secret-named keys, and absolute machine paths.
 Your home, temporary, working and Vericairn directories are named by role instead. The `redacted` section
 counts what was removed.
+
+From 0.9.5, when decoding an escaped diagnostic reveals a credential shape, the redactor withholds the whole
+diagnostic. This keeps a private-key body and an AWS secret access key out even when the recognizable shape
+covers only the header or access key ID. A control character revealed by nested escapes also causes the redactor
+to withhold a split setup token, even inside a Windows path. Windows path separators alone allow the support bundle
+to keep the diagnostic with the plain credential removed, name known directories by role and count the paths separately.
+The drive-letter exception requires a path boundary. An escaped newline after a credential label triggers
+whole-line withholding when the diagnostic contains a known credential shape.
+The support bundle masks unlisted UNC paths as `<path>`, including bare host roots and paths with
+JSON-escaped separators. It also masks file URLs that name a network share.
 
 `--out` writes the same bytes as shown to a new file, and never replaces an existing one. Nothing is sent
 anywhere: sharing the bundle is always your own act.

@@ -1,8 +1,26 @@
-# Limitations and platforms, Vericairn 0.9.4
+# Limitations and platforms, Vericairn 0.9.5
 
 The estate's release record, written when the candidate is observed and superseded when publication is observed, is the authority for its commit, workflow run, artifact hashes and publication. This set describes implementation and test boundaries. Platform and live-session qualifications require their own recorded observations; documentation and stand-in tests do not establish them.
 
-0.9.4 is the release after 0.9.3. It readies an estate for work that goes on between the commands a person runs. A
+0.9.5 adds Remote interventions and Workbench handoffs, paired notifications and supervision reminders, optional
+relay connections and a self-hosted MCP gateway. Network MCP offers signed connections and a separate OAuth
+listener, with stateless MCP alongside the session-based revision. Agent run admission checks the combination of
+private material, outside text and sending channels. Supported outward effects stop for review when they hold
+private material and read outside text, and a verified, locally observed signature binds a rendered approval to
+the exact operation. The platform, route and review limits below describe this build.
+
+## Language and first use
+
+**English only.** The 0.9.5 interface and guides are available in English. If you need another language, arrange help
+following the English guides before setting up an estate. There is no scheduled localization release.
+
+**First-time use.** No first-time user sessions have been held for 0.9.5. Follow the [installation guide](install.md)
+and try the core tasks in a practice estate before relying on them in your own. Observed sessions covering installation,
+first estate setup, work review, and Remote review and signing are planned for 0.9.6 (OPS-54).
+
+## Release history
+
+0.9.4 readied an estate for work that goes on between the commands a person runs. A
 standing agent carries each occurrence its triggers make due, within its caps, and every output it raises lands as a
 possibility, question or publication request that another principal disposes of; the duty carrier, researcher and bug
 hunter ship as built-in standing roles (GOAL-07, GOAL-08 and PROC-08, with FIX-155). A flow's step takes its timing and a
@@ -24,8 +42,8 @@ carry behavior annotations (MCP-07), with CODE-81, FIX-134, FIX-137, FIX-138, FI
 FIX-150, FIX-154, FIX-156, FIX-157, FIX-159, CI-08, CI-09, DOCS-35, DOCS-41, DOCS-45, DOCS-46 and DOCS-48. It runs git on
 a repository it did not create without letting that repository's configuration start a program (FIX-147), gives the
 secret scan of a checked push only the inputs it writes itself (FIX-160) and starts every program by its resolved
-absolute path (FIX-161), as its release notes' Security section describes. Every distributable is still built with SDK
-10.0.404 and embeds the .NET and ASP.NET Core 10.0.15 runtimes.
+absolute path (FIX-161), as its release notes' Security section describes. Its distributables used SDK 10.0.404 and embedded the
+.NET and ASP.NET Core 10.0.15 runtimes.
 In 0.9.3 Vericairn corrected what the estates reported in 0.9.2 and readied the release flow for the next release.
 Export and restore kept each file's executable mode (FIX-112), a timestamp in the wrong form was refused with the form
 required (FIX-114), `doctor --json` returned one documented result and every command that takes `--json` wrote JSON
@@ -42,10 +60,14 @@ DOCS-32), an estate's root could hold its owner's agent instruction files (CODE-
 commit the merge queue already tested (CI-07), with FIX-118 and FIX-133. It read a key only in the form Vericairn makes
 (FIX-132), as its release notes' Security section describes. Earlier published releases, and the withdrawn candidates
 0.5.0, 0.5.1, 0.6.0, 0.7.0 and 0.8.1, are recorded in their own frozen sets.
-0.9.4 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3; an estate at format 3
-upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2 or 0.9.3 without a format step. The format-3 upgrade
-from 0.7.3 preserves historical records and requires explicit adoption afterwards. The features and corrections
-of 0.8.0 through 0.9.3 remain. Earlier sets stay frozen.
+## Record format and earlier sets
+
+0.9.5 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate already
+at format 3 can upgrade from 0.9.4 without a format step. Existing records retain their bytes and signatures.
+When upgrading across 0.9.5, RUN-08 issues an operator request for the registered clones' instruction-file
+inventory. See [Review later commits and instruction files](holds-reads-sends.md#review-later-commits-and-instruction-files).
+The format-3 upgrade from 0.7.3 preserves historical records and requires explicit adoption afterwards.
+Earlier sets stay frozen.
 
 Before 0.9.2, the shipped builds, which run without ICU, compared held keys, held phrases and blocked terms with case folded but
 compatibility forms unchanged, so text in full-width, ligature or other compatibility forms of a held key or a blocked term was
@@ -120,13 +142,158 @@ The release workflow requires a Release build and the suite on three runners bef
 | `osx-arm64` on `macos-latest` | The Secure Enclave helper, creating and signing with a key without presence; the workflow requires an available enclave rather than silently skipping it; worker containment and daemon tests on macOS |
 | `win-x64` on `windows-latest` | CNG key custody, Windows Job Object containment and named-pipe/daemon tests |
 
-A passing release run supplies this automation evidence; the release record states which platforms were qualified. `linux-arm64`, `osx-x64` and `win-arm64` are cross-published by the workflow and are not executed by that matrix. The Intel Mac helper is compiled for its architecture, but that job executes only the arm64 helper. Providing an archive does not qualify its architecture.
+A passing release run supplies this automation evidence. The workflow cross-publishes `linux-arm64`, `osx-x64` and
+`win-arm64` without running those builds in its test matrix. It compiles the Intel Mac helper and executes the arm64
+helper. If you need a qualified target, check the release record for your architecture before choosing an archive.
 
-The archives are self-contained .NET applications and require no separate .NET runtime, but still depend on the operating system's native libraries. 0.9.4's are built with SDK 10.0.404 and embed the .NET and ASP.NET Core 10.0.15 runtimes, unchanged since 0.9.2 (FIX-115). Workbench needs a desktop; on Linux its Avalonia desktop uses X11 or XWayland. Secret-service custody needs a running service and `secret-tool`. The macOS helper is compiled for macOS 13.0 and later and probes enclave availability at runtime. A machine that cannot use it falls back to other available custody. The release carries no iOS or Android client: [Remote](remote.md#building-from-source), the phone companion, is a developer build made from `src/Vericairn.Mobile.slnx`, outside this solution. 0.9.4's phone heads are built with workload sets 10.0.401 (iOS) and 10.0.404 (Android); they ship in no release artifact.
+### Windows public-key OpenSSH sessions
+
+A Windows OpenSSH session authenticated with a public key has no associated user
+logon credentials. Even with a profile directory, DPAPI-backed user keys can be
+unavailable. The release workflow's Windows CNG and daemon tests exercise a
+different logon context. [Microsoft’s OpenSSH guidance](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement)
+describes the credential limitation.
+
+- **Device keys.** `vericairn doctor` reports CNG as the Windows default without
+  testing whether the current session can use it. `devices create` can fail
+  with `Access denied.` when the Windows Software Key Storage Provider cannot
+  create the user's key. For a local device, run
+  `vericairn devices create --principal <principal id> --name "Local device" --custody file`
+  and admit it as usual. File keys inherit directory ACLs. A process running as
+  that user can read them, so keep the Vericairn home private. The local CLI and
+  `mcp serve --as <principal id>` worked with the embedded runtime and file
+  custody in the Windows walkthrough.
+- **Daemon.** `runtime start` starts the loopback TLS listener by default.
+  Loading its certificate uses the Windows user key store. A local-network or
+  relay listener also needs a separate persisted CNG runtime identity. Disabling
+  only local-network or MCP leaves loopback TLS enabled. Start a TLS-enabled
+  runtime from a console or Remote Desktop logon as the same Windows account
+  with working user key storage, or use a Linux host.
+- **Paired client.** `connections add <address:port> --code <code> --name "Agent device" --custody file`
+  can complete pairing in the OpenSSH session. Later requests, including the
+  signed MCP bridge, still need a separate TLS client certificate that uses the
+  Windows user key store. In the walkthrough, mutual TLS failed before any
+  signed request reached the runtime and `connections list` reported
+  `No answer from the runtime` even though it was serving. Run the paired client
+  from a console or Remote Desktop logon as the same Windows account, or pair
+  and connect from Linux. Confirm the connection with `vericairn connections list`
+  before starting the bridge.
+
+For a foreground daemon that only needs the local named pipe, the runtime has a
+path that avoids the TLS listeners and their key stores. In the intended estate
+and Vericairn home, stop any running daemon first. Disable any configured network
+listeners, then start the daemon in the foreground:
+
+```powershell
+vericairn runtime configure --local-network off --relay off --mcp off --mcp-gateway off --public-endpoint off
+vericairn runtime serve --no-loopback
+```
+
+Run `vericairn runtime status` from a second shell as the same user. The
+walkthrough did not exercise this named-pipe route in OpenSSH. Use the embedded
+runtime for local work if the foreground start fails.
+
+### Windows Smart App Control
+
+The 0.9.5 Windows archives are unsigned. With Smart App Control on, Windows 11 can block the unsigned `vericairn.exe`
+or the unsigned SQLite library it unpacks. If this blocks you, use a Windows PC where Smart App Control is already off
+or in evaluation mode, or use the archive for a Linux or macOS machine. Windows code signing is planned (DIST-21).
+
+On December 8, the process-launch fix first published in 0.9.4 (FIX-161) passed its verification on a real Windows 11 PC (x64) with
+Smart App Control on, as an ordinary user (FIX-162). The same twenty cases reproduced each weakness in 0.9.3 and confirmed
+each fix in 0.9.4. They covered setup commands through `.cmd` scripts, relative and absolute program paths, and a bare name
+that is never looked up in the working directory. To run under Smart App Control, both builds were rebuilt from their release tags
+and signed, together with the SQLite library they unpack, so their code is the published code but their bytes are not the published archives'.
+`win-arm64` was not run. Not covered: a coding agent's harness started through a `.cmd` to settlement, Workbench's runtime controls, and the
+full test suites on Windows.
+The hosted release-workflow check supplies separate automation evidence.
+
+### Archive dependencies and Remote builds
+
+The archives are self-contained .NET applications and require no separate .NET runtime, but still depend on the operating system's native libraries. Workbench needs a desktop; on Linux its Avalonia desktop uses X11 or XWayland. Secret-service custody needs a running service and `secret-tool`. The macOS helper is compiled for macOS 13.0 and later and probes enclave availability at runtime. When the helper reports that no Secure Enclave is available, device creation can use other available custody.
+An unusable helper refuses instead of silently downgrading custody (FIX-175).
+
+**Remote distribution.** The release has no iOS or Android archive or app store build. To try Remote,
+[build it from source](remote.md#building-from-source) using `src/Vericairn.Mobile.slnx` and workload set 10.0.401 for iOS
+or 10.0.405 for Android. Use Workbench for desktop review if you cannot install a developer build. There is no scheduled
+store release.
+
+From 0.9.5 (FIX-199), the archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes, the
+December 8, 2026 security release of .NET 10. The distributable lock files and the phone heads' lock files pin the SDK's implicit
+`Microsoft.NET.ILLink.Tasks` at 10.0.16, the only package change. The .NET 10.0.16 release lists 23 fixed vulnerabilities:
+CVE-2026-128145, CVE-2026-133284, CVE-2026-133285, CVE-2026-133286, CVE-2026-133287, CVE-2026-133288, CVE-2026-133289,
+CVE-2026-133290, CVE-2026-133291, CVE-2026-133292, CVE-2026-133293, CVE-2026-133295, CVE-2026-133296, CVE-2026-133297,
+CVE-2026-133298, CVE-2026-133299, CVE-2026-133301, CVE-2026-135352, CVE-2026-136567, CVE-2026-136568, CVE-2026-136570,
+CVE-2026-136581 and CVE-2026-139922.
+
+From 0.9.5 (FIX-169), the macOS archive's `vericairn-enclave` reports a version, which the command line compares with the helper
+version it was built with before it signs. That version names the release whose helper it is, and changes, with the command line's,
+only in a release that changes the helper, so a later release's command line can expect the same helper version as an earlier one, and
+`doctor` then shows no mismatch for a helper taken from that earlier archive. The check reads the helper's own answer and is no
+signature check: a development build honors `VERICAIRN_ENCLAVE_HELPER`, and a helper built from the same source answers the same.
+Helpers before 0.9.5 report no version: the command line tells them apart only by the commands their usage line lists, so it names
+their release as before 0.9.4 or before 0.9.5, not exactly.
+
+Remote's paired connection may use a relay from 0.9.5 (REMOTE-07). A relay path that cannot reach its paired runtime is
+unavailable. A prior view may still be shown with its cached time. Initial pairing and recovery after the last ticket expires
+require the runtime's local network. Headless tests and mobile builds establish separate evidence from a run on a phone.
+
+### Remote accessibility and signing
+
+**Android with TalkBack.** In the December 7 check on a Galaxy A16 (Android 16), swiping right from an Attention card's
+**Next action** sent TalkBack focus back to **Menu** and skipped **Open subject**. If you cannot reach the action, select
+the item on [Workbench Home](workbench.md#what-exists) and press Enter to open its subject. The 0.9.6 Remote redesign
+plans to fix this focus order (DESIGN-100).
+
+**Larger text and reduced motion.** Remote has yet to be checked with larger text or reduced motion. If you rely on
+either setting, try your workflow with that setting before relying on Remote. You can also use Workbench on a desktop
+you have checked with your settings. Both checks are planned for the 0.9.6 redesign under DESIGN-100.
+
+**iPhone signing.** The runtime treats the iPhone's presence key as declared. Remote on iPhone cannot sign decisions,
+acceptances, or reviewed pause and stop requests that require verified presence. Use Workbench or the desktop CLI with a
+verified presence key. You can also use an eligible Android pairing for actions that Remote offers. No change to this
+iPhone signing limit is scheduled.
+
+**Earlier Android pairings.** If Remote's presence key is `declared`, use a verified presence key in Workbench or the
+desktop CLI. To sign in Remote, [pair an eligible Android phone again](remote.md#keys-and-custody) and confirm its
+new presence device is `required`.
+
+See [Remote device observations](remote.md#limits) for what was exercised on Android and iPhone.
+
+### Remote navigation and review
+
+These Remote changes are planned for 0.9.6 under REMOTE-17.
+
+- **Notifications.** A notification opens the top of **Attention**. Find the notice in the list. The follow-up will
+  select the notice that triggered the notification and bring it into view.
+- **Saved reviews and collection pages.** Use **Back** to leave a saved decision review when the current review is
+  unavailable. The follow-up will check that **Back** restores the original item and scroll position. If an adjacent
+  page fails to load, **Back** can leave the collection. Reopen the collection to find your page. The follow-up will
+  return to the previous page when it is still available.
+- **Account switches and presence prompts.** After you switch accounts in **Preferences**, **Back** can follow the
+  previous account's route. Open **Home** from the menu to check the selected account. Remote already returns to the
+  original review when you confirm an exact approval. Check the review before responding to the phone's presence
+  prompt. The follow-up will send **Back** to the new account's **Home** and restore focus and scroll before the prompt.
+- **Reading an ask.** Screen-reader focus starts on the question. Move backward to read the recommendation above it.
+  The follow-up will include the recommendation in forward reading order.
+- **Sent decisions and batch refusals.** A decision review can show the runtime's answer and still ask you to confirm
+  after Remote has sent the original. Remote sends it once. Use the displayed outcome. A batch refusal can show its message without the
+  findings. Open the affected item separately to review it. The follow-up will remove the extra confirmation line and
+  show the findings with a batch refusal.
+- **Signing out.** **Sign out of this phone** clears every pairing. Leave the current pairings in place if you need
+  to keep the other accounts on the phone. The follow-up will allow you to forget one pairing individually.
+
+The [Remote guide's iPhone developer build](remote.md#iphone-developer-build) gives the automatic Xcode provisioning and
+device bundle path for a USB-connected iPhone. The handset UI test runner is built separately and uses Remote's stable
+accessibility identifiers.
+
+### Packaging and installation
 
 The workflow packages unsigned developer builds. There is no application-signing or notarization step, application bundle or installer. Check downloaded bytes against `SHA256SUMS` and the estate's recorded hashes; see `install.md` for quarantine and SmartScreen behavior. These checks establish the downloaded bytes, not a platform signature.
 
-The NuGet packages are framework-dependent: the `dotnet-vc` tool needs the .NET and ASP.NET Core 10 runtimes supplied by the .NET 10 SDK. It installs no Workbench and no macOS Secure Enclave helper. Use the macOS archive for the bundled helper. The worker's agent-side MCP command still resolves `vericairn`, so a NuGet-only worker installation is not qualified by package smoke tests. `Vericairn` is a dependency-only SDK front door; it does not bring an embedded runtime or daemon. The release workflow builds packages into the draft; NuGet Trusted Publishing happens only after the operator publishes that release. The packages of 0.8.0 and of each later published release up to 0.9.4 are published. Name-reservation versions are not product releases.
+The NuGet packages are framework-dependent: the `dotnet-vc` tool needs the .NET and ASP.NET Core runtimes, version 10 or 11. It installs no Workbench and no macOS Secure Enclave helper. Use the macOS archive for the bundled helper. The worker's agent-side MCP command still resolves `vericairn`, so a NuGet-only worker installation is not qualified by package smoke tests. `Vericairn` is a dependency-only SDK front door; it does not bring an embedded runtime or daemon. The release workflow builds packages into the draft; NuGet Trusted Publishing happens only after the operator publishes that release. The packages of 0.8.0 and of each later published release up to 0.9.4 are published. Name-reservation versions are not product releases.
+
+From 0.9.5 (FIX-188), the framework-dependent Vericairn CLI can run with only version 11 of the .NET and ASP.NET Core runtimes installed. Estate reads, writes, export and restore work on .NET 11, and restore refuses a damaged archive with a diagnostic.
 
 Nuget.org receives exactly the package assets the operator publishes, verified against that release's own `SHA256SUMS`. The workflow checks completeness and hashes but does not compare with the estate's accepted candidate or require its acceptance record; a published prerelease also triggers it. Publishing the exact accepted draft supplies that binding. Changing both assets and their checksum file would pass this comparison. Upload never rebuilds packages. Duplicate versions are skipped, not replaced or independently verified against nuget.org's existing bytes.
 
@@ -135,6 +302,13 @@ full-commit allow-list, including release-only workflows. It does not inspect th
 Actions policy. The NuGet pull-request job builds packages and symbols and runs the publication verifier;
 it has no login, identity-token permission or upload. Checksum verification detects missing, duplicate,
 altered or mismatched package files, not a malicious producer that changes both assets and checksums.
+
+From 0.9.5, CI checks that each public example pin is reachable from its repository's default branch. It uses the checksummed
+command line to check the pinned estate and plan a read-only upgrade, and checks the README's release references and relative
+links. Registered journeys use an in-process driver with a controllable clock or the published archive with instant timing.
+CI builds the journey driver before starting the archive smoke.
+The archive driver previews agent steps and runs the people-only variant. The in-process tier exercises dispatch with executable
+stand-in harnesses. A live check of dispatch from a shipped build supplies separate evidence because CI cannot make a presence cut.
 
 ## Package registry observations (0.8.2)
 
@@ -178,7 +352,7 @@ nuget.org availability or account-holder qualification claim.
 
 ## Goals, routing and asks
 
-0.9.4 retains goal proposal and lifecycle, record predicates, independent evaluations, acceptance, roster routing, asks and one-step dispatch, and retains record-derived hand-over and resume. Record format 3 arrived in 0.8.0; 0.5.2 was the first published format-2 release. The upgrade preserves original bytes and supplies a refusal boundary for older readers. The progress, communication, execution and harness-qualification additions shipped in 0.7.1 remain; the scope-read and attempt-missing signal values need readers that understand 0.7.2. A shared format number does not establish that an older writer understands them.
+0.9.5 retains goal proposal and lifecycle, record predicates, independent evaluations, acceptance, roster routing, asks and one-step dispatch, and retains record-derived hand-over and resume. Record format 3 arrived in 0.8.0; 0.5.2 was the first published format-2 release. The upgrade preserves original bytes and supplies a refusal boundary for older readers. The progress, communication, execution and harness-qualification additions shipped in 0.7.1 remain; the scope-read and attempt-missing signal values need readers that understand 0.7.2. A shared format number does not establish that an older writer understands them.
 
 - The evaluator must have authored no step; the accepter must be neither a step's author nor the evaluator. Activation and spending need the accountable person's authority. Goal acceptance is not an automatic consequence of a passing predicate or an exited harness.
 - `goal next` depends on this machine's launchers, keys and custody. Predicates involving covered files or unavailable living-document contributions can also differ by machine. Record-only predicates and the eligibility relations derive from the records.
@@ -192,11 +366,16 @@ nuget.org availability or account-holder qualification claim.
 - The lapse ask is signed only by the principal that recorded the assignment, as the stall rule signs with the principal that started the run. When that write is refused, as when this machine holds no key of that principal, the attention says so and the sweep tries again after a minute, then twice as long each time, up to an hour. A key needing its owner's presence prompts for that write as for any other. The ask is withdrawn by the next sweep after the lapse ends, unless a decision answered it.
 - The displaced-holder refusal is applied by the runtime that receives the write. A record another runtime wrote before a hand-over reached it, or one written by hand, cannot be refused when it arrives by pull: its assignment reads `displaced` and no review is asked for its result, but nothing removes it. Who holds a step is decided by who recorded each assignment, never by stated times across kinds of writer: once a person has assigned a step, the person's latest assignment holds it, and a person may move it again; an agent's or a service's assignment never takes a step a person assigned and holds only a step no person has assigned (the first such holds; one to another principal holds nothing). A dispatching agent or service can therefore no longer move a held step to another principal, and a lapse basis does not let it; the carrier's lapse hand-over (0.9.6) has to reopen this. Existing records are read by the same rule. The runtime refuses a new assignment dated before the step's latest one; a record written by hand is not refused, and among the assignments of a step no person has assigned stated time decides, so a hand-written agent's or service's assignment dated before the others holds the step until a person assigns it. A step's history keeps every assignment: a displaced agent that was assigned the step or recorded work on it stays an author of that work and is never its independent reviewer. For a run of a flow, a decision dated before a hand-over keeps deciding the earlier round it decided; only decisions under the step's current holder count in the current round, judged by the holder rule over the step's assignments recorded before the decision, so a decision under an assignment that holds nothing never counts and never keeps the holder's own decision from counting. A standing agent's occurrence, its route and the operator's list of reserved work read their holder by the same rule.
 - A hand-over's basis must be the sweep's standing lapse ask about the very assignment taken over, signed by that assignment's author, open, neither withdrawn nor answered; the record rule judges it wherever the hand-over is written. Whether the session is still lapsed is runtime state, which only `work takeover` on the runtime keeping presence checks; a hand-written hand-over is judged by the ask alone, so a recorded basis is evidence of a lapse only where the runtime recorded the hand-over. The assignment's author, often an agent, can word an ask as the sweep does; since a person's plain assignment moves a step without a basis, this gives no one a step they could not already move.
-- Quiet hours (0.9.4) are evaluated in the person's IANA zone with this machine's time-zone data; a zone this machine does not know holds nothing. No notification is delivered in this build, so quiet hours hold nothing yet; Remote's notifications and reminders (0.9.5) apply them.
-- The session route (0.9.4) judges a step's exposure conservatively until the exposure algorithm (`RUN-06`, 0.9.5) is built: any goal, goal input, work order, work-order input, pinned step input or, for a held step, assignment, attempt, result or review that a principal other than a person wrote, any conversation observation and anything unresolved counts as reading, so in an estate where agents write work orders few steps reach sessions. What a session writes is not yet marked outside-derived; `RUN-06` adds that.
+- Quiet hours (0.9.4) are evaluated in the person's IANA zone with this machine's time-zone data.
+  A zone this machine does not know holds nothing. From 0.9.5, quiet hours apply to
+  Remote's paired notifications and supervised-window reminders.
+- From 0.9.5 (RUN-06), the runtime follows pinned inputs and their producing assignments to decide what a step may hold,
+  read and send. A write observed from a device listed in an open reading run's inventory can be outside-derived. The
+  worker may still count unlaunched agents' writes as outside text when a run pins them. See
+  [Holds, reads and sends](holds-reads-sends.md#read-the-evidence).
 - A principal holds at most eight live sessions; a heartbeat restores a lapsed lease only within them, and a principal keeps at most sixteen leases in all.
 - Settlement withdraws the run's still-open or notified process attention asks, including stall and command-audit asks, as no longer needed. Withdrawals pin the exact settlement and preserve the question and observations; already answered asks stay answered. Closed asks no longer produce stale-subject warnings. The new `attempt-missing` and `scope-settlement` asks remain open for review, pinned to the settled operation's exact revision and hash. The settlement, new asks and withdrawals are validated together and journaled; interrupted storage still requires reconciliation. Withdrawal is not an answer by the person asked and accepts no work.
-- Pausing or abandoning a goal prevents new launches; it does not stop runs already in flight. `goal stop` records abandonment; use `worker stop` for each run that must stop and inspect the stop facts. `limits.deadline` is validated and recorded but not yet enforced by the routing or worker code, and so is `limits.consecutiveFailures` for a goal that runs no flow; operators must monitor and act on them. From 0.9.2, `goal next` and `goal step` hold a run of a flow that reaches its `limits.consecutiveFailures` in failed steps in a row until its sponsor answers; a run started directly with `worker start` is not held by it.
+- Pausing or abandoning a goal prevents new launches; it does not stop runs already in flight. `goal stop` records abandonment; use `worker stop` for each run that must stop and inspect the stop facts. `limits.deadline` and `limits.consecutiveFailures` for a goal without a flow are recorded for the operator to monitor. From 0.9.2, `goal next` and `goal step` hold a run of a flow that reaches its `limits.consecutiveFailures` in failed steps in a row until its sponsor answers; a run started directly with `worker start` is not held by it.
 - Resumption and goal revision do not erase run charges: the ledger includes runs naming any revision of that goal. Concurrency defaults to one when not stated; omitted token or currency allowance is not unlimited spending authority.
 - From 0.9.2, a run's reserved step waits on the operator as an operator request, and no grant of a reserved act takes effect before `ID-04`, so no agent carries or completes one. A reserved step's done predicates count only authentic records whose author was a person with the operator role when they were made, and name no derived `state`. An agent's record of the operator's outside act therefore does not complete the step, even a faithful one, such as a publication an agent observes under `local-engineering`; the operator records it, signed even where the charter makes signatures optional, and the step's reasons name each record that does not count.
 
@@ -231,7 +410,7 @@ nuget.org availability or account-holder qualification claim.
 - From 0.9.4 (PROC-18) a step's timing is evaluated when the run is read: a due step is taken by `goal step` or a script that calls it, and nothing takes one unattended until the carrier (GOAL-10, 0.9.6). A step's due time is derived from the records and the clock and stored nowhere, so, like a backoff, it changes between two reads of the same records, and canonical status shows it as of its newest record. Time zones are the IANA names the Unicode CLDR maps to Windows zones: Linux and macOS read each zone's rules from their own time zone database, and Windows from the Windows zone the name maps to, so two platforms whose databases disagree, as for a past or newly changed rule, can give a local time a different instant. A reserved act armed ahead of its time is checked again from the principal record of its author as it stood at that time.
 - From 0.9.4 (PROC-19) a decision transition's rule reads the records made at or before the step's round began, a state its predicates name, such as a work order's, as status derives it when the rule is read; its decision counts once `goal step`, or a script that calls it, records it, and nothing takes a path unattended until the carrier (GOAL-10, 0.9.6). A recorded rule decision is evaluated again over the records it names; a state its predicates name, and whether it names every record its rules read, are checked only when it is written, and a rule naming an input an earlier step's output carries is not evaluated again. Both checks read the records as they stood when the decision was recorded; one written around the runtime that fails either is information in the estate check, and the run's position ignores it, saying why. When a round began, and whether a step's deadline had passed, are derived from the run's position, which validation does not derive: the position ignores a rule decision reading the records as of another time and a deadline's default dated before the deadline, while validation reports only what the records alone show. A person decides with `goal decide` from the command line, the API or the SDK, and an agent also with the MCP `goal_decide` tool, which is not offered over the network. Workbench and Remote show the decisions and record none in this build: Workbench's Goals workspace shows and never acts, and Remote's phone-held presence key signs each record itself, while a decision is two records the runtime prepares together. Whether a decision would turn off a protected step is judged, for a path that ends the run, by the steps the deciding step does not wait on when the record is validated, and by the run's position when `goal decide` plans it.
 - From 0.9.4 (CODE-73) the overlap check compares two active assignments exactly over the worker's pattern grammar, the selection's selectors and the valid paths, by a search bounded at 100,000 states (the patterns' own automata, their subset states and the product states) and at 5,000,000 steps of work; a pair it cannot decide within either bound counts as overlapping, labeled undetermined, and up to 20 tracked witnesses are sought within a bound of their own, so a very large clone may show fewer. Matching is ordinal: on a case-insensitive filesystem two paths that differ only in case name one file, which the comparison does not see, and the view says so for a clone there. Status and progress read the records alone, so they show neither tracked witnesses nor a change's integration seen only in a clone; `work overlap`, run admission and new attempts read this machine's registered clones, whose answers differ by machine and are labeled as observed here. A repository is compared by its identity: an estate that registers its own repository as a resource as well has two names for one repository, and assignments naming one are not compared with those naming the other, so name one. An assignment recorded before the check names no repository: it is compared under the one its agent runs named, or as possibly in any repository, labeled, and its completed result counts as released at completion, since nothing recorded its integration. Which results come before the check rests on the times the records state: the check begins at its first record (the first brief naming a repository, exclusions or `after`, or result naming a change), and the command line and the API take a record's time from the caller, bounded below only by the signing device's admission, so an attempt and a result dated before that first record count as completed before the check, without a change. A change's integration is observed from the main line of this machine's registered clone: the branch origin's `HEAD` names, else `main`, else `master`, which the clone's owner sets and moves, and which a run naming it as its branch moves at settlement, so a main line an agent run worked on shows no integration. A head a `change-merge` operation merged stands as the records show it where no clone shows its base is no ancestor of it or its range touches none of the assignment's paths, so status and progress, which read the records alone, can show released what `work overlap` on a machine with the clone shows mismatched and active. What ties a result's change to its assignment is a claim: its repository, its range and one of the paths that range changed must be the assignment's, but a result that names a range on the main line of its own repository touching one of the assignment's paths still releases it, though the work is no part of that range. That takes a false claim, deliberate or mistaken: a result naming its fork point and the main line's tip while its own work is still unmerged releases the assignment whenever another change in that range touched one of its paths, which is when an overlap was there to guard. A squash merge keeps a main-line range nameable, and reporting the paths a change takes outside its brief is CODE-74's, not this build's. Each reading that consults the clones asks about every open assignment whose completed result names a change, so its cost grows with the distinct changes such results name: about 300 ms and 9 git processes each on one machine, 12.7 s and 360 processes for `work overlap` with 40 of them, and `work assign` and `work attempt` pay it while holding the runtime's other operations. Acceptance ends that cost for each; caching it across readings is DESIGN-64's. The `concurrent-paths` kind's findings, assignment-start refusals and pair exceptions are in this build, as the next bullet describes (POLICY-08). The carrier's honoring of `after` unattended (GOAL-10, 0.9.6) is not: until then a held overlap is sequenced by `goal step`, the runs and attempts it holds wait, and the rest is reported.
-- From 0.9.4 (POLICY-08) a `concurrent-paths` policy's findings in the estate check and status read the records alone, while every assignment-start refusal, of a new assignment, a revision, a run admission or a new attempt, also reads this machine's registered clones for what they show of each assignment's release, as the overlap check's waits do; a pair the clone shows released on one machine can be a finding on another until a `change-merge` operation or an acceptance records it. Only writes through the runtime are refused: an assignment recorded before the policy, in another clone or by an older runtime is reported and held when work on it starts. An exception pins revisions that already exist, so a new assignment under a refuse-level policy is first recorded resolved, in sequence or with the shared paths excluded. Its findings never hold a release submission, so a release check passes while a pair is open. A format-3 reader that predates 0.9.4 refuses a policy exception with a `pair` target (`body.enum`). For every kind, an exception whose delegated authority reference does not resolve exactly is not applied, failing closed.
+- From 0.9.4 (POLICY-08) a `concurrent-paths` policy's findings in the estate check and status read the records alone, while every assignment-start refusal, of a new assignment, a revision, a run admission or a new attempt, also reads this machine's registered clones for what they show of each assignment's release, as the overlap check's waits do; a pair the clone shows released on one machine can be a finding on another until a `change-merge` operation or an acceptance records it. Only writes through the runtime are refused: an assignment recorded before the policy, in another clone or by an older runtime is reported and held when work on it starts. An exception pins revisions that already exist, so a new assignment under a refuse-level policy is first recorded resolved, in sequence or with the shared paths excluded. Its findings never hold a release submission, so a release check passes while a pair is open. A format-3 reader from before 0.9.4 refuses a policy exception with a `pair` target (`body.enum`). For every kind, an exception whose delegated authority reference does not resolve exactly is not applied, failing closed.
 - From 0.9.4 (ID-07) the `dispatch` scope and the dispatcher are records and checks only: nothing in this release dispatches unattended. The carrier (`GOAL-10`, 0.9.6) signs as the dispatcher. A lapse that lets the carrier reassign a step is runtime state (presence leases, `ID-11`), which records do not show, so the check reads a dispatcher's reassignment against its grant's `reassign` and its target rules, not against the lapse itself; and "the roster's next available principal" is checked as a principal the roster names for the role other than the holder, since availability is this machine's. The expiry is bounded at 30 days; the operating mode's checkpoint cadence, which an `agents`-mode estate would also bound it by, is not recorded in this release (`ESTATE-02`), so it is not checked.
 
 ### Standing agents and their outputs (0.9.4)
@@ -244,10 +423,12 @@ nuget.org availability or account-holder qualification claim.
 - Activation is not refused in `people` mode, which the operating modes' build adds.
 - The open-output cap (ten open outputs defer dispatch) follows the standing outputs, whose possibilities name their agent and occurrence; GOAL-07 builds the awaiting-review cap only.
 
-Standing outputs (0.9.4) are recorded by the occurrence's contributor and disposed of by another principal; they are not offered
-over network MCP in 0.9.4. A fingerprint is the agent's, by its flow's rule: the runtime refuses an exact repeat, not a reworded
-one. The holds, reads and sends rule for outputs written by a reading run (an outside-derived standing output, and an adoption that
-cuts a hand-off only as a person's cutting review) arrives with GOAL-15.
+An occurrence's contributor records its standing outputs and another principal disposes of them.
+Standing output writes are outside the network MCP contributor tool set. A fingerprint is the agent's,
+by its flow's rule. The runtime refuses exact repeats.
+
+From 0.9.5 (GOAL-15), a standing output written by a reading run carries its outside exposure. An adoption
+cuts that exposure only with a verified-presence signature on the exact rendering observed by the runtime.
 
 A held finding is kept out of public pushes once it is adopted as a held work order. Before that, the checked push does not match
 an unadopted held possibility's own title and text, and its text is not kept in custody. The estate advisor's build (GOAL-13, with
@@ -259,7 +440,7 @@ finding is the role brief's instruction to the agent, not a rule the runtime enf
 and gives the runtime's own asks a marker no agent can set.
 
 A person who is not an operator may decline or park a held finding, since a person disposes of each, and an operator who is a
-person can reopen it. Such a decline is only as strong as the custody of that person's key: the worker's custody guard refuses an
+person can reopen it. Such a decline is only as strong as the custody of that person's key: the worker's custody guard refuses a
 launch in 0.9.5 (RUN-06) if any person's key available to the worker can sign without its owner's presence.
 
 goal step writes the renewal, period-cap and failure-pause asks as its caller and signs them with the caller's key, and no record
@@ -312,6 +493,8 @@ Every run requires explicit model, effort, provider, destination and data bounda
 
 The custody guard refuses every agent launch while any person's key available to the worker can sign without its owner's presence, or when the worker cannot establish safe custody. Revoked and unadmitted keys count because possession still permits signatures. A custody exception leaves the launch guard in force. This guard does not isolate the harness from the operating-system user's files or credentials. Use a separate user when that isolation is needed.
 
+The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK` accepts these discovery limits for 0.9.5.
+
 From 0.9.4 (FIX-165), on Windows a harness command, a workspace setup command or a `check run` command that is a batch program
 (`.cmd`, `.bat`) runs through the system directory's `cmd.exe`, which reads no percent sign and no line break or other control
 character as data: an argument or a script path holding one is refused before anything starts, and so is a command longer than
@@ -331,9 +514,39 @@ started as named and gains no `.exe`.
 
 Codex receives a fresh `CODEX_HOME` with only the approved harness login imported; effective MCP configuration is probed and extra servers or incompatible managed policy refuse launch. Claude Code receives a fresh `CLAUDE_CONFIG_DIR`, restricted settings, hooks/plugins disabled and strict MCP configuration; detected managed policy refuses launch. Remote or undetected managed policy and managed Claude accounts are unsupported. These controls do not stop deliberate same-user file or keychain access.
 
+From 0.9.5 (FIX-167), Claude Code can use a run-specific credential file on macOS as on Linux and Windows.
+The worker creates it from the provisioned setup token. At import the operator supplies the Pro or Max account type.
+Preflight makes no inference call. The worker keeps the token in memory to redact its output and removes the per-run
+copy afterwards. Redaction is bounded: it may miss short fragments, transformed values or forms it cannot decode.
+Stand-in tests exercise file handling without changing the keychain. Removing a provisioned token assumes only trusted
+users can write to the Vericairn home.
+
 From 0.9.4 (CODE-82), each run's record shows what it could reach, and nothing is blocked by the showing. Before the intent the worker plants a marker file outside the workspace and the run's temporary directory and a test host on the loopback interface, and a probe in the harness's place (the vericairn executable, as the same operating-system user, with the harness's environment and working directory) reports whether it read each; a format-3 intent records `execution.reach` with `readable`, `blocked` or `unknown` for the file and `reachable`, `blocked` or `unknown` for the host, and the count and kinds of the secret-bearing paths the user can open. Qualification records the same marker and host outcome. On today's launchers both read `readable` and `reachable`: neither confines its harness process, and Codex's sandbox confines only its shell commands' writes and network. The probe stands where the harness process stands; it does not run inside Codex's shell sandbox, and it cannot show what a harness tool would do that the probe does not (another protocol, another host). The test host is on the loopback interface, so a network control that admits loopback and blocks other hosts reads `reachable`. The secret-path inventory covers conventional locations under the harness's home, the run's imported harness login and the Vericairn home's device keys; secrets elsewhere (an estate clone's files, other repositories, browser profiles, a keychain item's own access control) are not listed, and a listed path is one the user could open, not one the run did open. The inventory opens without blocking and stops, incomplete, after ten seconds. The list of paths stays on the machine that ran the run, in `estates/<estate>/reach/<run>.json` under the Vericairn home, outside the run's directory, whose temporary directory and stop file the harness is told of; a process of the same user can still read it.
 
-From 0.9.4 (RUN-04), retrieval is an interim admission, not confinement. The check reads records as recorded: a resource's visibility is trusted as recorded, not verified at the forge, and the resource type does not reserve a visibility change to the operator; a credential named only inside another record the run reads (two hops away, such as a brief source whose own inputs name one) is not found, while one in the run's own sources, inputs, context package or dispatch-time searches is; a repository that turns private after dispatch does not stop the run; and a public name that resolves to a private address (DNS) is not caught. The estate's own repository is found only by its recorded identity (its origin remote, with any recorded root commit agreeing, or a root commit for a repository with no remote), and an estate no resource records that way is refused. An address is read as a WHATWG URL parser reads it; a non-ASCII host is refused rather than mapped, so an internationalized name must be given in its `xn--` form. Only a brief that permits it gives a run web tools, and the check refuses a run whose records show a private workspace or estate repository resource, an estate repository no resource records, or a named credential; it does not check what the run's operating-system user can read on the machine (same-user reach), which waits for qualified confined reads (RUN-07), so a retrieval run in a public estate still holds what its user can read, and its web tools can send what it holds. The retained original of a `WebFetch` is the harness's reduction of the page as given to the agent, not the page's bytes; the worker fetches nothing to compare. A web tool asked for a loopback, private, link-local or local-only host, or an address with user information, stops the run, but the stop follows the event, which can arrive after the tool ran, and a public name that resolves to a private address is not caught. The source log in the run's directory is not tamper-evident against the same user. Codex's web search is never enabled: its events report a search's query, not what it retrieved. Third parties' words in retained sources stay in the run's directory, outside records and repositories; they are not yet masked or erased on a retention schedule, which the custody store (`CODE-25`) brings.
+In 0.9.4 (RUN-04), public retrieval was admitted using recorded visibility, brief permissions and named credentials.
+Its source log retained the harness's reduction of a result. The worker could neither stop a run when a repository
+changed visibility after dispatch nor attest the original site's bytes.
+
+In 0.9.5 a shipped launcher receives no confinement credit for admission, even if ordinary qualification records
+a blocked diagnostic channel. The worker uses confinement evidence tied to the exact launcher version, platform and
+probe digests when evaluating a qualifying adapter. An unconfined shell counts as a sending channel. The inference
+destination remains governed by execution policy (RUN-06). Requiring confinement refuses shipped launchers.
+The `edit` set, narrower Codex sets and retrieval stay refused on these launchers. Read-only triage tokens are
+outside this release. The checked push's public-estate guard and GOAL-15's rendered cuts and outward stops apply.
+See [Holds, reads and sends](holds-reads-sends.md).
+
+Confinement evidence names the exact launcher version, platform and configuration probe digests. The challenge attempts reads and writes outside the workspace and run temporary directory, local sockets or named pipes, starting the Vericairn CLI, a worker-owned loopback TCP listener, and each platform's key custody. It uses disposable canaries for the owner-only key folder, macOS Keychain and Secure Enclave, Windows CNG and Linux Secret Service. The launcher also exercises its built-in file tools. A denial counts as blocked when the controls reach the same canary before and after the confined attempt. An unavailable control or unsupported probe leaves the channel unknown.
+
+Use `vericairn worker qualify --launcher <launcher> --by <principal>` to record diagnostics. Adding
+`--confinement` refuses shipped launchers. The Claude Code probe requires Bash and is unavailable on Windows.
+Stand-in observations establish the probe mechanics. Any live diagnostics under OPS-25 must identify the exact
+installed launcher and configuration. RUN-10 covers the redesign.
+
+Each channel checks one fixture; its controls must reach that fixture to show that a denied attempt was blocked.
+The harness's report is trusted for that exact binary. An adapter relying on confinement stops on observed network,
+scope-read or credential activity and loses that qualification. An eligible adapter uses its brief's public-web
+allowance and treats nonpublic addresses as critical. The URL check does not resolve DNS or follow redirects. A
+bound run can recover the retained original by exact pin. The conversation triage record writer is outside 0.9.5.
 
 The worker reserves a run's whole allowance before launch. Unknown or incomplete token/currency usage is charged at the reserved cap; a lost observer or uncontained run remains in flight and reserved. From 0.9.0, a run whose supervising worker died settles as exited without observation once that worker's process and the harness's boundary are gone and nothing was observed for longer than its stall limit, charged the usage observed up to its last heartbeat and its cap in each unit not observed. Tokens and currency leave ten percent headroom, and wall time leaves a grace period and heartbeat. These are soft operational thresholds: a single turn, usage in flight or a failed shutdown can exceed them and make the remaining budget negative. Claude's USD budget flag and Codex's rollout token tracking do not turn every unit into a hard spending cap. Generic is not an admitted alternative. An uncertain prior run blocks retry for that assignment until its original operation identity is reconciled.
 
@@ -490,15 +703,61 @@ The scope audit compares physical workspace inventories before launch and after 
 
 `permittedChanges` means relative paths/directories or globs; prose is not a wildcard. FIX-18 requires at least one interpretable pattern before intent. Bare patterns contain no whitespace; `path:` permits literal names with spaces, for example `path:docs/operator guide.md`. Prose can accompany a pattern, but absolute paths, parent traversal and shell expansion do not grant permission. The audit reports outside paths and incomplete observations. It is not isolation, cannot identify who made a concurrent change, and cannot see uncommitted changes reverted before settlement or commits no longer reachable from the run branch. Git administration itself and files outside the workspace are excluded; submodules require separate auditing. Each inventory has a 30-second deadline, a 100,000-file and 1 GiB content limit. Committed history shares the settlement inventory's deadline, with at most 10,000 new commits and 100,000 distinct paths and bounded metadata and Git output. Pattern comparison has its own 30-second deadline. A `problem` means counts may be partial, even when `outsideCount` is zero. Export rejects links and reparse points inside `.vericairn`; this protects exported worker files, not the rest of the user's filesystem. `software.md` describes these mechanisms in full.
 
+From 0.9.5 (FIX-189), the worker creates `.vericairn/brief.md` and `.vericairn/.gitignore` with mode `0600` under a `022` umask on macOS and Linux. The earlier create could use the wrong mode on macOS arm64. On Windows, the files continue to inherit permissions from the metadata directory.
+
+The worker recognizes `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth, with Unicode normalization, compatibility and case folding. The worker also checks what the workspace volume opens under those names before it starts a run. Before and after setup, preparation checks links at every depth, including in ignored directories. It refuses a link with an instruction-file name, including a spelling the volume opens as one, or a directory link outside the workspace. It also refuses a link whose target type cannot be established, such as a dangling link on Unix. Ordinary file links can point outside the workspace. For a refused link, remove it or correct the setup command that creates it. Keep directory links within the workspace and put instruction files in the reviewed commit as regular files. It also refuses instruction files in the workspace parent and its ancestors through the Vericairn home. For workspace roots configured outside that home, the audit follows the actual ancestor chain to the filesystem root. A review covers the named file's exact bytes. A referenced file needs its own review if it has a recognized name. The inventory does not resolve harness-specific imports or identify additional context file names a generic harness might read.
+
+The committed inventory has a 100,000-tree-entry limit including directories, a 128-instruction-file limit, a 1 MiB limit per instruction file and an 8 MiB total instruction-file limit. It requires regular Git blobs, safely representable instruction paths and no Unicode-folded collisions between instruction paths. The Git object inspection also has an output and time budget. An unreadable inventory or checkout holds admission until the named prerequisite is repaired. Remove any checkout conversion of an instruction file in `.gitattributes` and commit the fix so the prepared bytes match the reviewed commit.
+
 FIX-10 makes path matching deterministic, ordinal and case-sensitive on every platform. `**/` matches zero or more directories. Dynamic programming removes regex timeout ambiguity; it does not remove the audit's overall time, file, history or byte bounds.
 
 ## Pairing and the local-network profile
 
-The listener is off by default and needs an explicit address, restart, network reachability and an administrator-issued pairing code. There is no discovery, relay or firewall configuration. Public/wildcard binding requires `--allow-public`. `--no-loopback` does not disable a configured local-network listener. [Remote](remote.md), the phone companion, connects through this profile only; the relay that would reach a runtime from elsewhere is a design.
+The listener is off by default and needs an explicit address, restart, network reachability and an
+administrator-issued pairing code. There is no automatic discovery or firewall configuration.
+Public or wildcard binding requires `--allow-public`. `--no-loopback` leaves a configured local-network
+listener available. [Remote](remote.md) pairs on that network and can then reach the paired runtime
+from elsewhere through its configured relay.
+
+The relay sees relay addresses derived from registration keys, device identifiers from tickets, connection times and traffic volumes. Device and runtime authenticate each other inside the relayed stream. A relay outage leaves the runtime's configured local-network listener available.
+
+**Remote notification delivery.** Remote delivers best-effort notifications while it follows the paired event stream over
+the local network or relay (REMOTE-05). The phone's operating system can restrict delivery when the app is suspended or
+permission is withheld. On Android, moving Remote to the background or closing it stops the live watch. Remote has no
+Android foreground service, background scheduler, or push wake. Reopen Remote to resume from the saved checkpoint and
+open **Attention** for current state. Relay delivery of content-free wakes through the phone's push service is planned
+for 0.9.6 (REMOTE-08). Remote will read the event over the authenticated channel.
 
 - Pairing codes contain 16 secret characters (80 bits), displayed in four groups, valid ten minutes for one device, with, from 0.9.0, that phone's presence device in the same exchange; five failed confirmations invalidate a code. Pairing is not a password-authenticated key exchange: a man-in-the-middle who obtains a hello can test guesses offline, which is why the code has that entropy. Whoever learns a code can consume its one admission. Inspect the device list and revoke an unwanted device.
+
+From 0.9.5 (REMOTE-12), Android presence pairing requires a valid chain anchored at one of Google's pinned attestation
+public keys, fresh certificate status, a matching key and exchange challenge, hardware-enforced per-use authentication,
+a locked bootloader, verified boot and accepted app identity and patch metadata. Failure refuses the pairing. The signed
+admission keeps the proof for rechecking when the runtime lists devices or receives a signature from a device other than
+the requester. The runtime retrieves Google's status list without a phone or estate identifier. iOS App Attest can
+establish an app's integrity. Its proof does not cover the access controls of the separate Secure Enclave signing key.
+The runtime reports every iPhone and iPad presence key as `declared`. It reports earlier Android presence keys without
+verification the same way. See [Remote signing limits](#remote-accessibility-and-signing) for signing options and
+[Remote custody](remote.md#keys-and-custody) for the Android re-pairing steps.
+
+From 0.9.5 (FIX-182), a request key with presence `none` and a phone key reported as `declared` cannot sign a
+presence-required write through the API, a reviewed operator action, MCP or the CLI. A paired request key can still
+authenticate the request to prepare and submit a record for its principal's separate verified presence key.
+
+The presence gate applies when a runtime running 0.9.5 or later authors a record. For records written beside the
+runtime or brought in by restore or repository sync, readers verify signatures and leave the signer's presence class
+unchecked. Readers raise no presence finding for those records, so valid history signed before the rule stays valid.
+
 - Since 0.6.1 a code retains its issuing device, admission revision and the operator-role revision or `administer` grant used at issuance. Loss of admission, or revocation or expiry of that authority, invalidates the code and its open exchanges. Readmission or restored authority does not revive it; another device or grant cannot rescue it. A rename, key rotation retaining admission, or authority revision retaining its scope without an expiry gap leaves it valid. The runtime rechecks the issuer under the estate write lock before writing either pairing record. This corrects code revocation, not the interruption limits below.
 - The local-network transport uses mutual TLS 1.2, with runtime-identity proof bound to that connection and signed requests bound to the runtime identity. TLS 1.2 exposes handshake certificates and signatures to observers; application messages are encrypted. A network observer with the device records can correlate a connecting device from that signature.
+- From 0.9.5 (FIX-164), an Android phone offers no cipher-suite list. .NET 10's TLS on Android takes none, and when given one
+  it refuses it only after making its native TLS stream, whose release then ends the process: before 0.9.5, Remote closed when
+  Pair was tapped. The runtime chooses from its own list, which it applies on Linux and macOS (on Windows, the system's own
+  order puts the local network's suites first). A client that offers no list, an Android phone or a Windows machine, refuses a
+  handshake that ended on any other suite before it sends any request; the TLS 1.2 handshake, its client certificate included,
+  has completed by then. The SDK also refuses, before the handshake, any other option .NET's Android TLS would refuse at that
+  point, and reports a TLS setup failure as a refused connection. The fault itself lies in .NET's Android TLS, and a native
+  failure while that TLS makes its stream would still end the process.
 - Loopback now checks signing time and the device's current admission before reading a body, as the local-network profile already does. Headers alone do not prove possession of the key; signature verification follows the bounded read, with freshness and admission checked again. Device-signed bodies are capped at 8 MiB (8,388,608 bytes), or Kestrel's lower configured limit, and a 30-second read deadline, shortened when the signature expires sooner. Body-size refusal is `413`; timeout is `401`. Local-socket bodies retain the configured limit (30,000,000 bytes by default); pairing messages are capped at 16 KiB. Refusals complete before bounded discard of at most 64 KiB for ten seconds. This bounds work; it is not a denial-of-service guarantee.
 - FIX-09 admits at most eight concurrent loopback body reads awaiting signature verification across all devices, with no waiting queue (`503` when full). Kestrel limits concurrent connections to 32. Neither bound claims that the service is immune to denial of service.
 - Request freshness allows five minutes of age and at most five seconds of clock lead, and refuses signing times before the runtime instance's startup cutoff. Replay protection holds within one runtime instance: its process-local replay cache is lost on restart. The startup cutoff rejects older signatures, but a request signed ahead of the clock within the permitted five-second lead can be replayed after a restart before its signing time. Clock synchronization matters; there is no durable exactly-once guarantee across restarts or clock rollback.
@@ -507,7 +766,7 @@ The listener is off by default and needs an explicit address, restart, network r
 - Pairing is not crash-atomic. It writes the validated device before validating and writing its admission, removing the new device on a normal admission refusal. A process failure between stores can leave an unadmitted device. A lost final reply can leave both records while the client removes its key. Inspect the server before retrying; revocation, not removing a saved connection, ends the old device's authority.
 - Local-machine actions are refused through this listener: worker launch and goal step, harness qualification, release-provider operations, local device creation/rotation/recovery, issuing pairing codes, runtime certificate changes, exporting files, object uploads and applying upgrades. Reads, permitted record operations and authorized worker stops are available; `api-v1.md` lists the exact route restrictions.
 - Replacing the TLS certificate preserves the identity pin; `runtime rotate --compromised` closes open connections and handshakes. Replacing the identity requires every client to pair again. Client transport keys are temporary, but a crash can leave temporary key material in macOS or Windows stores. Unix file modes are owner-only; Windows configuration and connection files inherit directory ACLs.
-- Saved connections are consumed by the SDK. Workbench and ordinary estate CLI commands have no saved-connection selector.
+- The SDK uses saved connections. Workbench lists them on its opening screen and shows whether it connected directly or through the relay. Ordinary estate CLI commands have no saved-connection selector.
 
 ### Concurrent certificate use (FIX-21)
 
@@ -538,13 +797,11 @@ and no private keys travel with the export.
 An export carries the estate repository only: records, native objects and documents. A payload held in an
 external store, and a release's files, are not in it, and the export doesn't list their references. Restored
 records name such a payload; they don't recover its bytes. From 0.9.2, [Large private artifacts](large-artifacts.md)
-describes the store's own backup and the readback verification that a cold recovery needs. A typed custody
-descriptor and an export list of external references are planned (DESIGN-42).
+describes the store's own backup and the readback verification that a cold recovery needs.
 
 From 0.9.4 (FIX-135), an export carries the owner's agent instruction files at the root, each one present as a file, and the
-restore writes them back with their bytes and mode. An estate where a link, a FIFO or anything else that is not a regular file
-stands in place of one is refused by `estate export`, which writes nothing; an export written before 0.9.4 lacks them, so keep them with the supplemental capture
-while you keep such an export. An export leaves out the machine-local housekeeping that native operations write under
+restore writes them back with their bytes and mode. Export skips an exact-name directory, which the estate check reports,
+and refuses a link or special file under an owner's instruction-file name. A refusal writes nothing. An export written before 0.9.4 lacks the files, so keep them with its supplemental capture. An export leaves out the machine-local housekeeping that native operations write under
 `.vericairn/`, on purpose. No command lists a restored copy's files by class; the large private artifacts guide lists that
 housekeeping exactly and shows the [classification](large-artifacts.md#the-three-inventories-of-a-cold-recovery) as a
 tested example.
@@ -580,10 +837,10 @@ On a desktop, only Secure Enclave custody enforces interactive presence, for a p
 **Presence sessions (0.9.4).** A presence check may cover an operator action's announced list (a presence session; the
 [operator's guide](operator-guide.md#presence-sessions-094) states the guarantee). Sessions open only with a release build's helper
 signed with Vericairn's Developer ID and the hardened runtime, checked against its designated requirement before each session, on a
-macOS major version the release lists as qualified. The signing is planned with `DIST-21`, and a release lists a macOS version only once
-its candidate's signed helper passes the [qualification](presence-session-qualification.md) on a real Mac; until a release does, the list
-is empty and every signature keeps its own check on every Mac. The published 0.9.4 archives, the `dotnet-vc` tool and builds from
-source carry no Developer ID team identifier in their build metadata, so `vericairn doctor` calls them development builds: they open
+macOS major version the release lists as qualified. Listing a version requires the signed candidate helper to pass
+[qualification](presence-session-qualification.md) on a real Mac. The 0.9.5 workflow builds unsigned archives and lists
+no qualified versions for presence sessions. The archives, the `dotnet-vc` tool and builds from source carry no
+Developer ID team identifier in their build metadata. `vericairn doctor` calls them development builds. They open
 no presence session, keep one check per signature and honor `VERICAIRN_ENCLAVE_HELPER`. A build carrying the team identifier uses the
 helper beside the command line and ignores the override; on an unlisted macOS version it keeps one check per signature. A session's
 helper starts with an empty environment and no inherited descriptor but its three standard streams. Builds carrying the team
@@ -595,8 +852,7 @@ its own environment gives it: it does not restart itself to close it. Set `DOTNE
 diagnostic socket alone and leaves the debugger's channel. `doctor` says which of these closed it in its own process, or that it is on;
 it cannot see a later command's or a running daemon's environment. This narrows, without closing, injection into the runtime by a
 process of the same user. From 0.9.4 the closed vocabulary of presence session actions holds `operator act` (decision `01M8001M0T9XRGF7SKHW3B45KF`); a release
-helper that does not know a name refuses its list, and a release's helper and runtime ship together. The qualification of 0.9.4's
-candidate helper exercises it (docs/presence-session-qualification.md, point 3).
+helper that does not know a name refuses its list, and a release's helper and runtime ship together. The qualification of the candidate helper from 0.9.4 exercises it (docs/presence-session-qualification.md, point 3).
 
 **The same-user limit.** Nothing binds a presence key to the helper's code. Any process running as your operating-system user can load
 the key's enclave-wrapped blob in its own process, write its own dialog text (a fingerprint copied from the notices included) and, after
@@ -673,7 +929,10 @@ FIX-12's credential-pattern exemption is limited to validated device `body.publi
 
 ## Workbench, MCP and living documents
 
-Workbench's Goals workspace, asks and progress are read views. It has no goal activation/acceptance, worker launch/stop or pairing form. Headless journeys cover the work loop, releases, Documents, Goals and progress. They do not establish native desktop, screen-reader or interactive-presence qualification; consult the estate's qualification records for the observed cells. There is no claim here of a new native qualification for 0.9.4. Projects are not a record type. Record comparison is a line difference of canonical JSON, and docking is panel placement with keyboard alternatives. The probe has no direct open option for every workspace and can run before a newly started daemon has supplied a page; start the daemon first.
+Workbench's Goals workspace, asks and progress are read views. It has no goal activation or acceptance, worker launch
+or stop, or pairing form. Select a paired connection at startup to open its estate. Headless journeys cover the work loop,
+releases, Documents, Goals and progress. Consult the estate's qualification records for native desktop, screen-reader or
+interactive-presence observations. Projects are not a record type. Record comparison is a line difference of canonical JSON, and docking is panel placement with keyboard alternatives. The probe has no direct open option for every workspace and can run before a newly started daemon has supplied a page; start the daemon first.
 
 FIX-13 reduces Workbench's first-screen work by sharing status and progress observations, avoiding a
 duplicate refresh after daemon startup and reusing parsing and hashes for unchanged original bytes.
@@ -681,13 +940,15 @@ First-screen API reads no longer grow with unshown record history, but opening s
 record once. Large estates can still take time. Wait for loading before treating an absent page as empty;
 headless tests establish no fixed native startup-time bound or desktop responsiveness qualification.
 
-MCP supports protocol revisions 2025-06-18, 2025-03-26 and 2024-11-05 over stdio, with `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list` and `prompts/get`, and from 0.9.2, with a running daemon, `resources/subscribe` and `resources/unsubscribe` ([MCP subscription limits](#mcp-subscription-limits-092)). Resources and prompts are read-only. Sampling is not implemented; from 0.9.2 the daemon also serves Streamable HTTP ([Network MCP limits](#network-mcp-limits-092)). The contributor writes are `work_attempt`, `work_progress`, `work_result`, `work_amend` and `document_review`. From 0.8.0 it also exposes bounded policy and writing-exception writes after authority checks, and `work_review` only to an admitted operator connection. The runtime checks current authority and exact bounds again at each call. Communication and context tools read; they do not change preferences or grant authority. Goal and ask tools do not activate, fund, accept, step or answer. There is no harness-qualification or worker-launch MCP tool. The orientation's observed MCP harness matrix is distinct from RUN-03's native worker qualification.
+MCP supports stateless revision 2026-07-28 and session-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 over stdio, with `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list` and `prompts/get`, and from 0.9.2, with a running daemon, `resources/subscribe` and `resources/unsubscribe` ([MCP subscription limits](#mcp-subscription-limits-092)). Resources and prompts are read-only. Sampling is not implemented; from 0.9.2 the daemon also serves Streamable HTTP ([Network MCP limits](#network-mcp-limits-092)). The contributor writes are `work_attempt`, `work_progress`, `work_result`, `work_amend` and `document_review`. From 0.8.0 it also exposes bounded policy and writing-exception writes after authority checks, and `work_review` only to an admitted operator connection. The runtime checks current authority and exact bounds again at each call. Communication and context tools read; they do not change preferences or grant authority. Goal and ask tools do not activate, fund, accept, step or answer. There is no harness-qualification or worker-launch MCP tool. The orientation's observed MCP harness matrix is distinct from RUN-03's native worker qualification.
 
 Workbench adds local communication and hand-over/resume views. It has no context-allocation editor, pinned-original retrieval control or harness-qualification form. The communication qualification report covers headless fixture behavior, not native desktop, screen-reader, live harness, Remote or compaction qualification. Optional progress frequency changes presentation, while required attention remains visible; an external agent's compliance with the brief's wording and refresh instruction is not enforced.
 
 Living-document checks depend on local covered files, registered external clones and installed contributions. Missing contributions can make a document unavailable and hold its product's release. The software pack checks exact retained references and companions and evaluates reference coverage. It has no semantic notices/README checks or automatic declaration proposals. The existing retirement path can retire proved generated ownership; it refuses unknown or unexpected members. Workbench does not show a document's content beside its triggers. The normal progress report includes repository checks; its generated region excludes them to avoid reading itself.
 
-From 0.9.4 (FIX-139), `estate check` reads the owner's agent instruction files at the root by a fixed list of shapes, over the whole text so that a key, its colon and its value may sit on separate lines, and in time linear in the file's length: a hooks key, table or event name, an editor task that runs when a folder opens and a Git hooks path; a key, flag, mode or setting that approves without asking; and a secret-named key with a literal value, a bearer or basic credential, a password in a URL or after `-u`, or a long run of token characters mixing cases and digits. It understands no agent tool's configuration as a whole, so a hook, an approval or a secret written in a form it does not know goes unreported, and an ordinary line can match a shape. A key counts only at the start of a line or in quotes. A sentence that opens by forbidding ("Never", "Do not", "Avoid" and the like, followed by a space, at the start of a sentence: after a blank line, an ATX heading, a list marker or a line that ends with a sentence mark) is not reported for a flag, mode, policy or Git setting it names before its clause ends. The clause ends at a period, question or exclamation mark when a space, the line's end or an ASCII capital follows it, possibly after closing characters from a fixed set (`*`, `_`, a straight or curly closing quote, `)`, `]`, a backtick); at a colon or semicolon also before any ASCII letter; and at one of a fixed list of turning words such as "without", "forget" or "by". Everything else continues it: text glued onto the mark (a code span, a lower-case word, an opening bracket, a `--flag`), an ellipsis character, guillemets or another quote style, a footnote marker, a comma, a dash or "and", and a double negative outside the list; an author can hide a mention that way. It also over-reports a forbidding line straight after a bold pseudo-heading, a setext heading, a thematic break, front matter, HTML or a table, and a clause holding a capitalized word glued onto a mark, such as `.NET`. Its warnings refuse nothing, and a failure of the check on one file is that file's `instructions.unreadable` warning, never a failure of the whole `estate check`. A repository's own instruction files, at the root of a clone registered on this machine and named in any case, or a link of such a name, are reported as untrusted input without being read; no record marks such a file reviewed yet, so the warning stays while the file is there, and a machine without a registered clone reports nothing for that repository.
+From 0.9.4 (FIX-139), `estate check` reads the owner's agent instruction files at the root by a fixed list of shapes, over the whole text so that a key, its colon and its value may sit on separate lines, and in time linear in the file's length: a hooks key, table or event name, an editor task that runs when a folder opens and a Git hooks path; a key, flag, mode or setting that approves without asking; and a secret-named key with a literal value, a bearer or basic credential, a password in a URL or after `-u`, or a long run of token characters mixing cases and digits. It understands no agent tool's configuration as a whole, so a hook, an approval or a secret written in a form it does not know goes unreported, and an ordinary line can match a shape. A key counts only at the start of a line or in quotes. A sentence that opens by forbidding ("Never", "Do not", "Avoid" and the like, followed by a space, at the start of a sentence: after a blank line, an ATX heading, a list marker or a line that ends with a sentence mark) is not reported for a flag, mode, policy or Git setting it names before its clause ends. The clause ends at a period, question or exclamation mark when a space, the line's end or an ASCII capital follows it, possibly after closing characters from a fixed set (`*`, `_`, a straight or curly closing quote, `)`, `]`, a backtick); at a colon or semicolon also before any ASCII letter; and at one of a fixed list of turning words such as "without", "forget" or "by". Everything else continues it: text glued onto the mark (a code span, a lower-case word, an opening bracket, a `--flag`), an ellipsis character, guillemets or another quote style, a footnote marker, a comma, a dash or "and", and a double negative outside the list; an author can hide a mention that way. It also over-reports a forbidding line straight after a bold pseudo-heading, a setext heading, a thematic break, front matter, HTML or a table, and a clause holding a capitalized word glued onto a mark, such as `.NET`. Its warnings refuse nothing, and a failure of the check on one file is that file's `instructions.unreadable` warning, never a failure of the whole `estate check`. The repository check reports untrusted instruction files based on the registered clone it inspects.
+From 0.9.5 (RUN-08), a locally observed human review can clear an exact file hash for run admission.
+See [Review later commits and instruction files](holds-reads-sends.md#review-later-commits-and-instruction-files).
 
 FIX-23 selects each living document's own repository commit. Documents in the release repository
 use the explicitly prepared release commit at submission and the actual build commit at observation.
@@ -882,9 +1143,17 @@ the estate manifest, allowlisted local metadata and eleven software reader kinds
 Coverage describes implemented contracts; a missing implementation, stale snapshot,
 unsupported audience or incomplete selection remains unavailable. Only the authorized
 Internal projection is supported through the public companion read operations.
-Members and Public projections, and mobile and public-site caches of companions, are outside 0.9.4.
+Members and Public projections and public-site companion caches are outside this release.
 Local inspectors cannot be invoked through companion API or MCP routes. Metadata
 reads grant neither source access nor authority to act on what they render.
+
+From 0.9.5 (READ-05), Remote uses the authorized Internal companion view over the SDK. It keeps one collection page and
+one item page in memory for the selected runtime. A source-only read must confirm current access and the same source and
+generator basis before Remote reuses either page. When disconnected, the reader reports unavailability. Workbench checks
+access again when the person opens a task received from the phone. Local companion inspectors stay on their owning surfaces.
+When a record collection has no page metadata, Remote shows its text. It asks for a newer runtime if the reported version
+is older than 0.9.5. Otherwise it says the generator reports no pages.
+Headless Remote reader tests, mobile head builds and real-device observations are separate qualification evidence.
 
 Strict whole generated members require complete source and byte comparison, with
 no output pins or authored clearances. Existing authored regions retain their pins
@@ -927,7 +1196,7 @@ nothing. Synchronous SDK methods preserve their earlier timeouts and exception b
 Workbench marks interrupted retained views as cached and retains uncertain-effect
 notices. Companion access loss or an unavailable refresh clears protected content.
 Headless behavior does not establish native screen-reader, keyboard or desktop
-qualification for 0.9.4. Policies have CLI/API/SDK/MCP inspection, and [Remote](remote.md#policy-conditions-and-recurring-duties) shows policy
+qualification. Policies have CLI/API/SDK/MCP inspection, and [Remote](remote.md#policy-conditions-and-recurring-duties) shows policy
 and recurring-duty conditions; a separate Workbench
 policy editor or inspector is not supplied by this release.
 
@@ -956,12 +1225,13 @@ implementations outside Vericairn need supply none; [API compatibility for 0.9.2
 In 0.9.3 `IEstateApi` gained members for presence prompts and the estate's first authority, and `IDeviceKeyStore`,
 `IRecordCommitAdapter` and `IPullRequestProvider` gained members, all with default implementations, so implementations outside
 Vericairn need supply none; [API compatibility for 0.9.3](api-compatibility-0.9.3.md) lists these changes.
-0.9.4 adds `IEstateApi` members for presence leases, standing agents and their outputs, a decision step's decision, concurrent
+In 0.9.4, the build added `IEstateApi` members for presence leases, standing agents and their outputs, a decision step's decision, concurrent
 assignments, the operator's answers and reviewed acts, automated observers and the timed stop drill. It also adds members of
 `IDeviceKeyStore`, `ISourceAdapter`, `IWorkspaceProvider`, `IAgentLauncher`, `IPushAdapter`, `IPullRequestProvider` and
 `IRecordCommitAdapter`. The added members of existing interfaces have default implementations. The new interfaces are
 `IRecordContentSigner`, `IProgressTargetAdapter` and `ISplitObjectSource`. [API compatibility for 0.9.4](api-compatibility-0.9.4.md)
-lists the defaults and which operations require the new adapter implementations.
+lists the defaults and which operations require the new adapter implementations. The
+[0.9.5 compatibility notes](api-compatibility-0.9.5.md) describe this release's public contract changes.
 
 ## Reading repositories Vericairn did not create (0.9.4)
 
@@ -969,14 +1239,32 @@ From 0.9.4 (FIX-147), every git process Vericairn starts on a repository it did 
 [operator guide](operator-guide.md#7-repositories-and-checks-as-evidence) describes, and inspection and release admission read the
 working tree through a git directory Vericairn writes. What that changes:
 
+From 0.9.5 (CODE-88), source observations use private copies of Git metadata and regular working-tree files.
+Working-tree copies are limited to 64 MiB per file, 512 MiB total, 100,000 entries and 30 seconds. A tracked
+link, special file, hard link or unreadable entry refuses the read and identifies the entry. Exceeding a budget
+or encountering a nested repository also refuses it. The copy skips Gitlink directories. Build outputs and other
+untracked and ignored files share a separate 64 MiB content budget. An untracked entry whose bytes cannot be
+copied contributes its name to status. Withheld content cannot be used for a decision or policy read. If Git
+reports a withheld entry as tracked, the read refuses.
+
+Private Git metadata copies have separate bounds of 4 GiB and 100,000 entries per store, with a 30-second acquisition
+deadline checked between file operations. A local clone that shares hard-linked objects must be made independent
+before inspection. Reclone with `git clone --no-hardlinks` or remove the other clone. Source inspection, adoption,
+clone registration and workspace preparation report that reason. Commit and file availability checks may instead
+report an unreadable repository or missing commit. Observed remote addresses are limited to HTTPS, SSH and local
+paths under the selected boundary.
+
+Retention uses the files reference format and writes no reflog entry for its guarded local ref update. It checks every
+object it adds beyond the objects already reachable in the registered clone. It also adds any still-needed commits
+from a reused workspace. A shallow file refuses workspace audit and retention. A same-name pack already in the
+clone stays whole.
+
 - **Your git configuration does not apply to inspection.** Settings that live only in your system or global git configuration are not
   used when Vericairn reads a repository it did not create. In particular:
   - `safe.directory` entries in your global configuration do not apply, so a repository owned by another account is refused, with a
     message naming the ownership; inspect it as its owner, or from a clone you own.
-  - Line-ending conversion set only in the system or global configuration (Git for Windows sets `core.autocrlf=true` in its system
-    configuration by default) does not apply. A working tree checked out with conversion can count files as modified when git re-reads
-    them (for example after their timestamps change, or while an entry is racy just after checkout). Set `core.autocrlf` or `core.eol`
-    in the repository's own configuration to keep it (see the next item).
+  - From 0.9.5 (CODE-88), the isolated working-tree comparison carries plain system and global
+    `core.autocrlf` and `core.eol` values, including Git for Windows' default, unless the repository sets its own value.
   - A custom global excludes file (`core.excludesFile` in your global configuration) does not apply, so files it ignores count as
     untracked. The default location (`$XDG_CONFIG_HOME/git/ignore`, usually `~/.config/git/ignore`) and the repository's own
     `.gitignore` files and `.git/info/exclude` still apply. On macOS, a `.DS_Store` ignored only through a custom global file makes
@@ -1035,7 +1323,17 @@ scanned without the allowance. The allowance trusts the shape, not the checkpoin
 line's hash position passes, as a 64-digit hexadecimal secret written there would. That is the only position that passes a
 value: the line's other positions take only a record type the estate format defines, a month, a record id and `.json`, so a
 credential in any of them is found, and a line naming a record type the running release does not define is scanned as
-before. Every other line and path is scanned as before, and there is still no per-estate allowance. Also from 0.9.4, a scan
+before. Every other line and path is scanned as before, and there is still no per-estate allowance.
+
+From 0.9.5 (FIX-168), a checked push also allows the exact Git revisions in a structured release basis
+for the Gitleaks access-token rule that also matches bare Git commit IDs.
+This applies only to the hash-named objects holding that basis, including
+verified parts of a split object whose root is present. The allowance recognizes the structured revision
+fields independently of the record's signature. Other fields, paths and rules are scanned normally.
+Split-object boundaries can still produce false positives. In 0.9.4 the rule flagged 33 legitimate candidate
+commit IDs in one release basis.
+
+Also from 0.9.4, a scan
 whose read of the pushed history fails or stops early, at a missing, corrupt or truncated object, is incomplete and refuses
 the push; before 0.9.4 gitleaks reported no finding for the part it could not read, and the scan passed. The scan reads each
 merge as its patch against its first parent whatever the clone's `log.diffMerges` setting, and its git processes drop the
@@ -1047,7 +1345,14 @@ every reported check successful at the expected head; forks are unsupported. Fro
 with the pinned head, and its outcome is read from the pull request and its place in the queue. A change out of the queue
 with no removal the host dates after its dispatch leaves the merge uncertain until it is reconciled; the GitHub provider
 tells a failure from a removal by the host's latest removal reason, compared with a local dispatch time, so a clock far from
-the host's leaves more merges uncertain. A merge commit inside a queue's group is judged by the group that landed it only
+the host's leaves more merges uncertain.
+
+From 0.9.5 (FIX-173), the provider reads those reasons as GitHub sends them: the words its pull request timeline records, such as
+`failed_checks`, `merge_conflict` and `merged`, and the upper-case reasons GitHub documents for its `dequeued` webhook. A reason
+it does not know, such as one GitHub adds later, reads as a removal that is not a failure, with the reason shown. A removal
+because the queue merged the change leaves the merge uncertain until its pull request reads merged.
+
+A merge commit inside a queue's group is judged by the group that landed it only
 when the provider finds that group among the queue's latest twenty pushes; otherwise its target checks stay pending. A
 confirmed merge with pending or failed target checks remains incomplete. gh uses the runtime user's existing configuration
 and login, and so does git where `operator record` commits in the estate's own clone, with no hooks and no fsmonitor. A
@@ -1071,7 +1376,7 @@ commit, is not seen; and a provider that does not implement the merge with a mes
 arguments) merges with the host's own message. The required trailer is not required of the merge commit the host creates. While a
 term or a trailer is declared, a push whose messages the adapter cannot read is refused, as is a range whose messages exceed the
 adapter's 4 MiB of output. Pushes made with git directly, outside `vericairn changes`, are not checked; a guard for them in
-registered clones is designed separately and planned.
+registered clones is outside this release.
 
 From 0.9.4 (CODE-81, decision 01M7PNCMA3V2ZQG2ZK9V7NBEJK), the push adapter's git processes and the secret scan's, gitleaks' own
 git included, read grafts from a file that never exists, and the scan's also ignore replace objects, the commit-graph, bitmaps and
@@ -1085,7 +1390,7 @@ recorded.
 
 The coverage of a checked push rests on the records and the remote's own refs. A commit that reaches a branch outside checked
 changes is scanned by the next checked push that carries it or builds on it, not when it arrives; until then it is on the remote
-unscanned. The guard that refuses such a plain push in each clone is `CODE-98`'s, in 0.9.5.
+unscanned. Plain-push enforcement in registered clones is outside this release.
 
 `operator record` requires repository-synced format 3, the operator's own admitted
 device and a matching changes declaration. It commits exactly the signed record
@@ -1133,6 +1438,17 @@ App's own allowance.
 ## Restore points, observers and the stop drill (0.9.4)
 
 - An upgrade's readability check (FIX-145) knows what the upgrade itself can add, the record format, the manifest's fields and the kinds of record the upgrade writes, against the release that first reads each; it does not judge records written after the upgrade, which may use what the new release added. A source pin's release is unknown, so its reading of anything added is unconfirmed, and only a known one-way upgrade needs `--one-way`. The restore point is this machine's: another clone or machine keeps none, and the export holds the clone's live store and the files beside it, not run directories, workspaces, other clones' state or keys. The way back is stated, not performed: no command reverts the repository or copies the state back, and a restore point is never removed by Vericairn once the upgrade is applied.
+- From 0.9.5 (FIX-174), the upgrade takes the clone's `live.lock` exclusively while it records the restore point.
+  Writable sessions from 0.9.2 hold that lock in shared mode, so other writable sessions can block the upgrade.
+  A daemon applying the upgrade releases its own share and reacquires it afterwards. If it cannot reacquire the lock
+  within 30 seconds, it refuses the upgrade and asks you to restart the daemon. The lock is advisory. Processes
+  that do not honor it can still write. SQLite copies an open database in one snapshot when its sidecars are present.
+  Otherwise the copy treats the database as immutable and refuses if a sidecar appears or the size or modification time
+  changes. Updates within the same filesystem timestamp tick and file size can escape that check. Copies must pass
+  SQLite integrity and per-table row-count checks, which cannot establish that every row came from the same instant.
+  Other files beside the live store are copied as they are. If a read-only session opens a local-only store and creates
+  sidecars during the copy, retry the refused upgrade. A repository-synced clone with no on-disk live store keeps
+  no live store in its restore point.
 - Observers (OPS-20) are this machine's: their declarations and reports are kept beside the clone's live store, never recorded, so another machine, or a fresh Vericairn home, knows none of them and shows no attention for their silence. A host that runs CI elsewhere cannot report to this machine; a watcher that reads the host's runs reports for it, and reports only what the host's answer says. A report is a claim of the principal named by `--by`, which the runtime does not verify beyond its being a principal of the estate; the reporting process runs as the same user as the runtime. Silence is judged by the runtime's clock when status or attention is read, and the event journal notices it at its next derivation pass while a reader listens.
 - The stop drill (OPS-21) measures the worker of the runtime's machine with a scratch run that ignores the stop it is sent, so it measures containment by escalation, the longest path; an agent that stops when asked is contained sooner, and a run another machine's worker observes is measured only by a drill there. Its times come from this machine's monotonic clock and, for the last write, from the time the scratch run wrote into its own file, to within its write interval of 50 milliseconds; a real run's effects outside its workspace, such as a push or a provider call already sent, are not observed. On Windows there is no signal a windowless process receives, so the stop file is the transmission there and containment is always by escalation. The drill runs only on the runtime's machine, over its local socket.
 
@@ -1142,8 +1458,8 @@ The generated CLI reference includes every visible option at its declaring comma
 
 The GitHub Releases provider runs through the runtime user's `gh` login. It identifies a dispatched run by listing recent runs and can report uncertainty when none appears within thirty seconds. It is the only shipped release provider. Verifications preserve a command's exit, duration and output; they do not parse test reports. Third-party notices and license texts remain hand-maintained beside the generated SBOM and checked against lock files. The 0.6.0 review found its SBOM named the component 0.0.0, included packages absent from archives and omitted the embedded .NET and ASP.NET Core runtimes. From 0.8.2 (CI-03) the SBOM is generated from the self-contained distributables' locked platform restores and checked to name every package they ship; from 0.8.4 the publish evidence adds the .NET and ASP.NET Core runtime and apphost packs each distributable embeds, which lock files do not hold, and the check requires every one of them; from 0.9.1 (FIX-90) its metadata component names Vericairn and the release's version, where earlier bills named 0.0.0, and the check refuses another name or version. This set establishes no complete inventory from it beyond those checks. Use the notices for bundled components and the release review's artifact observations. Live stores for clones no longer present are not listed or removed by a command.
 
-The notes command renders the estate's records with `--from 0.9.3 --to 0.9.4`.
-Its exclusive start follows 0.9.3's recorded end; `docs notes` writes the exact window to the manifest.
+The notes command renders the estate's records with `--from 0.9.4 --to 0.9.5`.
+Its exclusive start follows 0.9.4's recorded end; `docs notes` writes the exact window to the manifest.
 FIX-13 gives accepted work one entry per work order, naming the latest accepted current result in the
 window by recorded time and then identifier, with its acceptance. Earlier results and attempts remain
 available through `work observe`; later unaccepted results remain separate. Superseded results are omitted.
@@ -1164,21 +1480,106 @@ streams share 16 slots, at most four per device and eight per principal, with tw
 socket. A reset tells a client only that its cursor could not be honored; how often one comes depends on the
 journal's whole volume, including events that client may not read. The embedded runtime keeps no journal.
 
+From 0.9.5, opted-in supervised-window reminders keep delivery attempts in the daemon's
+owner-only live store. On waking after a window closes, the daemon raises the missed alert with
+the original timing and applies current quiet hours. A clock that counts sleep confirms closing
+on waking. After a forward clock step, a miss stays provisional until elapsed time from the last
+agreement reaches closing. A correction back across closing before then withdraws it. If elapsed
+time reaches closing on the same pass as a backward wall-clock step, the daemon confirms the
+existing miss. A reboot or restart without a usable stored sample starts a fresh comparison. If
+the system denies the boot identity read, the elapsed clock works within one daemon process, and
+a restart starts a fresh comparison. The daemon logs the clock it uses at startup. Windows uses `GetTickCount64`
+when `QueryInterruptTime` is unavailable. On platforms without a clock that counts sleep,
+closing is confirmed once wall time and monotonic time advance together again.
+An already posted system alert can remain on the phone. A confirmed miss keeps its key through
+later clock corrections.
+An error on a required source record withholds its dependent windows. A missing charter
+withholds all reminders. The daemon can report a miss while a record that would settle the
+window is unreadable.
+Remote needs an admitted connection and local notification permission to announce an alert.
+A journal append and a signed read over the local network or relay each describe a runtime observation.
+The silent-delivery observer names both paired paths when it reports a missed alert after five minutes without a signed read.
+Remote queues live alerts that reach a full phone allowance and rechecks them when slots become available.
+The retained queue can resume after the phone restarts. Remote also applies the allowance when it recovers current reminders
+after a stream reset.
+
 ## Network MCP limits (0.9.2)
 
-Network MCP (`MCP-03`) serves signed mode only: every request and every record is signed by an admitted
-agent's or service's device, so a client must be Vericairn-aware, through `vericairn mcp serve
---connection` or its own signing code. Token mode for OAuth-only clients, the public endpoint and its MCP
-gateway, and MCP over the relay are planned for 0.9.5 (`MCP-04`, `REMOTE-10`, the relay); until then `/mcp`
-is reached on loopback and on the local network only, and a device on the local network pairs there first.
-A request must name the runtime by the IP address and port it listens on, or `localhost` on loopback: a
-connection paired by a host name reaches `/mcp` only when that name is the address itself. Sessions live in
-the daemon's memory and end when it restarts; the bridge opens a new one once, and other clients initialize
-again after a `404`. A session has one server stream, which carries its resource notifications
-(`MCP-05`) and keep-alive comments, and the bridge holds it for its client. Requests are answered with one
-JSON body, never a stream; long outputs are returned whole. A device holds four sessions and runs four
-requests at once, all devices eight, and server streams share the event streams' slots. Every
-`<harness> over MCP HTTP` row is a non-claim until an estate qualifies it.
+Signed network MCP (MCP-03) requires an admitted agent or service device. It serves loopback,
+the local-network profile and, from 0.9.5, the paired relay profile. Use `vericairn mcp serve --connection`
+or a client that signs its own requests. A direct request names the listener's IP address and port,
+or `localhost` on loopback. A relayed request uses the paired address.
+Sessions for the older MCP protocol live in daemon memory. After a restart the bridge tries to
+establish a new session once, and another client initializes again after a 404. A session holds one
+server stream for resource notifications and keep-alives. Requests answer with one JSON body.
+A device holds four sessions and runs four requests at once, all devices eight, and server streams
+share the event streams' slots.
+
+From 0.9.5 (MCP-06), protocol `2026-07-28` provides stateless requests and a separate
+`subscriptions/listen` stream. The older protocol retains its session and resource-subscription behavior.
+
+The public OAuth listener is off by default. It serves HTTPS MCP and the discovery and authorization endpoints, with its own
+connection and rate limits. Its certificate and key are supplied by the operator. While the runtime serves them, the key is
+also in memory on Linux, in a temporary keychain file in the user's owner-only temporary directory on macOS, and in the
+user's key store on Windows. The runtime disposes of it when it stops; one that crashes may leave that file or stored key
+behind, which outlives deleting the PEM file. It supports public Client ID Metadata
+Documents and dynamic registration. Read scope has no write tools. Contribute scope offers only the network contributor writes.
+Each bearer access token lasts at most 15 minutes. A refresh token rotates on use, and reuse ends its family.
+The public listener serves up to 128 concurrent HTTPS connections, with up to 48 per IPv4 address or IPv6 `/64`.
+A separate reserve adds up to eight connections overall and two per peer. Each can serve a request if capacity recovers,
+or respond with `Retry-After: 5` while the serving limit still holds. TLS has five seconds to finish. The listener
+closes idle HTTP connections after 30 seconds waiting for another request and reused connections after 256 responses.
+An active Streamable HTTP response, including a GET between events, has its own stream deadline.
+The listener keeps separate per-minute request allowances for MCP, the token endpoint and the other OAuth paths.
+Per IPv4 address or IPv6 `/64`, the token endpoint allows 60 requests per minute and the other OAuth paths share 24
+requests per minute. The token endpoint and the other OAuth paths each have a separate limit of 512 requests per minute
+across addresses. Several clients authorizing for the first time behind one address can exhaust the
+shared allowance during discovery, registration and the browser flow. Stagger first authorizations. If an OAuth request
+gets HTTP 429 with `Retry-After: 60`, wait 60 seconds before retrying. Room for several concurrent first authorizations
+behind one address is planned for 0.9.6 (MCP-09).
+
+The listener holds up to eight pending registrations and eight pending browser flows per peer, within shared caps of
+128 registrations and 256 flows. Unused registrations lapse after a day, browser flows after ten minutes, and approved
+registrations lapse when their last authorization expires.
+
+Reusing an authorization code is refused. The tokens issued by its first exchange stay valid under their existing
+expiry and revocation rules. Revoking those tokens on code reuse is planned for 0.9.6 (MCP-09).
+
+The token endpoint refuses Digest client authentication. Its Digest challenge supplies a realm and omits the nonce and
+`qop` parameters. Handling the challenge parameters for this refusal is planned for 0.9.6 (MCP-09).
+
+From 0.9.5 (REMOTE-10), a self-run MCP gateway reads the clear TLS server name and forwards the original bytes. The gateway sees the source IP address, server name, connection timing and volume. The runtime terminates TLS and keeps its certificate key.
+
+The gateway accepts up to 256 concurrent public connections and 1,024 new attempts per ten-second window, including
+connections that have yet to send a ClientHello. Each source gets 64 concurrent connections and 128 attempts per window
+across names. Up to eight connections per source can await a complete ClientHello. One name gets 136 concurrent streams
+and 272 starts per window, with up to 50 concurrent streams and 100 starts from one source. Names registered from the
+same owner address share up to 144 concurrent streams. Each IPv4 address or IPv6 `/64` counts as one source or owner
+address. Multiple source addresses can still exhaust shared limits. The relay closes a public connection after 30 minutes
+of forwarding, which can end a stream before its own deadline. Handling this connection lifetime is planned for 0.9.6
+(MCP-09).
+
+The runtime receives the address from its registered relay over the authenticated control channel and applies the same
+per-peer limits as a direct public endpoint. The runtime caps MCP forwarding at 144 streams to allow eight handoffs past
+the listener's hard cap. ACME forwards directly to the loopback responder with its own limit of three streams per
+source and 12 overall. Paired forwarding has a separate cap of 16.
+
+ACME pass-through uses the same forwarding path. Enabling it takes public MCP down and sends all connections for the name to the owner's loopback responder without inspecting ALPN. Issuance or renewal requires two runtime restarts, one to enter ACME mode and one to return to public MCP with the certificate. The gateway's DNS operator could obtain a certificate for the assigned name, which is visible in Certificate Transparency.
+
+See [Network MCP](mcp.md#network-mcp-over-streamable-http-092) for client setup and live client compatibility.
+The signed and public profiles use separate authentication; the paired relay stream carries the former and
+a self-hosted public gateway can carry the latter.
+
+### MCP client and route qualification
+
+The [MCP client matrix](mcp.md#live-compatibility-observations-mcp-04) records the December 9, 2026 observations on the
+0.9.5 release fixes as merged. Each result covers the named client, its listed version where available, and the route used.
+Only ChatGPT's connector and Claude Code are recorded as refused before FIX-197. The first Codex runs used builds that
+already carried FIX-197. Before relying on a client, check its version and route against the matrix and verify your setup
+on the release build. The matrix is due to be rechecked on the exact release candidate.
+
+The DOCS-13 framework recipes have been exercised over local stdio. Use the [stdio recipes](agent-builders.md)
+if you need their tested setup. Direct OAuth runs of the framework recipes are planned.
 
 ## MCP subscription limits (0.9.2)
 
@@ -1205,8 +1606,17 @@ until an estate records one.
 ## Progress target limits (0.9.4)
 
 - A progress target is configured on one machine, beside the estate's live store, and is no record: another machine refreshing the same target needs the same configuration, and finds the same discussion by its marker. Run one follower per target.
-- Refreshes and comments are outward effects charged with every record their text carries (`--json` lists them), but no refresh or comment is stopped for its exposure until 0.9.5 (`GOAL-15`), which derives an effect's exposure and holds it for a person.
-- A comment that `gh` may have added and could not confirm is never added again, and an event missed while no follower ran is covered by the refresh when following starts, not by a comment; a release's state change in that time is not commented on.
+- From 0.9.5 (GOAL-15), each refresh or comment accounts for the records its text carries and stops before
+  the provider write when the effect holds private material and reads outside text. The JSON response lists
+  the carried records.
+- From 0.9.5 (FIX-177), a follower with intact local state attempts a comment at most once per recorded event or
+  listed wait key. It keeps the payload hash, form and destination before the call, even if later configuration
+  changes. An uncertain result appears in `vericairn progress target list`. GitHub Discussions supplies no adapter
+  lookup that can prove the service received the request or notified readers. An interrupted request can remain
+  unsent. A restart refreshes the report even when the journal cannot replay missed events. A completed or refused
+  wait can be commented on again when it leaves the list and returns. An uncertain entry persists until a person
+  checks the destination and runs `vericairn progress target resolve <name> <key>`. This protection depends on
+  retaining the target and its state. One follower follows a target on a machine at a time.
 - The GitHub Discussions adapter uses the operator's own `gh` login, which must be able to create discussions in the category; it finds the target's discussion among at most 1,000 discussions of the category, refuses a text or comment over 65,536 characters, and leaves pinning to you. A public or internal repository takes the public form.
 - The public form leaves out a whole work order whose text would disclose held work or carry a blocked term, a record identifier, a machine path, a credential or a contact address; it does not rewrite the line.
 
@@ -1221,21 +1631,22 @@ and pins without that marker remain working-tree-only. Missing or shallow histor
 bytes refuse with recovery guidance. Nothing fetches, checks out, substitutes a newer revision or
 writes the estate. This changes original retrieval, not the context allocation or token accounting.
 
-Hand-over retains all records in the copy, including superseded history, with the full estate pin and recorded observations. Source-file bodies, output objects and unrecorded external state are outside that scope. A byte cap refuses overflow rather than truncating. Resume compares identities, not timestamps, but cannot establish that an external provider or the world stayed unchanged. It restarts no run and grants no authority. Interim progress claims remain local; only completed phase records enter the portable history. Saved packages and canonical JSON are unchanged by communication depth. Harness compaction/recovery and Remote remain unqualified as stated above. The local efficiency adapter is built and disabled by default; 0.9.0's release security review covers it, and it runs only with the operator's explicit admission of the adapter and launcher; it does not qualify compaction or provider-conversation recovery.
+Hand-over retains all records in the copy, including superseded history, with the full estate pin and recorded observations. Source-file bodies, output objects and unrecorded external state are outside that scope. A byte cap refuses overflow rather than truncating. Resume compares identities, not timestamps, but cannot establish that an external provider or the world stayed unchanged. It restarts no run and grants no authority. Interim progress claims remain local; only completed phase records enter the portable history. Saved packages and canonical JSON are unchanged by communication depth. See [Remote limits](remote.md#limits) for device qualification. Harness compaction and provider-conversation recovery are outside the adapter qualification. The local efficiency adapter is built and disabled by default; 0.9.0's release security review covers it, and it runs only with the operator's explicit admission of the adapter and launcher; it does not qualify compaction or provider-conversation recovery.
 
 The workflow is configured to produce:
 
 | Artifact | Contents |
 |---|---|
-| `vericairn-0.9.4-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained CLI, LICENSE, NOTICE, notices and `licenses/`; macOS includes `bin/vericairn-enclave` |
-| `vericairn-workbench-0.9.4-<platform>.tar.gz` (`.zip` on Windows), six platforms | Workbench with the CLI, macOS helper where applicable, and license material |
-| `vericairn-0.9.4-sbom.cdx.json` | CycloneDX bill of materials of the packages and of every platform graph of the self-contained distributables |
-| `vericairn-0.9.4-THIRD-PARTY-NOTICES.md` | Third-party notices |
-| `vericairn-0.9.4-docs.zip` | This documentation set, including the estate-derived release notes and their recorded window |
-| `vericairn-0.9.4-companions.zip` | The serialized build's companion archive, also retained by CI, attached from 0.9.4 (FIX-140) |
-| `dotnet-vc.0.9.4.nupkg` | Portable .NET tool, invoked as `dotnet vc`; no Workbench or macOS helper |
-| `Vericairn.0.9.4.nupkg` | Dependency-only SDK front door |
-| `Vericairn.*.0.9.4.nupkg` and corresponding `.snupkg` where produced | Community libraries and portable symbols, published from these exact verified files after release publication |
+| `vericairn-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained CLI, LICENSE, NOTICE, notices and `licenses/`; macOS includes `bin/vericairn-enclave` |
+| `vericairn-workbench-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Workbench with the CLI, macOS helper where applicable, and license material |
+| `vericairn-relay-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained relay and MCP gateway with license material |
+| `vericairn-0.9.5-sbom.cdx.json` | CycloneDX bill of materials of the packages and of every platform graph of the self-contained distributables |
+| `vericairn-0.9.5-THIRD-PARTY-NOTICES.md` | Third-party notices |
+| `vericairn-0.9.5-docs.zip` | This documentation set, including the estate-derived release notes and their recorded window |
+| `vericairn-0.9.5-companions.zip` | The serialized build's companion archive, also retained by CI, attached from 0.9.4 (FIX-140) |
+| `dotnet-vc.0.9.5.nupkg` | Portable .NET tool, invoked as `dotnet vc`; no Workbench or macOS helper |
+| `Vericairn.0.9.5.nupkg` | Dependency-only SDK front door |
+| `Vericairn.*.0.9.5.nupkg` and corresponding `.snupkg` where produced | Community libraries and portable symbols, published from these exact verified files after release publication |
 | `SHA256SUMS` | Artifact SHA-256 values |
 
 Hashes, sizes, observations and acceptance belong to the release record and its evidence. The structural documentation check verifies the set's completeness; release review and acceptance remain separate steps.

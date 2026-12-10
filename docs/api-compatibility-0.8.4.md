@@ -326,8 +326,8 @@ renderer and its prohibition on output-pin dependencies retain their contract.
 
 The additive record fields remain in format 3. The readable record companion
 implementation advances to `vericairn.records/readers/3`; prior golden versions
-remain retained. See [Templates](templates.md) and the
-[generated record reference](reference/record-reference.md).
+remain retained. See [Templates](templates.md) and the generated record reference, or run
+`vericairn records describe` with the record type.
 
 ## Presentation templates (TPL-COMMS-01)
 

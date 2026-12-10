@@ -5,9 +5,10 @@ of one and never a separate estate. It uses the same presentation, state languag
 
 This guide describes Remote's pairing, attention, work, decision and policy views, added in 0.9.0 with REMOTE-01 to REMOTE-03
 and POLICY-05, with the estate's history line and the stops of its runs from 0.9.2, the presence key that alone signs a
-decision on the phone (REMOTE-11), from 0.9.4 answering asks with their recommendations in one act (OPS-16), and signing every ready item in one reviewed act (OPS-24). It is a **developer build**: it is not in an app
-store, and no real-device qualification is recorded for it. From 0.9.5 (REMOTE-04), Remote can request interventions, inspect
-worker observations and prepare desktop tasks for Workbench.
+decision on the phone (REMOTE-11), from 0.9.4 answering asks with their recommendations in one act (OPS-16), and signing
+every ready item in one reviewed act (OPS-24). See [Remote build availability](limitations-and-platforms.md#archive-dependencies-and-remote-builds).
+From 0.9.5 (REMOTE-04), Remote can request interventions, inspect worker observations and
+prepare desktop tasks for Workbench.
 
 ## What this build does
 
@@ -33,8 +34,7 @@ worker observations and prepare desktop tasks for Workbench.
     and request. In the desktop CLI on the dispatching runtime, review and close the exact request for the
     stopped push, pull request opening or merge, then resume the pinned operation. Remote shows eligible
     rendered decisions in full before requesting phone presence to sign. The runtime accepts verified Android presence signatures on
-    instruction-file reviews and run reconciliations through the SDK. The phone workflows for those two
-    actions are **planned in REMOTE-13**. [Exposure views](holds-reads-sends.md)
+    instruction-file reviews and run reconciliations through the SDK. Use the SDK or the desktop CLI for those two actions in 0.9.5. [Exposure views](holds-reads-sends.md)
     From 0.9.4 (OPS-22), below them, the possible todos: the optional operator requests status shows in their own section, each
     with its recommendation, destination, guide and the commands that fetch its kit and close it on a machine with the estate; they
     hold nothing, and Remote closes none of them in this build.
@@ -100,27 +100,29 @@ or request an access change.
 
 ## Accessibility
 
-TalkBack and VoiceOver speak heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
-headings in its Headings rotor. The bridges convey numeric levels in spoken names, and the Android bridge omits the headings
+Remote exposes heading levels and whether disclosures are expanded or collapsed. VoiceOver includes Remote's
+headings in its Headings rotor. The bridges convey numeric levels in accessible names, and the Android bridge omits the headings
 from TalkBack's heading navigation. The iOS bridge has no native checkbox trait, so VoiceOver speaks “checkbox” in the
-label and reads the checked state as its value. TalkBack receives native button, checkbox, radio button and edit field roles.
+label and reads the checked state as its value. The Android bridge exposes native button, checkbox, radio button and edit field roles.
 Action buttons, offered answers and confirmation checkboxes speak their visible name before their extra help.
-TalkBack reads the label of the most recent intervention observation followed by the result.
+On Android, the most recent intervention observation's accessible label is followed by its result.
 VoiceOver activation focuses an editable field for keyboard entry and gives multiline fields a spoken hint. Avalonia's
 iOS bridge omits a native edit field role, and its Android bridge omits the native multiline flag.
 
 Activate a picker or disclosure header to open it. Selecting a picker option closes the list. Dismissing a picker
 returns focus to the control that opened it. A checked system alert closes the picker and focuses Attention.
 Estate choices include the
-acting account and runtime address. TalkBack receives native picker roles and reads the field labels with the selected
-values. The Android bridge advertises both expand and collapse actions regardless of the current state. Remote uses
+acting account and runtime address. The Android bridge exposes native picker roles and field labels with the selected
+values. It advertises both expand and collapse actions regardless of the current state. Remote uses
 standard activation for pickers and disclosures, and speaks the current expanded or collapsed state with the label.
 The iOS bridge has no native picker role or expanded state. VoiceOver receives the picker as a button with its field
 label and selected value. The estate, run, request and ready-item pickers open a native list on iOS. Swipe to a choice
 to hear its label and whether it is selected. Double-tap to choose it and return to the picker.
 
-TalkBack can navigate list rows and their actions. The Android bridge omits native collection and item metadata,
-including the total row count and each row's position.
+The Android bridge omits native collection and item metadata, including the total row count and each row's position.
+See [Remote accessibility limits](limitations-and-platforms.md#remote-accessibility-and-signing) for TalkBack focus,
+larger text, and reduced motion. See [language availability](limitations-and-platforms.md#language-and-first-use).
+
 VoiceOver reads the summary of each Attention, Work and assignment card in one swipe and includes its selected state.
 Primary Attention summaries also speak “heading level 2.” The following swipes reach the card's individual actions,
 including **Guide** under Possible todos. Informational Attention rows include their details in the summary.
@@ -151,7 +153,8 @@ Open **Preferences** from the drawer. Choose the categories you want and set not
 **Show category**. To opt in, choose at least one category, select the **Enable notifications** checkbox and save the
 preferences. The button in the phone permission panel also saves the selected categories with delivery on. Either route
 opens the platform permission prompt when required. **Show category** adds the category in Remote. The system alert uses generic
-text. Tapping it opens **Attention** at the top for the paired account that received it, through an authenticated read. If the
+text. Tapping it opens the paired account's Attention through an authenticated read. See the
+[notification navigation limit](limitations-and-platforms.md#remote-navigation-and-review). If the
 notice can no longer be checked, Attention explains its currentness. Open a notice from Preferences and use Back to return to
 the **Open notice** action at its prior scroll position. If an exact approval is waiting for confirmation when you tap a
 recognized alert, Remote closes the preparation and keeps the draft before opening the recipient's checked Attention.
@@ -162,10 +165,8 @@ The phone permission panel waits for your answer before giving Settings directio
 follow those directions and return to Remote.
 **Save notification preferences** confirms that the account settings were saved even if the phone still needs posting permission.
 
-Remote 0.9.5 follows live notifications over the paired local-network connection while the app is open. On Android, putting
-Remote in the background or closing it stops the live watch. This build has no Android foreground service, background
-scheduler or push wake. Reopen Remote to resume from its saved checkpoint, subject to the runtime's delivery rules. Open
-**Attention** for current state.
+See [Remote notification delivery limits](limitations-and-platforms.md#pairing-and-the-local-network-profile) for when
+the phone can receive notifications and how to check current Attention.
 
 The November 30 Android rerun found the account had saved categories with delivery off, which kept Remote from opening
 the event stream. Enabling delivery and granting Android permission connected the stream, posted the three pending asks
@@ -406,23 +407,8 @@ records or cancel any remote effect. Preserve uncertain originals for reconcilia
 
 ## Left for 0.9.6
 
-REMOTE-17 follows up on these parts of Remote in 0.9.5.
-
-- Tapping a notification opens **Attention** at the top. In 0.9.6, Remote will select the item that triggered the notification
-  and bring it into view.
-- If Remote opens a saved decision review while the current one is unavailable, use **Back** to leave it. The follow-up will
-  check that you return to the original item at the same scroll position. If **Next page** or **Previous page** in a readable
-  collection fails, **Back** can take you out of the collection. It will return you to the page you were reading if that page
-  is still available.
-- After you switch accounts in **Preferences**, **Back** can follow the route from the previous account. It will take you to
-  the new account's **Home**. When you confirm an exact approval, Remote already returns to the original review. It will also
-  restore focus and scroll position before the phone asks for your presence.
-- When you open an ask, screen-reader focus starts on the question, so moving forward can skip the recommendation above it.
-  Move back to hear it. In 0.9.6, moving forward through the ask will reach the recommendation.
-- If you leave a decision review after Remote sends the record, the screen can show the runtime's answer and still ask you
-  to confirm again. Remote sends the original only once. The extra line will go away, and a refusal in a batch will show its
-  findings as well as the refusal message.
-- **Sign out of this phone** clears all pairings. In 0.9.6, you will be able to forget one pairing and keep the other accounts.
+See [Remote navigation and review limits](limitations-and-platforms.md#remote-navigation-and-review) for the behavior
+of notifications, Back, ask reading order, review outcomes, and sign-out in 0.9.5.
 
 ## Policy conditions and recurring duties
 
@@ -577,8 +563,8 @@ Re-enroll such a device at the desk if it needs to sign as a presence device. Bo
 can still use their admitted request keys for authorized requests. The API continues to accept a requesting device's
 signature on its own prepared record when that write is otherwise authorized. Remote uses a separate presence device for
 decisions, acceptances and reviewed acts, which the runtime refuses for a `declared` key. A locally held `declared` key may
-still prompt you before the runtime refuses the submission. Complete the review and sign on the desktop in Workbench or
-use an eligible Android pairing. Simulator and CI builds observe no phone prompt.
+still prompt you before the runtime refuses the submission. See [Remote signing limits](limitations-and-platforms.md#remote-accessibility-and-signing)
+for signing alternatives. Simulator and CI builds observe no phone prompt.
 
 To replace an older Android pairing, update Remote, obtain a new pairing code for the same principal and choose **Add**
 on the Remote home screen. Enter the same runtime address and the new code, then choose **Pair**. The new connection replaces
@@ -633,12 +619,17 @@ Keep the temporary signing project, team and provisioning details local.
 
 From 0.9.5 (CI-12), continuous integration builds both heads in the merge queue's full gate, which every change passes
 before it merges, rather than on each pull request: iOS on macOS, Android on Linux. Installing on a real iPhone needs
-your own Apple signing; Remote is not distributed through the App Store or Google Play.
+your own Apple signing. See [Remote build availability](limitations-and-platforms.md#archive-dependencies-and-remote-builds).
 
 ## Limits
 
-- No real-device qualification is recorded; simulator and CI builds prove neither, including the presence prompt on iPhone and
-  Android.
+- On November 30, a developer-signed build on a Galaxy A16 (Android 16) exercised local-network pairing and used the
+  phone's presence key to sign an answer, a result review, and gated pause and stop requests. The presence key can use
+  a fingerprint or device PIN.
+- On December 7, TalkBack read the drawer correctly on the Galaxy A16. See [Remote accessibility limits](limitations-and-platforms.md#remote-accessibility-and-signing)
+  for the observed Attention focus defect and pending settings checks.
+- On December 5, a developer build on an iPhone 15 Pro Max exercised pairing, navigation, notifications and VoiceOver
+  labels. See [Remote signing limits](limitations-and-platforms.md#remote-accessibility-and-signing) for iPhone.
 - Pair on the runtime's local network. With a relay configured, Remote tries that local address first and uses the
   relay when that address does not reach the paired runtime. The path Remote's client takes appears beside the connection state
   on Home and Nodes. A successful check over either authenticated path renews a 24-hour ticket once eight hours have passed since
