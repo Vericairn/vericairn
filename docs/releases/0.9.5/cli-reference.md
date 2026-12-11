@@ -3079,12 +3079,12 @@ Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T21&#58;40&#
 
 ## Generation basis
 
-Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
+Build commit: `e0cfc6ff38862a7d5d76675de8fcd369280384dd`.
 
 Generator: `vericairn.software/cli-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:07e5994bc80b9a6c04ebd1729e530f11d414c91a58a4dd53a36c68ae24814e59`.
+Input digest: `sha256:895f8998adbe9f15f6e3f82c3b26efe5a6c216e270005ffa9bd0f3cb8ed44280`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;commands&#46;json | `sha256:0121171cc807eec63f86af337405bf836210755199bf386c431d218081655634` | 183087 |
+| inputs&#47;commands&#46;json | `sha256:0e6af96bb89925b8b3ad97060d219197f9a08e03f52fd68a2852c0a85f56a9e0` | 183087 |

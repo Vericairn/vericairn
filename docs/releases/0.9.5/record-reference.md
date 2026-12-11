@@ -922,12 +922,12 @@ Build version: 0&#46;9&#46;5; provenance instant: 2026&#45;12&#45;10T21&#58;40&#
 
 ## Generation basis
 
-Build commit: `b36db3ce59d5bf3de4e604f18175513643afbc4c`.
+Build commit: `e0cfc6ff38862a7d5d76675de8fcd369280384dd`.
 
 Generator: `vericairn.software/record-reference/1`; implementation: `vericairn.software.companions/1`; source digest: `sha256:8051f72e0ab3f1c701a6815a44352bfdf7a1b99f0cda1d07f7d3241217b422b1`.
 
-Input digest: `sha256:5f097af7566ed7b8f8d74fd85331a2a785b3229c4382a84668eff40287a2fa31`.
+Input digest: `sha256:85881b95f07c8468306bf28163c492d405c4f424db8b746ae1de7cd07294fcf1`.
 
 | Input | SHA-256 | Bytes |
 |---|---|---|
-| inputs&#47;record&#45;types&#46;json | `sha256:b9b3686d8c4f07cba6bd390a7a28677f4726f5c974c08a1ea9ac922694744293` | 115095 |
+| inputs&#47;record&#45;types&#46;json | `sha256:b86de2b5cf3392b9cb74ef4e18127c7cd1dd2cacef73051d71e1671bb2781f14` | 115095 |
