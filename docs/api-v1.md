@@ -31,7 +31,9 @@ instead; see [release-basis diagnostics](#release-basis-diagnostics-083).
 The SDK exposes `ReviewResult` and `ReleaseBasis`, their asynchronous counterparts and typed duty
 and release-evidence values. See [policy and duty transport](policies.md) for the full surface map.
 
-This document describes 0.9.4. It adds, in `IEstateApi` and over the daemon, presence leases for agent sessions,
+This guide describes Vericairn 0.9.5's API. Its additions include public OAuth MCP, a relay profile for paired
+devices, reviewed interventions and desktop tasks, and run exposure and reconciliation views.
+[API compatibility for 0.9.5](api-compatibility-0.9.5.md) lists the changes. In 0.9.4, additions to `IEstateApi` and the daemon included presence leases for agent sessions,
 `POST /v1/presence`, its heartbeat and release, and `GET /v1/presence` (ID-11); a standing agent's occurrences and outputs,
 `GET /v1/goals/{id}/due` and `POST /v1/standing/outputs` (GOAL-07 and GOAL-08); a decision step's decision,
 `POST /v1/goals/{id}/decide` (PROC-19); concurrent assignments, `GET /v1/overlaps` and `POST /v1/overlaps/preview` (CODE-73); the
@@ -87,13 +89,12 @@ writing-exception authoring, typed duty evidence, readable companions, checked r
 operator's signed record action. Every
 `IEstateApi` operation has a cancellable asynchronous counterpart; the synchronous contracts remain.
 See [client operations](client-operations.md) for deadlines, definite refusals and uncertain effects,
-and API compatibility [for 0.8.0](api-compatibility-0.8.0.md), for the shared-value and option ownership changes, [for 0.8.2](api-compatibility-0.8.2.md), for the two interfaces that change, [for 0.8.3](api-compatibility-0.8.3.md), for the members 0.8.3 adds, [for 0.8.4](api-compatibility-0.8.4.md), for the members 0.8.4 adds, [for 0.9.0](api-compatibility-0.9.0.md), for the members 0.9.0 adds, [for 0.9.1](api-compatibility-0.9.1.md), for the members 0.9.1 adds, [for 0.9.2](api-compatibility-0.9.2.md), for the members and records changed in 0.9.2, [for 0.9.3](api-compatibility-0.9.3.md), for those changed in 0.9.3, and [for 0.9.4](api-compatibility-0.9.4.md), for those 0.9.4 changes.
+and API compatibility [for 0.8.0](api-compatibility-0.8.0.md), for the shared-value and option ownership changes, [for 0.8.2](api-compatibility-0.8.2.md), for the two interfaces that change, [for 0.8.3](api-compatibility-0.8.3.md), for the members 0.8.3 adds, [for 0.8.4](api-compatibility-0.8.4.md), for the members 0.8.4 adds, [for 0.9.0](api-compatibility-0.9.0.md), for the members 0.9.0 adds, [for 0.9.1](api-compatibility-0.9.1.md), for the members 0.9.1 adds, [for 0.9.2](api-compatibility-0.9.2.md), for the members and records changed in 0.9.2, [for 0.9.3](api-compatibility-0.9.3.md), for those changed in 0.9.3, and [for 0.9.4](api-compatibility-0.9.4.md), for its changes.
 The runtime explicitly composes admission, dispatch and release coordination behind `EstateService`.
 The API remains version 1; record format 3 supplies the schema and older-reader refusal boundary.
 Installing a client does not upgrade an estate or adopt policies. The earlier export-restore,
 record-publication, certificate and attention corrections remain. Release notices add no estate
-API route and ordinary SDK calls do not initiate the daily release check. 0.9.4's packages are
-available on nuget.org, pushed by the package workflow that its publication started.
+API route and ordinary SDK calls do not initiate the daily release check.
 
 One versioned API that every client uses. `Vericairn.Protocol` is its single definition: the operations
 (`IEstateApi`), the request and response types, the `Problem` shape and the OpenAPI document
@@ -115,8 +116,8 @@ or `run` event. The runtime derives each consumed state, one a listening reader'
 a write, at most once a second, and on a clock tick of ten seconds while a reader listens, which finds
 time-based changes such as a step that falls due and overdue progress. On an estate whose derivation is slow
 the passes are spaced further apart, so that they hold the runtime at most a fifth of the time; a state no
-reader consumes keeps its last derivation, which the next one compares against, so nothing is lost. `due` is reserved for reminders, which a later
-release raises. The embedded runtime keeps no journal: its event reads answer the problem `unavailable`.
+reader consumes keeps its last derivation, which the next one compares against, so nothing is lost. From 0.9.5 (WATCH-04), the daemon raises private `due` events for opted-in supervised windows
+and dated duties, including missed-window alerts. The embedded runtime keeps no journal: its event reads answer the problem `unavailable`.
 
 From 0.9.4 `presence` events are raised: `raised` when a session holding unsettled work lapses (or, for a step routing gave a live
 session, when no attempt follows within five minutes), `changed` when the lapse ask is recorded, `cleared` when the lapse ends.
@@ -178,9 +179,9 @@ epoch, and a client holding a cursor from after the copy can miss events it neve
 restore, delete `events.db` beside the live store, so a new epoch starts and every cursor resets.
 
 The stream authenticates as its profile does. On the local socket the operating-system user reads for the
-principal named by `principal`, by default the operator, as attention does. On loopback and the local
-network the opening request is device-signed and reads only for its device's principal; naming another
-answers 401, and a device-signed stream ends after 60 minutes to reconnect with a fresh signature. A device
+principal named by `principal`, by default the operator, as attention does. On loopback, the local
+network and the relay, the opening request is device-signed and reads only for its device's principal.
+Naming another answers 401. A device-signed stream ends after 60 minutes to reconnect with a fresh signature. A device
 holds at most four streams and long polls at once, all of one principal's devices eight, and all devices 16,
 half of the daemon's 32 connections, below the design's ceiling of 64. The local socket's user holds at most
 four, from the same pool while it has room and from two more slots kept for it alone, so paired devices can
@@ -194,12 +195,45 @@ the per-principal rule is the one that withholds; narrower audiences, once built
 reads. A withheld event is dropped, and no count, cursor, error or timing distinguishes it from none: a long
 poll does not answer earlier for one, and a stream writes nothing for one.
 
+The Unix socket or named pipe has its own 32-connection limit. The loopback and local-network listeners each have a separate
+32-connection limit, and public HTTPS has its own connection and per-peer limits.
+
 The SDK adds `Events(after, filter, principal, wait)` and `EventGet(key, principal)` to `IEstateApi`, each
 with its asynchronous counterpart and a default implementation, and `VericairnClient.StreamEventsAsync`,
 one stream's events, resets and cursors, and `WatchEventsAsync`, which reconnects from the newest cursor
 when a stream ends or drops and stops at a refusal. [vericairn events watch](cli.md#vericairn-events-watch-092)
 follows the stream on the command line. From 0.9.2 MCP sessions subscribe to resources and read `events_read` over
 this journal (`MCP-05`, [The MCP server](mcp.md#subscriptions-and-notifications-092)).
+
+From 0.9.5 (REMOTE-05), only waiting asks carry the `decision-needed` category in the event journal. Answering or withdrawing an ask still emits an `ask` change without a category. This applies to all consumers of the stream. Followers that filter on `decision-needed` see waiting asks, while followers that need closing changes can follow the `ask` kind without a category filter.
+
+From 0.9.5 (REMOTE-05), a signed paired device can follow `GET /v1/events?delivery=remote` with `Accept:
+text/event-stream` and at least one `category`. The runtime binds this subscription to the device's
+principal, applies communication settings and quiet hours and confirms delivery mode with
+`Vericairn-Event-Delivery: remote`. Notifications keep the content-free event envelope. During a quiet-hours
+hold the stream uses a replay-safe checkpoint. A later breakthrough can arrive before the held event.
+Continue from the latest stream cursor and deduplicate by event key and the opaque `occurrence` on Remote
+event envelopes. A recurring key has a new occurrence and uses one slot for the person. Every following
+device shares that admission while the daemon remembers it, even after the rolling allowance renews. Each
+device receives live notices ahead of catch-up. Each catches up independently at up to 32 older occurrences
+per second, keeping only the latest unresolved state for each notice, identified by its subject, kind and
+category. An ask or operator request and its matching decision-needed Attention item share one notice on
+streams that follow both kinds. An update or clearing can also identify its exact predecessor in older
+retained history. Catch-up uses the device’s own rolling allowances and the same ask cap as live delivery.
+Catch-up checks held lanes by category and processes up to 1,024 ready notices in a pass. The runtime reads
+catch-up history in journal pages of up to 1,024 entries. The stream may replay an occurrence so the phone
+can recover an alert it had not posted. The phone suppresses duplicate alerts using its receipts. The SDK's
+`WatchRemoteNotificationsAsync` checks the delivery mode on each connection. A `remote-delivery` status
+frame uses a boolean payload to report whether delivery settings are unavailable. A `remote-backlog` frame
+reports `ordinary` and `breakthrough` totals. Its optional `catchUp` counts by category are included in
+those totals and describe released history available in Attention. Its cursor is safe to resume after all
+delivered or summarized notices the stream has advanced past. The stream sends both counts as zero when it
+first has nothing held or summarized, including at the start of a stream with no backlog.
+
+From 0.9.5 (REMOTE-05), a Remote delivery response reports the stream's authenticated path in `Vericairn-Event-Path` as `local-network` or `relay`. Older runtimes omit the header. The SDK exposes the path as `EventStreamItem.NotificationPath` on each item from that response.
+
+A paired device on the local network or relay can check a queued notice with `GET /v1/events/{key}?occurrence=<token>`.
+The reply returns that occurrence only while it is current and accessible to that device.
 
 `POST /v1/events/select` (0.9.2) is the same read as a long poll, for a follower with many interests: its body,
 `EventSelectRequest`, names `after`, `filter`, `principal` and `wait` as the query does, and up to 32 `selections`,
@@ -244,7 +278,7 @@ for it. Its body, `PresencePromptsRequest`, names `after`, the position the read
 and `wait`, 0 to 25 seconds to wait for a notice (0 by default). `PresencePromptsResponse` carries the `notices` after that
 position, oldest first, and the `cursor` to continue from; a position newer than the runtime's, as after a restart, delivers
 every notice it keeps (the newest 256). Each `PresenceNotice` has its `sequence`, its `kind`, the `action` (such as
-`operator close` or `release submit 0.9.4`), the `count` of signatures announced so far, how many were `made`, its
+`operator close` or `release submit 0.9.5`), the `count` of signatures announced so far, how many were `made`, its
 `signatures` (each `PresenceSignature`: the record `type`, the `key` a person knows it by and the `purpose` signing it
 authorizes), the `text` a client prints and, for a prompt, its `index` from 1. The kinds come in order: `announced` before the
 first prompt, listing every record; `added` before signatures the action did not announce, with why; `revised` when the path
@@ -323,6 +357,56 @@ used once and good for ten minutes. From 0.9.2 a device holds at most 32 prepare
 notifications, derived from the event journal read for its device with the audience check above. The published endpoint (`DaemonEndpoint`) gains `mcp`, the path served, when it is on;
 `vericairn runtime status` shows it. See [The MCP server](mcp.md#network-mcp-over-streamable-http-092) and
 [API compatibility for 0.9.2](api-compatibility-0.9.2.md#network-mcp-over-streamable-http-mcp-03).
+
+From 0.9.5, the public HTTPS listener serves `/mcp` under the stateless and session-based revisions, using
+bearer access tokens. Discovery is through OAuth protected-resource and authorization-server metadata.
+Client ID Metadata Documents are preferred, with dynamic registration
+as a fallback. Authorization uses the code flow, S256 PKCE and resource binding at authorization and exchange. The authorization redirect
+URI must match its registered value exactly, except that the port may vary for HTTP on the literal host `localhost`
+(case-insensitive), `127.0.0.1` or `[::1]`. The token request must repeat the exact redirect URI used at authorization,
+including the port. Success and any redirectable error carry the authorization server issuer in `iss`. The OAuth listener
+serves no `/v1` operations. On the local socket, `POST /v1/runtime/mcp/authorize` issues an approval under an administrator's authority.
+On consent, the runtime signs the admission with the issuing administrator's device key held on that runtime.
+If the configured public listener failed to start, the operation returns `409` with the reason and remedy.
+
+The public MCP token endpoint advertises only `none` for client authentication. When a Client ID Metadata Document supplies
+`token_endpoint_auth_methods_supported`, the list must contain `none` and any method named by `token_endpoint_auth_method`.
+A document that supplies only the singular field must declare `none`. Documents that omit both fields, name a
+`client_secret` method or carry client secret fields are refused. Clients exchange authorization codes with S256 PKCE.
+The token endpoint returns `invalid_client` for an `Authorization` header. When it sends a challenge, it uses fixed challenges
+for known HTTP authentication schemes such as Basic, Bearer, Digest and Negotiate, and a fixed Basic challenge for an
+unrecognized scheme. Without that header, a form with repeated keys returns `invalid_request`. A well-formed form with
+a client secret or an assertion field returns `invalid_client`.
+A Client ID Metadata Document defaults to the `authorization_code` grant. If it declares `grant_types`, the list must include
+`authorization_code`. The runtime issues a refresh token only if the document declares `refresh_token`. A declared
+`response_types` list must include `code`.
+
+Other addresses in `127.0.0.0/8` are refused for HTTP callbacks. A metadata document whose redirects all use HTTP loopback
+can omit `application_type`. Combining HTTP loopback and HTTPS redirects requires an explicit `native` application type.
+Registered and requested redirect URIs must be ASCII. Punycode hostnames and percent-encoded paths are accepted when the
+URI meets the other redirect rules. Redirect queries must omit `code`, `state`, `iss`, `error`, `error_description` and
+`error_uri`, including case variants and percent-encoded spellings of those names. Consent shows the callback origin as
+written in the redirect. For HTTP or HTTPS callbacks to loopback IP literals and reserved `localhost` names such as
+`localhost.` and `app.localhost`, consent asks the user to confirm they started the client on their device. This includes
+HTTPS callbacks with a trailing dot on an IPv4 loopback host.
+
+Authorization errors before consent stay on the runtime's own page. The runtime shows a scope refusal on its own page and
+consumes the proven approval code. Choosing Deny on the consent page shows a runtime page that names the client and callback
+origin. The runtime sends `access_denied` to the current transaction's exact callback URI, including its port, only if you
+choose Return to client. Deny frees the pending approval slot immediately. The return action expires with the original
+browser transaction.
+
+On approval, the runtime prepares the redirect, admits the device, saves any dynamic registration and stores the authorization
+code before sending the redirect. An unused dynamic registration expires after one day. If a commit step fails, the runtime stops
+approval and shows its own error page. If registration fails after a new admission, the runtime tries to revoke that device and
+logs any refusal. A failure to send the redirect leaves the completed approval in place. An undelivered authorization code
+expires at most five minutes after approval, or sooner if the authorization expires earlier. A newly admitted device
+has no access or refresh token, and its authorization expires at the approved time. An administrator can find the device
+with `vericairn mcp clients` and revoke it with `vericairn devices revoke <device>`. When its last access token expires, an
+access-only authorization drops out of the local token families shown by `vericairn mcp clients`.
+
+The modern MCP revision uses stateless POSTs, including on the public listener.
+See [Network MCP](mcp.md#network-mcp-over-streamable-http-092) for the supported revisions.
 
 ## Release-basis diagnostics (0.8.3)
 
@@ -437,6 +521,11 @@ authority, records intent before provider calls, and preserves uncertain outcome
 No corresponding MCP tools are exposed. The [changes guide](changes.md) describes
 the declared requirements, exact-head gate, scan and reconciliation rules.
 
+On `POST /v1/changes/observe`, set `resume` to true and send the stopped operation id and the addressed
+operator's `by`. The runtime requires the operator's rendered, verified-presence close of the exact
+request and rechecks the original intent at dispatch. Instead of resuming, supply `cancel` with a
+reason to record a cancellation. A cancellation dispatches nothing.
+
 ## Required attention (0.7.3 addition)
 
 Status and progress JSON add a compact `attention` array, independent of response
@@ -449,6 +538,25 @@ runtime-local worker concerns, labelled `Local worker observations`, as do human
 status and Workbench. API, SDK, MCP and CLI machine reads share these projections;
 record reads remain complete. [Required attention](required-attention.md) specifies
 the fields, resolution rules, unknown cases and compatibility boundaries.
+
+From 0.9.5, `GET /v1/attention` includes an optional `reminder` object for a supervised window.
+It gives the occurrence, reminder kind, original UTC opening, closing and due instants, IANA
+zone, stable event key, delivery eligibility and observed journal attempts. `due` events use the
+subject types `reminder-advance`, `reminder-start` and `reminder-missed` and go to their intended
+principal. A clock correction that withdraws a provisional miss clears that event key. A later
+genuine miss keeps the window occurrence and uses a fresh event key. A confirmed miss keeps its
+key through later clock corrections. When the runtime can judge which missed windows can return,
+a checked Attention response includes `retainedMissedReminderKeys`. The list can include a key
+while its notice is absent, such as during a goal pause. An empty list means the runtime retains
+no missed-alert keys for that principal. The field is absent when there is no event cursor or a
+retained missed alert has a subject or source that the principal cannot read. A client uses the
+list to retire stored claims and keeps those claims if the field is absent. After a reset, read
+Attention again and continue from its cursor. Acknowledgement compares the exact current notice
+and changes only that principal's presentation state.
+
+From 0.9.5, a delivered ask in `GET /v1/attention` and in its successful acknowledgement response includes
+an optional `ask` object with `question` and `recommendation` from the exact ask revision. It includes
+`queued` when more asks are waiting and `subject` when the ask has a subject label.
 
 ## Record publication and recovery (0.7.2)
 
@@ -585,6 +693,20 @@ contains its path, revision record id and hash, and byte hash. Required document
 pins also carry `history: "local"`, allowing retrieval from the estate's own Git
 history. It is an identity, not authority, and requires no retained manifest.
 
+The exact-original reader accepts `progress-note` pins reported as `claimPin` for the current interim claim on the progress
+response and the worker run row's `requestedProgress`, including when the claim text is withheld. Replacing a claim
+makes its earlier pin unavailable. A worker run row can also report `retainedSourcePins` for the public web originals
+retained at settlement. The bytes are available only on the runtime that holds them and through an admitted bound run
+whose read can be recorded.
+
+Local stdio clients use `Vericairn-Mcp-Scope` to identify an MCP request when calling over the owner-only socket. This voluntary
+marker invokes the serving rules and grants no identity, read authority or run binding. The daemon maps an MCP exposure refusal
+to HTTP 403 with a `mcp.exposure` problem. MCP `resources/read` and `resources/subscribe` return JSON-RPC `-32602`
+with the exposure refusal's message. Subscription checks reject operator-queue records before reading them. Without the
+marker, same-user callers have ordinary local access. A retained public web original still requires an admitted binding.
+The acting principal in a local stdio marker lets the tool registry see whether this machine holds its admitted ordinary device. The runtime supplies only control metadata when the device record is
+withheld. Signing still uses the existing admission and device checks.
+
 Both operations recheck the requesting device under the runtime gate. A reader
 who loses access receives only `Completeness cannot be confirmed.` from the
 context operation, without source metadata. Transport authentication can refuse
@@ -703,6 +825,8 @@ those do not survive a one-command embedded runtime. Status and progress include
 over living documents can read local covered paths, so equal records alone do not guarantee equal views when those
 files, registered clones or installed contributions differ.
 
+From 0.9.5 (FIX-180), the endpoint file also carries `vericairnHome`, the absolute path of the home the daemon opened. Older daemons omit this field. For an answering endpoint without the field, `vericairn runtime status` reports the home that contains the endpoint file. If the endpoint names a different home, the command exits with an error that names both homes.
+
 ## Transports
 
 | Profile | Transport | Authentication |
@@ -710,6 +834,8 @@ files, registered clones or installed contributions differ.
 | Local socket | A Unix domain socket in the user's runtime directory (`$XDG_RUNTIME_DIR/vericairn`, else `$TMPDIR/vericairn`, else `vericairn-<user>` below the system temporary directory), owner-only; a named pipe on Windows | Operating-system identity: only the same user reaches the socket |
 | Loopback | TLS 1.2 only on `127.0.0.1` with an ephemeral port, pinned to the runtime certificate | Device-signed requests |
 | Local network, from 0.6.0 | Mutual TLS 1.2 at the address and port the operator configured; off unless configured, and on a wildcard or public address only when the operator allows it | A paired device: a client certificate its device key issued, the runtime identity's proof on every connection, and device-signed requests bound to the estate and the runtime identity, under the device's permitted profiles |
+| Relay, from 0.9.5 (REMOTE-07) | The paired client's mutual TLS connection to the runtime goes over the relay. The client tries the direct address first and can fall back when it has a usable ticket. | The runtime proves its identity to the paired client and authorizes the device for the relay profile. See [Pairing and connections on the command line](#pairing-and-connections-on-the-command-line). |
+| Public HTTPS, from 0.9.5 (MCP-04) | HTTPS for OAuth metadata, authorization and `/mcp` | An OAuth bearer token for an admitted agent or service. This listener serves no `/v1` operations. |
 
 On Windows the pipe is created by Kestrel's named-pipe transport with its default, `CurrentUserOnly`, and no
 other pipe security. Its access list allows only the owner of the daemon's process token: the account that
@@ -861,13 +987,18 @@ made in the strongest custody the machine offers, as a device key is (CNG on Win
 through the helper on a Mac, the secret service on Linux where one runs, otherwise an owner-only file), never
 asking for presence and never used by TLS. `runtime-identity.json` beside the live store names the key and
 its custody, never the key. A device pins the identity's public key when it pairs; the endpoint file and
-`vericairn runtime status` show its fingerprint. The identity outlives restarts and certificate rotations;
-when its key is no longer held, the runtime makes a new identity and every paired device pairs again.
+`vericairn runtime status` show its fingerprint. The identity outlives restarts and certificate rotations.
+When a key in file, secret-service or CNG custody is no longer held, the runtime makes a new identity and
+every paired device pairs again. From 0.9.5 (FIX-178), if the runtime cannot read a saved Secure Enclave
+identity, it refuses startup and keeps the identity. To replace it, run
+`vericairn runtime rotate --identity --replace-unreadable` and pair every device again.
 
-**A connection.** The local network speaks TLS 1.2 only, at both ends, with ECDHE, ECDSA and AES-GCM:
-`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, then `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (on Windows, whose TLS
-takes no list from an application, the system's own order, which puts these first). A client that offers no TLS
-1.2 is refused. The runtime presents its certificate and asks for a client certificate, which only the pairing
+**A connection.** The local network uses TLS 1.2 with ECDHE, ECDSA and AES-GCM. Its cipher suites are
+`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, in that order.
+Windows uses the system's order, which puts these first. Android also takes no cipher-suite list from the
+client, so the runtime's preference applies. From 0.9.5 (FIX-164), a Windows or Android client refuses a
+handshake that negotiated a different suite before sending any request. A client must offer TLS 1.2.
+The runtime presents its certificate and asks for a client certificate, which only the pairing
 exchange may go without, and never resumes a TLS session. A paired device presents a certificate it issues for
 its connections: a fresh P-256 key, valid one day and replaced in its last hour, signed ECDSA with SHA-256 by the
 device's own key wherever that key is held. Its subject and issuer are `CN=vericairn device` for every device,
@@ -907,6 +1038,15 @@ every paired device working, a replaced certificate is refused by every paired d
 one connection is worth nothing on another. The runtime keeps each connection in view from the moment it
 accepts it, before TLS, so `vericairn runtime rotate --compromised` also closes connections still in their
 handshake.
+
+From 0.9.5 (FIX-186), a paired client can add `&clock=1` to the signed identity proof request with no body. Kestrel already
+sends an HTTP `Date` header on every response. When the runtime has verified the paired device's TLS certificate and
+refuses the request's signing time, it keeps a direct connection open after the `401`. It keeps a relayed connection
+open only if it can include a refusal proof within its proof budget. The client can use the response's `Date` to sign
+one fresh proof with a new nonce on the same stream. Over the relay, it first verifies the refusal proof against the
+pinned runtime identity, both TLS certificates and the original nonce. The client uses a successful response's `Date`
+to sign other requests only after verifying the proof against the pinned identity, both certificates and the proof's
+nonce. The connection that supplies the clock sample can then carry the signed application requests.
 
 **Every request.** Every request after the proof is device-signed with scheme `vericairn-request/2`: the same
 three headers, at most five minutes of age and each signature accepted once in any of its forms, over the SHA-256 of
@@ -952,6 +1092,13 @@ stop, the run's id), or failed. When the runtime starts, it closes every intent 
 interrupted, naming the records its principal wrote since, one of which that write may have produced. `vericairn
 devices writes [<device>]` lists each write with its state.
 
+From 0.9.5 (FIX-182), a direct local-network judgment that needs a presence signer returns the route's structured
+`presence-required` problem in place of HTTP 401 `denied`. `WriteOutcome` routes such as `POST /v1/records`
+return HTTP 422, and composite routes use their own response status and body. The runtime writes no record and
+leaves local presence keys untouched. Use record preparation and signed submission with a verified presence signer
+when the operation supports them. The preflight for other direct writes that would prompt at the runtime still
+returns HTTP 401 `denied`.
+
 From 0.9.0 (REMOTE-03) a paired device can also write a record **signed by its own key**, so the write rests on no
 key of the runtime's machine and asks nobody there for presence. `POST /v1/records/prepare` (a `NewRecordRequest`
 naming the device's own principal, with no `at` or `id`) fixes the record's id, time and form for the requesting
@@ -966,19 +1113,45 @@ they keep their expected-hash rules on the runtime's machine. `DeviceSignedRecor
 lets the caller review the exact record, signs and writes.
 WATCH-01 and HANDOFF-01 do not implement or qualify Remote's signing, transport or run observation.
 
+From 0.9.5 (FIX-186), `POST /v1/records/signed` returns `422` / `refused` if the prepared record's time is later than
+the runtime's current time, for example after a clock correction during signing. This spends the plan and writes nothing.
+The device must prepare the record again and sign the new plan. The same rule applies when a presence device signs.
+
 ### Records signed with presence (REMOTE-11)
 
 From 0.9.0 a phone signs its decisions with its **presence device**, a second admitted device of the same principal whose every
 signature needs its owner's presence, while its request device keeps signing requests unattended. The request device prepares
 the record as above; the presence key signs its digest; and the request device sends `POST /v1/records/signed` naming the
 presence device in `device`. The runtime accepts another signing device only when it is admitted now, belongs to the requesting
-device's principal and states presence `required`; it verifies the signature with that device's current key and writes the
-record with that device's signature. Naming a device of another principal is refused as `denied` before the service reads the
+device's principal and is reported as presence `required` by the runtime. It verifies the signature with that device's current
+key and writes the record with that device's signature. Naming a device of another principal is refused as `denied` before the service reads the
 request; naming an unattended device, or a signature that does not verify, refuses the write and spends the plan. The write
 ledger names the requesting device, and the record names the signing device. `DeviceSignedRecords.WriteWithPresenceAsync` in
 the SDK prepares, lets the caller review the exact record, signs with the presence key, calls the caller once more after the
 signature exists and before it leaves, and sends; a presence key that does not sign returns a `not-signed` problem with nothing
 sent.
+
+From 0.9.5 (REMOTE-12), the test for `required` uses the runtime's rechecked presence result. For an Android presence key
+the runtime matches the original device's exact signed admission and verifies the retained `androidAttestation` evidence
+against the device's current public key and the recorded challenge. It validates the historical chain at admission time and checks
+revocation against a fresh Google status list before accepting an alternate device signature and when reporting presence
+through `GET /v1/devices`. The status response may be cached for up to one day, subject to the freshness Google advertises.
+Missing, unverifiable or revoked proof, or an unavailable fresh list, leaves the device `declared` and ineligible as an
+alternate signer. A device still may sign its own prepared write under the first route above if that write is otherwise
+authorized. Remote uses the alternate-signer route for its decisions, acceptances and reviewed acts.
+
+From 0.9.5 (FIX-182), `POST /v1/records/prepare` accepts `signingDevice` to name the intended signer. An alternate
+signer must be admitted to the same principal and reported with presence `required`. If preparation names a signer,
+`POST /v1/records/signed` requires that signer's signature. If preparation omits the field and the requester cannot
+sign a person's judgment, the runtime prepares an unsigned plan only if that person has another admitted device
+with verified presence. Clients supply the alternate in `device` when submitting its signature. The runtime rechecks
+the actual signer's current presence when it accepts the signature. Presence failures return `presence-required`
+with the device id and a remedy. A requesting device can still sign its own prepared writes for operations whose
+rules permit its custody.
+
+A prepared rendered cut supplies `cutRendering`, `signingDevice` and the prepared record body's `renderedHash`.
+Review the complete `cutRendering` on that device. The signed request echoes the reviewed `renderedHash`.
+The runtime refuses an absent or mismatched acknowledgement and rechecks the exact material before recording.
 
 A device-signed `decision` with a change set states a basis the device cannot observe, so the runtime observes it: when the
 record is prepared and again when it is written, the change set's head must be the repository's head, it must pin no documents,
@@ -1017,7 +1190,7 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    crosses the network.
 3. The device sends `POST /v1/pairing/hello` with a 32-byte nonce and an HMAC-SHA256 under the device's key
    over the nonce and the fingerprint of the certificate its own handshake showed. From 0.9.0 it sets `presence` true when it
-   will also present a presence device.
+   will also present a presence device. A client that supports the 0.9.5 presence rules adds optional `presenceAttestation: true` to its hello.
 4. The runtime tries every code it holds against that MAC, with the certificate it presented on this
    connection; its MAC is exactly 32 bytes, refused unread otherwise, and a pairing message's body is read only
    as far as 16 KiB for parsing (`413` beyond), for hello and confirm alike. A MAC of the wrong length in
@@ -1031,9 +1204,10 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    `PairingChallenge`: both nonces, the estate with its name, the runtime identity's public key, the
    fingerprint of the certificate it presented on this connection, the principal with its name and kind, the
    profiles, and the id, time and record format of the device record it will write, with an HMAC-SHA256 under
-   the runtime's key over the hello and all of it. When the hello asked for a presence device and the principal is a person
-   in an estate of record format 2 or later, the challenge also names `presenceRecord`, the id that device's record will
-   have. None of it reaches anyone who has not proved the code. A
+   the runtime's key over the hello and all of it. A runtime that supports those rules replies with `presenceAttestation: true` when the client announced it
+   and the record format is at least 2. A 0.9.5 runtime offers `presenceRecord` only when the hello sets both capability
+   flags and the principal and format allow a presence device. Clients from 0.9.0 through 0.9.4 receive a request-only
+   exchange even when their hello asks for a presence device. None of it reaches anyone who has not proved the code. A
    hello uses none of the code's attempts; at most four exchanges of a code are open at once, and a further
    hello closes the oldest.
 5. The device verifies that MAC and that the certificate named is the one its own handshake showed; only
@@ -1041,11 +1215,13 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    record's id. It builds the device record exactly as the runtime will write it (the principal, its name and
    platform, its custody and presence, its public key, the profiles), signs the record's content hash with
    the new key, and sends `POST /v1/pairing/confirm` with its key, its descriptive identity and that signature,
-   with an HMAC-SHA256 under the device's key over the challenge, the challenge's MAC and its own fields. When the challenge
-   named a presence record and the device has a presence store, whose custody must enforce presence, it also makes that key,
-   builds its record with the same principal and profiles and presence `required`, signs it with the presence key (the owner
-   confirms their presence once) and adds `presenceDevice` and `presenceSignature` to the confirmation. A presence key that
-   cannot be made, or a prompt the owner declines, is removed and the device pairs alone.
+   with an HMAC-SHA256 under the device's key over the challenge, the challenge's MAC and its own fields. When the challenge names a presence record and the client has a presence store, it makes that key and signs its own
+   device record, prompting the owner once. It adds `presenceDevice` and `presenceSignature` to the confirmation. With
+   `presenceAttestation: true` in the challenge, an Android client generates the key against the decoded runtime nonce
+   and sends `presence: required` and `androidAttestation`, the leaf-first array of base64url DER certificates on the
+   presence device. Its signed device body also contains `presenceVerification: android-key-attestation`. An iOS client
+   sends `presence: declared` and omits the certificate array. If the presence key cannot be made or the owner declines
+   the prompt, the client removes that key and pairs the request key alone.
 6. The runtime refuses a confirmation of an exchange it did not open, of a code that expired, was used, lost its
    issuing device or authority, or has no attempts left meanwhile, and one whose MAC does not match, which ends the exchange and uses one of the
    code's five attempts; the last one closes every exchange of the code still open. It refuses a device name
@@ -1054,20 +1230,33 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    device record with that signature, the device's own, and then the admission by the administrator, signed
    by the administrator's admitted device; when the admission is refused the device record is removed again.
    The issuer's admission and recorded authority are rechecked under the estate write lock before either record
-   is written, so revocation after confirmation validation still refuses both records with `401`. With a presence device,
-   both keys' signatures are verified first; the runtime refuses one that repeats the paired device's key or does not state
-   presence `required`, and judges the four records (both devices, and both admissions by the same administrator, the
-   presence device's admission note naming the device it pairs with) together before storing them as one batch, so a
-   refused presence device records neither device.
-   The device's name, platform, custody and presence are its own statement, which the runtime cannot verify,
-   and the admission's note says so and names the issuing device and authority. The code is used up. It answers `PairingCompleted`, the device and
+   is written, so revocation after confirmation validation still refuses both records with `401`. With a presence device, the runtime checks both device signatures and refuses reuse of the request key as the presence
+   key. An Android presence claim must pass attestation verification before the runtime writes either device. The runtime
+   verifies the path against the pinned Google attestation roots by public key, checks certificate status, matches the leaf
+   to the new key and exchange nonce and checks the per-use hardware authorizations, boot state, app identity and patch
+   metadata. For that key, the administrator's signed admission pins the exact device record and carries structured
+   `androidAttestation` evidence. Ordinary device admission cannot supply the evidence. An iOS presence device is
+   recorded as `declared`. The runtime validates both devices and their admissions together before storing them. A refused
+   presence device records neither device. The admission identifies the code's issuing device and authority. The code is used up. It answers `PairingCompleted`, the device and
    admission ids and the record's hash, with the presence device's id, admission and hash when one was recorded, and an
    HMAC-SHA256 under the runtime's key over the whole exchange.
+
+   New Android presence keys require signing certificates from the runtime release's Remote allowlist and an attested
+   OS security patch no older than 12 calendar months at enrollment. The cutoff is measured from the runtime's UTC
+   date, with an attested patch month taken as its first day. The runtime replies with `pairing.attestation-signer`
+   for an unapproved signer or for the development signer when the client cannot sign the marker described below.
+   It replies with `pairing.attestation-patch` for an older patch and includes the phone's attested patch month.
+
+   A client that can sign a device record carrying the marker sends optional `developmentBuildRecords: true` in its
+   hello. When it offers an eligible Android presence exchange, the runtime sends optional `developmentSignerSha256`
+   in the challenge. The challenge transcript appends the `development-signer` label and digest when present. For that signer, the
+   client includes `developmentBuild: true` in the presence device it signs. The runtime independently verifies
+   the signer and records the marker on the device and in its signed `androidAttestation` admission evidence.
+
 7. The device verifies that MAC and keeps the connection: the address, the estate, the runtime identity's
-   public key, its device's id and public key, and any presence device's id and public key. A kept connection without a
-   presence device adds one with a new code for the same principal (`RuntimeConnections.AddPresenceAsync`): an ordinary
-   exchange of one device stating presence `required`, refused before any key is made when the challenge names another
-   estate, runtime identity or principal than the connection's. A failure on the device removes the keys it made, and a
+   public key, its device's id and public key, and any presence device's id and public key. A kept connection without a presence device adds one with a new code for the same principal
+   (`RuntimeConnections.AddPresenceAsync`). This is a single-device exchange, with the same attestation or declaration
+   rules for the presence key. An offer for another runtime identity, estate or principal is refused before key creation. A failure on the device removes the keys it made, and a
    failed or lost final confirmation does not prove that the runtime recorded nothing: it may already hold the
    device and admission. Inspect `devices list` on the runtime and revoke an unwanted admission before pairing again.
    Pairing again replaces this machine's earlier connections to the same
@@ -1078,7 +1267,11 @@ Each transcript is unambiguous: the scheme and a label (`hello`, `challenge`, `c
 each field as a 4-byte big-endian length and its UTF-8 bytes, a list preceded by its count and an optional field
 by a byte saying whether it is present; each later transcript contains the earlier one and its MAC. The presence device's
 fields follow a `presence` label at the end of the challenge, confirmation and completion transcripts only when present, so
-an exchange of one device keeps the transcript of earlier releases. MACs are
+an exchange of one device keeps the transcript of earlier releases.
+A true challenge capability appends a `presence-attestation` label to the challenge transcript. A confirmation
+carrying an Android chain appends the `android-attestation` label followed by the certificate arrays for the primary
+and secondary device, with an empty array for a device without attestation. The new labels are omitted from exchanges
+with clients that do not use this capability. MACs are
 compared in constant time, and a hello is tried against every code, so how long a refusal takes says nothing of
 which code, if any, came close. Every primitive is a standard one in the platform's implementation: HKDF-SHA256,
 HMAC-SHA256, ECDSA P-256 with SHA-256, TLS.
@@ -1136,8 +1329,8 @@ HMAC-SHA256, ECDSA P-256 with SHA-256, TLS.
   certificate names is fetched.
 - A runtime listens beyond a private network only where the operator allowed it with `--allow-public`.
 
-Not covered here: discovery, since devices are given the address; and the relay service. This API makes no claim of
-Remote support beyond what the Remote guide describes, and local-network pairing does not qualify a Remote client.
+Clients initially pair over the local network. Later connections can use the paired relay path described above.
+The [Remote guide](remote.md) describes client capabilities and qualification.
 
 ## Operations
 
@@ -1148,6 +1341,7 @@ Remote support beyond what the Remote guide describes, and local-network pairing
 | `POST /v1/status/observations` | Record a person's explicit observation of estate status (`EstateObserveRequest`); ordinary reads and agent claims never advance it. See [a person's last observation](#a-persons-last-observation). |
 | `GET /v1/handoff[?maxBytes=<n>]` | Prepare a complete retained package from the records, or refuse missing sources and overflow (`HandoffResponse`). See [hand-over](#hand-over-handoff-01). |
 | `POST /v1/resume` | Compare a retained `HandoffPackage` with current records (`ResumeResponse`). This POST is a read: no write-ledger entry, record or work dispatch. See [hand-over](#hand-over-handoff-01). |
+| `GET /v1/handoff/desktop`, `POST /v1/handoff/desktop`, `POST /v1/handoff/desktop/open`, `POST /v1/handoff/desktop/remove` | From 0.9.5 (REMOTE-04): list a person's retained tasks with `principal`, or prepare a task at an exact subject revision for the admitted device's own principal. The preparation takes `by`, `requestId`, `subject`, `task`, `reason`, and optional `draft` and `evidence`. Repeating the same identity and content from the same device returns the original preparation. Opening and removal require proof from the same person's admitted device on the serving runtime's local socket. The opening observation identifies the device in `openedByDevice`. See [Desktop tasks](remote.md#desktop-tasks). |
 | `GET /v1/progress` | The progress report, from 0.6.0 (`ProgressResponse`: the text `vericairn progress` prints, each record-derived line naming its sources; its canonical JSON, format `vericairn.progress/1`; and whether the check it shows found errors). Record-derived sections agree for the same records; repository-check findings also depend on local files. From 0.7.0, latest local agent claims and worker observations appear separately ([details](#agent-progress-claims-070-additive)). Its recorded sections: where the estate stands (the pin and the record format with the records that set them, and status's check); the work orders by the state status derives; each published release and what it contained, the release notes' derivation over the records after the publication before it up to its own, omitting superseded results and counting a current result as accepted work when a current acceptance pins its exact hash or its work order's current revision and hash (including another principal's results without accepting those result records; an earlier work-order revision's acceptance does not count); what comes next by release, which until goals plan releases is each release work order not yet accepted (a work order whose key begins with `REL-`) and the work orders it carries: from 0.9.4 (FIX-149) the current work orders placed in it (a work order whose `placement` names it as its release carrier, never the carrier itself), or, for a carrier in which none is placed, the work orders among its inputs, as before; the next eligible work, the planned work orders that nothing holds ([record-format-v2.md](record-format-v2.md#what-holds-a-work-order)); and what waits on the operator: the asks put to an operator and awaiting an answer, with their recommendations, and the acceptances only an operator gives (milestone work orders submitted, results awaiting review toward milestones not accepted, release candidates without an operator's acceptance of their exact hash, and goals ready for an operator's acceptance) From 0.9.4 (OPS-22) the JSON's `operator.possibleTodos` appears only when an optional request is open, and the text then ends with Possible todos. |
 | `GET /v1/validate`, `GET /v1/check` | Findings of validation, and of validation plus the repository checks. `record.subject-stale` and `acceptance.unresolved` apply only while the referring record is current; superseded judgments retain historical integrity validation but no longer need reconsideration. A stale replacement is still flagged. |
 | `GET /v1/records/{id}` | A record with its path, hash, whether it is current, and the whole envelope |
@@ -1161,7 +1355,8 @@ Remote support beyond what the Remote guide describes, and local-network pairing
 | `POST /v1/work/assign`, `attempt`, `result`, `amend` | Delegate, start, submit, request an amendment From 0.9.4 (ID-11) an attempt on an assignment that does not hold its step, and a progress claim or result on an attempt of one, is refused whatever time it states (`refused`, naming the assignment that holds the step). Only a person's act moves a step to another principal; an assignment an agent or a service would record of a held step is refused. An assignment that does not hold its step and has no acceptance has the state `displaced` in status. |
 | `POST /v1/work/progress` | Publish the contributor's latest claim on its own attempt (`WorkProgressRequest` / `WorkProgressResponse`); active notes stay local and a completed phase is recorded once. See [agent progress claims](#agent-progress-claims-070-additive). |
 | `POST /v1/work/takeover` | Hand a step an agent holds over to a person, from 0.6.0 (`TakeoverRequest`: the agent's assignment, by, and optionally the person who takes it over, the recording principal when omitted, and a note). Refused, before anything is recorded, unless the assignment is an agent's and still holds its work order, which is neither accepted nor retired, the person is a person, and the recording principal is a person too: the one taking the step over, the sponsor of a goal the step belongs to, or an operator; an agent never records a hand-over, whatever scope it holds, and the records refuse one it writes by any route (`assignment.handover`). The hand-over is a record: a new assignment of the work order to the person, carrying the agent's brief with the agent's assignment among its sources, which holds the step from then on. Every run of the agent's assignment still in flight is asked to stop, as `POST /v1/runs/{id}/stop` asks it. A new run on the old assignment is refused before intent, whether named explicitly or supplied by routing; nothing is recorded or charged. Returns a `TakeoverResponse` (message, ok, the assignment written, each stop's `RunStopResponse`, problem) |
-| `GET /v1/devices`, `POST /v1/devices`, `POST /v1/devices/admit`, `POST /v1/devices/revoke`, `POST /v1/devices/rename`, `POST /v1/devices/rotate`, `POST /v1/devices/recovery` | Devices and admission; a device is created, renamed and rotated on the machine that holds its key, and the operator's recovery device is made there and its key written once for offline keeping. Admit and revoke accept the recovery key's path and passphrase. From 0.6.0 each `DeviceRow` gives the device's permitted `profiles`; a device on another machine is recorded by pairing. From 0.9.2, in an estate that has adopted history checkpoints, a revocation and a rotation are stored after their closing, which the outcome's `checkpoint` names with trigger `closing`, and are refused when it cannot be written. |
+| `GET /v1/devices`, `POST /v1/devices`, `POST /v1/devices/admit`, `POST /v1/devices/revoke`, `POST /v1/devices/rename`, `POST /v1/devices/rotate`, `POST /v1/devices/recovery` | Devices and admission; a device is created, renamed and rotated on the machine that holds its key, and the operator's recovery device is made there and its key written once for offline keeping. Admit and revoke accept the recovery key's path and passphrase. From 0.6.0 each `DeviceRow` gives the device's permitted `profiles`; a device on another machine is recorded by pairing. From 0.9.2, in an estate that has adopted history checkpoints, a revocation and a rotation are stored after their closing, which the outcome's `checkpoint` names with trigger `closing`, and are refused when it cannot be written. From 0.9.5, `DeviceRow` includes `developmentBuild: true` for a verified Android presence enrollment from a Remote app signed with the approved development signing key. For earlier verified enrollments the runtime can derive the value from the signed admission evidence while the original attested key remains current. Other rows omit the member. `POST /v1/devices` accepts optional `purpose: "run"` for an agent's run device in a format-3 estate. Run devices use the embedded or local-socket connectivity profile. Device admission remains a separate operation. |
+| `GET /v1/devices/{id}/revocation-reach` | From 0.9.5 (ID-17), the serving daemon's observations of a device's revocations. See [Revocation reach](#revocation-reach-095). |
 | `GET /v1/releases`, `POST /v1/estate/upgrade` | Release records; plan (`check`) or apply an upgrade to a published release (applying is refused over the local network). From 0.9.2, in an estate that has adopted history checkpoints, an applied upgrade writes one with trigger `upgrade` with its migration and names it, or why none was, in `checkpoint` |
 | `POST /v1/history/checkpoints` | From 0.9.2 (OPS-07): write a history checkpoint now, trigger `manual`, in an estate that has adopted them, or with `adopt` the estate's adoption checkpoint, anchoring the unsigned records that count (`HistoryCheckpointRequest`: by, adopt, check, expectPlan; `HistoryCheckpointResponse`). With `check` it signs and writes nothing and lists what it would witness and anchor, the commits that added those records and their dates, records signed by revoked devices, records that read otherwise at their own time (`authorityChanges`, advisory: `planHash` does not cover it, and adoption computes it again), record files deleted in history and record files no commit holds, with the `planHash` of the anchored set, which an adoption that anchors anything names in `expectPlan`. Adoption is refused for any principal but the root operator or a person holding `administer`, over the local network, and while the machine's memory holds a checkpoint the copy no longer holds; a refusal is a `Problem` with status 409. See [history checkpoints](operator-guide.md#history-checkpoints-092) From 0.9.4 (ID-14), `HistoryCheckpointResponse` adds `byRemovedRoles`, for adoption: the records by a person whose principal record no longer gives a role it gave at the record's time, each a `HistoryRecordItem` whose `note` names the roles removed since. It is advisory, as `authorityChanges` is, and `planHash` does not cover it. An older client ignores the member. |
 | `POST /v1/estate/first-authority` | From 0.9.3 (CODE-72): list the self-admissions that could be the estate's first authority, or name one of the root operator's own devices in the manifest's `firstAuthority` (`FirstAuthorityRequest`: by, device, admission, check, expectPlan; `FirstAuthorityResponse`). Without device or admission it lists every candidate with its evidence (`FirstAuthorityCandidate`: the admission, its device's name, platform, custody, presence and principal, whether it is nameable and why not, whether the manifest names it and the estate reads it, and, judged as the first authority, whether history checkpoints witnessed it first, whether its device stands revoked, how many devices it admits and how many records its device signed, and whether its signature verifies, with the finding when it does not) and writes nothing. With one and `check` it gives the `change` and its `planHash`, which binds the manifest's bytes and everything the response shows; without `check`, it writes only `firstAuthority`, refused unless `by` is the root operator and `expectPlan` that hash, and returns in `remaining` the errors about the root of trust, such as the `signature.self-admission` of each other self-admission whose signature verifies, which it never removes, and every error on the admission named; a forged self-admission, whose signature does not verify, reads `signature.invalid`, which `vericairn estate check` reports and `remaining` does not list. Refused, as a `Problem` with status 409, while the manifest does not parse without findings, for a device that is no candidate or a self-admission whose signature does not verify, where the first authority already works, where the copy reads unsettled and where history checkpoints witness a candidate first. Machine-local: refused for every device-signed request and over the local network. See [the command](cli.md#vericairn-estate-first-authority-093) |
@@ -1177,7 +1372,9 @@ Remote support beyond what the Remote guide describes, and local-network pairing
 | `GET /v1/goals/{id}/due` | From 0.9.4: answers `GoalDueResponse {text, json}`: a standing agent's occurrences as of `asOf`, an optional UTC time, or the runtime's clock, in format `vericairn.due/1`: `goal`, `asOf`, `state` (`active`, `paused`, `lapsed`, `held`, `unavailable`, `stopped`, or the goal's status), `reason`, `flow` (`id`, `version`, `hash`, `step`, `role`), `until`, `runsOn`, `next`, `counts`, `period` (`unit`, `every`, `start`, `end`, `currency`, `caps`, `spent`, `reached`), `concurrency`, `failures`, `standing: true`, `triggers` (each `key`, `kind`, `revision`, `next`) and `occurrences` (each `key`, `trigger`, `kind`, `revision`, `item`, `dueAt`, `state`, `reason`, `assignment`, `run`, `result`, `records`). A goal that is not a standing agent answers `standing: false` with `problem`; an unknown goal is 404. It records nothing. The SDK's `GoalDue(goal, asOf)` and `GoalDueAsync`. From 0.9.4, while the goal's own record is left unread by a duplicate identifier, the route answers 200 with the problem form (`standing: false`, `problem` saying the state and counts are not established and naming `record.duplicate-id`), where it answered 404. |
 | `POST /v1/standing/outputs` | From 0.9.4: records one output of a standing agent's occurrence: `{by, assignment, kind, body}`, `kind` `possibility`, `ask` or `publication`. `by` is the contributor of the assignment carrying the occurrence; the runtime adds `raisedBy` (the goal, the occurrence, the assignment and the contributor's run in flight), a possibility's open disposition and an ask's goal and state, and refuses a body field outside the kind's own. Returns the `WriteOutcome` of the possibility, ask or operator request. |
 | `POST /v1/goals/{id}/step` | Take an active goal's next step, one at a time, from 0.6.0 (`GoalStepRequest`: by, and for an agent's step the repository, the launcher's settings, wallMinutes, branch and base): the first eligible step whose route acts, as `GET /v1/goals/{id}/next` routes it from the runtime's machine. Refused over the local network because it runs the worker on this machine; on loopback `by` must be the signing device's principal. A step is taken by an operator, by the goal's sponsor when the sponsor is a person, or by a principal holding `local-engineering`, which is how the builder dispatches agents under the operator's authority; anyone else is refused before anything is recorded. An agent's step goes on with the assignment that holds it, or, when none does, routing signs an assignment to the agent, marked `routedWith: run`, and stores it only with the run's intent, after the worker's whole preflight, the two judged together, their content checks included, before either is stored, under a journal on the runtime's machine; an assignment whose run's intent was not stored holds nothing of its step, and `GET /v1/reconcile` reports such a batch as `batch.incomplete` until the step is held again or is no longer planned: a refusal of that preflight (no repository or an unknown one, a cap under one wall minute, a setting the launcher does not take, the custody guard when any person's key can sign on the machine without its owner's presence, even with a custody exception, the goal's budget, the launcher's verification, the workspace's preparation) records nothing, the assignment included. A harness that cannot start after the intent is recorded leaves the assignment and the run, recorded as a known failure that spent nothing. A person's step, or a reserved one routed to a person who holds it, is assigned to that person and asked of them, the assignment (marked `routedWith: ask`) and the ask naming it stored the same way; a step no principal is available for is asked of who decides for the goal and assigned to no one. Every routed brief prohibits the reserved actions unless a grant in force covers one, and names the grant that lets its principal carry a reserved step. Every ask states its recommendation and the consequence of leaving it unanswered, and its subject is the work order. With every eligible step held it records nothing and says what holds each. It activates, funds, accepts and answers nothing. Returns a `GoalStepResponse` (goal, outcome `run`, `ask` or `none`, message, ok, the step's key, its route, the principal reached, the assignment and the ask written, the `RunResponse`, problem). From 0.9.2, a run of a flow moves one step of its flow: the first work or review step, in the flow's order, whose route acts by the step's role; its assignment names the step (`step`: key, instance and the inputs its brief pins by hash), `step` in the response is the step instance, a reserved step and the other kinds of step are never dispatched, a step with no available principal is reported rather than asked, and a run whose flow does not resolve on the runtime's machine is refused before anything is recorded. From PROC-06 a reserved step that is next is put to the operator as an operator request carrying its exact command, computed then from the records, with outcome `request` and `request` naming the record; nothing is dispatched, and the request grants nothing From 0.9.4 `GoalActionRequest` adds optional `stopRuns`: with a pause, each run of the goal in flight is asked to stop, and a standing agent's stop always asks them and retires its work order; the response's `notices` report each stop and the retirement. `GoalStepRequest` adds optional `occurrence`, the key of a standing agent's occurrence to carry or `request`, and `now`, the UTC time its triggers are evaluated at, never later than the runtime's clock. For a standing agent the step's `step` in the response is the occurrence's key; a deferral by a period cap answers `outcome: ask` with route `attention` once in the period. From 0.9.4 (PROC-19) a run's decision step whose rule decides it, or whose missed deadline takes its default, routes as `rule`: the step records that decision as an observation of kind `flow-decision`, signed by the acting principal, and answers with the outcome `decided` and the record in `GoalStepResponse.decision`; it dispatches nothing. Under a rule then the role, a round in which no rule held routes as `rule` too: the step records that (the rule `none`, no path) with the same outcome, and the next call routes the step to its role. From 0.9.4 (GOAL-11) a route's `candidates` carry `awayUntil` for an away person and `session` for an agent reached through a live session, and a route through a session carries `session`. `POST /v1/goals/{id}/step` answers outcome `session` when it gave the step to a live session (its assignment has `routedWith: session`). `TakeoverRequest` adds `basis`, the lapse ask the hand-over answers, required when `contributor` is not a person; `contributor` may then be any principal the roster names for the step's role. The basis must be the presence sweep's standing lapse ask about the assignment taken over (signed by that assignment's author, open, neither withdrawn nor answered), and the lapse must still stand: a renewed session keeps its step. From 0.9.4 (FIX-159) the step, and the changes routes, answer `refused` while the estate reports an error, naming the finding. |
+| `POST /v1/goals/{id}/step/check` | Preview the next step of a flow run, including its possible assignment's permitted paths. Returns `GoalStepResponse`. |
 | `POST /v1/goals` | Propose a goal, or a revision of one (`GoalProposeRequest`: by, the goal record's `body`, `supersedes` naming the current revision): a proposal authorizes and funds nothing, and a revision starts again from `proposed`. Anyone may propose a new goal; a revision is refused, before anything is written, unless its author is the sponsor of the revision it supersedes, a person, or an operator when an agent sponsors that goal (decision 01M50A8KHJT1MSSS84KZKHKRHB); anyone else proposes the change as an ask to the sponsor. Returns a `WriteOutcome` |
+| `POST /v1/goals/check` | Preview a goal proposal's exposure and reachable draft steps. See [Goal proposal exposure preview](#goal-proposal-exposure-preview-095). |
 | `POST /v1/goals/{id}/activate`, `pause`, `resume`, `stop` | A goal's lifecycle (`GoalActionRequest`: by, an optional note): activate a proposed goal, or resume a paused, budget-limited or blocked one, which grants its budget; pause an active goal; stop a goal that has not ended, which records it abandoned. Activation and resumption are by who decides for the goal: its sponsor, a person holding the operator role or a grant of `spending`, or an operator when an agent sponsors it. Pausing and stopping are also available to the sponsor when the sponsor is an agent; an agent never activates a goal. Each is refused out of order, and after the goal ended or was achieved; from 0.9.4, once its run was closed, only stopping is accepted. Returns a `WriteOutcome` |
 | `POST /v1/goals/{id}/evaluate` | Record the evaluation of a goal's current revision (`GoalEvaluateRequest`: by, summary, `verdicts`, each a `GoalVerdict` of the condition's position from 1, the verdict `met`, `not-yet` or `impossible`, the reason and the ids of the records read). The runtime gives each record predicate its own verdict with the records it read and refuses an evaluator's verdict that contradicts it, except `impossible` for one it does not find met; each evidence statement needs the evaluator's verdict, and one found met names the records read. Refused for a principal that authored one of the goal's steps. Returns a `WriteOutcome` |
 | `POST /v1/goals/{id}/accept` | Accept a goal's current revision, relying on its current evaluation (`GoalAcceptRequest`: by, statement). Refused, with every reason at once and before anything is written, unless the principal is the one who accepts it (decision 01M507XV4VBFYWMRN8WCXMXHX4: its sponsor when the sponsor is a person, or the principal the sponsor delegated an ordinary goal's acceptance to while it holds the `accept-work` scope; an operator, only an operator, when an agent sponsors it), the goal was activated and has not ended, its current evaluation finds every condition met and is not the principal's, the principal authored none of its steps, and every record predicate holds now. From 0.9.4 the request may add `reason` and `stepReasons` (each a `GoalStepReason`: `step`, as a key or `key[instance]`, and `reason`): the acceptance then also closes the goal's run as `POST /v1/goals/{id}/close` does, refused with every reason of either at once, and the goal-status of `closed` and the acceptance are judged together and stored as one batch. Returns a `WriteOutcome`, its record the acceptance |
@@ -1190,6 +1387,7 @@ Remote support beyond what the Remote guide describes, and local-network pairing
 | `POST /v1/runs/prepare` | From 0.9.1: prepare a run's workspace alone, so that a person can install dependencies there before the agent starts (`RunStartRequest`, as for `POST /v1/runs`). Refused over the local network, and with every refusal `POST /v1/runs` makes before anything is recorded, except that the launcher's feature probes do not run. Otherwise the workspace is prepared and registered on the runtime's machine with the brief exported, and a checkpoint of it kept there, outside the workspace; no setup command, record or dispatch. Returns a `RunResponse` with status `prepared` and the workspace's location in `workspace`. A later `POST /v1/runs` of the same assignment and branch takes the workspace up and, before its intent, refuses naming the path when something there changed outside the assignment's permitted changes or a new link appeared since; see [software.md](software.md#coding-agents-the-worker-and-its-launchers) and [API compatibility for 0.9.1](api-compatibility-0.9.1.md). |
 | `GET /v1/runs` | The agent runs (`RunsResponse`): each run (`RunRow`: run, identity, launcher, agent, assignment, goal, workspace, status, cap, usage once settled, what it is charged, a stop's facts, its last heartbeat here, whether a worker here observes it now, whether its launcher is generic, optional event-stream `liveness` and settled workspace `scope`), and the ledger of every goal with a run or active now (`LedgerRow`: each charged unit's budget, spend and remainder, the runs in flight, the concurrency, the attempts per step, and why a new run would be fenced). From 0.6.0 |
 | `POST /v1/runs/{id}/stop` | Ask a run to stop (`RunStopRequest`: by, reason, graceSeconds) and report what was observed (`RunStopResponse`: run, state, message, ok, stop): the request, its transmission to the harness, the harness's acknowledgment, an escalation after the grace period and the observed containment are separate facts in `stop`, and `state` is the furthest one observed. A stop that is not observed is reported as `requested`; from 0.9.0, when the run's supervising worker process and its harness's boundary are gone and nothing was observed for longer than its stall limit, the stop also settles the run as exited without observation (`known-failure`), and `message` says so. On every profile, refused unless `by` is an operator, decides for the run's goal (its sponsor, or an operator for a goal an agent sponsors) or started the run. The main observation wait is capped at 30 seconds, whatever grace the request names, with a bounded settlement wait after exit; the response reports what is observed so far, and clients poll for later facts. From 0.6.0 |
+| `POST /v1/runs/reconcile` | Preview or reconcile the exact batch of settled but still-open reading runs. See [Run exposure views](#run-exposure-views-095). |
 | `POST /v1/runs/{id}/settle` | Retry an exited run's unrecorded settlement from its retained local observation (`RunSettleRequest`: by, and from 0.9.0 optionally recordsChecked, which confirms no branch or copy of the estate holds a settlement and is required when the observation is already marked settled while the records hold none; see [API compatibility for 0.9.0](api-compatibility-0.9.0.md)), using the same authority as stopping it. Returns `RunSettleResponse` (run, status, message, ok, operation, problem). Charges observed usage and releases the branch on success; refuses in-flight or already settled runs, reports `no-observation` on a machine that did not supervise the run, and reports a missing, unreadable or inconsistent observation in its own run directory as unresolved. The runtime also attempts recovery when it starts. From 0.8.4. |
 | `POST /v1/runs/drill` | From 0.9.4 (OPS-21), the timed stop drill (`StopDrillRequest`; `StopDrillResponse`). The runtime's worker starts a scratch run that ignores the stop it is sent, asks it to stop as `POST /v1/runs/{id}/stop` does with the request's `graceSeconds` (the worker's default when null, 0 to 3600), and records the milliseconds from the stop to the observed containment and to the scratch run's last write as a `stop-drill` verification of the estate signed by the acting principal's admitted device held on the runtime's machine. `passed` is false when containment did not come within `limitSeconds` (60 when null, 1 to 3600); the drill then escalates the stop itself, and the failed verification is required attention. A refusal answers `ok` false with its `problem` (`refused`, `denied` or `unavailable`) and starts nothing; while the estate reports an error, the refusal names each finding, as a run's admission does. A device's request over the local network is refused: the drill is run over the local socket on the runtime's machine. |
 | `POST /v1/presence/prompts` | From 0.9.3: the presence notices of operator actions on this machine after a position, as a long poll of up to 25 seconds (`PresencePromptsRequest`, `PresencePromptsResponse`); local socket only, writes nothing ([presence prompts](#presence-prompts-093)) |
@@ -1206,17 +1404,71 @@ Remote support beyond what the Remote guide describes, and local-network pairing
 | `POST /v1/shutdown` | Ask the daemon to stop; closing a client never stops it |
 | `POST /v1/pairings` | From 0.6.0, issue a pairing code (`PairingIssueRequest`: principal, by, profiles) under an administrator's authority, on the runtime's machine only. Returns `PairingIssued`: the code, the principal and its name, the profiles, the expiry, the attempts, the address and the runtime identity's fingerprint; 409 when the runtime serves no local-network profile or sixteen codes wait, 422 when refused |
 | `POST /v1/pairing/hello`, `POST /v1/pairing/confirm` | From 0.6.0, the pairing exchange (`PairingHello`, `PairingChallenge`, `PairingConfirm`, `PairingCompleted`), over the local network only and without a device credential, since the code authenticates it |
-| `GET /v1/runtime/identity?nonce=<nonce>` | From 0.6.0, over the local network only, to a paired device: the runtime identity's proof for a nonce over the certificate this connection presented and the client certificate presented on it (`RuntimeIdentityProof`); 404 on the other profiles, 409 on a connection that began under a certificate since replaced |
+| `GET /v1/relay/ticket` | Refresh the paired device's ticket for the relay profile. |
+| `GET /v1/runtime/identity?nonce=<nonce>` | From 0.6.0 over the local-network profile and from 0.9.5 (REMOTE-07) over the relay profile. Returns the runtime identity's proof for a paired device's nonce, bound to this connection's runtime and client certificates (`RuntimeIdentityProof`). Returns 404 on other profiles, 409 on a connection whose runtime certificate has since been replaced, and 429 (`unavailable`) when an identity proof limit is reached. |
 | `POST /v1/runtime/certificate` | From 0.6.0, replace the runtime certificate now (`CertificateRotateRequest`: compromised, reason, identity), on the runtime's machine only. Returns `CertificateRotated`: the new and the replaced fingerprints, the new expiry, whether open connections were closed and how many, and the new identity's fingerprint when it was replaced; 409 when the daemon serves no TLS profile |
+| `POST /v1/runtime/mcp/authorize` | Issue an administrator's approval code for an OAuth MCP token device. Local socket only. |
 
-The pairing routes, the identity proof and the certificate's rotation are served by a running daemon only:
-the embedded runtime has no listener and keeps nothing between commands. So `vericairn devices pair` is
-refused when no daemon answers, and `vericairn runtime rotate` without one replaces the certificate file
-for the next start.
+From 0.9.5, a device authenticates a `GET /v1/relay/ticket` to obtain a fresh ticket for its own admitted identity. A device that understands relay tickets can request one in the pairing hello. The pairing completion authenticates the returned relay URL and first ticket with its existing transcript MAC. Tickets expire in at most 24 hours. Relayed operations require the relay profile and use the same signed requests, principal checks and machine-local refusals as local-network operations.
+
+Pairing, relay tickets, the identity proof, certificate rotation and public MCP authorization require a
+running daemon. With no daemon answering, `vericairn devices pair` refuses and `vericairn runtime rotate`
+replaces the certificate file for the next start.
+
+### Goal paths, step checks and reviewed interventions
+
+From 0.9.5 (FIX-166), the goal proposal body may provide repository-relative worker patterns in `plan.flow.paths`. The
+runtime combines that list with the step's `paths` and explicit `path:` entries in the run's work-order scope. Each supplied
+list limits the routed assignment's `brief.permittedChanges`. Proposing or activating a goal refuses with
+`flow.permitted-paths` when its agent work step would have no permitted path pattern. For a flow run, `POST /v1/goals/{id}/step/check`
+previews the next step and `GoalStepResponse.permittedChanges` carries the patterns for its routed assignment. The preview
+signs, records and dispatches nothing. The SDK sends `GoalStepRequest.Check` to this preview route through its existing goal
+step methods. An older runtime returns HTTP 404 for the preview route.
+A stored run with a path refusal shows it in the goal view's `flow.pathRefusals` and in status's `flowPathRefusals`, which
+also supplies the refusal shown in Workbench and Remote.
+
+From 0.9.5 (FIX-179), a standing goal proposal can set `plan.standing.paths` to repository-relative patterns. The occurrence's
+assignment brief derives `permittedChanges` using those patterns, the flow step's `paths` and the named work order revision's
+explicit `path:` entries, with each source limiting the result. Proposal, activation, resume and dispatch to an agent refuse
+with `flow.permitted-paths` when no interpretable pattern fits. Run admission checks held assignments against the step's
+current bounds. Path refusals appear in `standing.pathRefusals` in the goal view and the `/next` response, in `pathRefusals`
+in the `/due` response, and in `standingAgents[].pathRefusals` in status. The `/next` response can also report a held assignment
+that no longer fits.
+
+The step check response can include the draft brief, exposure facts and a basis identifying roster, grants,
+source revisions, target head and configuration. Sending the same basis with a step request compares
+dependencies before writing or dispatching. The check endpoint signs, records and dispatches nothing.
+
+From 0.9.5 (REMOTE-04), an active goal read returns `activeStatusHash`. A reviewed pause may supply that value as
+`expectedActiveStatusHash` and use the exact goal revision's id. A run read returns each run's `operationHash`. A reviewed
+stop may supply that value as `expectedOperationHash` and use the exact run id. The runtime refuses when the reviewed basis
+changed before the write. `RunRow.operationRevision` identifies the exact operation record. A reviewed containment can
+also pin the earlier stop by its reason and tighten its grace.
+
+Remote uses `POST /v1/records/prepare` and `POST /v1/records/signed` for interventions in record format 3. The signed
+`goal-status` pause carries the reviewed `activeStatusHash`. A `run-stop-request` pins the exact operation and names the run,
+cancellation or containment, and the original request identity. The worker's stop facts are observed separately.
+A reviewed intervention requires the person's admitted device with verified per-signature presence. The generic
+`POST /v1/records` route refuses `run-stop-request`. The signed-record path refuses a second stop record for the same
+author, run, action and request identity.
+
+Desktop handoffs retain the preparing device in `preparedByDevice`. Responses include any observed opening and the subject state when available.
 
 Restore, `recover compare`, `docs notes` and repairing `docs regenerate` do not go through the API. Restore
 creates another copy. The other three load this copy (and, for compare, the other copy too) directly
 from its files and live store, even while a daemon serves it.
+
+A bound MCP server supplies the `Vericairn-Run-Mcp` header on local-socket requests. The health response
+includes `boundRun` with the authenticated run ULID. `mcp.binding` means the binding is invalid or ended, or
+the route is unavailable to a bound server. `mcp.record-reach` means a route, record or pin falls outside
+the bound brief. `operation.triage-scope` means a requested operation exceeds triage's read-only scope and
+dedicated triage-record write.
+
+The local-socket filter passes estate-reach work review, goal proposal, activation and step, and prompt
+save, use, copy and preferences to the service's ordinary authorization checks. Brief reach and triage
+continue to restrict their respective calls. Harness qualification accepts optional `requireConfinement`,
+which refuses for shipped launchers in 0.9.5. Ordinary qualification can retain the per-channel diagnostic
+observations.
 
 From 0.8.0, `docs regenerate --compare` uses the companion
 comparison route. All four companion operations have synchronous and asynchronous
@@ -1226,6 +1478,11 @@ local-only inspectors return unavailable without source metadata. A retained sou
 requires its exact commit, and a collection its explicit snapshot. See
 [readable companions](readable-companions.md#surface-contract-and-access) for query
 fields, currentness, completeness and all surface mappings.
+
+From 0.9.5 (READ-05), `GET /v1/companions/render` includes optional `page` metadata for renditions whose generator reports
+page boundaries. `number` is the one-based page and `total` is the number of pages. For a collection page, `items` lists
+the permitted record rows rendered on that page in the same order. Each row gives `revision`, `hash`, `recordType` and
+`title`. For a single-item page, `items` is an empty array. A sources-only response omits `page`.
 
 ## Run exposure views (0.9.5)
 
@@ -1265,6 +1522,21 @@ The `exposure` object in a card gives the verdict, counts by kind (`factCounts`)
 example facts per kind, hand-offs and labels. Request `?exposureStep=<step-or-run-id>&exposureOffset=<n>` for one
 card's complete facts, up to 100 per page. Start at offset zero and follow `nextFactOffset` until it is absent. A
 step key selects its actionable preview, or its latest recorded run. A run id selects that exact run.
+
+Use `POST /v1/runs/reconcile` with an optional `by` to preview eligible settlements with their exit
+observations, `observedBy` and process `liveness`. The response reports `openRuns`, including runs outside
+the eligible batch. Over the runtime's local socket, supply all exact `settlements` from the preview to
+reconcile them with one verified presence check. Authenticate as a paired request device to supply those
+pins and the same person's verified `presenceDevice`, then sign the returned `prepared` observation on that
+device and submit it to POST `/v1/records/signed`. Use an admitted presence device created without pairing
+using `vericairn devices create` on the runtime's Mac with the Secure Enclave helper after the runs started
+and unlisted by every open unconfined run. SDK callers can preview with `RunReconcileAsync` and sign with
+`DeviceSignedRecords.ReconcileRunsWithPresenceAsync`. The paired client can use the same presence device to
+sign an individual operation revision with `DeviceSignedRecords.WriteWithPresenceAsync`. On Linux and
+Windows, `vericairn devices create` cannot create a presence device. The runtime accepts verified Android
+presence signatures through the SDK for both reconciliation paths.
+
+See [Review a hand-off](holds-reads-sends.md#review-a-hand-off) for the complete operation and device requirements.
 
 ## Worker run observations
 
@@ -1386,6 +1658,13 @@ up to its last heartbeat, each unit at most its cap, and its cap in each unit no
 escape and worker crash are not contained; PID 1 and auto-reaping hosts refuse launch. Windows job assignment has a
 creation gap before the job owns the suspended child. See [platform limits](software.md#launch-accounting-and-containment).
 
+## Goal proposal exposure preview (0.9.5)
+
+`POST /v1/goals/check` accepts the proposal's `by`, `body` and optional `supersedes`, plus the intended
+`repository`, `branch`, `base` and `configuration` when known. Its response contains the input exposure and
+step check reports for reachable draft steps. These previews have no dispatch basis. The operation signs,
+records and dispatches nothing. SDK callers use `GoalProposeCheck` or `GoalProposeCheckAsync`.
+
 ## Outcomes and problems
 
 A write answers with a `WriteOutcome`. A non-null `written` (path, id, hash) means the record was
@@ -1403,7 +1682,8 @@ and `findings` when a record was rejected:
 | `refused` | Malformed input, an unknown type, no admitted device key on this machine where the estate requires signatures (or where the record type independently requires a signature), or a limit; from 0.6.0 also a run's stop asked by a principal who may not stop it, and a local-network write whose paired device the runtime cannot keep; with FIX-09, a loopback request when all eight slots for body reads awaiting signature verification are occupied | 422 (409 for upgrade and export, for a pairing code when no local-network profile is served or sixteen codes wait, and for a rotation without TLS; 413 for an object above the size limit, a request above the HTTP body limit or a pairing message above 16 KiB; 503 for a local-network write whose paired device cannot be kept or full loopback authentication capacity) |
 | `not-found` | The subject named does not exist | 404 |
 | `invalid` | The estate has errors and the operation needs a valid estate (upgrade), or an export request lacks its output path or names a malformed exporter | 409 |
-| `denied` | A loopback request without a valid signature by a device admitted now; from 0.6.0 also a device-signed request naming a principal other than its device's, or stopping the daemon or replacing its certificate without an administrator's authority; a local-network request over a connection whose client certificate the device's key did not issue (one refusal, whatever the device), from a device revoked, not admitted or not permitted that profile, acting on the runtime's own machine, or whose write would be signed here by a device that needs its owner's presence; a JSON body in another charset than UTF-8 or with a byte order mark; a signing time before this runtime instance started accepting requests or more than five seconds ahead of its clock; a body that arrives after its signature is stale, or after its device was revoked; a write whose requesting device lost admission, rotated its key or lost its required profile before the estate write lock was taken; and a pairing hello that proves no code, or a code expired, used or out of attempts, or a confirmation that does not match | 401 |
+| `denied` | A loopback request without a valid signature by a device admitted now; from 0.6.0 also a device-signed request naming a principal other than its device's, or stopping the daemon or replacing its certificate without an administrator's authority; a local-network request over a connection whose client certificate the device's key did not issue (one refusal, whatever the device), from a device revoked, not admitted or not permitted that profile, acting on the runtime's own machine, or whose direct write outside the judgment routes would be signed here by a device that needs its owner's presence; a JSON body in another charset than UTF-8 or with a byte order mark; a signing time before this runtime instance started accepting requests or more than five seconds ahead of its clock; a body that arrives after its signature is stale, or after its device was revoked; a write whose requesting device lost admission, rotated its key or lost its required profile before the estate write lock was taken; and a pairing hello that proves no code, or a code expired, used or out of attempts, or a confirmation that does not match | 401 |
+| `presence-required` | The judgment needs an admitted signing device with verified presence, or a direct local-network judgment cannot ask the runtime's local key for presence. The problem names the device or principal and the next action. Nothing was written | 422 on `WriteOutcome` routes, otherwise inside the route's own response |
 | `provider` | Observing a release, the provider refused or could not say what happened; a receiptless intent may already have been revised to uncertain before that provider call. Starting a run, the harness could not be started, and the run is recorded as a known failure that spent nothing | 200, inside the `ReleaseResponse` or the `RunResponse` |
 | `reconcile-required` | With `written`, the record was stored but companion publication stopped; the batch journal retains pending outputs. Reopen the estate or run `docs regenerate` to recover those outputs without repeating the record write. Without `written`, an unreadable local batch journal or unresolved generated outputs hold further record writes until reconciliation; reads remain available | 200 with `written`; 422 without `written` on `WriteOutcome` routes; inside the response on composite routes |
 | `closing-stored` | From 0.9.2 (OPS-07), in an estate that has adopted history checkpoints: a revocation, key rotation or narrowing grant revision was not written, and the closing stored just before it in the same batch could not be removed again, so it stays and closes; `written` is null and `checkpoint` names the stored closing. Writing the act again by the same author uses that closing: the act is stored alone after it | 422 |
@@ -1448,7 +1728,7 @@ in the body, and partial, pending and changed-target states are never flattened 
 | `vericairn runtime install [--plan]` | Install the daemon as a per-user service that starts at login and restarts after failure: a launchd agent (`~/Library/LaunchAgents`), a systemd user unit (`~/.config/systemd/user`) or a Task Scheduler logon task; `--plan` shows the unit and the commands without installing |
 | `vericairn runtime uninstall` | Remove that service |
 | `vericairn runtime configure [--local-network <address:port>\|off] [--allow-public] [--mcp on\|off] [--mcp-origin <origin>]` | From 0.6.0, the address the local-network profile listens on from the runtime's next start, or off; without options, the configuration. A wildcard address, or one other networks may reach, needs `--allow-public`. From 0.9.2 (MCP-03), `--mcp` serves network MCP at `/mcp` on the loopback and local-network listeners from the next start, and `--mcp-origin` names the origins a request to it may carry (repeatable, replacing the list; `none` empties it). Kept in `runtime.json` beside the live store |
-| `vericairn runtime rotate [--compromised] [--identity] [--reason <text>]` | From 0.6.0, replace the runtime certificate now: through the daemon when one serves the estate, otherwise in the file the next start serves. `--compromised` also closes every open connection; `--identity` also replaces the runtime identity, and every paired device pairs again |
+| `vericairn runtime rotate [--compromised] [--identity [--replace-unreadable]] [--reason <text>]` | From 0.6.0, replace the runtime certificate now: through the daemon when one serves the estate, otherwise in the file the next start serves. `--compromised` also closes every open connection; `--identity` also replaces the runtime identity, and every paired device pairs again. From 0.9.5 (FIX-178), `--identity --replace-unreadable`, with the runtime stopped, replaces a saved identity that cannot be read here, keeping the replaced record beside it. |
 
 The service unit lives in the user's own configuration and names this machine's paths, because a service
 manager needs them; nothing of it enters a repository.
@@ -1470,6 +1750,23 @@ proved the paired identity, accepted the device and answered every read, `partia
 identity and answered only some reads, `denied` when it refused the device, `cached` when nothing answered but
 an earlier check was current, shown with when, and `unavailable` otherwise. A connection proves nothing about
 the state of workers.
+
+From 0.9.5 (REMOTE-07), paired connection checks try the direct path first and may fall back to the relay. `connections list`
+shows the path beside the state, and its JSON output gives `path` as `direct` or `relayed` when known. A relay check is
+`unavailable` when it cannot authenticate the paired runtime. Only an authenticated refusal from that runtime is `denied`.
+The runtime signs a refusal proof only for a client certificate issued by a recorded device key, including a revoked device's
+key. It limits identity proofs per device, per peer address and across the runtime. One peer allowance covers one IPv4 address
+(including its IPv4-mapped form), one IPv6 `/64`, or all relayed streams together.
+If a direct peer answers the proof request with HTTP 429, the client tries the relay when it has a usable ticket. Without a
+usable relay route, it reports the rate limit and says to wait a few seconds and retry. An HTTP 429 during relayed proof uses
+the fixed message that the relayed connection did not reach the paired runtime.
+An unproven 401 on the direct path appears as `unavailable`, or `cached` when a prior check was current. The message says
+the device may be revoked or the runtime may need an upgrade to 0.9.5 or later. The local-network authorization rules apply
+to relayed requests. An SDK client opened for a local-network connection keeps `Transport` as `local-network` throughout
+its lifetime. Its `ConnectionPath` reports `direct` or `relayed` once it has used a path.
+When opening a relay stream, an existing SDK client can use a newer ticket kept by a connection check.
+If the check times out waiting for the kept connections lock, its observation says that it could not save the result
+or any renewed ticket.
 
 ## The SDK
 
@@ -1527,9 +1824,13 @@ where each platform's TLS holds the connection's key, and a `TimeProvider` may d
 signs every local-network request after the identity proof with `vericairn-request/2`, for the estate and the
 identity it pinned. `TlsScreenStream`, which the SDK and the runtime put under their local-network TLS, refuses a
 peer certificate that names an address to fetch before the platform's TLS reads it; its `Protocols` (TLS 1.2)
-and `CipherSuites` are what both ends of the local network speak. No SDK client follows an
+and `CipherSuites` define the local-network TLS policy. From 0.9.5 (FIX-164) `CipherSuites` is null on Android as on Windows, and a TLS setup failure while pairing or connecting over
+the local network is the `AuthenticationException` of a refused handshake, which `RuntimePairing` and the local-network client
+report as they report a refused handshake, never another exception.
+
+No SDK client follows an
 HTTP redirect. On the runtime's machine `IssuePairing` asks for a code and `RotateCertificate` replaces the
-certificate; `RuntimeIdentity(nonce)` asks for a proof, which a runtime gives over the local network only.
+certificate; `RuntimeIdentity(nonce)` asks for a proof, which a runtime gives over the local network or the relay.
 `ConnectionStates` names the states. A refusal while a local-network connection is set up surfaces as an
 `HttpRequestException` whose inner `RuntimeConnectionException` says `denied` or `unavailable`.
 
@@ -1573,6 +1874,22 @@ For `GET /v1/operator/requests` and `GET /v1/operator/actions` (OPS-22):
   optional request.
 - `POST /v1/operator/requests` and `POST /v1/records` refuse, from 0.9.4, a request pinning a file the estate's objects do not hold,
   with `refused` and the missing names and hashes.
+
+## Revocation reach (0.9.5)
+
+From 0.9.5 (ID-17), the revocation's write outcome may also carry `revocationReach`. Each entry gives the observer's `kind`
+(`runtime` or `server`), `identity`, own clock time `at` and `evidence`. The writing process identifies itself with `written`.
+A daemon that handled the API write identifies its journal epoch with `write-served`, matching the identity used for retained
+observations from that journal. The evidence refers to the outcome's exact `written` record.
+
+`GET /v1/devices/{id}/revocation-reach` reports what the responding daemon observes for a device identity or revision id.
+The local socket uses its operating-system user boundary. A network client signs as an operator or a principal with
+`administer` scope. The response has `device` (the stable device id), `revocations` and an optional `journalProblem`.
+An unknown device returns `404`. Each revocation has `id`, `hash`, the record's claimed `at` and `revokedAt`, `counts`,
+`current` and `observations`. For each exact version it reads, the daemon reports `record-read` for its process and
+`server-read` for its current journal epoch, plus `journal-found` or `journal-written` for matching retained events.
+Use `counts` and `current` to judge the record's standing. The API read writes nothing. The SDK exposes
+`DeviceRevocationReach` and `DeviceRevocationReachAsync`.
 
 ## Changes visible to scripts
 
@@ -1622,6 +1939,10 @@ record of that scope stays within record format 3, with no new field: an older r
 ## Agent progress claims (0.7.0, additive)
 
 `POST /v1/work/progress` accepts `{attempt, by, phase, note, completed?}`. The default `completed` is false. It returns `WorkProgressResponse` with `claim`, optional `written`, `problem`, and `ok`; refusals are in the response. Only the attempt's contributor may submit. A phase completion is idempotent for the same note and cannot be revised or reopened. Other submissions after the attempt's result are refused.
+
+From 0.9.5, a withheld MCP completion also requires the retry to use the bound run, unbound stdio session or authenticated
+network device that wrote it. An identical retry returns the original record. A caller outside that write's scope receives
+`mcp.exposure` and can use a new phase to report further progress.
 
 For a paired device, the local-network write ledger records successful interim notes without a record identity,
 completed phases with the returned record id, hash and path, and refusals as failed. Hand-over and resume remain

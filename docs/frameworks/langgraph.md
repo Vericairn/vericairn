@@ -2,7 +2,7 @@
 
 A LangGraph agent can work an estate through Vericairn's MCP server: read its brief, do the work and record its attempt and result, each signed by the agent's own admitted device. This guide connects LangGraph's MCP client, lists the tools, reads a brief and records an attempt and a result, calling the tools directly so you can see each step before an agent drives them.
 
-Run as written on macOS with Python 3.12 and LangGraph 1.2.19, langchain-mcp-adapters 0.3.2 and the MCP Python library 1.30.0, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
+The MCP calls were exercised on macOS with Python 3.12 and LangGraph 1.2.19, langchain-mcp-adapters 0.3.2 and the MCP Python library 1.30.0, against a scratch estate on Vericairn 0.8.4 and on the 0.9.0 development build.
 
 ## Before you start
 
@@ -10,9 +10,20 @@ Set up a scratch estate with an agent principal, its admitted device, a work ord
 
 Install LangGraph in a virtual environment:
 
+On Debian or Ubuntu, install `python3-venv` first, refreshing the package lists before
+the install: `sudo apt update && sudo apt install python3-venv`.
+
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install langgraph langchain-mcp-adapters
+.venv/bin/python -m pip install langgraph langchain-mcp-adapters
+```
+
+On Windows PowerShell, use the [Python installer](../install.md#prerequisites-for-the-examples)
+and run:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install langgraph langchain-mcp-adapters
 ```
 
 ## Connect, read the brief, record the work
@@ -26,6 +37,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
@@ -69,12 +81,15 @@ async def main(estate: str, agent: str, work_order: str, assignment: str) -> Non
             "note": "Read the brief and write the greeting.",
         }))
         print("attempt", attempt)
+        notes = Path(estate, "docs", "NOTES.md")
+        notes.parent.mkdir(exist_ok=True)
+        notes.write_bytes(b"Hello from the scratch estate.\n")
 
         result = written(await tools["work_result"].ainvoke({
             "attempt": attempt,
             "body": {
                 "outcome": "completed",
-                "summary": "NOTES.md holds a one-line greeting.",
+                "summary": "docs/NOTES.md holds a one-line greeting.",
                 "outputs": [],
                 "evidence": [{"summary": "The greeting was written by the LangGraph example."}],
                 "checks": [],
@@ -91,13 +106,16 @@ asyncio.run(main(*sys.argv[1:5]))
 
 `MultiServerMCPClient` starts `vericairn mcp serve` over stdio, and `client.session(...)` keeps one session for every call, so the server starts once. `load_mcp_tools` turns the server's tools into LangChain tools; the adapter returns a tool's output as text or as a list of content blocks, which `text()` joins. Write tools reply with `{"written": {"path", "id", "hash"}, "problem"}`; `written()` returns the new record's id, or raises the problem the runtime reported.
 
-Run it with the vericairn command line on your `PATH`:
+Run it with `vericairn` on your `PATH`. The script writes `docs/NOTES.md` in the
+scratch estate directory you pass, a place the estate check allows:
 
 ```sh
 .venv/bin/python langgraph_vericairn.py <estate directory> <agent id> W-1 <assignment id>
 ```
 
-It prints the number of tools (42 on 0.8.4, 43 on 0.9.0), the start of the brief, and the ids of the attempt and the result it recorded. `vericairn work observe W-1` shows both, signed by the agent's device.
+On Windows PowerShell, run `.\.venv\Scripts\python.exe langgraph_vericairn.py`
+with the same arguments. The script prints the tool count for this build and
+connection, the start of the brief, and the ids of the attempt and result. `vericairn work observe W-1` shows both, signed by the agent's device.
 
 ## Hand the tools to your agent
 
@@ -117,5 +135,6 @@ The agent sees only what its principal may do: the estate's reads and the five c
 ## What was run, and what was not
 
 - **Run:** connecting over stdio, listing the tools, reading a brief, and recording an attempt and a result signed by the agent's admitted device, on macOS against Vericairn 0.8.4 and the 0.9.0 development build.
-- **Not run:** a model driving the tools, multi-step agent loops, Windows and Linux, and any HTTP transport (these steps use stdio; from 0.9.2 the daemon also serves network MCP in signed mode, reached through `vericairn mcp serve --connection`, which they do not exercise). LangGraph is a non-claim in the agent matrix that `vericairn mcp orientation` writes until an estate records a qualification of `LangGraph over MCP`.
+- **0.9.5 walkthrough:** local stdio on Windows, and the signed bridge on Ubuntu, both through the LangGraph adapter.
+- **Still unqualified:** a model driving the tools and multi-step agent loops. The agent matrix remains a non-claim until an estate records a qualification of `LangGraph over MCP`.
 - **Not a launcher:** Vericairn's worker does not start LangGraph agents; your code does. The worker's command audit, budget and settlement apply only to its own runs.

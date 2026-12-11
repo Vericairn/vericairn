@@ -21,13 +21,13 @@ internal sealed class MachineDeviceInventory
 
     // Test sources replace the roots and platform metadata together. A scoped home never falls
     // through to the machine-default registry or stores.
-    internal sealed record Source(string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform);
+    internal sealed record Source(string? RegistryHome, string? DefaultHome, Func<NativeDeviceInventory> Platform, bool RegistryRequired = false);
     internal static readonly AsyncLocal<Source?> SourceOverride = new();
     private static readonly NativeDeviceInventory EmptyNative = new([], []);
 
     private static Source CurrentSource() => SourceOverride.Value ?? (VericairnHome.Scoped() is not null
         ? new(null, null, NativeSource.Value ?? (() => EmptyNative))
-        : new(VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read));
+        : new(VericairnHome.PlatformDefaultPath(), VericairnHome.DefaultPath(), NativeSource.Value ?? NativeDeviceInventory.Read, RegistryRequired: true));
 
     private static string RegisteredHomes(string registryHome) => Path.Combine(InventoryDirectory(registryHome), "homes");
 
@@ -189,6 +189,10 @@ internal sealed class MachineDeviceInventory
                 ? "belongs to a person and can sign unattended" : "has no verified owner and may be able to sign as a person unattended";
             string location = key.Path is null ? "" : $" at '{key.Path}'";
             refusals.Add((key.Device, $"Device {key.Device} in {key.Kind} custody{location} {reason}. Move the key into verified presence-enforcing custody or run the worker as a user that cannot use it."));
+        }
+        if (source.RegistryRequired && source.RegistryHome is null)
+        {
+            refusals.Add(("unknown", $"The worker could not inventory the platform-default Vericairn home because the operating system did not provide an absolute profile directory. Fix the profile or run the worker under an account with a usable profile. You can set {VericairnHome.EnvironmentVariable} to an absolute directory outside the estate for commands that do not require custody checks."));
         }
         foreach (string custody in unavailable.Order(StringComparer.Ordinal))
         {

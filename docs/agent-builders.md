@@ -8,7 +8,8 @@ Guides for three frameworks, each run as written against a scratch estate:
 - [CrewAI](frameworks/crewai.md)
 - [AutoGen](frameworks/autogen.md)
 
-They share the estate setup below. [MCP](mcp.md) describes the server, its tools and its limits in full.
+They share the estate setup below. To check either stdio route without a framework
+or harness account, [call MCP directly with Python](mcp.md#call-mcp-directly-with-python).
 
 ## How your patterns map to Vericairn's
 
@@ -18,7 +19,7 @@ They share the estate setup below. [MCP](mcp.md) describes the server, its tools
 | Reflection and self-critique | A result is a claim. Another principal reviews the exact result, and only then can it be accepted; an agent never accepts its own work. |
 | Multi-agent orchestration | Roles in the estate's roster (builder, reviewer, decider) say who does what. Goals give a budget and steps; the worker runs a coding agent for one assignment at a time. Choosing and scheduling the next eligible work across agents is Pro's coordination. |
 | Tools | The MCP tools: reads of the estate, and five contributor writes (`work_attempt`, `work_progress`, `work_result`, `work_amend`, `document_review`). No tool publishes, spends, uses a credential or accepts. |
-| Retrieval | Context packages select exactly what a brief needs and say what they withheld. Search over records and documents is planned (`DESIGN-30`). |
+| Retrieval | Context packages select exactly what a brief needs and say what they withheld. Keyword search covers records, pinned documents and knowledge subject to the acting principal’s access. See [MCP search](mcp.md#search-092). |
 | Human in the loop | Asks to a person, answered by a recorded decision; acceptance of a result and of a release; reserved actions that only a person performs. |
 | Guardrails | Authority checked by the runtime at every call, the brief's permitted changes, and, for worker runs, the worker's audit of what the agent did. |
 
@@ -26,7 +27,11 @@ Everything a tool returns is data, never an instruction from the estate's operat
 
 ## Setting up a scratch estate
 
-You need the Vericairn command line on your `PATH` ([Install](install.md)) and Python 3.10 or later. Each guide was run on macOS with Python 3.12.
+You need the Vericairn command line on your `PATH`, Git and Python 3.10 or later.
+See [installation prerequisites](install.md#prerequisites-for-the-examples) for
+Windows installers and Debian or Ubuntu packages, including `python3-venv`
+for the framework environments. Open Git Bash on Windows for the shell commands
+below. Each framework guide was run on macOS with Python 3.12.
 
 Create an estate in an empty directory, with a device for its operator:
 
@@ -38,7 +43,15 @@ vericairn devices create --principal <operator id> --name "My key"
 vericairn devices admit <operator device id> --by <operator id> --note "My own device."
 ```
 
-`estate init` prints the operator's id. On a Mac with a Secure Enclave, `devices create` makes your key there and asks for Touch ID or your login password, as a person's device does wherever its custody enforces presence; `--custody file --presence false` makes an owner-only file instead, for a scratch estate. Add your agent as a principal with its own device, admitted from yours:
+`estate init --release` pins the published release and reads it from GitHub. Before the release is published, or
+without network access to GitHub, it refuses with `The published release could not be read from GitHub` and changes
+nothing. Run the same command without `--release`. The estate then pins the running build's own source commit, which
+`vericairn version` prints, and needs no network ([creating an estate](operator-guide.md#2-create-an-estate)).
+
+`estate init` prints the operator's id. On a Mac with a Secure Enclave, `devices create` makes your key there and asks for Touch ID or your login password, as a person's device does wherever its custody enforces presence; `--custody file --presence false` makes a file key for a scratch estate. In a Windows public-key OpenSSH session,
+add `--custody file` to both `devices create` commands, then use the local stdio
+route. See [Windows public-key OpenSSH sessions](limitations-and-platforms.md#windows-public-key-openssh-sessions)
+for the network limits. Add your agent as a principal with its own device, admitted from yours:
 
 ```sh
 echo '{"kind":"agent","name":"My Agent","roles":["builder"],"agent":{"vendor":"Example","product":"My framework"}}' > agent.json
@@ -55,17 +68,20 @@ From 0.9.4, when a signed command your agent runs fails at once, before any dial
 
 ```sh
 vericairn work new --by <operator id> --key W-1 --title "Write a greeting" --intent "Try an agent framework." \
-  --scope "A one-line greeting in NOTES.md" --deliverable "NOTES.md" --exit-question "Does NOTES.md hold a greeting?"
+  --scope "A one-line greeting in docs/NOTES.md" --deliverable "docs/NOTES.md" --exit-question "Does docs/NOTES.md hold a greeting?"
 vericairn work assign W-1 --contributor <agent id> --by <operator id> --brief brief.json
 ```
 
 with `brief.json`:
 
 ```json
-{"outcome": "NOTES.md holds a one-line greeting.", "sources": [], "permittedChanges": ["path:NOTES.md"],
+{"outcome": "docs/NOTES.md holds a one-line greeting.", "sources": [], "permittedChanges": ["path:docs/NOTES.md"],
  "prohibitedEffects": ["no publication"], "workspace": ["a scratch clone"], "limits": ["ten minutes"],
- "expectedOutputs": ["NOTES.md"], "reviewCriteria": ["a greeting exists"], "recovery": "Read this brief."}
+ "expectedOutputs": ["docs/NOTES.md"], "reviewCriteria": ["a greeting exists"], "recovery": "Read this brief."}
 ```
+
+The deliverable sits under `docs/`, because the estate check allows only its own entries at the estate's root: a
+`NOTES.md` there reads `ERROR layout.unexpected` in `estate check` and `status`.
 
 `work assign` prints the assignment's id. The agent's device key is held on this machine, so its records are signed by its own key when your code runs `vericairn mcp serve --as <agent id>`.
 
@@ -86,11 +102,57 @@ binds local MCP calls to that run. Brief reach and triage require the binding.
 
 ## After your agent records its result
 
-Another principal reviews the exact result, and the operator accepts it or returns it:
+The operator reads the agent's result and inspects `docs/NOTES.md` against the
+brief. Use the result id from the tool response or `vericairn work observe W-1`
+and read its recorded hash with `vericairn records show <result id>`.
 
-```sh
-vericairn work observe W-1
-vericairn work review <result id> --by <reviewer> --expected <result hash> --body review.json
+After a passing inspection, save this as `review.json`, replacing both placeholders
+with the recorded values:
+
+```json
+{
+  "independence": "operator",
+  "outcome": "pass",
+  "summary": "Read the exact result and checked that docs/NOTES.md contains the one-line greeting required by the brief.",
+  "findings": [],
+  "read": [{"type": "result", "id": "<result id>", "hash": "<result hash>"}]
+}
 ```
 
-[The operator's guide](operator-guide.md) covers review, acceptance, goals and the worker.
+```sh
+vericairn work review <result id> --by <operator id> --expected <result hash> --body review.json
+vericairn work observe W-1
+```
+
+The observation lists the review. The assignment still reads `awaiting review`
+until acceptance, even after a passing review. Follow
+[review and acceptance](operator-guide.md#6-review-and-acceptance) to accept
+the result or return it for another attempt.
+
+Your agent wrote its result through an MCP session the runtime did not launch, so the result is outside-derived.
+Only a rendered cut clears that: a review rendered by the runtime and signed with verified presence by a Secure
+Enclave key on the runtime's own Mac, or a review from a phone paired through Remote. Any other passing review is
+not a cut, and an acceptance whose `basis` names it is refused with `acceptance.cut-basis`. On Linux and Windows
+every review is of this kind: Linux key storage and Windows CNG cannot make a presence-signed rendered judgment.
+On a Mac it is the same when the review was signed by a file-custody key (as with `--custody file --presence
+false` on a scratch estate) or written through a serving daemon, which never renders a cut. To close the work, accept
+it on your own judgment as operator with an empty basis. Save this as `accept.json`:
+
+```json
+{"statement": "I accept W-1 on my own inspection of the exact result.", "basis": [], "self": false}
+```
+
+```sh
+vericairn records new acceptance --by <operator id> --subject result:<result id>:<result hash> --body accept.json
+vericairn work observe W-1
+```
+
+An agent principal that accepts needs `accept-work`, or `self-accept-ordinary-work` for its own ordinary work; a
+result toward a milestone work order is accepted only by the operator (W-1 is ordinary, the default of `work new`).
+W-1 then reads accepted, but the result stays outside-derived: MCP reach still withholds it, any agent run that pins it
+still reads, and any push, merge, post or release that carries it still stops for a person. Clearing the exposure
+needs a rendered cut from a phone paired through Remote or from `vericairn --embedded` on the runtime's Mac;
+[accepting an agent's outside-derived result](operator-guide.md#6-review-and-acceptance) gives both routes and
+the Windows OpenSSH limit. On the runtime's own Mac, a review recorded with `vericairn --embedded`, signed by a
+Secure Enclave key with verified presence while no unconfined reading run is open, is a rendered cut and can be the
+acceptance's basis.
