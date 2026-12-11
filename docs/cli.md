@@ -178,11 +178,15 @@ after, before the estate's first acceptance of a result by an operator, counts a
 not listed, so `--all` never signs that work again; a result recorded after such an acceptance is
 listed ([details](operator-actions.md#close-finished-steps-in-one-action)). From 0.9.4 (OPS-24), a result is listed only when
 every current review of it passes; one with a failed review or findings beside a passing review is not. From 0.9.4 (FIX-159), an
-estate that reports an error refuses the closing, naming the finding.
+estate that reports an error refuses the closing, naming the finding. From 0.9.6 (FIX-202), the listing then shows apart, under
+**Held** (`held` in the JSON), each current work order whose latest result is not accepted and not offered, with what holds it: a
+result that is not completed (`outcome`), no current review of its exact result (`unreviewed`), or a current review that does not
+pass (`review`), each such review shown with who reviewed and its outcome; why; and what clears it, a line that gives the exact
+command ending with it. The listing ends with the command that closes its first step.
 
 | Option | Meaning |
 |---|---|
-| `--select <key>` | Select a work-order key; repeat for several steps. |
+| `--select <key>` | Select a work-order key, or `operator act`'s `close:<key>`, in any case; repeat for several steps. |
 | `--all` | Select the entire displayed eligible list; cannot be combined with `--select`. |
 | `--by <operator-id>` | Required with a selection. The operator's own admitted device signs every acceptance. |
 | `--from <file>` | Use a saved `operator close --json` listing with a selection; `-` reads standard input. |
@@ -191,7 +195,10 @@ estate that reports an error refuses the closing, naming the finding.
 
 Each acceptance names its exact result and all displayed passing reviews. A changed selected
 work order, result or review, a missing passing review, an existing acceptance or a non-operator
-refuses the whole action without acceptances. `--all` also pins complete eligible membership.
+refuses the whole action without acceptances. `--all` also pins complete eligible membership. From 0.9.6 (FIX-202), every
+refusal prints after `Run:` the exact command that would work, and after `or:` the other one where the request could mean two
+things; a selected key that is not offered is refused with what holds it, the keys that are ready and the command with only those,
+and one without `--by` names the root operator.
 Signing custody checks presence once per acceptance when required; from 0.9.3 the acceptances are
 announced on standard error before the first prompt, with `Signature k of n` at each. From 0.9.4, where presence
 sessions are on, up to 16 acceptances are listed by exact hash and signed under one presence check, a list for each 16
@@ -232,13 +239,22 @@ From 0.9.4 (OPS-24), the operator signs every ready item in one reviewed act. Wi
 operator item whose command is ready for `--by`, or the root operator: acceptances of reviewed results, answers with their
 recommendations, a goal's acceptance, a release candidate's, a milestone's and a milestone result's acceptance whose exact revision
 has only passing reviews, and action requests' closes, each with what its signature records, its exact subject and basis, and an
-acceptance's reviews. It writes nothing.
+acceptance's reviews. It writes nothing. From 0.9.6 (FIX-202), the listing then shows apart, under **Held** (`held` in the JSON),
+each item it does not offer: a step `operator close` holds, and a release candidate, milestone or milestone result whose acceptance
+`operator list` offers but whose reviews or result hold it, each with what holds it, why and what clears it, a line that gives the
+exact command ending with it. The listing ends with the exact commands that sign its first item, from a saved listing or confirmed
+in a terminal:
+
+```sh
+vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
+```
 
 | Option | Meaning |
 |---|---|
 | `--ready` | Required: list, or act on, the items whose command is ready. |
 | `--all` | Sign every listed item except those skipped or dismissed; refuses if the list changes. Cannot be combined with `--select`. |
-| `--select <item>` | Sign that item; repeat for several. Every other item waits. |
+| `--select <item>` | Sign that item, named as listed, such as `close:FIX-12`; a work-order key alone names its close item. Repeat for several. Every other item waits. |
 | `--skip <item>` | With `--all`, leave that item waiting; repeatable. |
 | `--dismiss <item>=<reason>` | Dismiss that request with your reason; repeatable. Only a request is dismissed. |
 | `--by <operator-id>` | Required to act: the operator, a person, acting on their own admitted device. |
@@ -249,7 +265,12 @@ acceptance's reviews. It writes nothing.
 
 A chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
-without a record. Where presence sessions are on, the act's records sign under one presence check, under the session action
+without a record. From 0.9.6 (FIX-202), every refusal prints after `Run:` the exact command that would carry out what was asked,
+with the operator, items and listing named, and after `or:` the other one where the request could mean two things: an act without
+`--ready` gets the same act with it, one without `--by` names the root operator, a name that is not a ready item is refused with
+what holds it, the exact ids of the ready items and the command with only those, and an act whose saved listing changed gets the
+command that saves it again, then the act from it.
+Where presence sessions are on, the act's records sign under one presence check, under the session action
 `operator act`, whose announced list names each, up to 16 to a list, a list for each 16
 ([presence sessions on standard error](#presence-sessions-on-standard-error-094)). Exit 0 means every chosen record was stored, 1 a
 refusal, and 2 invalid arguments or a client failure. See the

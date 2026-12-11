@@ -35,7 +35,8 @@ public sealed partial class EstateService
             EstateModel model = session.Read();
             string? by = principal ?? Routing.RootOperator(model);
             if (ActorRefusal(model, by) is Problem refused) return new(by, [], refused);
-            return new(by, ReadyItems(model, by!), CloseModelProblem(model));
+            var held = new List<OperatorHeldItem>();
+            return new(by, ReadyItems(model, by!, held), CloseModelProblem(model)) { Held = held };
         }
     }
 
@@ -159,14 +160,15 @@ public sealed partial class EstateService
     /// signature records and the reviews it rests on. A run's reserved step and a publication's close are not ready here: their own commands
     /// complete them. A release candidate's, a milestone's or a milestone result's acceptance is ready only as operator close would accept a
     /// step: its exact revision has at least one current review and every current review of it passes, and a result is completed; one with
-    /// a failed review or findings, none, or a result that is not completed, waits for the operator's own acceptance command.
+    /// a failed review or findings, none, or a result that is not completed, waits for the operator's own acceptance command. From 0.9.6
+    /// (FIX-202), when <paramref name="held"/> is given, each such item joins it with what holds it, after the steps operator close holds.
     /// </summary>
-    private List<OperatorActItem> ReadyItems(EstateModel model, string by)
+    private List<OperatorActItem> ReadyItems(EstateModel model, string by, List<OperatorHeldItem>? held = null)
     {
         var items = new List<OperatorActItem>();
         if (model.Findings.HasErrors) return items;
         var closing = new HashSet<string>(StringComparer.Ordinal);
-        foreach (OperatorCloseItem close in CloseCandidates(model))
+        foreach (OperatorCloseItem close in CloseCandidates(model, held))
         {
             RecordEnvelope result = model.ById[close.Result.Id];
             closing.Add(result.Id);
@@ -186,7 +188,7 @@ public sealed partial class EstateService
             {
                 JsonObject? command = item["commands"]!.AsArray().OfType<JsonObject>().FirstOrDefault(c => c["by"]?.GetValue<string>() == by);
                 string id = item["source"]!["id"]!.GetValue<string>();
-                if (command is null || closing.Contains(id) || !model.ById.TryGetValue(id, out RecordEnvelope? subject)) continue;
+                if (command is null || closing.Contains(id) || held?.Any(h => h.Subject.Id == id) == true || !model.ById.TryGetValue(id, out RecordEnvelope? subject)) continue;
                 OperatorClosePin[] basis = [.. command["body"]!["basis"]!.AsArray().Select(b => b!.GetValue<string>()).Where(model.ById.ContainsKey)
                     .Select(b => new OperatorClosePin(b, model.ById[b].ComputedHash)).OrderBy(b => b.Id, StringComparer.Ordinal)];
                 RecordEnvelope[] reviews = [];
@@ -194,8 +196,15 @@ public sealed partial class EstateService
                 {
                     // As operator close admits a step: its exact revision reviewed, every current review of it passing, and a result completed.
                     reviews = [.. model.About(subject.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == subject.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
-                    if (reviews.Length == 0 || reviews.Any(r => EstateModel.BodyString(r, "outcome") != "pass")
-                        || subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed") continue;
+                    bool incomplete = subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed";
+                    if (reviews.Length == 0 || reviews.Any(r => EstateModel.BodyString(r, "outcome") != "pass") || incomplete)
+                    {
+                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, null, item["title"]!.GetValue<string>(), subject,
+                            incomplete ? "outcome" : reviews.Length == 0 ? "unreviewed" : "review", [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")],
+                            command["oneStep"]?["command"]?.GetValue<string>() ?? command["command"]?.GetValue<string>()));
+                        continue;
+                    }
+
                     basis = [.. reviews.Select(r => new OperatorClosePin(r.Id, r.ComputedHash))];
                 }
 
@@ -220,7 +229,5 @@ public sealed partial class EstateService
         return items;
 
         static string Count(int count, string what) => count.ToString(CultureInfo.InvariantCulture) + " " + what + (count == 1 ? string.Empty : "s");
-        static OperatorActReview ReviewOf(RecordEnvelope review) => new(review.Id, review.ComputedHash, review.By,
-            EstateModel.BodyString(review, "outcome") ?? "unknown", EstateModel.BodyString(review, "independence") ?? "unknown", review.Subject?.Hash ?? string.Empty);
     }
 }

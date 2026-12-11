@@ -28,6 +28,13 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
 {
     /// <summary>Whether the listing is valid.</summary>
     public bool Ok => Problem is null;
+
+    /// <summary>
+    /// From 0.9.6 (FIX-202): the operator's items that are not offered, apart from the ready ones: each step operator close holds, and
+    /// each release candidate, milestone or milestone result whose reviews or outcome hold it, with what holds it and what clears it.
+    /// A held item is never chosen.
+    /// </summary>
+    public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];
 }
 
 /// <summary>One listed item's choice: sign its record, wait (sign nothing) or dismiss it with a reason, pinned to what was shown.</summary>

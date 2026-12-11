@@ -20,7 +20,8 @@ public sealed partial class EstateService
         {
             // Inspection neither refreshes the live store nor probes signing custody.
             EstateModel model = session.Read();
-            return new(CloseCandidates(model), CloseModelProblem(model));
+            var held = new List<OperatorHeldItem>();
+            return new(CloseCandidates(model, held), CloseModelProblem(model)) { Held = held };
         }
     }
 
@@ -124,7 +125,12 @@ public sealed partial class EstateService
     private static Problem? CloseModelProblem(EstateModel model) => model.Findings.HasErrors
         ? new("rejected", "Resolve the estate's record errors before closing work.", ToFindings(model.Findings, "rejected").Findings) : null;
 
-    private static List<OperatorCloseItem> CloseCandidates(EstateModel model)
+    /// <summary>
+    /// The steps operator close offers. From 0.9.6 (FIX-202), when <paramref name="held"/> is given, each step whose latest result is
+    /// not accepted and not offered joins it with what holds it: a result that is not completed, no current review of it, or a current
+    /// review of it that does not pass.
+    /// </summary>
+    private static List<OperatorCloseItem> CloseCandidates(EstateModel model, List<OperatorHeldItem>? held = null)
     {
         var results = model.Current("result").Select(r => (Result: r, Order: WorkView.OrderOfResult(model, r)))
             .Where(r => r.Order is not null).GroupBy(r => model.Latest(r.Order!).Id)
@@ -134,16 +140,29 @@ public sealed partial class EstateService
         {
             // From 0.9.4 (FIX-141) an acceptance of the work order's current revision recorded after its current result accepts that result
             // too, as acceptances were given before they named a result's exact hash, so it is not offered for signing again.
-            if (!results.TryGetValue(order.Id, out RecordEnvelope? result) || EstateModel.BodyString(result, "outcome") != "completed"
+            if (!results.TryGetValue(order.Id, out RecordEnvelope? result) || (held is null && EstateModel.BodyString(result, "outcome") != "completed")
                 || model.OfType("acceptance").Any(a => a.Subject == result.Reference) || EstateStatus.RevisionAcceptance(model, result) is not null) continue;
+            string key = EstateModel.BodyString(order, "key")!;
+            if (EstateModel.BodyString(result, "outcome") != "completed")
+            {
+                held!.Add(HeldItem("close:" + key, "close", key, key + " result", result, "outcome", [], null));
+                continue;
+            }
+
             // From 0.9.4 (OPS-24, the Reviewer's re-check): a step is offered only when every current review of its exact result passes, at
             // least one; a passing review beside a failed one, or one with findings, such as a passing self-review beside a failed
-            // independent review, leaves the step out, for operator close and operator act alike.
+            // independent review, leaves the step out, for operator close and operator act alike. From 0.9.6 (FIX-202) it is listed as held.
             RecordEnvelope[] current = [.. model.About(result.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == result.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
-            if (current.Length == 0 || current.Any(r => EstateModel.BodyString(r, "outcome") != "pass")) continue;
+            if (current.Length == 0 || current.Any(r => EstateModel.BodyString(r, "outcome") != "pass"))
+            {
+                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, current.Length == 0 ? "unreviewed" : "review",
+                    [.. current.Where(r => EstateModel.BodyString(r, "outcome") != "pass")], null));
+                continue;
+            }
+
             OperatorCloseReview[] reviews = [.. current.Select(r => new OperatorCloseReview(r.Id, r.ComputedHash,
                 EstateModel.BodyString(r, "independence")!, EstateModel.BodyString(r, "summary")!))];
-            items.Add(new(EstateModel.BodyString(order, "key")!, new(order.Id, order.ComputedHash), EstateModel.BodyString(order, "exitQuestion")!,
+            items.Add(new(key, new(order.Id, order.ComputedHash), EstateModel.BodyString(order, "exitQuestion")!,
                 new(result.Id, result.ComputedHash), EstateModel.BodyString(result, "outcome")!, EstateModel.BodyString(result, "summary")!, reviews));
         }
         return items;

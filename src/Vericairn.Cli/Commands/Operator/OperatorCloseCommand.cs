@@ -10,9 +10,9 @@ namespace Vericairn.Cli;
 internal sealed class OperatorCloseCommand : Command
 {
     public OperatorCloseCommand(CommandContext context)
-        : base("close", "List finished, reviewed and unaccepted steps with their exact results, reviews and exit questions. Select some or all to sign their acceptances in one validated action on the operator's admitted device. Changed evidence refuses the whole selection. Not exposed through MCP.")
+        : base("close", "List finished, reviewed and unaccepted steps with their exact results, reviews and exit questions, and apart from them each step held back with the review or state that holds it. Select some or all to sign their acceptances in one validated action on the operator's admitted device, such as operator close --select FIX-12 --by <operator-id>. Changed evidence refuses the whole selection, and every refusal prints the command that would work. Not exposed through MCP.")
     {
-        var select = new Option<string[]>("--select") { Description = "Work-order key to close; repeat to select more than one.", AllowMultipleArgumentsPerToken = true };
+        var select = new Option<string[]>("--select") { Description = "Work-order key to close, or operator act's close:<key>; repeat to select more than one.", AllowMultipleArgumentsPerToken = true };
         var all = new Option<bool>("--all") { Description = "Close every displayed candidate; refuses if the complete membership changes." };
         var by = new Option<string?>("--by") { Description = "Operator principal acting on their own admitted device; required with a selection." };
         var from = new Option<string?>("--from") { Description = "Saved operator close --json listing, or '-' for standard input. Reuses its exact evidence pins." };
@@ -22,16 +22,27 @@ internal sealed class OperatorCloseCommand : Command
         Options.Add(from);
         SetAction(parse =>
         {
-            string[] keys = parse.GetValue(select) ?? [];
+            // From 0.9.6 (FIX-202): operator act's close:<key> names the same step, and a key may be written in any case.
+            string[] keys = [.. (parse.GetValue(select) ?? []).Select(OperatorCommandLines.StepKey)];
             bool every = parse.GetValue(all);
             bool closing = every || keys.Length > 0;
-            string? actor = parse.GetValue(by);
-            if (every && keys.Length > 0) return context.Fail("Use either --select or --all.");
-            if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) return context.Fail("Select each work-order key once.");
-            if (closing && string.IsNullOrWhiteSpace(actor)) return context.Fail("A selection requires --by <operator>.");
-            if (!closing && parse.GetValue(from) is not null) return context.Fail("Use --from with --select or --all.");
+            string? actor = string.IsNullOrWhiteSpace(parse.GetValue(by)) ? null : parse.GetValue(by);
+            // The command as asked, which each refusal corrects into the command that would work (FIX-202).
+            var asked = new OperatorCloseLine(OperatorCommandLines.Prefix(parse, context), actor, every, keys, parse.GetValue(from), parse.GetValue(context.JsonOption));
+            int Refuse(string message, string? operatorId = null) => context.Fail(message + OperatorCommandLines.Run(asked.Corrections(operatorId)));
+            if (every && keys.Length > 0) return Refuse("Use either --select or --all.");
+            if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) return Refuse("Select each work-order key once.");
+            if (!closing && parse.GetValue(from) is not null) return Refuse("Use --from with --select or --all.");
+            bool needsOperator = closing && actor is null;
             return context.WithApi(parse.GetValue(context.EstateOption)!, api =>
             {
+                // Without --by the refusal names the root operator, read from the estate (FIX-202).
+                if (needsOperator)
+                {
+                    OperatorActListResponse root = api.OperatorActItems();
+                    return Refuse("A selection requires --by <operator>, the operator acting on their own admitted device.", root.Ok ? root.By : null);
+                }
+
                 if (parse.GetValue(from) is string saved)
                     return context.WithBody(saved, json => Run(json.Deserialize<OperatorCloseCandidatesResponse>(ProtocolJson.Options)
                         ?? throw new JsonException("Supply a saved operator close listing.")));
@@ -42,16 +53,35 @@ internal sealed class OperatorCloseCommand : Command
                     if (!closing)
                     {
                         if (parse.GetValue(context.JsonOption)) WriteJson(candidates);
-                        else Show(context.Output, candidates.Items);
+                        else
+                        {
+                            Show(context.Output, candidates.Items);
+                            // From 0.9.6 (FIX-202): the steps not offered, each with what holds it, and the exact command that closes a listed one.
+                            OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
+                            if (candidates.Ok && candidates.Items is { Count: > 0 })
+                                context.Output.WriteLine("Close: " + (asked with { Select = [candidates.Items[0].Key], By = OperatorCommandLines.Operator, Json = false }));
+                        }
+
                         if (candidates.Problem is not null) context.Error.WriteLine(candidates.Problem.Message);
                         return candidates.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
                     if (!candidates.Ok) return Refused(candidates.Problem!, true);
                     if (candidates.Items is null || candidates.Items.Any(i => i is null || i.WorkOrder is null || i.Result is null || i.Reviews is null || i.Reviews.Any(r => r is null))
                         || candidates.Items.Select(i => i.Key).Distinct(StringComparer.Ordinal).Count() != candidates.Items.Count)
-                        return context.Fail("Supply an intact operator close --json listing.");
-                    if (keys.Any(key => !candidates.Items.Any(i => i.Key == key)))
-                        return Refused(new("refused", "A selected key is not a finished, reviewed and unaccepted step in this listing; nothing was written.", []));
+                        return context.Fail("Supply an intact operator close --json listing." + OperatorCommandLines.Run([asked.Rebind()]));
+                    if (keys.Where(key => !candidates.Items.Any(i => i.Key == key)).ToArray() is { Length: > 0 } unknown)
+                    {
+                        // From 0.9.6 (FIX-202): each selected key that is not offered, held with what holds it, the keys that are, and the
+                        // command with the keys that are ready.
+                        string? Like(string key) => candidates.Items.Where(i => string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase)).Select(i => i.Key).FirstOrDefault();
+                        OperatorCloseLine remaining = asked with { Select = [.. keys.Select(k => candidates.Items.Any(i => i.Key == k) ? k : Like(k)).OfType<string>()] };
+                        if (!remaining.Closing) remaining = remaining with { From = null };
+                        return Refused(new("refused", OperatorCommandLines.NotReady(unknown, candidates.Held, h => h.Key ?? h.Id, Like,
+                                "is not a finished, reviewed and unaccepted step: no current work order has that key, it has no result yet, or its result is accepted.")
+                            + (candidates.Items.Count == 0 ? "No step is ready to close." : "Ready to close: " + string.Join(", ", candidates.Items.Select(i => i.Key)) + ".")
+                            + " Nothing was written." + OperatorCommandLines.Run(remaining.Corrections(actor)), []));
+                    }
+
                     OperatorCloseItem[] chosen = [.. candidates.Items.Where(i => every || keys.Contains(i.Key, StringComparer.Ordinal))];
                     if (parse.GetValue(from) is not null)
                     {
@@ -62,7 +92,8 @@ internal sealed class OperatorCloseCommand : Command
                         {
                             OperatorCloseItem? actual = current.Items.SingleOrDefault(i => i.Key == item.Key);
                             if (actual is null || JsonSerializer.Serialize(item, ProtocolJson.Options) != JsonSerializer.Serialize(actual, ProtocolJson.Options))
-                                return Refused(new("conflict", "The saved selection differs from the current evidence. Read operator close again; nothing was written.", []));
+                                return Refused(new("conflict", "The saved selection differs from the current evidence. Read operator close again; nothing was written."
+                                    + OperatorCommandLines.Run([asked.Rebind()]), []));
                         }
                     }
                     // Keep machine output one JSON response; the evidence is still shown before signing on standard error.
@@ -79,6 +110,9 @@ internal sealed class OperatorCloseCommand : Command
                         // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
                         if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
                     }
+                    // From 0.9.6 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
+                    if (response.Problem?.Code == "conflict" && response.Written.Count == 0)
+                        context.Error.WriteLine(OperatorCommandLines.Run([asked.Rebind()]).TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                 }
 
@@ -91,7 +125,7 @@ internal sealed class OperatorCloseCommand : Command
                 }
 
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
-            }, readOnly: !closing);
+            }, readOnly: !closing || needsOperator);
         });
     }
 

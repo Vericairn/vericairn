@@ -22,7 +22,23 @@ public sealed record OperatorCloseCandidatesResponse(IReadOnlyList<OperatorClose
 {
     /// <summary>Whether the candidate snapshot is valid.</summary>
     public bool Ok => Problem is null;
+
+    /// <summary>
+    /// From 0.9.6 (FIX-202): every step whose latest result is not accepted and not offered, apart from the candidates, each with the
+    /// review or state that holds it and what clears it. A held step is never selected.
+    /// </summary>
+    public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];
 }
+
+/// <summary>
+/// From 0.9.6 (FIX-202): an item that is not offered for signing, with what holds it. <see cref="Id"/> is the id the act would list it
+/// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is a step's work-order key. <see cref="Hold"/> is <c>outcome</c> (the result
+/// is not completed), <c>unreviewed</c> (no current review of the exact subject) or <c>review</c> (a current review of it does not
+/// pass); <see cref="Reviews"/> are the current reviews that hold it, <see cref="Reason"/> says why in words and <see cref="Clears"/>
+/// what clears it, one way to a line, a line that gives the exact command ending with it.
+/// </summary>
+public sealed record OperatorHeldItem(string Id, string Kind, string? Key, string Title, string SubjectType, OperatorClosePin Subject,
+    string Hold, string Reason, string Clears, IReadOnlyList<OperatorActReview> Reviews);
 
 /// <summary>One selected step, pinned to its displayed work order, result and complete passing-review basis.</summary>
 public sealed record OperatorCloseSelection(string Key, OperatorClosePin WorkOrder, OperatorClosePin Result, IReadOnlyList<OperatorClosePin> Reviews);
