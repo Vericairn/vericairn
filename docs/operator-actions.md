@@ -216,7 +216,9 @@ what clears it, one way to a line, a line that gives the exact command ending wi
 offered, and a further passing review beside one with findings does not clear it. Every word that comes from the records, such as a
 title, is shown with its control characters escaped. The listing ends with the command that closes its first step, as the root
 operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does, and every refusal prints the exact command
-that would work, naming `--by`'s operator, or the root operator when `--by` is missing, whichever rule refuses first:
+that would work, naming `--by`'s operator, or the root operator when `--by` is missing, whichever rule refuses first. A selected key
+that names no ready step refuses the whole selection: the refusal says what holds it, lists the keys that are ready, names it, and
+prints only the listing, never a command that closes, so that nothing is closed that was not meant. Run in the estate's folder:
 
 ```text
 $ vericairn operator close --select W-9 --select W-1 --by <operator-id>
@@ -224,7 +226,8 @@ W-9 is held, not offered (close:W-9). Every current review of this exact result 
 A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body <review.json>
 A corrected result that supersedes this one clears it too, once every current review of it passes.
 Ready to close: W-1. Nothing was written.
-Run: vericairn operator close --select W-1 --by <operator-id>
+No ready step is named by W-9, so only the listing is printed and nothing is closed.
+Run: vericairn operator close
 ```
 
 ### Record a correction as a passing review or by superseding (0.9.6)
@@ -406,9 +409,13 @@ Run: vericairn operator act --ready --by <operator-id> --from listing.json --sel
 An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
 Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
 root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
-first. The one placeholder left is a dismissal's missing reason. A name that is not a ready item is refused with what holds it when
-it is held, the exact ids of the ready items and the command with only the items that are ready; a ready item's id without its
-kind, such as an ask's id, is named with the id it means. A dismissal of an item that is not a request gets the command that leaves
+first. The one placeholder left is a dismissal's missing reason. A name in `--select`, `--skip` or `--dismiss` that names no ready
+item, or a `--skip` or `--dismiss` that names more than one, refuses the whole act: the refusal says what holds the item when it is
+held, lists the exact ids of the ready items, names the name ("No ready item is named by STEP-9", or "MS-1 names more than one ready
+item, and a skip or a dismissal must name exactly one") and prints only the listing, never a command that signs, skips or dismisses,
+so that a typo in a `--skip` under `--all` cannot become a command that signs the item meant to wait. A `--select` key that names
+more than one ready item is refused with each exact id and one command for each, each signing one item the key names. A ready item's
+id without its kind, such as an ask's id, is refused too, and the printed command names the id it means. A dismissal of an item that is not a request gets the command that leaves
 it waiting instead, and an act whose saved listing changed gets the command that saves it again, then the act from it. Every word
 that comes from the records or from a saved listing, such as a title or a held item's reason, is shown with its control characters
 escaped.

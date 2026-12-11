@@ -314,6 +314,10 @@ public sealed class OperatorCommandLineTests
         CliHarness.Outcome refused = command == "act" ? Act(f, arguments) : Close(f, arguments);
 
         AssertListingOnly(f, refused, listed, unresolved);
+        // The refusal says why: no ready item named, or, for a skip or a dismissal, more than one (the review of round 4).
+        Assert.Contains(command == "close" ? "No ready step is named by " + unresolved
+            : form.EndsWith("ambiguous", StringComparison.Ordinal) ? $"{unresolved} names more than one ready item, and a skip or a dismissal must name exactly one, so only the listing is printed and nothing is signed."
+            : $"No ready item is named by {unresolved}, so only the listing is printed and nothing is signed.", refused.Err, StringComparison.Ordinal);
     }
 
     // A refusal that wrote nothing, named the name that means no one ready item, and printed only the listing: no printed command (Run:,

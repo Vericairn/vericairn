@@ -168,12 +168,16 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
         return [.. lines.SelectMany(l => l.Settled(ready, named))];
     }
 
-    /// <summary>The names that mean no ready item, and the skips and dismissals that could mean several, as typed: each leaves only the listing.</summary>
-    public string[] UnresolvedNames(IReadOnlyList<OperatorActItem> ready)
+    /// <summary>
+    /// The names, as typed, that leave only the listing: those that mean no ready item, and the skips and dismissals that could mean more
+    /// than one.
+    /// </summary>
+    public (string[] None, string[] Several) UnresolvedNames(IReadOnlyList<OperatorActItem> ready)
     {
         (string Id, string? Key)[] items = [.. ready.Select(i => (i.Id, i.Key))];
-        return [.. Select.Where(n => OperatorCommandLines.Means(n, items).Length == 0)
-            .Concat(Skip.Concat(Dismiss.Select(d => d.Key)).Where(n => OperatorCommandLines.Means(n, items).Length != 1)).Distinct(StringComparer.Ordinal)];
+        string[] waiting = [.. Skip.Concat(Dismiss.Select(d => d.Key))];
+        return ([.. Select.Concat(waiting).Where(n => OperatorCommandLines.Means(n, items).Length == 0).Distinct(StringComparer.Ordinal)],
+            [.. waiting.Where(n => OperatorCommandLines.Means(n, items).Length > 1).Distinct(StringComparer.Ordinal)]);
     }
 
     /// <summary>The listing alone, as the operator named: what a refusal prints when a name means no one ready item.</summary>

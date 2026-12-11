@@ -241,10 +241,14 @@ internal sealed class OperatorActCommand : Command
                 OperatorActListResponse live = api.OperatorActItems(actor);
                 if (!live.Ok && actor is not null) live = api.OperatorActItems();
                 if (!live.Ok || live.By is null) return string.Empty;
-                // From the review of round 3: a name that means no one ready item leaves only the listing, and the refusal says which.
-                string[] unresolved = line.UnresolvedNames(live.Items ?? []);
-                return (unresolved.Length == 0 ? string.Empty : "\nNo one ready item is named by " + string.Join(", ", unresolved.Select(OperatorCommandLines.Plain))
-                    + ", so only the listing is printed and nothing is signed.") + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind);
+                // From the reviews of rounds 3 and 4: a name that means no ready item, or a skip or dismissal that means more than one, leaves
+                // only the listing, and the refusal says which and why.
+                (string[] none, string[] several) = line.UnresolvedNames(live.Items ?? []);
+                string Names(string[] names) => string.Join(", ", names.Select(OperatorCommandLines.Plain));
+                string[] why = [.. none.Length == 0 ? [] : new[] { "No ready item is named by " + Names(none) },
+                    .. several.Length == 0 ? [] : new[] { $"{Names(several)} {(several.Length == 1 ? "names" : "each name")} more than one ready item, and a skip or a dismissal must name exactly one" }];
+                return (why.Length == 0 ? string.Empty : "\n" + string.Join("; ", why) + ", so only the listing is printed and nothing is signed.")
+                    + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind);
             }
         });
     }
