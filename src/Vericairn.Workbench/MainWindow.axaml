@@ -45,31 +45,41 @@
         <MenuItem Header="Toggle _navigation" InputGesture="Ctrl+Shift+L" Click="OnToggleLeft" />
         <MenuItem Header="Toggle _inspector" InputGesture="Ctrl+Shift+R" Click="OnToggleRight" />
         <MenuItem Header="Toggle _activity" InputGesture="Ctrl+Shift+B" Click="OnToggleBottom" />
-        <MenuItem Header="Reset _layout" InputGesture="Ctrl+Shift+0" Click="OnResetLayout" />
+        <MenuItem Header="Reset _layout" InputGesture="Ctrl+Shift+D0" Click="OnResetLayout" />
+        <MenuItem Header="_Close the open tab" InputGesture="Ctrl+W" Click="OnCloseOpenTab" />
         <Separator />
-        <MenuItem Header="Focus navigation" InputGesture="Ctrl+1" Click="OnFocusNavigation" />
-        <MenuItem Header="Focus documents" InputGesture="Ctrl+2" Click="OnFocusDocuments" />
-        <MenuItem Header="Focus inspector" InputGesture="Ctrl+3" Click="OnFocusInspector" />
-        <MenuItem Header="Focus activity" InputGesture="Ctrl+4" Click="OnFocusActivity" />
+        <MenuItem Header="Focus navigation" InputGesture="Ctrl+D1" Click="OnFocusNavigation" />
+        <MenuItem Header="Focus documents" InputGesture="Ctrl+D2" Click="OnFocusDocuments" />
+        <MenuItem Header="Focus inspector" InputGesture="Ctrl+D3" Click="OnFocusInspector" />
+        <MenuItem Header="Focus activity" InputGesture="Ctrl+D4" Click="OnFocusActivity" />
       </MenuItem>
     </Menu>
 
+    <!-- From 0.9.6 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
+         (MainWindow.OnTargetBarSized), so Cmd+G (Ctrl+G) always lands in a box in view; the context beside it takes two short rows: the
+         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. At the default width the usual
+         context shows in full; where a part does not fit it shortens with an ellipsis, the last in its row first, and its tooltip gives it
+         whole. The acting line leads with what happens to writes, and it is a Tab stop that shows its whole text in the inspector. -->
     <Border DockPanel.Dock="Top" Name="TargetBar" Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1" AutomationProperties.Name="Target context">
-      <StackPanel Orientation="Horizontal" Spacing="18">
-        <TextBlock Name="EstateNameText" Text="{Binding EstateName}" FontWeight="Bold" VerticalAlignment="Center" />
-        <TextBlock Text="{Binding Pin}" VerticalAlignment="Center" />
-        <TextBlock Name="RuntimeText" Text="{Binding RuntimeLabel}" VerticalAlignment="Center" />
-        <TextBlock Name="ActingText" Text="{Binding ActingPrincipal}" VerticalAlignment="Center" />
-        <ComboBox Name="ActingBox" ItemsSource="{Binding ActingCandidates}" SelectedItem="{Binding SelectedActing}" MinHeight="28" MinWidth="160" IsVisible="{Binding HasEstate}" AutomationProperties.Name="Acting principal (admitted devices held here)">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="proto:DeviceRow">
-              <TextBlock Text="{Binding PrincipalName}" />
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
-        <TextBlock Name="FreshnessText" Text="{Binding Freshness}" VerticalAlignment="Center" />
-        <TextBox Name="RecordIdBox" PlaceholderText="Record id, then Enter" Width="300" MinHeight="28" AutomationProperties.Name="Open a record by id" />
-      </StackPanel>
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+        <DockPanel Grid.Row="0" Grid.Column="0" Name="TargetContext" LastChildFill="False" VerticalAlignment="Center">
+          <TextBlock DockPanel.Dock="Left" Name="EstateNameText" Text="{Binding EstateName}" ToolTip.Tip="{Binding EstateName}" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,0,18,0" VerticalAlignment="Center" />
+          <TextBlock DockPanel.Dock="Left" Name="RuntimeText" Text="{Binding RuntimeLabel}" ToolTip.Tip="{Binding RuntimeLabel}" TextTrimming="CharacterEllipsis" Margin="0,0,18,0" VerticalAlignment="Center" />
+          <TextBlock DockPanel.Dock="Left" Name="PinText" Text="{Binding Pin}" ToolTip.Tip="{Binding Pin}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        </DockPanel>
+        <DockPanel Grid.Row="1" Grid.Column="0" Name="ActingContext" LastChildFill="False" Margin="0,2,0,0">
+          <ComboBox DockPanel.Dock="Left" Name="ActingBox" ItemsSource="{Binding ActingCandidates}" SelectedItem="{Binding SelectedActing}" MinHeight="24" MinWidth="160" Padding="8,2" Margin="0,0,18,0" IsVisible="{Binding HasEstate}" AutomationProperties.Name="Acting principal (admitted devices held here)">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="proto:DeviceRow">
+                <TextBlock Text="{Binding PrincipalName}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <SelectableTextBlock DockPanel.Dock="Left" Name="ActingText" Text="{Binding ActingPrincipal}" ToolTip.Tip="{Binding ActingPrincipal}" TextTrimming="CharacterEllipsis" MaxWidth="420" MinHeight="24" Margin="0,0,18,0" VerticalAlignment="Center" Focusable="True" GotFocus="OnActingTextFocused" AutomationProperties.Name="{Binding ActingPrincipal}" />
+          <TextBlock DockPanel.Dock="Left" Name="FreshnessText" Text="{Binding Freshness}" ToolTip.Tip="{Binding Freshness}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+        </DockPanel>
+        <TextBox Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Name="RecordIdBox" PlaceholderText="Record id, then Enter" Width="300" MinHeight="28" Margin="18,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="Open a record by id" />
+      </Grid>
     </Border>
 
     <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="12,6">
@@ -145,103 +155,121 @@
           <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
         </StackPanel>
 
-        <Grid Grid.Row="1" RowDefinitions="Auto,*" IsVisible="{Binding HasEstate}">
-          <Border Grid.Row="0" IsVisible="{Binding HomeSelected}" Padding="8" AutomationProperties.Name="Home">
-            <StackPanel Spacing="4">
-              <TextBlock Text="Attention" FontWeight="SemiBold" />
-              <ListBox Name="AttentionList" Focusable="True" ItemsSource="{Binding Attention}" MaxHeight="360" AutomationProperties.Name="Attention items" DoubleTapped="OnAttentionOpen" SelectionChanged="OnAttentionSelected">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:AttentionItem">
-                    <Grid ColumnDefinitions="150,*" MinHeight="32">
-                      <TextBlock Grid.Column="0" Text="{Binding KindLabel}" FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" />
-                      <StackPanel Grid.Column="1">
-                        <TextBlock Text="{Binding Subject}" />
-                        <TextBlock Text="{Binding AttentionDescription}" FontSize="11" />
-                        <TextBlock Text="{Binding Why}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+        <!-- From 0.9.6 (FIX-205) Home's summary scrolls, and while a tab is open beside it, it takes the top third and the documents the
+             rest (MainWindow.ApplyCenter), so a document opened from Home is never drawn below the window's edge. -->
+        <Grid Grid.Row="1" Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
+          <Border Grid.Row="0" Name="HomePanel" IsVisible="{Binding HomeSelected}" Padding="8" AutomationProperties.Name="Home">
+            <ScrollViewer Name="HomeScroll">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Attention" FontWeight="SemiBold" />
+                <ListBox Name="AttentionList" Focusable="True" ItemsSource="{Binding Attention}" MaxHeight="360" AutomationProperties.Name="Attention items" DoubleTapped="OnAttentionOpen" SelectionChanged="OnAttentionSelected">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:AttentionItem">
+                      <Grid ColumnDefinitions="150,*" MinHeight="32">
+                        <TextBlock Grid.Column="0" Text="{Binding KindLabel}" FontWeight="SemiBold" Foreground="{DynamicResource BrandAttention}" />
+                        <StackPanel Grid.Column="1">
+                          <TextBlock Text="{Binding Subject}" />
+                          <TextBlock Text="{Binding AttentionDescription}" FontSize="11" />
+                          <TextBlock Text="{Binding Why}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Stops of runs: what waits on a person, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasStops}" />
+                <TextBlock Text="{Binding StopsAsOf}" TextWrapping="Wrap" Opacity="0.8" IsVisible="{Binding HasStops}" />
+                <ListBox Name="StopsList" Focusable="True" ItemsSource="{Binding Stops}" MaxHeight="240" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:StopRow">
+                      <StackPanel MinHeight="32">
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
                       </StackPanel>
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Text="Stops of runs: what waits on a person, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasStops}" />
-              <TextBlock Text="{Binding StopsAsOf}" TextWrapping="Wrap" Opacity="0.8" IsVisible="{Binding HasStops}" />
-              <ListBox Name="StopsList" Focusable="True" ItemsSource="{Binding Stops}" MaxHeight="240" IsVisible="{Binding HasStops}" AutomationProperties.Name="Stops of runs">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:StopRow">
-                    <StackPanel MinHeight="32">
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Text="Standing agents: each one's state and next occurrence, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasStanding}" />
-              <ListBox Name="StandingList" Focusable="True" ItemsSource="{Binding Standing}" MaxHeight="240" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:StandingRow">
-                    <StackPanel MinHeight="32">
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Text="Due times of runs: when each timed step is due, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasDue}" />
-              <ListBox Name="DueList" Focusable="True" ItemsSource="{Binding Due}" MaxHeight="240" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:DueRow">
-                    <StackPanel MinHeight="32">
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Text="Decisions of runs: who decided what and why, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasDecisions}" />
-              <ListBox Name="DecisionList" Focusable="True" ItemsSource="{Binding Decisions}" MaxHeight="240" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:DecisionRow">
-                    <StackPanel MinHeight="32">
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                      <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <TextBlock Text="Progress, from the records (Enter opens the report)" FontWeight="SemiBold" Margin="0,8,0,0" />
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <TextBlock Text="This status view's depth" VerticalAlignment="Center" />
-                <ComboBox ItemsSource="{Binding StatusViewDepths}" SelectedItem="{Binding StatusViewDepth}" MinWidth="160" AutomationProperties.Name="One-view status depth" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Standing agents: each one's state and next occurrence, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasStanding}" />
+                <ListBox Name="StandingList" Focusable="True" ItemsSource="{Binding Standing}" MaxHeight="240" IsVisible="{Binding HasStanding}" AutomationProperties.Name="Standing agents">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:StandingRow">
+                      <StackPanel MinHeight="32">
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Due times of runs: when each timed step is due, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasDue}" />
+                <ListBox Name="DueList" Focusable="True" ItemsSource="{Binding Due}" MaxHeight="240" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times of runs">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:DueRow">
+                      <StackPanel MinHeight="32">
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Decisions of runs: who decided what and why, from the records" FontWeight="SemiBold" Margin="0,8,0,0" IsVisible="{Binding HasDecisions}" />
+                <ListBox Name="DecisionList" Focusable="True" ItemsSource="{Binding Decisions}" MaxHeight="240" IsVisible="{Binding HasDecisions}" AutomationProperties.Name="Decisions of runs">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:DecisionRow">
+                      <StackPanel MinHeight="32">
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Progress, from the records (Enter opens the report)" FontWeight="SemiBold" Margin="0,8,0,0" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="This status view's depth" VerticalAlignment="Center" />
+                  <ComboBox ItemsSource="{Binding StatusViewDepths}" SelectedItem="{Binding StatusViewDepth}" MinWidth="160" AutomationProperties.Name="One-view status depth" />
+                </StackPanel>
+                <Expander Header="Current status and communication" IsExpanded="False">
+                  <ScrollViewer MaxHeight="240">
+                    <SelectableTextBlock Text="{Binding HumanStatus}" TextWrapping="Wrap" Focusable="True" AutomationProperties.Name="Personalized current status" />
+                  </ScrollViewer>
+                </Expander>
+                <Button Content="Communication settings" Click="OnOpenCommunication" MinHeight="28" HorizontalAlignment="Left" />
+                <ListBox Name="ProgressList" Focusable="True" ItemsSource="{Binding Progress}" MaxHeight="280" AutomationProperties.Name="Progress summary" DoubleTapped="OnOpenProgress">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:ProgressRow">
+                      <Grid ColumnDefinitions="180,*" MinHeight="32">
+                        <TextBlock Grid.Column="0" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{Binding Detail}" TextWrapping="Wrap" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <Button Name="ProgressButton" Content="Open the progress report" MinHeight="28" HorizontalAlignment="Left" Click="OnOpenProgress" />
+                <SelectableTextBlock MinHeight="24" Text="{Binding LastPersonObservation}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.Name="Last human observation" />
+                <SelectableTextBlock Name="HistoryText" MinHeight="24" Text="{Binding History}" TextWrapping="Wrap" AutomationProperties.Name="History checkpoints" />
+                <WrapPanel>
+                  <Button Name="HandoffButton" Content="Hand-over and resume" MinHeight="28" Margin="0,0,8,0" Click="OnOpenHandoff" />
+                  <Button Name="ObserveEstateButton" Content="Record my observation" MinHeight="28" Click="OnObserveEstate" />
+                </WrapPanel>
               </StackPanel>
-              <Expander Header="Current status and communication" IsExpanded="False">
-                <ScrollViewer MaxHeight="240">
-                  <SelectableTextBlock Text="{Binding HumanStatus}" TextWrapping="Wrap" Focusable="True" AutomationProperties.Name="Personalized current status" />
-                </ScrollViewer>
-              </Expander>
-              <Button Content="Communication settings" Click="OnOpenCommunication" MinHeight="28" HorizontalAlignment="Left" />
-              <ListBox Name="ProgressList" Focusable="True" ItemsSource="{Binding Progress}" MaxHeight="280" AutomationProperties.Name="Progress summary" DoubleTapped="OnOpenProgress">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:ProgressRow">
-                    <Grid ColumnDefinitions="180,*" MinHeight="32">
-                      <TextBlock Grid.Column="0" Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                      <TextBlock Grid.Column="1" Text="{Binding Detail}" TextWrapping="Wrap" />
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <Button Name="ProgressButton" Content="Open the progress report" MinHeight="28" HorizontalAlignment="Left" Click="OnOpenProgress" />
-              <SelectableTextBlock MinHeight="24" Text="{Binding LastPersonObservation}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.Name="Last human observation" />
-              <SelectableTextBlock Name="HistoryText" MinHeight="24" Text="{Binding History}" TextWrapping="Wrap" AutomationProperties.Name="History checkpoints" />
-              <WrapPanel>
-                <Button Name="HandoffButton" Content="Hand-over and resume" MinHeight="28" Margin="0,0,8,0" Click="OnOpenHandoff" />
-                <Button Name="ObserveEstateButton" Content="Record my observation" MinHeight="28" Click="OnObserveEstate" />
-              </WrapPanel>
-            </StackPanel>
+            </ScrollViewer>
           </Border>
           <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" AutomationProperties.Name="Documents">
+            <!-- From 0.9.6 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
+            <TabControl.ItemContainerTheme>
+              <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
+                <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+              </ControlTheme>
+            </TabControl.ItemContainerTheme>
             <TabControl.ItemTemplate>
+              <!-- From 0.9.6 (FIX-205) every center tab closes by its own control, docked inside the header with the title shortened before it,
+                   and the open one by Cmd+W (Ctrl+W). -->
               <DataTemplate x:DataType="local:Document">
-                <TextBlock Text="{Binding Title}" MinHeight="24" />
+                <DockPanel LastChildFill="True">
+                  <Button DockPanel.Dock="Right" Classes="close-tab" Content="×" Click="OnCloseTab" MinWidth="24" MinHeight="24" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                          HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0"
+                          ToolTip.Tip="Close this tab (Cmd+W on macOS, Ctrl+W on Windows and Linux)"
+                          AutomationProperties.Name="{Binding Title, StringFormat='Close {0}'}" />
+                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MinHeight="24" VerticalAlignment="Center" />
+                </DockPanel>
               </DataTemplate>
             </TabControl.ItemTemplate>
             <TabControl.DataTemplates>
@@ -692,6 +720,7 @@
                       </ListBox.ItemTemplate>
                     </ListBox>
                     <TextBlock Text="{Binding Heading}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding Flow}" IsVisible="{Binding HasFlow}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" Focusable="True" AutomationProperties.Name="Flow revision of the run" />
                     <TextBlock Text="Objective" FontWeight="SemiBold" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Objective}" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Acceptance}" TextWrapping="Wrap" Opacity="0.8" />
@@ -713,6 +742,7 @@
                           <StackPanel MinHeight="32">
                             <TextBlock Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
+                            <SelectableTextBlock MinHeight="24" Text="{Binding Settled}" IsVisible="{Binding Settled, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" FontSize="11" TextWrapping="Wrap" AutomationProperties.Name="What settled this step" />
                           </StackPanel>
                         </DataTemplate>
                       </ListBox.ItemTemplate>

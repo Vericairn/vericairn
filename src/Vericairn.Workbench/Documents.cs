@@ -65,7 +65,7 @@ public sealed class GoalsWorkspace : Document
     /// <summary>The pending selection read, for callers that need to wait for it.</summary>
     public Task SelectionTask { get; private set; } = Task.CompletedTask;
     private GoalListRow? selected;
-    private string heading = string.Empty, objective = string.Empty, acceptance = string.Empty, next = string.Empty, note = Unavailable;
+    private string heading = string.Empty, objective = string.Empty, acceptance = string.Empty, next = string.Empty, note = Unavailable, flow = string.Empty;
 
     /// <summary>The workspace over the API the shell holds now.</summary>
     public GoalsWorkspace(Func<IEstateApi?> api, Func<Func<CancellationToken, Task>, Task>? execute = null) : base("Goals", "goals")
@@ -101,6 +101,12 @@ public sealed class GoalsWorkspace : Document
 
     /// <summary>What comes next.</summary>
     public string Next { get => next; private set => Set(ref next, value); }
+
+    /// <summary>From 0.9.6 (FIX-205), for a run of a flow, the flow revision it runs: its id, version and hash; empty for any other goal.</summary>
+    public string Flow { get => flow; private set { if (Set(ref flow, value)) Raise(nameof(HasFlow)); } }
+
+    /// <summary>True while the goal shown is a run of a flow.</summary>
+    public bool HasFlow => flow.Length > 0;
 
     /// <summary>What the page is, or why it shows nothing.</summary>
     public string Note { get => note; private set => Set(ref note, value); }
@@ -218,7 +224,7 @@ public sealed class GoalsWorkspace : Document
         IEstateApi? estate = api();
         if (selected is null || estate is null)
         {
-            Heading = Objective = Acceptance = Next = string.Empty;
+            Heading = Objective = Acceptance = Next = Flow = string.Empty;
             return;
         }
 
@@ -237,6 +243,7 @@ public sealed class GoalsWorkspace : Document
         {
             Heading = selected.Title;
             Objective = "The runtime did not answer: " + exception.Message;
+            Flow = string.Empty;
             return;
         }
 
@@ -244,6 +251,7 @@ public sealed class GoalsWorkspace : Document
         Objective = view.Objective;
         Acceptance = view.Acceptance;
         Next = view.Next;
+        Flow = view.Flow;
         foreach (ConditionRow row in view.Conditions)
         {
             Conditions.Add(row);

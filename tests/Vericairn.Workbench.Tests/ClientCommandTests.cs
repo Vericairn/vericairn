@@ -196,6 +196,42 @@ public class ClientCommandTests(HeadlessFixture fixture)
         });
     }
 
+    /// <summary>
+    /// From 0.9.6 (FIX-205): closing the tab of an editor whose effect the session could not confirm sends and cancels nothing, says so in
+    /// the activity log, and leaves the session's reconciliation notice in place.
+    /// </summary>
+    [Fact]
+    public async Task ClosingTheTabOfAnUnconfirmedEffectKeepsItsReconciliationNotice()
+    {
+        string root = Seed.Temp("command-effect-close");
+        string person = Seed.Init(root);
+        using var connection = new ControlledConnection(root);
+        (ShellViewModel shell, AssignmentComposer page) = await CreateComposerAsync(connection, person);
+        connection.Control.StallAssign = true;
+        connection.Control.Timeout = TimeSpan.FromMilliseconds(100);
+        await fixture.UiAsync(async () =>
+        {
+            Task request = shell.SubmitAssignmentAsync(page, TestContext.Current.CancellationToken);
+            try
+            {
+                await connection.Control.Entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                connection.Control.Clock.Elapse(connection.Control.Timeout);
+                await request.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+                Assert.NotNull(page.UncertainEffect);
+                Assert.True(shell.HasUncertainOutcomes);
+                string notice = shell.UncertaintyNotice;
+
+                shell.Close(page);
+                Assert.DoesNotContain(page, shell.Documents);
+                Assert.True(shell.HasUncertainOutcomes);
+                Assert.Equal(notice, shell.UncertaintyNotice);
+                Assert.StartsWith($"closed {page.Title}; its unconfirmed effect still needs reconciliation: ", shell.Activity[0][10..], StringComparison.Ordinal);
+                Assert.Equal(1, connection.Control.AssignCalls);
+            }
+            finally { connection.Control.Release.TrySetResult(); }
+        });
+    }
+
     [Fact]
     public async Task AConfirmedWriteKeepsItsReceiptWhenTheFollowingRefreshTimesOut()
     {

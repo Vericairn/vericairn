@@ -34,7 +34,7 @@ public class WorkTests(HeadlessFixture fixture)
         try
         {
             await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
-            Assert.Equal("Operator (named with --as; no device of this principal is held here, so its records will be unsigned)", shell.ActingPrincipal);
+            Assert.Equal("Operator: writes will be unsigned (named with --as; no device of this principal is held here)", shell.ActingPrincipal);
 
             // The work order page shows the brief and no assignment yet.
             await fixture.UiAsync(() => shell.OpenWorkOrderAsync("W-1", cancellationToken: TestContext.Current.CancellationToken));

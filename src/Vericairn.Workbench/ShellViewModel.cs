@@ -609,11 +609,19 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             : selectedActing is not null && selectedActing.Principal == id
             ? $"{name} (device {selectedActing.Name ?? selectedActing.Id})"
             : (await SignaturesRequiredAsync(cancellationToken: cancellationToken).ConfigureAwait(true))
-                ? $"{name} (named with --as; no admitted device of this principal is held here, so writes will be refused)"
-                : $"{name} (named with --as; no device of this principal is held here, so its records will be unsigned)";
+                ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here)"
+                : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here)";
         Raise(nameof(ActingPrincipalId));
         return principal;
     }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-205), the whole acting line in the inspector, for a keyboard user who reaches the target bar's acting line, which a
+    /// narrow window shortens. From 0.9.6 a line for a principal named with --as leads with what happens to its writes.
+    /// </summary>
+    public void InspectActing() => Inspector = "Who acts: " + ActingPrincipal + "." + (ActingPrincipalId is null
+        ? " Workbench writes nothing until a principal acts; the chooser beside this line lists the admitted devices held on this machine."
+        : " Workbench's writes are authored as this principal; the chooser beside this line lists the admitted devices held on this machine.");
 
     /// <summary>Whether the estate's current policy requires every record to be signed, read as the runtime reads it.</summary>
     private async Task<bool> SignaturesRequiredAsync(CancellationToken cancellationToken = default)
@@ -1302,13 +1310,35 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>Records resized panel sizes.</summary>
     public void RememberSizes(double left, double right, double bottom) => Layout = Layout with { LeftWidth = left, RightWidth = right, BottomHeight = bottom };
 
-    /// <summary>Closes a document; drafts would be preserved here, and none exist in this slice.</summary>
+    /// <summary>
+    /// Closes a document's tab (from 0.9.6, FIX-205, by its own control or Cmd+W, Ctrl+W elsewhere). The tab beside it opens when it was
+    /// the open one. Closing sends, records and cancels nothing: an unsent draft goes with its tab, and an effect the session could not
+    /// confirm stays in the reconciliation notice until its original operation is reconciled.
+    /// </summary>
     public void Close(Document document)
     {
-        Documents.Remove(document);
-        if (SelectedDocument == document)
+        ArgumentNullException.ThrowIfNull(document);
+        int index = Documents.IndexOf(document);
+        if (index < 0)
         {
-            SelectedDocument = Documents.LastOrDefault();
+            return;
+        }
+
+        bool wasOpen = SelectedDocument == document;
+        Documents.RemoveAt(index);
+        if (wasOpen)
+        {
+            SelectedDocument = Documents.Count == 0 ? null : Documents[Math.Min(index, Documents.Count - 1)];
+        }
+
+        Log(document.UncertainEffect is ClientFailure unresolved
+            ? $"closed {document.Title}; its unconfirmed effect still needs reconciliation: {unresolved.Message}"
+            : $"closed {document.Title}");
+
+        // Once no tab is left the center would be empty: Home's summary returns to it.
+        if (Documents.Count == 0 && !HomeSelected)
+        {
+            SelectedRegion = Regions.First(r => r.Name == "Home");
         }
     }
 
@@ -1320,7 +1350,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 Inspector = Attention.Count == 0 ? "Nothing needs a person right now." : $"{Attention.Count} items need attention. Select one to see why and what to do next.";
                 break;
             case "Work":
-                Open(new TextDocument("Work", WorkOrders.Count == 0 ? "No work orders." : string.Join("\n", WorkOrders.Select(w => $"{w.Key,-14} {w.StatusLabel,-48} {w.Kind,-10} {w.Title}")) + "\n\nAssignments:\n" + string.Join("\n", Assignments.Select(a => $"{a.Key,-14} {a.ContributorName ?? a.Contributor,-20} attempts {a.Attempts}  {a.Outcome}, {a.StateLabel}")) + "\n\nOpen a work order by its key with Ctrl+G; the result inbox is Ctrl+I.", "work"));
+                Open(new TextDocument("Work", WorkOrders.Count == 0 ? "No work orders." : string.Join("\n", WorkOrders.Select(w => $"{w.Key,-14} {w.StatusLabel,-48} {w.Kind,-10} {w.Title}")) + "\n\nAssignments:\n" + string.Join("\n", Assignments.Select(a => $"{a.Key,-14} {a.ContributorName ?? a.Contributor,-20} attempts {a.Attempts}  {a.Outcome}, {a.StateLabel}")) + "\n\nOpen a work order by its key with Ctrl+G (Cmd+G on macOS); the result inbox is Ctrl+I (Cmd+I on macOS).", "work"));
                 break;
             case "Goals":
                 await OpenGoalsCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
