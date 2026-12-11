@@ -191,7 +191,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             using IDisposable? binding = runMcpTicket is not null
                 ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                 : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
-            // From 0.9.6 (FIX-212) a one-shot command's calls also read each pinned commit once; a long-lived one's calls read their own.
+            // From 0.9.6 (FIX-212) a command's calls also read each pinned commit once, until the runtime starts supervising a run in
+            // the foreground, which ends the shared reads; mcp serve's calls read their own.
             using IDisposable command = service.Command(reads: !longLived);
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }

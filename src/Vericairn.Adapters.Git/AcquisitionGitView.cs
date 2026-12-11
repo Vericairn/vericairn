@@ -58,6 +58,7 @@ internal sealed class AcquisitionGitView
 
         string? commonPointer = ReadText(Path.Combine(administration, "commondir"), 4096)?.TrimEnd('\r', '\n');
         common = commonPointer is null ? administration : Redirect(administration, commonPointer, "commondir");
+        BeforeCopy.Value?.Invoke(administration, common);
 
         System.IO.Directory.CreateDirectory(Directory);
         System.IO.Directory.CreateDirectory(Path.Combine(Directory, "refs"));
@@ -68,6 +69,7 @@ internal sealed class AcquisitionGitView
         if (TryAttributes(refs, out _))
             AcquisitionWorkingTree.CopyFrom(boundary, CheckedDirectory(refs, "refs"), Path.Combine(Directory, "refs"));
 
+        AfterReferences.Value?.Invoke();
         string objects = Path.Combine(Directory, "objects");
         if (!includeObjects) System.IO.Directory.CreateDirectory(objects);
         CopyObjects(Path.Combine(common, "objects"), objects, 0, includeObjects);
@@ -75,6 +77,15 @@ internal sealed class AcquisitionGitView
         WorktreeConfig = ReadBytes(Path.Combine(administration, "config.worktree"), MetadataLimit);
         File.WriteAllText(Path.Combine(Directory, "config"), "[core]\nrepositoryformatversion = 0\nbare = true\n");
     }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-212): told the resolved administration and common directories before anything is copied, so an operation's
+    /// shared reads stamp the clone's references as they were before the copy.
+    /// </summary>
+    internal static readonly AsyncLocal<Action<string, string>?> BeforeCopy = new();
+
+    /// <summary>A test's hook, run after the references are copied and before the object store is.</summary>
+    internal static readonly AsyncLocal<Action?> AfterReferences = new();
 
     internal string Directory { get; }
 

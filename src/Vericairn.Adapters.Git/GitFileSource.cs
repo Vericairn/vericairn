@@ -148,11 +148,10 @@ public sealed partial class GitFileSource : IDocumentSource
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (this.clone(model, declaration) is not string clone) return null;
-        using ViewLease lease = Lease(clone);
-        if (lease.Reads is { } reads)
-            return reads.Result(("covered", lease.View, commit, string.Join('\0', paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))),
-                () => Covered(lease.View, clone, paths, commit), covered => covered is not null);
-        return Covered(lease.View, clone, paths, commit);
+        string key = commit + "\0" + string.Join('\0', paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        if (GitCommitReads.Current is { } reads) return Shared(reads, clone, "covered", key, view => Covered(view, clone, paths, commit));
+        using GitHardening? own = OpenView(clone, out _);
+        return Covered(own, clone, paths, commit);
     }
 
     private static string? Covered(GitHardening? hardening, string clone, IReadOnlyList<string> paths, string commit)
@@ -181,12 +180,12 @@ public sealed partial class GitFileSource : IDocumentSource
     // A read outside an operation runs as before, in a view of its own. Within one it runs in the operation's view of the clone,
     // and its answer is kept for that view: the view is replaced once the clone's references move, so a kept answer about a
     // reference never outlives the references it read. An unavailable answer is never kept.
-    private static T? Shared<T>(string clone, string kind, string key, Func<T?> alone, Func<GitHardening, T?> shared) where T : class
-    {
-        if (GitCommitReads.Current is not { } reads) return alone();
-        if (reads.View(clone, out _) is not { } view) return null;
-        return reads.Result((kind, view, key), () => shared(view), value => value is not null);
-    }
+    private static T? Shared<T>(string clone, string kind, string key, Func<T?> alone, Func<GitHardening, T?> shared) where T : class =>
+        GitCommitReads.Current is { } reads ? Shared(reads, clone, kind, key, shared) : alone();
+
+    // Under the operation's lock, so the view cannot be retired while the read runs in it.
+    private static T? Shared<T>(GitCommitReads reads, string clone, string kind, string key, Func<GitHardening, T?> shared) where T : class =>
+        reads.Locked(() => reads.View(clone, out _) is { } view ? reads.Result((kind, view, key), () => shared(view), value => value is not null) : null);
 
     // The view a read runs in: the operation's, which it never disposes, or one of its own outside an operation.
     private readonly struct ViewLease(GitHardening? view, GitCommitReads? reads, string? problem) : IDisposable

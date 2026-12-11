@@ -43,21 +43,36 @@ internal sealed class OperationReads : IDisposable
     private bool Ended => Volatile.Read(ref ended) != 0;
 
     /// <summary>
-    /// The value this operation keeps under <paramref name="key"/>, created once. A value that is <see cref="IDisposable"/> is
-    /// disposed when the scope ends; one created after the end is disposed by its caller's own lifetime rules, never kept.
+    /// The value this operation keeps under <paramref name="key"/>, created once; null once the scope has ended. A value that is
+    /// <see cref="IDisposable"/> is disposed when the scope ends, and one made while the scope was ending is disposed at once, so
+    /// nothing an ended operation made outlives it.
     /// </summary>
-    internal T Shared<T>(object key, Func<T> create) where T : class
+    internal T? Shared<T>(object key, Func<T> create) where T : class
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(create);
         lock (gate)
         {
+            if (Ended) return null;
             if (items.TryGetValue(key, out object? held) && held is T known) return known;
             T made = create();
-            if (!Ended) items[key] = made;
-            return made;
+            // Dispose clears the items under this lock after it marks the scope ended: a value kept here before that is disposed
+            // there, and one made after the mark is disposed here.
+            if (!Ended)
+            {
+                items[key] = made;
+                return made;
+            }
+            (made as IDisposable)?.Dispose();
+            return null;
         }
     }
+
+    /// <summary>
+    /// Ends the calling flow's open scope before its command ends, as when a runtime starts supervising a run in the foreground:
+    /// from then on each call reads on its own, so no copy of a clone is kept for the rest of a long-lived command.
+    /// </summary>
+    internal static void EndOpen() => Open?.Dispose();
 
     /// <inheritdoc />
     public void Dispose()

@@ -13,16 +13,17 @@ namespace Vericairn.Adapters.Git;
 /// operation that opened one, and listed the same tree again, for every account over a pinned commit spent most of its time there.
 /// Within an operation (<see cref="OperationReads"/>) each clone gets one view, each exact commit is resolved and its recursive tree
 /// listed once, and each blob is read once through one batch process; the results are keyed by clone and commit or object id, which
-/// name immutable content. The view copied the clone's references when it was opened: once they move (a commit, a checkout, a fetch)
-/// the operation's next read opens a fresh view, so nothing answers from before the change and a commit made during the operation is
-/// found. Outside an operation nothing is shared and each read opens its own view, as before.
+/// name immutable content. The clone's references are stamped before the view copies them: once they move (a commit, a checkout, a
+/// fetch), even during the copy, the operation's next read opens a fresh view and removes the old one at once, so nothing answers
+/// from before the change, a commit made during the operation is found, and at most one copy of each clone exists. Every read
+/// through a view runs under the operation's lock. Outside an operation nothing is shared and each read opens its own view, as
+/// before.
 /// </summary>
 internal sealed class GitCommitReads : IDisposable
 {
     private readonly object gate = new();
     private readonly Dictionary<string, GitHardening> views = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> stamps = new(StringComparer.Ordinal);
-    private readonly List<GitHardening> released = [];
     private readonly Dictionary<string, GitBlobBatch?> batches = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Clone, string Commit), bool> resolved = [];
     private readonly HashSet<(GitHardening View, string Commit)> missing = [];
@@ -47,29 +48,42 @@ internal sealed class GitCommitReads : IDisposable
             {
                 // The view copied the clone's references when it was opened; once they move (a commit, a checkout, a fetch), the
                 // operation's later reads go through a fresh view, so a reference never answers from before the change.
-                if (stamps.TryGetValue(clone, out string? stamp) && stamp is not null && References(view.Acquire(clone)) == stamp) return view;
+                AcquisitionGitView acquired = view.Acquire(clone);
+                if (stamps.TryGetValue(clone, out string? stamp) && stamp is not null && References(acquired.Administration, acquired.Common) == stamp)
+                    return view;
                 Release(clone);
             }
             if (disposed) return null;
-            view = GitFileSource.OpenView(clone, out problem);
+            // The stamp is taken before the copy: a reference that moves while the copy runs no longer matches it, so the next
+            // read opens a fresh view.
+            string? before = null;
+            Action<string, string>? outer = AcquisitionGitView.BeforeCopy.Value;
+            AcquisitionGitView.BeforeCopy.Value = (administration, common) => before = References(administration, common);
+            try { view = GitFileSource.OpenView(clone, out problem); }
+            finally { AcquisitionGitView.BeforeCopy.Value = outer; }
             if (view is null) return null;
             views[clone] = view;
-            // The stamp is taken after the copy: a reference that moved while it was copied makes the next read open a fresh view.
-            stamps[clone] = References(view.Acquire(clone));
+            stamps[clone] = before;
             return view;
         }
+    }
+
+    /// <summary>Runs <paramref name="read"/> under the operation's lock, so no view it reads through is retired while it runs.</summary>
+    internal T Locked<T>(Func<T> read)
+    {
+        lock (gate) return read();
     }
 
     /// <summary>
     /// The state of the clone's references as the file system shows it: HEAD's bytes, and the size and modification time of the
     /// packed references and of each loose reference. Null when it cannot be read, which never matches, so no view is reused.
     /// </summary>
-    internal static string? References(AcquisitionGitView view)
+    internal static string? References(string administration, string common)
     {
         try
         {
             var text = new StringBuilder();
-            foreach (string directory in new[] { view.Administration, view.Common }.Distinct(StringComparer.Ordinal))
+            foreach (string directory in new[] { administration, common }.Distinct(StringComparer.Ordinal))
             {
                 string head = Path.Combine(directory, "HEAD");
                 text.Append(directory).Append('\0').Append(File.Exists(head) ? File.ReadAllText(head) : "-").Append('\0');
@@ -92,12 +106,13 @@ internal sealed class GitCommitReads : IDisposable
         }
     }
 
-    // Retires the clone's view, which may still serve a read in flight; it is disposed with the operation.
+    // Retires the clone's view and removes its copy at once: every read through a view runs under the operation's lock, so none is
+    // in flight, and a long operation keeps at most one copy of each clone.
     private void Release(string clone)
     {
-        if (views.Remove(clone, out GitHardening? stale)) released.Add(stale);
-        stamps.Remove(clone);
         if (batches.Remove(clone, out GitBlobBatch? batch)) batch?.Dispose();
+        if (views.Remove(clone, out GitHardening? stale)) stale.Dispose();
+        stamps.Remove(clone);
     }
 
     /// <summary>True when the exact commit resolves in the clone; asked of git once per operation.</summary>
@@ -177,11 +192,10 @@ internal sealed class GitCommitReads : IDisposable
             if (disposed) return;
             disposed = true;
             foreach (GitBlobBatch? batch in batches.Values) batch?.Dispose();
-            foreach (GitHardening view in views.Values.Concat(released)) view.Dispose();
+            foreach (GitHardening view in views.Values) view.Dispose();
             batches.Clear();
             views.Clear();
             stamps.Clear();
-            released.Clear();
             trees.Clear();
             resolved.Clear();
             missing.Clear();

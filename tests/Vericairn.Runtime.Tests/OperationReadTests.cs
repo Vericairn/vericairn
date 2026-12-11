@@ -157,6 +157,9 @@ public sealed class OperationReadTests
             f.Git("commit", "-am", "During the operation");
             string third = f.Git("rev-parse", "HEAD").Trim();
             Assert.Equal(third, source.Head(model, f.Readme));
+            // The retired view's copy is removed at once, not kept until the operation ends.
+            Assert.False(Directory.Exists(temporary));
+            temporary = GitCommitReads.Current!.View(f.Repository.Root, out _)!.Control;
             Assert.Equal("# Widget\n\nChanged during the operation.\n", System.Text.Encoding.UTF8.GetString(source.Read(model, f.Readme, third)!));
             Assert.True(source.IsAncestor(model, f.Readme, f.SecondCommit, third));
             Assert.Equal(third, source.Resolve(model, f.Readme, "main"));
@@ -164,6 +167,77 @@ public sealed class OperationReadTests
         // The operation's views end with it.
         Assert.False(Directory.Exists(temporary));
         Assert.Null(GitCommitReads.Current);
+    }
+
+    [Fact]
+    public void AReferenceThatMovesWhileTheCloneIsCopiedIsSeenByTheNextRead()
+    {
+        using var f = new DocumentPassFixture();
+        var source = new GitFileSource();
+        EstateModel model = f.Estate.Load();
+        string? moved = null;
+        using (OperationReads.Begin())
+        {
+            // HEAD moves after the view copied the references and before it copies the objects.
+            AcquisitionGitView.AfterReferences.Value = () =>
+            {
+                if (moved is not null) return;
+                f.Repository.WriteFile("README.md", "# Widget\n\nChanged while the clone was copied.\n");
+                f.Git("commit", "-am", "While the clone was copied");
+                moved = f.Git("rev-parse", "HEAD").Trim();
+            };
+            try
+            {
+                // The first read answers from the copy, made before the move; the next sees the move through a fresh view.
+                Assert.Equal(f.SecondCommit, source.Head(model, f.Readme));
+                Assert.NotNull(moved);
+                Assert.Equal(moved, source.Head(model, f.Readme));
+                Assert.True(source.IsAncestor(model, f.Readme, f.SecondCommit, moved!));
+            }
+            finally { AcquisitionGitView.AfterReferences.Value = null; }
+        }
+    }
+
+    [Fact]
+    public void AnEndedScopeKeepsNothingAndDisposesWhatItsLastReadMade()
+    {
+        using var f = new DocumentPassFixture();
+        var source = new GitFileSource();
+        EstateModel model = f.Estate.Load();
+        using (OperationReads.Begin())
+        {
+            OperationReads scope = OperationReads.Open!;
+            Assert.Equal(f.SecondCommit, source.Head(model, f.Readme));
+            string temporary = GitCommitReads.Current!.View(f.Repository.Root, out _)!.Control;
+            // A runtime that starts supervising a run ends its command's shared reads: their copies go, and later reads are their own.
+            OperationReads.EndOpen();
+            Assert.False(Directory.Exists(temporary));
+            Assert.Null(OperationReads.Open);
+            Assert.Null(GitCommitReads.Current);
+            Assert.Equal(f.SecondCommit, source.Head(model, f.Readme));
+            // An ended scope makes nothing.
+            Assert.Null(scope.Shared<Disposable>("late", () => throw new InvalidOperationException("An ended scope made a value.")));
+        }
+        using (OperationReads.Begin())
+        {
+            // A value made while its scope ends, as when a read that outlived its command races the command's end, is disposed at
+            // once, never kept or handed out.
+            OperationReads racing = OperationReads.Open!;
+            var late = new Disposable();
+            Assert.Null(racing.Shared("late", () =>
+            {
+                racing.Dispose();
+                return late;
+            }));
+            Assert.True(late.Disposed);
+        }
+    }
+
+    private sealed class Disposable : IDisposable
+    {
+        internal bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
     }
 
     [Fact]
