@@ -21,22 +21,25 @@ internal static class OperatorCommandLines
         parse.GetResult(context.EstateOption) is { Implicit: false } ? "vericairn --estate " + Quote(parse.GetValue(context.EstateOption)!) : "vericairn";
 
     /// <summary>
-    /// A word as a POSIX shell reads it back exactly: as written when it holds only safe characters, otherwise in double quotes with
-    /// <c>"</c>, <c>$</c>, the backtick and the backslash escaped. A control character cannot be written back, so it is shown escaped. A
+    /// A word as a POSIX shell reads it back exactly: as written when it holds only safe characters, otherwise in single quotes, inside
+    /// which nothing expands, not <c>$</c>, the backtick, the backslash or an interactive shell's history <c>!</c>; a single quote is written
+    /// <c>'\''</c>. A control or format character, such as a bidirectional override, cannot be shown safely, so it is shown escaped. A
     /// placeholder for what only the operator can supply, such as <c>&lt;your reason&gt;</c> inside a dismissal, is quoted with the rest.
     /// </summary>
     internal static string Quote(string value)
     {
         if (value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '=' or '@' or '%' or '+' or ',')) return value;
-        var quoted = new StringBuilder("\"");
-        foreach (char c in value)
+        var quoted = new StringBuilder("'");
+        foreach (Rune rune in value.EnumerateRunes())
         {
-            if (c is '"' or '$' or '`' or '\\') quoted.Append('\\').Append(c);
-            else if (char.IsControl(c)) quoted.Append(PresenceNoticeReader.Sanitize(c.ToString()));
-            else quoted.Append(c);
+            if (rune.Value == '\'') quoted.Append("'\\''");
+            else if (Rune.IsControl(rune) || Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator)
+                quoted.Append(PresenceNoticeReader.Sanitize(rune.ToString()));
+            else quoted.Append(rune.ToString());
         }
 
-        return quoted.Append('"').ToString();
+        return quoted.Append('\'').ToString();
     }
 
     /// <summary>Text from outside the command line (a record's title, a held item's reason, a saved listing) with its control and format characters shown escaped.</summary>
@@ -147,6 +150,7 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
     /// </summary>
     public IReadOnlyList<OperatorActLine> Corrections(string by, IReadOnlyList<OperatorActItem> ready)
     {
+        bool named = Select.Count > 0 || Skip.Count > 0 || Dismiss.Count > 0;
         (string Id, string? Key)[] items = [.. ready.Select(i => (i.Id, i.Key))];
         IEnumerable<OperatorActLine> lines = [this with { By = by, Select = [], Skip = [], Dismiss = [] }];
         foreach (string name in Select)
@@ -168,11 +172,12 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
                 ? l with { Dismiss = [.. l.Dismiss, new(id, dismissal.Value)] } : All ? l with { Skip = [.. l.Skip, id] } : l));
         }
 
-        return [.. lines.SelectMany(l => l.Settled(ready))];
+        return [.. lines.SelectMany(l => l.Settled(ready, named))];
     }
 
-    // One resolved line made consistent, or the two it could mean.
-    private IEnumerable<OperatorActLine> Settled(IReadOnlyList<OperatorActItem> ready)
+    // One resolved line made consistent, or the two it could mean. Where the operator named items and none is ready, only the listing:
+    // never a command that signs an item no one named.
+    private IEnumerable<OperatorActLine> Settled(IReadOnlyList<OperatorActItem> ready, bool named)
     {
         KeyValuePair<string, string>[] dismiss = [.. Dismiss.DistinctBy(d => d.Key, StringComparer.Ordinal)];
         string[] skip = [.. Skip.Distinct(StringComparer.Ordinal).Where(s => !dismiss.Any(d => d.Key == s))];
@@ -181,9 +186,9 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
         if (All && select.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false, Skip = [] } });
         lines = lines.SelectMany(l => l.All || l.Skip.Count == 0 ? [l]
             : l.Select.Count > 0 ? new[] { l with { Skip = [] }, l with { All = true, Select = [] } } : [l with { All = true }, l with { Skip = [] }]);
-        // A saved listing without a choice: the listing alone, or an act on its first ready item.
+        // A saved listing without a choice: the listing alone, or, when no item was named at all, an act on its first ready item.
         lines = lines.SelectMany(l => l.Acting || l.From is null ? [l]
-            : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Id] } } : [l with { From = null }]);
+            : !named && ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Id] } } : [l with { From = null }]);
         // A line left with nothing to sign is the listing.
         return lines.Select(l => l.Acting ? l : l with { From = null, Skip = [] });
     }

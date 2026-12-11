@@ -65,7 +65,7 @@ public sealed class OperatorCommandLineTests
             "skip-without-all-no-operator" => (["--ready", "--select", "STEP-1", "--skip", "request:" + request.Id, "--from", listing], 2, "--skip leaves items waiting from --all",
                 act + " --select close:STEP-1", act + " --all --skip request:" + request.Id, 1),
             _ => (["--ready", "--dismiss", "request:" + request.Id, "--from", listing], 2, "Dismiss a request as --dismiss <item id>=<your reason>.",
-                act + $" --dismiss \"request:{request.Id}=<your reason>\"", null, 0),
+                act + $" --dismiss 'request:{request.Id}=<your reason>'", null, 0),
         };
         var (arguments, code, message, run, alternative, accepted) = Case();
         int before = f.Estate.Load().Records.Count;
@@ -202,12 +202,74 @@ public sealed class OperatorCommandLineTests
 
     [Theory]
     [InlineData("plain", "plain")]
-    [InlineData("two words", "\"two words\"")]
-    [InlineData("cost $HOME `id` \\ \"q\"", "\"cost \\$HOME \\`id\\` \\\\ \\\"q\\\"\"")]
+    [InlineData("two words", "'two words'")]
+    [InlineData("cost $HOME `id` \\ \"q\"", "'cost $HOME `id` \\ \"q\"'")]
+    [InlineData("done!now, it's", "'done!now, it'\\''s'")]
     public void QuoteWritesAWordAPosixShellReadsBackExactly(string word, string quoted)
     {
         Assert.Equal(quoted, OperatorCommandLines.Quote(word));
         Assert.Equal(new[] { word }, Words(quoted));
+    }
+
+    [Fact]
+    public void QuoteShowsAFormatCharacterEscapedRatherThanPrintingIt()
+    {
+        // A right-to-left override would reorder what the operator reads; it is shown, not printed.
+        Assert.Equal("'a\\u{202E}b'", OperatorCommandLines.Quote("a\u202Eb"));
+        Assert.Equal("'bell\\u{0007}'", OperatorCommandLines.Quote("bell\u0007"));
+    }
+
+    [Fact]
+    public void ANameWithFromThatNamesNoReadyItemGetsOnlyTheListingNeverAnotherItemsCommand()
+    {
+        // The review of round 2: a typo given with --from, and a key the runtime refuses as changed, print the listing alone, never a
+        // command that signs an item the operator did not name.
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        f.Add("STEP-2");
+        string listing = Save(f);
+        string op = f.Estate.OperatorId;
+        string list = $"{Prefix(f)} operator act --ready --by {op}";
+
+        CliHarness.Outcome typo = Act(f, "--ready", "--select", "STEP-9", "--by", op, "--from", listing);
+        Assert.Equal(1, typo.Code);
+        Assert.Contains("STEP-9 is not in this listing of ready items, nor held in it.\nReady items: close:STEP-1, close:STEP-2. Nothing was written.", typo.Err, StringComparison.Ordinal);
+        Assert.Equal(list, FirstRun(typo.Err));
+        Assert.DoesNotContain(" or: ", typo.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("--select", typo.Err, StringComparison.Ordinal);
+
+        // A saved listing whose close item was given another key: the key resolves in the file, and the act refuses it as changed.
+        JsonObject forged = JsonNode.Parse(File.ReadAllText(listing))!.AsObject();
+        forged["items"]!.AsArray().OfType<JsonObject>().Single(i => i["id"]!.GetValue<string>() == "close:STEP-1")["key"] = "OTHER-1";
+        string path = Path.Combine(f.Estate.Root, "changed-" + Records.Identity.Ulid.NewUlid().Value + ".json");
+        File.WriteAllText(path, forged.ToJsonString());
+        CliHarness.Outcome changed = Act(f, "--ready", "--select", "OTHER-1", "--by", op, "--from", path);
+        Assert.Equal(1, changed.Code);
+        Assert.Contains("The saved listing differs from the current ready items.", changed.Err, StringComparison.Ordinal);
+        Assert.Equal(list, FirstRun(changed.Err));
+        Assert.DoesNotContain(" or: ", changed.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("then:", changed.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("--select", changed.Err, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("acceptance"));
+        // A plain --from with no choice still offers the first ready item as an example.
+        Assert.Contains(" or: " + list + " --from " + OperatorCommandLines.Quote(listing) + " --select close:STEP-1", Act(f, "--ready", "--by", op, "--from", listing).Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARefusalOutsideAnEstatePrintsOneError()
+    {
+        string folder = CliHarness.TempDirectory("operator-act-no-estate");
+        try
+        {
+            foreach (string[] arguments in new[] { new[] { "operator", "act", "--select", "STEP-1" }, ["operator", "close", "--all", "--select", "STEP-1"] })
+            {
+                CliHarness.Outcome refused = CliHarness.Run(["--estate", folder, .. arguments]);
+                Assert.Equal(2, refused.Code);
+                Assert.Single(refused.Err.Split('\n'), line => line.StartsWith("error:", StringComparison.Ordinal));
+                Assert.DoesNotContain("Run:", refused.Err, StringComparison.Ordinal);
+            }
+        }
+        finally { CliHarness.Delete(folder); }
     }
 
     [Fact]
@@ -360,18 +422,27 @@ public sealed class OperatorCommandLineTests
         return CliHarness.RunWithApi(f.Api, null, estate ? ["--estate", f.Estate.Root, .. words.Skip(1)] : [.. words.Skip(1)]);
     }
 
-    // A command line's words: split at spaces outside double quotes, and inside them a backslash before ", $, ` or \ taken literally.
+    // A command line's words as a POSIX shell reads them: split at spaces outside quotes; inside single quotes every character literal;
+    // inside double quotes a backslash before ", $, ` or \\ taken literally; outside quotes a backslash quoting the next character.
     private static string[] Words(string command)
     {
         var words = new List<string>();
         var word = new StringBuilder();
-        bool quoted = false, started = false;
+        char quote = '\0';
+        bool started = false;
         for (int i = 0; i < command.Length; i++)
         {
             char c = command[i];
-            if (quoted && c == '\\' && i + 1 < command.Length && command[i + 1] is '"' or '$' or '`' or '\\') { word.Append(command[++i]); started = true; }
-            else if (c == '"') { quoted = !quoted; started = true; }
-            else if (c == ' ' && !quoted) { if (started) words.Add(word.ToString()); word.Clear(); started = false; }
+            if (quote == '\'') { if (c == '\'') quote = '\0'; else word.Append(c); }
+            else if (quote == '"')
+            {
+                if (c == '\\' && i + 1 < command.Length && command[i + 1] is '"' or '$' or '`' or '\\') word.Append(command[++i]);
+                else if (c == '"') quote = '\0';
+                else word.Append(c);
+            }
+            else if (c is '\'' or '"') { quote = c; started = true; }
+            else if (c == '\\' && i + 1 < command.Length) { word.Append(command[++i]); started = true; }
+            else if (c == ' ') { if (started) words.Add(word.ToString()); word.Clear(); started = false; }
             else { word.Append(c); started = true; }
         }
 

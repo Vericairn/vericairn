@@ -79,6 +79,8 @@ internal sealed class OperatorActCommand : Command
             {
                 // From 0.9.6 (FIX-202): the refusal with the commands that would work, read from the estate's own listing so that they name the
                 // real operator and the ids the names mean; where the estate cannot be read, the refusal alone.
+                // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
+                if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
                 bool shown = false;
                 int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api, asked)); }, readOnly: true);
                 return shown ? code : context.Fail(refusal);

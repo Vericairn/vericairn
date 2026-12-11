@@ -40,6 +40,8 @@ internal sealed class OperatorCloseCommand : Command
             {
                 // From 0.9.6 (FIX-202): the refusal with the commands that would work, read from the estate so that they name the real operator
                 // and only keys that are ready; where the estate cannot be read, the refusal alone.
+                // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
+                if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
                 bool shown = false;
                 int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api)); }, readOnly: true);
                 return shown ? code : context.Fail(refusal);
