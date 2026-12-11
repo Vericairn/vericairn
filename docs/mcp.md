@@ -526,7 +526,7 @@ contracts; a companion does not replace required original evidence.
 
 ## Running it
 
-After the 0.9.5 `dotnet-vc` package is published, install it with the .NET 10 or .NET 11 SDK:
+0.9.5 is published and its NuGet publication workflow published `dotnet-vc` at 0.9.5. Install it with the .NET 10 or .NET 11 SDK:
 
 ```sh
 dotnet tool install --global dotnet-vc --version 0.9.5

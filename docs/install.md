@@ -5,8 +5,8 @@ The 0.9.5 workflow builds self-contained distributables per platform: no separat
 
 The archives install `vericairn`. Introduced in published 0.7.1, the NuGet tool installs `dotnet-vc`, canonically invoked as `dotnet vc`; the two command lines take the same estate arguments. Workbench is installed by direct download only (section 3). The SDK is a separate NuGet package (section 9). See [Remote build availability](limitations-and-platforms.md#archive-dependencies-and-remote-builds) for the phone companion.
 
-Use the 0.9.5 archives once the release's publication is observed. NuGet installs require the separate
-Trusted Publishing run to upload the published package assets. The `0.0.1-reserved` packages reserve names.
+0.9.5 was published on December 11, 2026; use its archives from the release page. Its Trusted Publishing
+workflow published all eight NuGet packages at 0.9.5. The `0.0.1-reserved` packages reserve names.
 The [release index](https://github.com/Vericairn/vericairn/blob/main/docs/releases/README.md) records published and withdrawn versions.
 
 0.9.5 follows 0.9.4. Remote adds paired relay access, private notices, companion reads, reviewed goal and run
@@ -682,7 +682,7 @@ the `mcp-registry` workflow ([MCP Registry publication](operator-actions.md#mcp-
 each release from 0.9.2 on when it was published. For each later release these are publication targets, not evidence that its
 listing is live.
 
-After the 0.9.5 tool package is published, a client with the .NET 10 or .NET 11 SDK can start the server without
+With the 0.9.5 tool package published, a client with the .NET 10 or .NET 11 SDK can start the server without
 installing a global tool:
 
 ```sh

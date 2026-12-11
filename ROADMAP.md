@@ -4,42 +4,32 @@ This page shows where Vericairn is headed, release by release. Everything after 
 release is planned, not promised, and has no dates. Each release's notes and documentation set are the
 record of what shipped.
 
-## 0.9.4 — current published release
+## 0.9.5 — current published release
 
-0.9.4 follows 0.9.3 and readies an estate for work that goes on between the commands a person runs. A flow's
-step takes its timing, at once, after a delay, at a time, on a schedule, in a window or on an event, and a step may
-end in a decision among named paths, made by a rule, an agent in a role or a person in a role; a run that will
-never complete is closed with a reason for each step it left unsettled. Agents keep working on a product between
-releases as standing agents: a standing goal's triggers make its occurrences due, each carried within its
-sponsor's caps, and every possibility, question or publication request a standing agent raises waits for someone
-else to adopt, answer or approve it. The duty carrier, a researcher that reads public sources only where its brief
-permits, and a bug hunter come as the first standing roles. A run, a timed step and a standing agent's occurrence
-are still taken one step per command. Before two assignments run at once in one repository, their permitted paths
-are compared, and an estate policy can hold an overlap until it is resolved. When an agent session holding work
-goes quiet, whoever is accountable for the goal is asked, a person can hand the step to another holder, and the
-displaced holder's late work is refused. People say when they are away, so routing passes over them, and record
-quiet hours, which hold notices once notifications arrive. Removing a person's role closes what they may still
-write, the operator answers open asks with their recommendations in one signed act and signs every ready item in
-one reviewed act, an observer that stops reporting becomes attention, and an estate keeps its progress at a target
-its configuration chooses, a GitHub discussion first. An upgrade says whether the release pinned before can still
-read the estate, records a restore point and states the way back, and status answers in a few seconds on an estate
-of about 8,000 records. 0.9.4 also runs git on a repository it did not create without letting that repository's
-configuration start a program, gives a checked push's secret scan only the inputs it writes itself and starts
-every program by its resolved absolute path, as the release notes' Security section describes; every
-distributable is still built on .NET SDK 10.0.404 and embeds the 10.0.15 runtimes. Everything 0.9.3 brought
-remains, with Remote still a developer build you make from source. Its
-[release notes](docs/releases/0.9.4/release-notes.md) and [documentation set](docs/releases/0.9.4/README.md)
-describe what shipped and its limits.
-
-## 0.9.5 — planned
-
-Remote grows from attention and decisions to supervision: from the phone you steer running work, see the
-estate's nodes and connections and hand a task to Workbench; Remote notifies you over the local network,
-reminds you before a supervised window opens, handles lost, replaced and shared phones and opens readable
-records. From Workbench or the phone, a saved prompt can be sent to a running agent in one step; it steers the
-agent without widening what the agent may do. Paired devices reach the runtime from any network through a
-relay that forwards bytes it cannot read, and Remote and Workbench say whether a connection is direct or
-relayed. MCP clients that sign in only with OAuth work an estate with short-lived tokens.
+0.9.5 follows 0.9.4. It extends Remote and network MCP and checks what a worker can hold, read and send before
+dispatch. On a paired phone, Remote reviews eligible goal and run interventions against the exact current subject:
+a stop is reviewed first and requested only after the person approves it, and the worker's observed effect stays
+apart from the request. Remote checks the runtime and its workers from its Nodes view, hands an exact task, draft
+and reason to Workbench on the serving runtime, and opens permitted readable companions where it cannot render an
+item. A paired connection tries the direct path and can use a self-run relay the operator configures, with the
+client and runtime authenticating each other inside the relayed connection, and Remote and Workbench show which
+path a connection used. Remote follows private notices for the selected account while it can reach the runtime's
+event stream, with quiet hours, coalescing and content-free alerts, and supervised windows can raise persistent
+reminders. Developer builds were exercised on an Android phone, which signed with its presence key, and on an
+iPhone. Network MCP gains a separate, opt-in HTTPS listener for OAuth clients, whose initial authorization an
+administrator approves, with read or contributor scope, and stdio and Streamable HTTP serve the stateless
+`2026-07-28` protocol revision beside the session-based `2025-11-25` revision. `goal step --check` previews
+dispatch, and admission checks the combination of private holds, outside reads and unattended sends, the custody of
+people's keys, a committed checkout and an exact review of instruction files. A checked push, pull request opening
+or merge can stop for the operator, who reviews the pinned effect, signs the exact rendered outcome with verified
+presence and resumes or cancels the operation. `devices reach` lists a device's signatures and what the serving
+runtime observed of its revocation. The framework-dependent command line can run on .NET 11, an upgrade's restore
+point includes the on-disk live store, and Vericairn requires an absolute per-user state directory on every
+platform. The self-contained archives are built with .NET SDK 10.0.405 and embed the 10.0.16 runtimes from the
+December 8, 2026 .NET security release. Sending a saved prompt to a running agent in one step, and Remote's
+qualification on real phones, move to 0.9.6. Everything 0.9.4 brought remains, with Remote still a developer build
+you make from source. Its [release notes](docs/releases/0.9.5/release-notes.md) and [documentation
+set](docs/releases/0.9.5/README.md) describe what shipped and its limits.
 
 ## 0.9.6 — planned
 
@@ -50,6 +40,15 @@ checked against published advisories before acceptance and daily after. You can 
 server for your estates, with every hosted estate keeping a replica you hold. Beside the server, Standard and Pro
 carry a run from step to step by themselves, stopping only where a person holds the role, while Community keeps
 one step per command.
+
+Two parts of 0.9.5's plan move here: from Workbench or the phone, a saved prompt can be sent to a running agent in
+one step, steering it without widening what it may do, and Remote is qualified on real phones against a redesigned
+Remote and Workbench whose screen-reader behavior is specified screen by screen. A person can answer an ask and
+start presence from Remote, and notifications can wake a phone without carrying estate content. Checked changes
+cover every repository a product uses, with a guard for pushes made outside them, dependency changes in a result
+are judged before acceptance, and the public MCP endpoint is hardened from 0.9.5's reviews. Vericairn installs with
+one command through Homebrew, winget or a checked install script, with signed, notarized installers and a Workbench
+application, and the server comes as a container image and Linux packages.
 
 ## 0.10.x — planned
 
