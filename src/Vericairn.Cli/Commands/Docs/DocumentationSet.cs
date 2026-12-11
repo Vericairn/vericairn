@@ -12,6 +12,8 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
@@ -180,10 +182,13 @@ internal static partial class Docs
 
     /// <summary>
     /// Refuses a set that lacks a document its manifest or the product's declaration requires, or a heading for a command, an
-    /// operation or a record type its manifest lists, naming every gap at once. Whether the manifest matches a build is the
+    /// operation or a record type its manifest lists, naming every gap at once; from 0.9.6 (FIX-208) also a set that names, in any of
+    /// its files, a commit no remote-tracking branch or tag of its repository, or of another repository named with --also, reaches; only
+    /// a frozen set of an earlier release than this build's own is reported, not refused. Whether the manifest matches a build is the
     /// product's own build tooling's question, asked where that build is (the release workflow asks it before any draft).
     /// </summary>
-    public static int Check(CommandContext context, string directory, string? declaration, bool json)
+    public static int Check(CommandContext context, string directory, string? declaration, bool json, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null,
+        IReadOnlyList<string>? also = null)
     {
         var findings = new List<FindingDto>();
         if (!Directory.Exists(directory))
@@ -293,8 +298,111 @@ internal static partial class Docs
             }
         }
 
+        // A frozen set of an earlier release than this build's own is reported, not refused; any other set, the release's own included,
+        // which release preparation freezes before the release workflow checks it, is refused.
+        bool report = haveManifest && Frozen(directory) && Earlier(Str(manifest, "version") ?? string.Empty, BuildVersion);
+        findings.AddRange(Commits(directory, history, also, report));
         int errors = findings.Count(f => f.Severity == "error");
-        return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, 0, findings), json);
+        return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, findings.Count(f => f.Severity == "warning"), findings), json);
+    }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-208): every forty-digit commit id in any of the set's files, hand-kept ones such as README.md included, must be
+    /// reached by a remote-tracking branch or a tag of the repository holding the set, read without fetching, so that the set depends on
+    /// no commit only one machine holds. An id inside a link to another repository on a forge host is that repository's. An id written in
+    /// plain text that the set's repository does not hold, such as an estate commit the notes quote from a record, passes when a
+    /// repository named in <paramref name="also"/>, whose origin names a different hosted repository, publishes it; a commit the set's
+    /// repository holds is judged by that repository alone. A finding names a commit only when a repository holds it as one. The
+    /// repositories are read through the git adapter, whose hardened read takes no metadata from outside the working tree and no object
+    /// file hard-linked with another clone; the build tooling, preparing a set in its own repository, passes that repository's history
+    /// instead. Every set is refused, the release's own included, and so is one the check cannot judge because its repository's history
+    /// cannot be read, or because its shallow clone lacks an id. Only with <paramref name="report"/>, for a frozen set of an earlier
+    /// release, is each of these a warning. A set in no repository gets a warning that it was not judged.
+    /// </summary>
+    internal static List<FindingDto> Commits(string directory, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null, IReadOnlyList<string>? also = null,
+        bool report = false)
+    {
+        var files = new List<(string Path, byte[] Bytes)>();
+        foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+            files.Add((Path.GetRelativePath(directory, path).Replace('\\', '/'), File.ReadAllBytes(path)));
+        }
+
+        IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find(files);
+        if (found.Count == 0) return [];
+        string[] ids = [.. found.Select(o => o.Commit).Distinct(StringComparer.Ordinal)];
+        string severity = report ? "warning" : "error";
+        string? suffix = report ? "The set is a frozen set of an earlier release, so this is reported, not refused: a frozen set is never changed, and a correction goes into the next set." : null;
+        string Tail(string message) => suffix is null ? message : message + " " + suffix;
+        if (history is null && !InRepository(directory))
+            return [new("warning", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids and lies in no repository, so whether a remote-tracking branch or tag reaches each is not judged; check the set in its repository's working tree.")];
+        ISourceAdapter? git = CommandProviders.SourceAdapter;
+        CommitPublications? publications;
+        try { publications = history is null ? git?.Publications(directory, ids) : history(ids); }
+        catch (ProviderRefusedException refusal)
+        {
+            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and its repository's history could not be read safely, so none is judged; nothing was fetched. {refusal.Message} Check the set in a clone the git adapter reads: not a linked worktree, and not a clone whose object files are hard-linked with another (git clone from a local path makes them; git repack -a -d breaks them)."))];
+        }
+
+        if (publications is null)
+            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched."))];
+        var findings = new List<FindingDto>();
+        var others = new List<CommitPublications>();
+        string[] unresolved = DocumentationCommits.Unresolved(found, publications);
+        foreach (string clone in unresolved.Length == 0 ? [] : also ?? [])
+        {
+            try
+            {
+                CommitPublications? read = git?.Publications(clone, unresolved);
+                if (read is null) findings.Add(new("warning", "docs.commit", "set", $"{clone}, named with --also, could not be read, so the ids only it may publish are judged without it."));
+                else if (!DocumentationCommits.Speaks(read, publications))
+                    findings.Add(new("warning", "docs.commit", "set", $"{clone}, named with --also, has no origin naming a hosted repository other than the set's, so it cannot publish the set's ids; they are judged without it."));
+                else others.Add(read);
+            }
+            catch (ProviderRefusedException refusal)
+            {
+                findings.Add(new("warning", "docs.commit", "set", $"{clone}, named with --also, could not be read safely, so the ids only it may publish are judged without it. {refusal.Message}"));
+            }
+        }
+
+        findings.AddRange(DocumentationCommits.Judge(found, publications, "docs.commit", "the repository", string.Empty, severity, others, severity, suffix));
+        return findings;
+    }
+
+    // The version this build documents: its informational version without a prerelease suffix or a commit.
+    private static string BuildVersion => CommandContext.VersionText().Split('+')[0].Split('-')[0];
+
+    // Whether a set's version, such as 0.9.4 or 1.0.0-rc.1, comes before the build's own: by its numbers, then a prerelease before
+    // its release. A version that cannot be read is never earlier, so its set is refused.
+    private static bool Earlier(string version, string build)
+    {
+        string[] parts = version.Split('-', 2);
+        if (!Version.TryParse(parts[0], out Version? numbers) || !Version.TryParse(build, out Version? own)) return false;
+        int order = numbers.CompareTo(own);
+        return order < 0 || (order == 0 && parts.Length == 2);
+    }
+
+    // Whether the checksum index beside the set lists it: a frozen set.
+    private static bool Frozen(string directory)
+    {
+        try
+        {
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            string index = Path.Combine(Path.GetDirectoryName(full) ?? string.Empty, "frozen-sha256.json");
+            if (!File.Exists(index)) return false;
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(index));
+            return document.RootElement.TryGetProperty("sets", out JsonElement sets) && sets.ValueKind == JsonValueKind.Object && sets.TryGetProperty(Path.GetFileName(full), out _);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { return false; }
+    }
+
+    // Whether the directory is inside a working tree: it or a directory above it holds a .git entry.
+    private static bool InRepository(string directory)
+    {
+        for (string? path = Path.GetFullPath(directory); path is not null; path = Path.GetDirectoryName(path))
+            if (Directory.Exists(Path.Combine(path, ".git")) || File.Exists(Path.Combine(path, ".git"))) return true;
+        return false;
     }
 
     /// <summary>The documents a set's llms files cover: every document its manifest lists, in that order, but the two files themselves.</summary>

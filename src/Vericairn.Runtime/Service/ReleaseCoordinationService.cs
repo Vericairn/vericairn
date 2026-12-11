@@ -150,6 +150,7 @@ internal sealed partial class ReleaseCoordinationService(
         objections.AddRange(changed.Select(message => new FindingDto("warning", "document.release-hold", "release-documents", message)));
         CheckBuild(model, request, objections);
         CheckSources(model, request, commit, provider, destination, assessment, objections);
+        CheckDocumentationCommits(model, request, commit, provider, destination, objections);
         byte[] basis = serializeBasis(assessment, compared, excluded ?? []);
         // From 0.9.4 (FIX-163) a basis past the object limit is retained as a split object, its parts named by a root: what is judged
         // is each object retention would write and the basis's bound, which its reader holds it to, and the evidence names the object

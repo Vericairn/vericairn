@@ -1,7 +1,7 @@
 # Prompt record reference additions
 
 Generated from the record registry by `vericairn-docs generate`, then selected
-from its canonical `record-reference.md`. Source commit: `7551a8734253f71be1d47f0e07fc002be0321bad`.
+from its canonical `record-reference.md`. Source commit: `31719cdbb21782a56bab9033222fd80ce9773f76`.
 These additions shipped in 0.8.4 and stay within record format 3.
 Each release set's `record-reference.md` is the full reference, generated with that release's build.
 

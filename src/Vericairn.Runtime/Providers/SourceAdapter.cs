@@ -84,6 +84,27 @@ public sealed record RecordOrigins(bool Shallow, IReadOnlyDictionary<string, str
 /// <param name="Change">added, modified or removed.</param>
 public sealed record SourceChange(string Path, string Change);
 
+/// <summary>From 0.9.6 (FIX-208): how a clone's history holds a forty-digit commit id that a document names.</summary>
+public enum CommitPublication
+{
+    /// <summary>A remote-tracking branch or a tag of the clone reaches the commit.</summary>
+    Published,
+
+    /// <summary>The clone holds the commit and no remote-tracking branch or tag reaches it, as with a local or pre-rebase commit.</summary>
+    Unpublished,
+
+    /// <summary>The clone, whose history is complete, holds no commit with this id, so no branch or tag of it reaches one.</summary>
+    Absent,
+
+    /// <summary>A shallow clone lacks the commit, so whether a branch or tag reaches it past the clone's boundary cannot be seen.</summary>
+    Unknown,
+}
+
+/// <summary>From 0.9.6 (FIX-208): what a clone shows of the commit ids a document names, read without fetching or changing it.</summary>
+/// <param name="Origin">The clone's origin URL as its configuration names it, or null when it names none the adapter reads.</param>
+/// <param name="Commits">Each id asked about, with how the clone's history holds it.</param>
+public sealed record CommitPublications(string? Origin, IReadOnlyDictionary<string, CommitPublication> Commits);
+
 /// <summary>
 /// An estate's main line (design/signed-history.md § 7): the local branch its history is judged through whatever is checked out, and
 /// that branch's tip.
@@ -141,8 +162,9 @@ public interface ISourceAdapter
     IReadOnlySet<string>? IgnoredEstateEntries(string root) => null;
 
     /// <summary>
-    /// The regular files under the given top-level directories at an exact commit of this repository's local history, read without
-    /// checkout, fetch or change. Null when unsupported, when the commit is absent, or when the history is shallow or unreadable.
+    /// The regular files under the given directories at an exact commit of this repository's local history, read without checkout,
+    /// fetch or change: top-level directories, and from 0.9.6 (FIX-208) relative paths of directories below them, such as a release's
+    /// documentation set. Null when unsupported, when the commit is absent, or when the history is shallow or unreadable.
     /// </summary>
     IReadOnlyList<SourceFile>? ReadTreeAtCommit(string root, string commit, IReadOnlyList<string> directories) => null;
 
@@ -204,6 +226,15 @@ public interface ISourceAdapter
     /// removal and an addition), sorted ordinally; null when unsupported or when either commit is missing, never empty for that.
     /// </summary>
     IReadOnlyList<SourceChange>? ChangedPaths(string root, string baseCommit, string head) => null;
+
+    /// <summary>
+    /// From 0.9.6 (FIX-208): whether a remote-tracking branch or a tag of the repository holding the path reaches each commit id, with
+    /// the clone's origin URL, read without fetching or changing the repository: the local stand-in for "pushed", so that a document
+    /// names no commit only one machine holds. Null when unsupported or when an id is not forty lower-case hexadecimal digits; throws
+    /// <see cref="ProviderRefusedException"/>, saying why, when the path is in no repository or its history cannot be read safely, such
+    /// as a linked worktree whose metadata lies outside it or a clone whose object files are hard-linked with another clone.
+    /// </summary>
+    CommitPublications? Publications(string path, IReadOnlyCollection<string> commits) => null;
 
     /// <summary>
     /// The adapter's isolated workspace operations, including recovery, scope observation and local retention after settlement.

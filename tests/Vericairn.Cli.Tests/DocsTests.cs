@@ -730,10 +730,15 @@ public class DocsTests
         return path;
     }
 
+    // The build tooling refuses a build commit no remote-tracking branch or tag reaches (FIX-208). These tests are not about that: the
+    // commit a branch's build carries is reached where CI builds it, from the checkout's ref, and need not be pushed for a local run.
+    // A test that is about it answers for itself first.
     private static (int Code, string Text) Tool(Func<int> action)
     {
         var output = new StringWriter { NewLine = "\n" };
         TextWriter previous = Console.Out;
+        Func<string, Vericairn.Runtime.Providers.CommitPublication?>? answered = ReferenceSet.PublicationForTests;
+        ReferenceSet.PublicationForTests = answered ?? (_ => Vericairn.Runtime.Providers.CommitPublication.Published);
         Console.SetOut(output);
         try
         {
@@ -742,6 +747,7 @@ public class DocsTests
         finally
         {
             Console.SetOut(previous);
+            ReferenceSet.PublicationForTests = answered;
         }
     }
 }

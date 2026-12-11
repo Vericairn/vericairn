@@ -9,16 +9,22 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.TestSupport;
 
-// Scripted source observations isolate policy and dispatch journeys from Git; real clone behavior has separate tests.
-internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? files = null) : ISourceAdapter
+// Scripted source observations isolate policy and dispatch journeys from Git; real clone behavior has separate tests. From 0.9.6
+// (FIX-208) a fixture can also script the release's documentation set at the commit and how the clone's history holds the commits it names.
+internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? files = null, Func<string, IReadOnlyList<SourceFile>?>? trees = null,
+    Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null) : ISourceAdapter
 {
     public ProviderDescriptor Descriptor { get; } = new("fixture-source", ISourceAdapter.Contract, "implemented", ["inspect"], ["Scripted fixture; observes no real repository."]);
     public bool IsRepository(string path) => true;
     public RepositoryObservation Inspect(string path) => throw new InvalidOperationException("Only release inspection is expected.");
     public ReleaseSourceObservation? InspectRelease(string path) => new(true, "main", commit);
     public byte[]? FileAtCommit(string root, string at, string path) => at == commit ? files?.Invoke(path) : null;
+    public IReadOnlyList<SourceFile>? ReadTreeAtCommit(string root, string at, IReadOnlyList<string> directories) =>
+        at == commit && directories.Count == 1 ? trees?.Invoke(directories[0]) : null;
+    public CommitPublications? Publications(string path, IReadOnlyCollection<string> commits) => publications?.Invoke(path, commits);
 
-    internal static void Prepare(EstateService service, string repository, string commit, Func<string, byte[]?>? files = null)
+    internal static void Prepare(EstateService service, string repository, string commit, Func<string, byte[]?>? files = null,
+        Func<string, IReadOnlyList<SourceFile>?>? trees = null, Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null)
     {
         var model = service.Session.Load();
         var resource = model.Current("resource").FirstOrDefault(r => EstateModel.BodyString(r, "kind") == "repository" &&
@@ -34,6 +40,6 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         }
         else id = resource.Id;
         RepositoryClones.Register(model.Manifest!.Estate, id, service.Root);
-        service.Providers.Register(new ReleaseGateSource(commit, files));
+        service.Providers.Register(new ReleaseGateSource(commit, files, trees, publications));
     }
 }

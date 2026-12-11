@@ -928,6 +928,27 @@ the sets, the repository's root `llms.txt`.
 `--json` prints one JSON object per step. Exit 0 means the step is done or was already done, 1 that the set is incomplete
 (`freeze`) or differs from the build (`compare` within `prepare`), and 2 a refusal. See the [operator's guide](operator-guide.md#preparing-a-set-with-the-build-tooling-092).
 
+From 0.9.6 (FIX-208) a set names only commits of the repository's pushed history. `vericairn docs check` refuses a
+forty-digit commit id, in any of the set's files, `README.md` included, that no remote-tracking branch or tag of the
+repository holding the set reaches (`docs.commit`), read without fetching; it repeats an id only when a repository holds it
+as a commit. Only an id in a link on a forge host (GitHub, GitLab, Bitbucket, Codeberg) or the origin's own host whose path
+names another repository is left to that repository; a link to this repository in any form, one that names no repository or
+whose path holds a dot segment or a percent-encoded character, and one on any other host, a forge's API host included, are
+judged. Another repository's commit in plain text, such as an estate commit the notes quote,
+passes when `--also <clone>` names that repository's clone; such a clone speaks only for ids the set's repository does not
+hold, only when its origin names a different hosted repository, and its shallowness never weakens the check. A set that
+names such an id is refused whether or not it is frozen, the release's own frozen set included, and so is a set the check
+cannot judge: a linked worktree, a clone whose object files are hard-linked with another (`git repack -a -d` breaks the
+links), or a shallow clone that lacks an id. Only a frozen set of an earlier release than the command line's own version is
+reported with warnings, not refused; a set in no repository gets a warning that it was not judged. `compare` refuses such a retained build commit (`docs.build-commit`), and
+`prepare` refuses this build's commit, or a kept or frozen set's, before it writes any file: build the tooling from a pushed
+commit. `freeze` refuses an unreachable id in a set it freezes; `freeze --also <clone>` and `prepare --estate` name other
+repositories whose commits the set may quote. `assemble` and `freeze` refuse an overview whose sentence about the build names
+another commit than the set's build commit, and never rewrite it. `release submit --check` reads the set at the release
+commit in the registered clone, lets the estate's repository and other registered clones of other hosted repositories
+publish a commit quoted in plain text that the release clone does not hold, and objects to any other with
+`release.documentation-commit`.
+
 ## `vericairn security-reports` (0.9.2)
 
 Reads the security advisories of the repositories a product's `securityReports` declaration names, drafts and private

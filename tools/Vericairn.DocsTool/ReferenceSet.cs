@@ -153,6 +153,9 @@ internal static partial class ReferenceSet
         }
         else
         {
+            // From 0.9.6 (FIX-208): the build commit the set retains is one the pushed history holds, as where the release workflow compares it.
+            if (Str(manifest, "commit") is string build && Patterns.Commit.IsMatch(build) && UnpublishedBuild(build) is string unpublished)
+                findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
             Compare(Walk(CliApp.Build(), string.Empty).Select(c => c.Path).ToList(), Strings(manifest, "commands"), "command", "cli-reference.md", c => $"vericairn {c}", findings);
             using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
             Compare(Operations(api.RootElement), Strings(manifest, "operations"), "operation", "api-reference.md", o => o, findings);

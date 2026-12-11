@@ -84,6 +84,12 @@ internal static partial class ReferenceSet
             if (taken is not null && hadOverview && !ReadBytes(set.Set, Overview).AsSpan().SequenceEqual(taken))
                 throw new InvalidOperationException("The set's overview, README.md, differs from --overview. An overview is never overwritten: revise README.md in the set, or remove it to take the file.");
 
+            // From 0.9.6 (FIX-208): the overview's build sentence names the build the references are generated from, or kept at, before
+            // anything is written; when the build commit changes, the overview that named the earlier one is refused, never rewritten.
+            if ((keepReferences ? RetainedCommit(set.Set) : Commit) is string build && (hadOverview || taken is not null))
+                RefuseContradictedBuild(hadOverview ? File.ReadAllText(readme) : Encoding.UTF8.GetString(taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
+                    build, "assemble");
+
             if (keepReferences) KeptReferences(set, documents);
             else
             {
@@ -275,7 +281,7 @@ internal static partial class ReferenceSet
     /// command line's check finds incomplete, a file the set should not hold, and a frozen set whose files changed; freezing an
     /// unchanged frozen set changes nothing.
     /// </summary>
-    public static int Freeze(string directory, bool json, string? declaration = null)
+    public static int Freeze(string directory, bool json, string? declaration = null, IReadOnlyList<string>? also = null)
     {
         try
         {
@@ -296,7 +302,10 @@ internal static partial class ReferenceSet
             {
                 string? declared = declaration ?? (File.Exists(Path.Combine(set.Releases, "documents.json")) ? Path.Combine(set.Releases, "documents.json") : null);
                 var report = new StringWriter { NewLine = "\n" };
-                int check = Docs.Check(new CommandContext(report, report), set.Set, declared, json);
+                // From 0.9.6 (FIX-208): a set in the build's own repository has every commit id it names judged against that repository's
+                // history, read as the tooling reads it, so that a linked worktree judges them as its clone does; an id in plain text may
+                // be published by another repository named with --also, such as the estate whose records the notes render.
+                int check = Docs.Check(new CommandContext(report, report), set.Set, declared, json, InBuildRepository(set.Set) ? BuildPublications : null, also);
                 if (check != Commands.Clean)
                 {
                     Console.Out.Write(report.ToString());
@@ -305,8 +314,13 @@ internal static partial class ReferenceSet
                 }
 
                 using (JsonDocument manifest = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json")))
+                {
                     if (Str(manifest.RootElement, "version") != set.Version)
                         throw new InvalidOperationException($"The set's manifest documents {Str(manifest.RootElement, "version")}, not {set.Version}, the version its directory names.");
+                    // From 0.9.6 (FIX-208): the overview never names another build than the manifest records.
+                    if (Str(manifest.RootElement, "commit") is string build && File.Exists(Path.Combine(set.Set, Overview)))
+                        RefuseContradictedBuild(File.ReadAllText(Path.Combine(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
+                }
                 List<string> unexpected = Unexpected(set, hashes.Keys);
                 if (unexpected.Count > 0)
                     throw new InvalidOperationException($"{set.Version} holds files that are neither declared nor generated: {string.Join(", ", unexpected)}. Remove them, or declare them, before freezing.");
@@ -386,8 +400,10 @@ internal static partial class ReferenceSet
     /// confirmed against its index and described; a step that refuses stops the rest.
     /// </summary>
     public static int Prepare(string output, string declaration, bool json, string? estate = null, string? from = null, string? since = null, string? overview = null,
-        string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false)
+        string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false, IReadOnlyList<string>? also = null)
     {
+        // From 0.9.6 (FIX-208): the estate whose records the notes render may publish a commit they quote in plain text.
+        string[] others = [.. (estate is null ? [] : new[] { estate }).Concat(also ?? [])];
         SetPaths set;
         bool frozen;
         try
@@ -399,6 +415,17 @@ internal static partial class ReferenceSet
         {
             return Commands.Fail(exception.Message);
         }
+
+        // From 0.9.6 (FIX-208): before any file is written, the set's build commit, this build's or the one a kept or frozen set retains,
+        // must be one a remote-tracking branch or tag reaches.
+        string? build;
+        try { build = frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return Commands.Fail(exception.Message);
+        }
+
+        if (build is not null && UnpublishedBuild(build) is string unpublished) return Commands.Fail(unpublished);
 
         if (frozen)
         {
@@ -431,7 +458,7 @@ internal static partial class ReferenceSet
             if (code != Commands.Clean) return code;
             code = CompareWithBuild(set.Set, json);
             if (code != Commands.Clean) return code;
-            code = Freeze(set.Set, json, declaration);
+            code = Freeze(set.Set, json, declaration, others);
             if (code != Commands.Clean) return code;
         }
 
@@ -490,6 +517,22 @@ internal static partial class ReferenceSet
         if (!File.Exists(Path.Combine(set.Set, Notes)) || !File.Exists(manifest)) return false;
         using JsonDocument document = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json"));
         return document.RootElement.TryGetProperty("notes", out JsonElement window) && window.ValueKind == JsonValueKind.Object;
+    }
+
+    // Whether a directory lies in the working tree the tooling was built from.
+    private static bool InBuildRepository(string directory)
+    {
+        string root = Path.TrimEndingDirectorySeparator(BuildRoot) + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(directory).StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    // The build commit a set's manifest retains, or null when it has no manifest or names none.
+    private static string? RetainedCommit(string directory)
+    {
+        string path = Path.Combine(directory, "manifest.json");
+        if (!File.Exists(path)) return null;
+        using JsonDocument manifest = JsonDocument.Parse(ReadBytes(directory, "manifest.json"));
+        return Str(manifest.RootElement, "commit");
     }
 
     private static bool WriteIfChanged(string directory, string name, byte[] bytes)

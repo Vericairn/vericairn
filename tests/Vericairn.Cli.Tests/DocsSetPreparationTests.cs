@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Vericairn.DocsTool;
 using Vericairn.Records.Hashing;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Cli.Tests;
 
@@ -670,11 +671,16 @@ public class DocsSetPreparationTests
         foreach ((string path, byte[] bytes) in expected) Assert.True(bytes.AsSpan().SequenceEqual(actual[path]), path + " differs");
     }
 
-    // Standard output and standard error together, as a person sees them; the tool reports refusals on standard error.
+    // Standard output and standard error together, as a person sees them; the tool reports refusals on standard error. The build
+    // tooling refuses a build commit no remote-tracking branch or tag reaches (FIX-208): the commit a branch's build carries is reached
+    // where CI builds it, from the checkout's ref, and need not be pushed for a local run, so a test answers that every commit is
+    // reached unless it answers for itself first.
     private static (int Code, string Text) Tool(Func<int> action)
     {
         var output = new StringWriter { NewLine = "\n" };
         TextWriter previousOut = Console.Out, previousError = Console.Error;
+        Func<string, CommitPublication?>? answered = ReferenceSet.PublicationForTests;
+        ReferenceSet.PublicationForTests = answered ?? (_ => CommitPublication.Published);
         Console.SetOut(output);
         Console.SetError(output);
         try
@@ -685,6 +691,7 @@ public class DocsSetPreparationTests
         {
             Console.SetOut(previousOut);
             Console.SetError(previousError);
+            ReferenceSet.PublicationForTests = answered;
         }
     }
 }
