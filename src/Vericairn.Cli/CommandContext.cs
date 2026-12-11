@@ -161,7 +161,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using IDisposable? borrowedBinding = runMcpTicket is not null
                     ? (BorrowedApi as EstateService)?.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                     : mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest(principal: mcpPrincipal) : null;
-                using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command();
+                using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command(reads: !longLived);
                 return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
             }
 
@@ -191,7 +191,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             using IDisposable? binding = runMcpTicket is not null
                 ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                 : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
-            using IDisposable command = service.Command();
+            // From 0.9.6 (FIX-212) a one-shot command's calls also read each pinned commit once; a long-lived one's calls read their own.
+            using IDisposable command = service.Command(reads: !longLived);
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }
         catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException) && exception is not IClientOperationFailure)

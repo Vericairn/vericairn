@@ -16,8 +16,9 @@ public sealed partial class GitFileSource
         if (!Patterns.Commit.IsMatch(commit) || (before is not null && !Patterns.Commit.IsMatch(before))
             || clone(model, declaration) is not { } directory)
             return new([], "The registered clone does not contain both publication commits; no comparison was made.");
-        using GitHardening? hardening = OpenView(directory, out string? problem);
-        if (hardening is null || !HasCommit(hardening, directory, commit) || (before is not null && !HasCommit(hardening, directory, before)))
+        using ViewLease lease = Lease(directory);
+        string? problem = lease.Problem;
+        if (lease.View is not { } hardening || !HasCommit(hardening, directory, commit) || (before is not null && !HasCommit(hardening, directory, before)))
             return new([], problem ?? "The registered clone does not contain both publication commits; no comparison was made.");
         string[] arguments = before is null
             ? ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]

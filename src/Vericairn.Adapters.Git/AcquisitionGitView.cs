@@ -82,6 +82,8 @@ internal sealed class AcquisitionGitView
 
     internal string Common => common;
 
+    internal string Administration => administration;
+
     internal string Boundary => boundary;
 
     internal bool HasPackedReferenceConflict(string reference)
