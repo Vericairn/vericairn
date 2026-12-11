@@ -14,11 +14,21 @@ namespace Vericairn.Cli;
 /// refusal names the exact command that would work, and a listing says how to act on it and why each held item is held. A printed command
 /// is built only from what was asked and the runtime's own listing, never from a saved listing's text, and names the real operator.
 /// </summary>
-internal static class OperatorCommandLines
+internal static partial class OperatorCommandLines
 {
-    /// <summary><c>vericairn</c>, with <c>--estate</c> when the command named an estate.</summary>
+    /// <summary>
+    /// <c>vericairn</c>, with <c>--estate</c> when the command named an estate. A trailing separator is left off the folder, since Windows
+    /// PowerShell 5.1 hands a quoted word that ends in a backslash to a program with its closing quote escaped.
+    /// </summary>
     internal static string Prefix(ParseResult parse, CommandContext context) =>
-        parse.GetResult(context.EstateOption) is { Implicit: false } ? "vericairn --estate " + Quote(parse.GetValue(context.EstateOption)!) : "vericairn";
+        parse.GetResult(context.EstateOption) is { Implicit: false }
+            ? "vericairn --estate " + Quote(Path.TrimEndingDirectorySeparator(parse.GetValue(context.EstateOption)!)) : "vericairn";
+
+    /// <summary>
+    /// A word as the operator's shell reads it back exactly: on Windows, PowerShell (5.1 or 7), which the install guide and the operator
+    /// guide name as the shell for Vericairn there; elsewhere, a POSIX shell.
+    /// </summary>
+    internal static string Quote(string value) => OperatingSystem.IsWindows() ? QuotePowerShell(value) : QuotePosix(value);
 
     /// <summary>
     /// A word as a POSIX shell reads it back exactly: as written when it holds only safe characters, otherwise in single quotes, inside
@@ -26,13 +36,34 @@ internal static class OperatorCommandLines
     /// <c>'\''</c>. A control or format character, such as a bidirectional override, cannot be shown safely, so it is shown escaped. A
     /// placeholder for what only the operator can supply, such as <c>&lt;your reason&gt;</c> inside a dismissal, is quoted with the rest.
     /// </summary>
-    internal static string Quote(string value)
+    internal static string QuotePosix(string value)
     {
         if (value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '=' or '@' or '%' or '+' or ',')) return value;
+        return Quoted(value, rune => rune.Value == '\'' ? "'\\''" : null);
+    }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-202, the merge queue's Windows run): a word as PowerShell 5.1 and 7 read it back exactly in argument mode. As written
+    /// when it holds only letters, digits, <c>-</c>, <c>_</c>, <c>.</c>, <c>/</c>, <c>\</c>, <c>:</c> and <c>=</c>, none of which PowerShell
+    /// treats specially there, so a Windows path keeps its backslashes, and is not a number PowerShell would convert, such as <c>1e5</c>
+    /// or <c>10MB</c>. Otherwise in single quotes, inside which nothing expands, not <c>$</c>, the backtick or a double quote, and the
+    /// backslash is an ordinary character; a single quote, and each typographic single quote PowerShell also reads as one, is written
+    /// twice. A control or format character is shown escaped, as <see cref="QuotePosix"/> shows it.
+    /// </summary>
+    internal static string QuotePowerShell(string value)
+    {
+        if (value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '\\' or ':' or '=')
+            && !PowerShellNumber().IsMatch(value)) return value;
+        return Quoted(value, rune => rune.Value is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B' ? rune.ToString() + rune.ToString() : null);
+    }
+
+    // A word in single quotes, each rune as written unless the shell's own rule writes it otherwise; control and format characters escaped.
+    private static string Quoted(string value, Func<Rune, string?> written)
+    {
         var quoted = new StringBuilder("'");
         foreach (Rune rune in value.EnumerateRunes())
         {
-            if (rune.Value == '\'') quoted.Append("'\\''");
+            if (written(rune) is string special) quoted.Append(special);
             else if (Rune.IsControl(rune) || Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Format
                 or System.Globalization.UnicodeCategory.LineSeparator or System.Globalization.UnicodeCategory.ParagraphSeparator)
                 quoted.Append(PresenceNoticeReader.Sanitize(rune.ToString()));
@@ -41,6 +72,12 @@ internal static class OperatorCommandLines
 
         return quoted.Append('\'').ToString();
     }
+
+    // A bare word PowerShell's argument mode would read as a number: decimal, hexadecimal or with an exponent, a type suffix or a
+    // multiplier such as KB or MB.
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[+-]?(0x[0-9a-f]+|[0-9]+(\.[0-9]*)?(e[+-]?[0-9]+)?|\.[0-9]+(e[+-]?[0-9]+)?)[a-z]{0,4}$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex PowerShellNumber();
 
     /// <summary>Text from outside the command line (a record's title, a held item's reason, a saved listing) with its control and format characters shown escaped.</summary>
     internal static string Plain(string? text) => PresenceNoticeReader.Sanitize(text);

@@ -273,7 +273,8 @@ with the operator, items and listing named, and after `or:` the other one where 
 items, names the name and prints only the listing, never a command that signs, skips or dismisses; a `--select` key that names more
 than one ready item is refused with each exact id and one command for each; and an act whose saved listing changed gets the command
 that saves it again, then the act from it. Each printed command is built from the runtime's own listing,
-never from a saved file, and names `--by`'s operator, or the root operator when `--by` is missing or names no operator. Outside text,
+never from a saved file, and names `--by`'s operator, or the root operator when `--by` is missing or names no operator. It is quoted
+for PowerShell on Windows and for a POSIX shell elsewhere, as the install guide names the shells. Outside text,
 such as a title, a held item's reason or a saved listing's words, is shown with its control characters escaped.
 Where presence sessions are on, the act's records sign under one presence check, under the session action
 `operator act`, whose announced list names each, up to 16 to a list, a list for each 16

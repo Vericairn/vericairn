@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -153,7 +154,7 @@ public sealed class OperatorCommandLineTests
 
         // The listing's commands run in the estate's folder, which the harness names with --estate. The reviewer's body, and the acceptance's
         // statement it would read from standard input, come from a file here.
-        CliHarness.Outcome ran = Execute(f, command.Replace("<review.json>", body, StringComparison.Ordinal).Replace("<reviewer-id>", reviewer, StringComparison.Ordinal)
+        CliHarness.Outcome ran = Execute(f, command.Replace("<review.json>", OperatorCommandLines.Quote(body), StringComparison.Ordinal).Replace("<reviewer-id>", OperatorCommandLines.Quote(reviewer), StringComparison.Ordinal)
             .Replace(" --body -", " --body " + OperatorCommandLines.Quote(body), StringComparison.Ordinal), estate: true);
 
         Assert.True(ran.Code == 0, ran.Out + ran.Err);
@@ -339,18 +340,54 @@ public sealed class OperatorCommandLineTests
     [InlineData("two words", "'two words'")]
     [InlineData("cost $HOME `id` \\ \"q\"", "'cost $HOME `id` \\ \"q\"'")]
     [InlineData("done!now, it's", "'done!now, it'\\''s'")]
-    public void QuoteWritesAWordAPosixShellReadsBackExactly(string word, string quoted)
+    [InlineData("/Volumes/External HD/it's $x/list ing.json", "'/Volumes/External HD/it'\\''s $x/list ing.json'")]
+    public void QuotePosixWritesAWordAPosixShellReadsBackExactly(string word, string quoted)
     {
-        Assert.Equal(quoted, OperatorCommandLines.Quote(word));
-        Assert.Equal(new[] { word }, Words(quoted));
+        Assert.Equal(quoted, OperatorCommandLines.QuotePosix(word));
+        // The word as /bin/sh itself reads it back, where there is one; the merge queue's Windows run checks only the string.
+        if (!OperatingSystem.IsWindows()) Assert.Equal(new[] { word }, ShellWords(quoted, powerShell: false));
+    }
+
+    [Theory]
+    [InlineData("plain", "plain")]
+    [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp\vericairn-test-1\review-2.json", @"C:\Users\runneradmin\AppData\Local\Temp\vericairn-test-1\review-2.json")]
+    [InlineData(@"C:\Program Files\Vericairn\it's here\list ing.json", @"'C:\Program Files\Vericairn\it''s here\list ing.json'")]
+    [InlineData(@"C:\Users\RUNNER~1\AppData\Local\Temp\x.json", @"'C:\Users\RUNNER~1\AppData\Local\Temp\x.json'")]
+    [InlineData("cost $HOME `id` \\ \"q\"", "'cost $HOME `id` \\ \"q\"'")]
+    [InlineData("typographic \u2019quote", "'typographic \u2019\u2019quote'")]
+    [InlineData("a,b", "'a,b'")]
+    [InlineData("@splat", "'@splat'")]
+    [InlineData("1e5", "'1e5'")]
+    [InlineData("10MB", "'10MB'")]
+    [InlineData("0x1F", "'0x1F'")]
+    [InlineData("01M9JGPJCFRXMAF7CVK3BPGZ3S", "01M9JGPJCFRXMAF7CVK3BPGZ3S")]
+    [InlineData("close:STEP-1", "close:STEP-1")]
+    [InlineData("request:01X=<your reason>", "'request:01X=<your reason>'")]
+    public void QuotePowerShellWritesAWordPowerShellReadsBackExactly(string word, string quoted)
+    {
+        // From the merge queue's Windows run: on Windows the printed commands are quoted for PowerShell, the shell the install guide
+        // names there, so a path keeps its backslashes. The string is checked on every platform; PowerShell's own reading of it is checked
+        // where PowerShell is installed, which is always on Windows: the Windows behavior is proven by the Windows CI run.
+        Assert.Equal(quoted, OperatorCommandLines.QuotePowerShell(word));
+        if (ShellWords(quoted, powerShell: true) is string[] read) Assert.Equal(new[] { word }, read);
+    }
+
+    [Fact]
+    public void QuoteUsesTheShellOfThePlatform()
+    {
+        string word = @"C:\a b\c's.json";
+        Assert.Equal(OperatingSystem.IsWindows() ? OperatorCommandLines.QuotePowerShell(word) : OperatorCommandLines.QuotePosix(word), OperatorCommandLines.Quote(word));
     }
 
     [Fact]
     public void QuoteShowsAFormatCharacterEscapedRatherThanPrintingIt()
     {
-        // A right-to-left override would reorder what the operator reads; it is shown, not printed.
-        Assert.Equal("'a\\u{202E}b'", OperatorCommandLines.Quote("a\u202Eb"));
-        Assert.Equal("'bell\\u{0007}'", OperatorCommandLines.Quote("bell\u0007"));
+        // A right-to-left override would reorder what the operator reads; it is shown, not printed, in either shell's quoting.
+        foreach (Func<string, string> quote in new Func<string, string>[] { OperatorCommandLines.QuotePosix, OperatorCommandLines.QuotePowerShell })
+        {
+            Assert.Equal("'a\\u{202E}b'", quote("a\u202Eb"));
+            Assert.Equal("'bell\\u{0007}'", quote("bell\u0007"));
+        }
     }
 
     [Fact]
@@ -549,41 +586,49 @@ public sealed class OperatorCommandLineTests
         return line["Run: ".Length..];
     }
 
-    // Runs a printed command line, its words read back as a POSIX shell reads them; with estate, in the estate's folder, which it names.
+    // Runs a printed command line as the operator's shell reads it: its words are what PowerShell (on Windows) or /bin/sh (elsewhere)
+    // hands a program, never a tokenizer of the test's own; with estate, in the estate's folder, which it names.
     private static CliHarness.Outcome Execute(OperatorCloseFixture f, string command, bool estate = false)
     {
-        string[] words = Words(command);
-        Assert.Equal("vericairn", words[0]);
-        return CliHarness.RunWithApi(f.Api, null, estate ? ["--estate", f.Estate.Root, .. words.Skip(1)] : [.. words.Skip(1)]);
+        Assert.StartsWith("vericairn ", command, StringComparison.Ordinal);
+        string[] words = Assert.IsType<string[]>(ShellWords(command["vericairn ".Length..], OperatingSystem.IsWindows()));
+        return CliHarness.RunWithApi(f.Api, null, estate ? ["--estate", f.Estate.Root, .. words] : words);
     }
 
-    // A command line's words as a POSIX shell reads them: split at spaces outside quotes; inside single quotes every character literal;
-    // inside double quotes a backslash before ", $, ` or \\ taken literally; outside quotes a backslash quoting the next character.
-    private static string[] Words(string command)
+    // The words a shell reads from a command line's arguments, as it hands them to a program: PowerShell, through a script block that
+    // writes each argument it receives, or /bin/sh, through printf. Null where that shell is not installed.
+    private static string[]? ShellWords(string arguments, bool powerShell)
     {
-        var words = new List<string>();
-        var word = new StringBuilder();
-        char quote = '\0';
-        bool started = false;
-        for (int i = 0; i < command.Length; i++)
+        ProcessStartInfo start;
+        if (powerShell)
         {
-            char c = command[i];
-            if (quote == '\'') { if (c == '\'') quote = '\0'; else word.Append(c); }
-            else if (quote == '"')
-            {
-                if (c == '\\' && i + 1 < command.Length && command[i + 1] is '"' or '$' or '`' or '\\') word.Append(command[++i]);
-                else if (c == '"') quote = '\0';
-                else word.Append(c);
-            }
-            else if (c is '\'' or '"') { quote = c; started = true; }
-            else if (c == '\\' && i + 1 < command.Length) { word.Append(command[++i]); started = true; }
-            else if (c == ' ') { if (started) words.Add(word.ToString()); word.Clear(); started = false; }
-            else { word.Append(c); started = true; }
+            string? shell = OperatingSystem.IsWindows() ? "powershell.exe" : OnPath("pwsh");
+            if (shell is null) return null;
+            string script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & { foreach ($word in $args) { [Console]::Out.Write($word); [Console]::Out.Write([char]0) } } " + arguments;
+            start = new ProcessStartInfo(shell) { ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) } };
+        }
+        else
+        {
+            if (!File.Exists("/bin/sh")) return null;
+            start = new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "printf '%s\\0' " + arguments } };
         }
 
-        if (started) words.Add(word.ToString());
-        return [.. words];
+        start.UseShellExecute = false;
+        start.RedirectStandardOutput = true;
+        start.RedirectStandardError = true;
+        start.StandardOutputEncoding = Encoding.UTF8;
+        using Process process = Process.Start(start)!;
+        Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, error.GetAwaiter().GetResult());
+        string[] words = output.Split('\0');
+        return words[..^1];
     }
+
+    // A program on the search path, or null.
+    private static string? OnPath(string name) => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator)
+        .Where(d => d.Length > 0).Select(d => Path.Combine(d, name)).FirstOrDefault(File.Exists);
 
     // A step whose completed result no one has reviewed yet.
     private static void Unreviewed(OperatorCloseFixture f, string key)

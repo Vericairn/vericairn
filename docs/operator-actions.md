@@ -407,6 +407,9 @@ Run: vericairn operator act --ready --by <operator-id> --from listing.json --sel
 ```
 
 An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
+Each printed command is quoted for the shell the [install guide](install.md) names for the platform: on Windows, PowerShell 5.1 or 7,
+in single quotes with a single quote written twice, so a path keeps its backslashes; elsewhere, a POSIX shell, in single quotes with a
+single quote written `'\''`.
 Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
 root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
 first. The one placeholder left is a dismissal's missing reason. A name in `--select`, `--skip` or `--dismiss` that names no ready
