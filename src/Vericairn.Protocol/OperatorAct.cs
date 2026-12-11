@@ -18,6 +18,12 @@ public sealed record OperatorActItem(string Id, string Kind, string By, string T
 
     /// <summary>The operator's choice for this item, pinned to the exact subject, basis and recommendation shown: sign, wait or dismiss.</summary>
     public OperatorActChoice Choose(string choice = "sign", string? reason = null) => new(Id, choice, Subject, Basis, RecommendationHash, reason);
+
+    /// <summary>
+    /// From 0.9.6 (FIX-202): the work-order key the item is about, for a step's close, a milestone's acceptance or a milestone result's
+    /// acceptance; null for any other item. A key names an item only when it names exactly one, ready or held.
+    /// </summary>
+    public string? Key { get; init; }
 }
 
 /// <summary>A current review an acceptance rests on: who reviewed, its outcome and independence, and the exact subject hash it reviewed.</summary>

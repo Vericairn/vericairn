@@ -213,13 +213,15 @@ not accepted and not offered, so that no step leaves it without a word. Each hel
 (`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
 exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
 what clears it, one way to a line, a line that gives the exact command ending with it. The rule is unchanged: a held step is never
-offered, and a further passing review beside one with findings does not clear it. The listing ends with the command that closes
-its first step. `--select` takes `close:<key>` as the key, in any case, and every refusal prints the exact command that would work:
+offered, and a further passing review beside one with findings does not clear it. Every word that comes from the records, such as a
+title, is shown with its control characters escaped. The listing ends with the command that closes its first step, as the root
+operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does, and every refusal prints the exact command
+that would work, naming `--by`'s operator, or the root operator when `--by` is missing, whichever rule refuses first:
 
 ```text
 $ vericairn operator close --select W-9 --select W-1 --by <operator-id>
-W-9 is held, not offered. Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
-A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <result-hash> --body <review.json>
+W-9 is held, not offered (close:W-9). Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
+A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body <review.json>
 A corrected result that supersedes this one clears it too, once every current review of it passes.
 Ready to close: W-1. Nothing was written.
 Run: vericairn operator close --select W-1 --by <operator-id>
@@ -230,10 +232,11 @@ Run: vericairn operator close --select W-1 --by <operator-id>
 A review is a judgment of an exact result, and `operator close` and `operator act --ready` offer a result only when every current
 review of it passes. Record a review whose remarks need nothing more before acceptance as `pass`, with the remarks as `info`
 findings; `findings` and `fail` hold the result. To correct a review already recorded, its reviewer supersedes it with a passing
-revision, remarks kept as `info` findings, which the held entry's command fills in:
+revision, remarks kept as `info` findings, which the held entry's command fills in. A revision's `--expected` is the hash of the
+review it supersedes, not the result's; the result is pinned by `--subject`:
 
 ```sh
-vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <result-hash> --body review.json
+vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body review.json
 ```
 
 ```json
@@ -387,9 +390,12 @@ vericairn operator act --ready --by <operator-id> --json > listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12 --select answer:<ask-id>
 ```
 
-A work-order key alone, in any case, names its close item: `--select FIX-12` is `--select close:FIX-12`. Every refusal prints,
-after `Run:`, the exact command that would carry out what you asked, with the operator, items and listing you named, and after
-`or:` the other command where you could have meant two things:
+A work-order key, in any case, names the one item about that work order: `--select FIX-12` is `--select close:FIX-12` when the
+step's close is the only such item, ready or held. A milestone's key can also name the milestone's own acceptance
+(`milestone-acceptance:<id>`) or its result's (`milestone-result-acceptance:<id>`); then the name is refused with each exact id, and
+`close:<key>`, in any case, names the close item alone. Every refusal prints, after `Run:`, the exact command that would carry out
+what you asked, with the operator, items and listing you named, and after `or:` the other command where you could have meant two
+things:
 
 ```text
 $ vericairn operator act --select FIX-12 --by <operator-id> --from listing.json
@@ -398,11 +404,14 @@ Run: vericairn operator act --ready --by <operator-id> --from listing.json --sel
 ```
 
 An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
-An act without `--by` names the root operator, whose items the listing shows without it. A name that is not a ready item is refused
-with what holds it when it is held, the exact ids of the ready items and the command with only the items that are ready; one
-written differently, such as a ready item's id in another case, is named with the id it means. A dismissal of an item that is not a
-request gets the command that leaves it waiting instead, and an act whose saved listing changed gets the command that saves it again,
-then the act from it.
+Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
+root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
+first. The one placeholder left is a dismissal's missing reason. A name that is not a ready item is refused with what holds it when
+it is held, the exact ids of the ready items and the command with only the items that are ready; a ready item's id without its
+kind, such as an ask's id, is named with the id it means. A dismissal of an item that is not a request gets the command that leaves
+it waiting instead, and an act whose saved listing changed gets the command that saves it again, then the act from it. Every word
+that comes from the records or from a saved listing, such as a title or a held item's reason, is shown with its control characters
+escaped.
 
 Without a choice the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
 revision, the exact basis it rests on and, for an acceptance, every review it rests on: who reviewed, the outcome, the independence

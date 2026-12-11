@@ -997,7 +997,7 @@ public static class OpenApiDocument
 
         JsonObject actItem = Object(("id", "string"), ("kind", "string"), ("by", "string"), ("title", "string"), ("records", "string"), ("recordType", "string"),
             ("subjectType", "string"), ("subject", "object"), ("basis", "array"), ("self", "boolean"), ("dismissable", "boolean"), ("question", "string"),
-            ("recommendation", "string"), ("recommendationHash", "string"), ("reviews", "array"));
+            ("recommendation", "string"), ("recommendationHash", "string"), ("reviews", "array"), ("key", "string"));
         actItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         actItem["required"] = new JsonArray("id", "kind", "by", "title", "records", "recordType", "subjectType", "subject", "basis", "self", "dismissable");
         actItem["properties"]!["kind"]!["enum"] = new JsonArray("close", "answer", "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance", "request");

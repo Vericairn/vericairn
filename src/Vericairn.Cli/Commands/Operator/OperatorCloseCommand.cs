@@ -23,28 +23,32 @@ internal sealed class OperatorCloseCommand : Command
         SetAction(parse =>
         {
             // From 0.9.6 (FIX-202): operator act's close:<key> names the same step, and a key may be written in any case.
-            string[] keys = [.. (parse.GetValue(select) ?? []).Select(OperatorCommandLines.StepKey)];
+            string[] typed = parse.GetValue(select) ?? [];
+            string[] keys = [.. typed.Select(OperatorCommandLines.StepKey)];
             bool every = parse.GetValue(all);
             bool closing = every || keys.Length > 0;
             string? actor = string.IsNullOrWhiteSpace(parse.GetValue(by)) ? null : parse.GetValue(by);
-            // The command as asked, which each refusal corrects into the command that would work (FIX-202).
+            string estate = parse.GetValue(context.EstateOption)!;
+            // The command as asked, which each refusal corrects into the commands that would work (FIX-202).
             var asked = new OperatorCloseLine(OperatorCommandLines.Prefix(parse, context), actor, every, keys, parse.GetValue(from), parse.GetValue(context.JsonOption));
-            int Refuse(string message, string? operatorId = null) => context.Fail(message + OperatorCommandLines.Run(asked.Corrections(operatorId)));
-            if (every && keys.Length > 0) return Refuse("Use either --select or --all.");
-            if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) return Refuse("Select each work-order key once.");
-            if (!closing && parse.GetValue(from) is not null) return Refuse("Use --from with --select or --all.");
-            bool needsOperator = closing && actor is null;
-            return context.WithApi(parse.GetValue(context.EstateOption)!, api =>
+            string? refusal = every && keys.Length > 0 ? "Use either --select or --all."
+                : keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ? "Select each work-order key once."
+                : !closing && parse.GetValue(from) is not null ? "Use --from with --select or --all."
+                : closing && actor is null ? "A selection requires --by <operator>, the operator acting on their own admitted device."
+                : null;
+            if (refusal is not null)
             {
-                // Without --by the refusal names the root operator, read from the estate (FIX-202).
-                if (needsOperator)
-                {
-                    OperatorActListResponse root = api.OperatorActItems();
-                    return Refuse("A selection requires --by <operator>, the operator acting on their own admitted device.", root.Ok ? root.By : null);
-                }
+                // From 0.9.6 (FIX-202): the refusal with the commands that would work, read from the estate so that they name the real operator
+                // and only keys that are ready; where the estate cannot be read, the refusal alone.
+                bool shown = false;
+                int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api)); }, readOnly: true);
+                return shown ? code : context.Fail(refusal);
+            }
 
+            return context.WithApi(estate, api =>
+            {
                 if (parse.GetValue(from) is string saved)
-                    return context.WithBody(saved, json => Run(json.Deserialize<OperatorCloseCandidatesResponse>(ProtocolJson.Options)
+                    return context.WithBody(saved, body => Run(body.Deserialize<OperatorCloseCandidatesResponse>(ProtocolJson.Options)
                         ?? throw new JsonException("Supply a saved operator close listing.")));
                 return Run(api.OperatorCloseCandidates());
 
@@ -56,10 +60,11 @@ internal sealed class OperatorCloseCommand : Command
                         else
                         {
                             Show(context.Output, candidates.Items);
-                            // From 0.9.6 (FIX-202): the steps not offered, each with what holds it, and the exact command that closes a listed one.
+                            // From 0.9.6 (FIX-202): the steps not offered, each with what holds it, and the exact command that closes a listed one,
+                            // as the root operator, whose listing operator act shows without --by.
                             OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
-                            if (candidates.Ok && candidates.Items is { Count: > 0 })
-                                context.Output.WriteLine("Close: " + (asked with { Select = [candidates.Items[0].Key], By = OperatorCommandLines.Operator, Json = false }));
+                            if (candidates.Ok && candidates.Items is { Count: > 0 } && Operator(api) is string root)
+                                context.Output.WriteLine("Close: " + (asked with { Select = [candidates.Items[0].Key], By = root, Json = false }));
                         }
 
                         if (candidates.Problem is not null) context.Error.WriteLine(candidates.Problem.Message);
@@ -68,18 +73,24 @@ internal sealed class OperatorCloseCommand : Command
                     if (!candidates.Ok) return Refused(candidates.Problem!, true);
                     if (candidates.Items is null || candidates.Items.Any(i => i is null || i.WorkOrder is null || i.Result is null || i.Reviews is null || i.Reviews.Any(r => r is null))
                         || candidates.Items.Select(i => i.Key).Distinct(StringComparer.Ordinal).Count() != candidates.Items.Count)
-                        return context.Fail("Supply an intact operator close --json listing." + OperatorCommandLines.Run([asked.Rebind()]));
+                        return context.Fail("Supply an intact operator close --json listing." + Rebind(api));
                     if (keys.Where(key => !candidates.Items.Any(i => i.Key == key)).ToArray() is { Length: > 0 } unknown)
                     {
                         // From 0.9.6 (FIX-202): each selected key that is not offered, held with what holds it, the keys that are, and the
-                        // command with the keys that are ready.
-                        string? Like(string key) => candidates.Items.Where(i => string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase)).Select(i => i.Key).FirstOrDefault();
-                        OperatorCloseLine remaining = asked with { Select = [.. keys.Select(k => candidates.Items.Any(i => i.Key == k) ? k : Like(k)).OfType<string>()] };
-                        if (!remaining.Closing) remaining = remaining with { From = null };
-                        return Refused(new("refused", OperatorCommandLines.NotReady(unknown, candidates.Held, h => h.Key ?? h.Id, Like,
-                                "is not a finished, reviewed and unaccepted step: no current work order has that key, it has no result yet, or its result is accepted.")
-                            + (candidates.Items.Count == 0 ? "No step is ready to close." : "Ready to close: " + string.Join(", ", candidates.Items.Select(i => i.Key)) + ".")
-                            + " Nothing was written." + OperatorCommandLines.Run(remaining.Corrections(actor)), []));
+                        // command with the keys that are ready, all from the runtime's own listing, never a saved file.
+                        OperatorCloseCandidatesResponse live = parse.GetValue(from) is null ? candidates : api.OperatorCloseCandidates();
+                        IReadOnlyList<OperatorCloseItem> ready = live.Ok ? live.Items : [];
+                        var text = new System.Text.StringBuilder();
+                        foreach (string key in unknown)
+                        {
+                            string name = typed[Array.IndexOf(keys, key)];
+                            OperatorHeldItem? held = (live.Ok ? live.Held ?? [] : []).FirstOrDefault(h => h.Key == key);
+                            text.Append(held is not null ? OperatorCommandLines.Holding(name, held)
+                                : $"{OperatorCommandLines.Plain(name)} is not a finished, reviewed and unaccepted step: no current work order has that key, it has no result yet, or its result is accepted.").Append('\n');
+                        }
+
+                        text.Append(ready.Count == 0 ? "No step is ready to close." : "Ready to close: " + string.Join(", ", ready.Select(i => OperatorCommandLines.Plain(i.Key))) + ".");
+                        return Refused(new("refused", text + " Nothing was written." + Commands(api), []));
                     }
 
                     OperatorCloseItem[] chosen = [.. candidates.Items.Where(i => every || keys.Contains(i.Key, StringComparer.Ordinal))];
@@ -93,7 +104,7 @@ internal sealed class OperatorCloseCommand : Command
                             OperatorCloseItem? actual = current.Items.SingleOrDefault(i => i.Key == item.Key);
                             if (actual is null || JsonSerializer.Serialize(item, ProtocolJson.Options) != JsonSerializer.Serialize(actual, ProtocolJson.Options))
                                 return Refused(new("conflict", "The saved selection differs from the current evidence. Read operator close again; nothing was written."
-                                    + OperatorCommandLines.Run([asked.Rebind()]), []));
+                                    + Rebind(api), []));
                         }
                     }
                     // Keep machine output one JSON response; the evidence is still shown before signing on standard error.
@@ -112,7 +123,7 @@ internal sealed class OperatorCloseCommand : Command
                     }
                     // From 0.9.6 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Problem?.Code == "conflict" && response.Written.Count == 0)
-                        context.Error.WriteLine(OperatorCommandLines.Run([asked.Rebind()]).TrimStart('\n'));
+                        context.Error.WriteLine(Rebind(api).TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                 }
 
@@ -125,23 +136,44 @@ internal sealed class OperatorCloseCommand : Command
                 }
 
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
-            }, readOnly: !closing || needsOperator);
+            }, readOnly: !closing);
+
+            // From 0.9.6 (FIX-202): the operator a printed command names: --by's, or the root operator's when none is named.
+            string? Operator(IEstateApi api) => actor ?? (api.OperatorActItems() is { Ok: true, By: string root } ? root : null);
+
+            // The commands that would carry out the selection, built only from the runtime's own candidates and naming a real operator.
+            string Commands(IEstateApi api)
+            {
+                OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
+                return live.Ok && Operator(api) is string operatorId ? OperatorCommandLines.Run(asked.Corrections(operatorId, live.Items)) : string.Empty;
+            }
+
+            // The listing to save again and the selection from it, as the operator named, keys that are ready only.
+            string Rebind(IEstateApi api)
+            {
+                OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
+                if (!live.Ok || Operator(api) is not string operatorId) return string.Empty;
+                OperatorCloseLine line = asked with { By = operatorId, Select = [.. keys.Where(k => live.Items.Any(i => i.Key == k)).Distinct(StringComparer.Ordinal)] };
+                return OperatorCommandLines.Run([line.Closing ? line.Rebind() : (line with { From = null }).ToString()]);
+            }
         });
     }
 
     private static void Show(TextWriter output, IReadOnlyList<OperatorCloseItem> items)
     {
+        // From 0.9.6 (FIX-202): every word that comes from records, or from a saved listing, is shown with its control characters escaped.
+        static string P(string? text) => OperatorCommandLines.Plain(text);
         if (items.Count == 0) output.WriteLine("No finished, reviewed and unaccepted steps.");
         foreach (OperatorCloseItem item in items)
         {
-            output.WriteLine($"{item.Key}  work order {item.WorkOrder.Id} at {item.WorkOrder.Hash}");
-            output.WriteLine($"  Exit question: {item.ExitQuestion}");
-            output.WriteLine($"  Result {item.Result.Id} at {item.Result.Hash}: {item.Outcome}");
-            output.WriteLine($"    {item.Summary}");
+            output.WriteLine($"{P(item.Key)}  work order {P(item.WorkOrder.Id)} at {P(item.WorkOrder.Hash)}");
+            output.WriteLine($"  Exit question: {P(item.ExitQuestion)}");
+            output.WriteLine($"  Result {P(item.Result.Id)} at {P(item.Result.Hash)}: {P(item.Outcome)}");
+            output.WriteLine($"    {P(item.Summary)}");
             foreach (OperatorCloseReview review in item.Reviews)
             {
-                output.WriteLine($"  Passing review {review.Id} at {review.Hash}: {review.Independence}");
-                output.WriteLine($"    {review.Summary}");
+                output.WriteLine($"  Passing review {P(review.Id)} at {P(review.Hash)}: {P(review.Independence)}");
+                output.WriteLine($"    {P(review.Summary)}");
             }
         }
     }

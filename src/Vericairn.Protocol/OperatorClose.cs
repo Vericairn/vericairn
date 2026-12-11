@@ -32,7 +32,8 @@ public sealed record OperatorCloseCandidatesResponse(IReadOnlyList<OperatorClose
 
 /// <summary>
 /// From 0.9.6 (FIX-202): an item that is not offered for signing, with what holds it. <see cref="Id"/> is the id the act would list it
-/// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is a step's work-order key. <see cref="Hold"/> is <c>outcome</c> (the result
+/// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is the work-order key of a step, a milestone or a milestone result, and null for
+/// a release candidate. <see cref="Hold"/> is <c>outcome</c> (the result
 /// is not completed), <c>unreviewed</c> (no current review of the exact subject) or <c>review</c> (a current review of it does not
 /// pass); <see cref="Reviews"/> are the current reviews that hold it, <see cref="Reason"/> says why in words and <see cref="Clears"/>
 /// what clears it, one way to a line, a line that gives the exact command ending with it.

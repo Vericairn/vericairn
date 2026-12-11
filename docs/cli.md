@@ -197,8 +197,8 @@ Each acceptance names its exact result and all displayed passing reviews. A chan
 work order, result or review, a missing passing review, an existing acceptance or a non-operator
 refuses the whole action without acceptances. `--all` also pins complete eligible membership. From 0.9.6 (FIX-202), every
 refusal prints after `Run:` the exact command that would work, and after `or:` the other one where the request could mean two
-things; a selected key that is not offered is refused with what holds it, the keys that are ready and the command with only those,
-and one without `--by` names the root operator.
+things; a selected key that is not offered is refused with what holds it, the keys that are ready and the command with only those.
+Each printed command names `--by`'s operator, or the root operator when `--by` is missing, and outside text is shown escaped.
 Signing custody checks presence once per acceptance when required; from 0.9.3 the acceptances are
 announced on standard error before the first prompt, with `Signature k of n` at each. From 0.9.4, where presence
 sessions are on, up to 16 acceptances are listed by exact hash and signed under one presence check, a list for each 16
@@ -254,7 +254,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 |---|---|
 | `--ready` | Required: list, or act on, the items whose command is ready. |
 | `--all` | Sign every listed item except those skipped or dismissed; refuses if the list changes. Cannot be combined with `--select`. |
-| `--select <item>` | Sign that item, named as listed, such as `close:FIX-12`; a work-order key alone names its close item. Repeat for several. Every other item waits. |
+| `--select <item>` | Sign that item, named as listed, such as `close:FIX-12`; a work-order key names the one item about that work order, and is refused with each exact id when it names more than one, as a milestone's key can. Repeat for several. Every other item waits. |
 | `--skip <item>` | With `--all`, leave that item waiting; repeatable. |
 | `--dismiss <item>=<reason>` | Dismiss that request with your reason; repeatable. Only a request is dismissed. |
 | `--by <operator-id>` | Required to act: the operator, a person, acting on their own admitted device. |
@@ -267,9 +267,11 @@ A chosen item that changed or is no longer ready, a changed list with `--all` si
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
 without a record. From 0.9.6 (FIX-202), every refusal prints after `Run:` the exact command that would carry out what was asked,
 with the operator, items and listing named, and after `or:` the other one where the request could mean two things: an act without
-`--ready` gets the same act with it, one without `--by` names the root operator, a name that is not a ready item is refused with
-what holds it, the exact ids of the ready items and the command with only those, and an act whose saved listing changed gets the
-command that saves it again, then the act from it.
+`--ready` gets the same act with it, a name that is not a ready item is refused with what holds it, the exact ids of the ready items
+and the command with only those, a key that names more than one item is refused with each exact id, and an act whose saved listing
+changed gets the command that saves it again, then the act from it. Each printed command is built from the runtime's own listing,
+never from a saved file, and names `--by`'s operator, or the root operator when `--by` is missing or names no operator. Outside text,
+such as a title, a held item's reason or a saved listing's words, is shown with its control characters escaped.
 Where presence sessions are on, the act's records sign under one presence check, under the session action
 `operator act`, whose announced list names each, up to 16 to a list, a list for each 16
 ([presence sessions on standard error](#presence-sessions-on-standard-error-094)). Exit 0 means every chosen record was stored, 1 a

@@ -24,8 +24,9 @@ public sealed partial class EstateService
     {
         string what = subject.Type switch { "release" => "release candidate", "work-order" => "milestone", _ => subject.Type };
         string pin = $"{subject.Type}:{subject.Id}:{subject.ComputedHash}";
+        // A revision's expected hash is the hash of the review it supersedes, as records new checks it; a first review's is the subject's.
         string Revise(RecordEnvelope review) =>
-            $"vericairn records new review --by {review.By} --subject {pin} --supersedes {review.Id} --expected {subject.ComputedHash} --body <review.json>";
+            $"vericairn records new review --by {review.By} --subject {pin} --supersedes {review.Id} --expected {review.ComputedHash} --body <review.json>";
         string reason = hold switch
         {
             "outcome" => $"Its result {subject.Id} is {EstateModel.BodyString(subject, "outcome") ?? "not completed"}; only a completed result is offered.",
@@ -41,7 +42,7 @@ public sealed partial class EstateService
             _ => [.. reviews.Select(r => $"A passing revision of review {r.Id} that supersedes it, with any remaining remarks as info findings, clears its hold: {Revise(r)}")],
         };
         if (hold == "review") clears.Add($"A corrected {what} that supersedes this one clears it too, once every current review of it passes.");
-        if (accept is not null) clears.Add($"Or accept it, if you do, with its own command from operator list: {accept}");
+        if (accept is not null) clears.Add($"Or accept it, if you do, with its own command from operator list, your statement in the body it reads from standard input: {accept}");
         return new(id, kind, key, title, subject.Type, new(subject.Id, subject.ComputedHash), hold, reason, string.Join('\n', clears), [.. reviews.Select(ReviewOf)]);
 
         static string Describe(IReadOnlyList<RecordEnvelope> reviews) => reviews.Count == 1

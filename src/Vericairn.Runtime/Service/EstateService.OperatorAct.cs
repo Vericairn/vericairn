@@ -174,7 +174,7 @@ public sealed partial class EstateService
             closing.Add(result.Id);
             items.Add(new("close:" + close.Key, "close", by, close.Key + " result", $"an acceptance of result {close.Result.Id} of {close.Key} at its exact hash, on the basis of {Count(close.Reviews.Count, "passing review")}",
                 "acceptance", "result", close.Result, [.. close.Reviews.Select(r => new OperatorClosePin(r.Id, r.Hash)).OrderBy(r => r.Id, StringComparer.Ordinal)], result.By == by, false,
-                Reviews: [.. close.Reviews.Select(r => ReviewOf(model.ById[r.Id]))]));
+                Reviews: [.. close.Reviews.Select(r => ReviewOf(model.ById[r.Id]))]) { Key = close.Key });
         }
 
         foreach (OperatorAnswerItem ask in AnswerCandidates(model, by))
@@ -189,6 +189,14 @@ public sealed partial class EstateService
                 JsonObject? command = item["commands"]!.AsArray().OfType<JsonObject>().FirstOrDefault(c => c["by"]?.GetValue<string>() == by);
                 string id = item["source"]!["id"]!.GetValue<string>();
                 if (command is null || closing.Contains(id) || held?.Any(h => h.Subject.Id == id) == true || !model.ById.TryGetValue(id, out RecordEnvelope? subject)) continue;
+                // From 0.9.6 (FIX-202): the work-order key a milestone's or a milestone result's acceptance is about, so that a key names an item
+                // only when it names exactly one.
+                string? key = kind switch
+                {
+                    "milestone-acceptance" => EstateModel.BodyString(subject, "key"),
+                    "milestone-result-acceptance" => WorkView.OrderOfResult(model, subject) is RecordEnvelope order ? EstateModel.BodyString(model.Latest(order), "key") : null,
+                    _ => null,
+                };
                 OperatorClosePin[] basis = [.. command["body"]!["basis"]!.AsArray().Select(b => b!.GetValue<string>()).Where(model.ById.ContainsKey)
                     .Select(b => new OperatorClosePin(b, model.ById[b].ComputedHash)).OrderBy(b => b.Id, StringComparer.Ordinal)];
                 RecordEnvelope[] reviews = [];
@@ -199,9 +207,9 @@ public sealed partial class EstateService
                     bool incomplete = subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed";
                     if (reviews.Length == 0 || reviews.Any(r => EstateModel.BodyString(r, "outcome") != "pass") || incomplete)
                     {
-                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, null, item["title"]!.GetValue<string>(), subject,
+                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
                             incomplete ? "outcome" : reviews.Length == 0 ? "unreviewed" : "review", [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")],
-                            command["oneStep"]?["command"]?.GetValue<string>() ?? command["command"]?.GetValue<string>()));
+                            command["command"]?.GetValue<string>()));
                         continue;
                     }
 
@@ -217,7 +225,7 @@ public sealed partial class EstateService
                     _ => $"an acceptance of result {subject.Id} toward a milestone at its exact hash ({title}), on the basis of {Count(reviews.Length, "passing review")}",
                 };
                 items.Add(new(kind + ":" + subject.Id, kind, by, title, records, "acceptance", subject.Type, new(subject.Id, subject.ComputedHash), basis,
-                    command["body"]!["self"]?.GetValue<bool>() ?? subject.By == by, false, Reviews: [.. reviews.Select(ReviewOf)]));
+                    command["body"]!["self"]?.GetValue<bool>() ?? subject.By == by, false, Reviews: [.. reviews.Select(ReviewOf)]) { Key = key });
             }
         }
 

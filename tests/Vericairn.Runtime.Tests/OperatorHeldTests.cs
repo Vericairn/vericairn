@@ -49,7 +49,7 @@ public sealed class OperatorHeldTests
         Assert.Equal($"Every current review of this exact result must pass, and review {findings.Review.Id} by {findings.Review.By} has outcome findings.", held.Reason);
         // Each way that clears it is a line of its own, a command ending its line.
         Assert.Equal("A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: "
-            + $"vericairn records new review --by {findings.Review.By} --subject {result} --supersedes {findings.Review.Id} --expected {findings.Result.ComputedHash} --body <review.json>\n"
+            + $"vericairn records new review --by {findings.Review.By} --subject {result} --supersedes {findings.Review.Id} --expected {findings.Review.ComputedHash} --body <review.json>\n"
             + "A corrected result that supersedes this one clears it too, once every current review of it passes.", held.Clears);
         // Only the review that does not pass holds a step; a passing one beside it is not named.
         Assert.Equal([besideFail.Id], listed.Held.Single(h => h.Key == "BESIDE").Reviews.Select(r => r.Id));
@@ -120,9 +120,13 @@ public sealed class OperatorHeldTests
         Assert.Equal(("release-acceptance", (string?)null, "release", "review"), (release.Kind, release.Key, release.SubjectType, release.Hold));
         Assert.Equal([candidateReview.Id], release.Reviews.Select(r => r.Id));
         Assert.Contains($"Every current review of this exact release candidate must pass, and review {candidateReview.Id} by {f.Estate.BuilderId} has outcome findings.", release.Reason, StringComparison.Ordinal);
-        Assert.Contains($"--subject release:{candidate.Id}:{candidate.ComputedHash} --supersedes {candidateReview.Id}", release.Clears, StringComparison.Ordinal);
+        // A revision's expected hash is the hash of the review it supersedes, which records new checks.
+        Assert.Contains($"--subject release:{candidate.Id}:{candidate.ComputedHash} --supersedes {candidateReview.Id} --expected {candidateReview.ComputedHash} --body <review.json>", release.Clears, StringComparison.Ordinal);
         // The candidate's own acceptance command from operator list stays its way to be accepted.
-        Assert.EndsWith($"\nOr accept it, if you do, with its own command from operator list: vericairn operator record acceptance --by {f.Estate.OperatorId} --subject release:{candidate.Id}:{candidate.ComputedHash} --body -", release.Clears, StringComparison.Ordinal);
+        Assert.EndsWith($"\nOr accept it, if you do, with its own command from operator list, your statement in the body it reads from standard input: vericairn records new acceptance --by {f.Estate.OperatorId} --subject release:{candidate.Id}:{candidate.ComputedHash} --body -", release.Clears, StringComparison.Ordinal);
+        // Each item names the work-order key it is about, a step's or a milestone's; a release candidate has none.
+        Assert.Equal("STEP-1", listed.Items[0].Key);
+        Assert.Equal(["FINDINGS", "MS-1", null], listed.Held.Select(h => h.Key));
 
         // A held item is never signed: a choice crafted for it refuses the whole act.
         OperatorHeldItem step = listed.Held[0];

@@ -5,45 +5,79 @@ using System.CommandLine;
 using System.Text;
 using Vericairn.Protocol;
 using Vericairn.Records.Types;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli;
 
 /// <summary>
 /// From 0.9.6 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): the command lines operator act and operator close print, so that every
-/// refusal names the exact command that would work, and a listing says how to act on it and why each held item is held.
+/// refusal names the exact command that would work, and a listing says how to act on it and why each held item is held. A printed command
+/// is built only from what was asked and the runtime's own listing, never from a saved listing's text, and names the real operator.
 /// </summary>
 internal static class OperatorCommandLines
 {
-    /// <summary>The placeholder an exact command keeps for what only the operator can supply.</summary>
-    internal const string Operator = "<operator-id>";
-
     /// <summary><c>vericairn</c>, with <c>--estate</c> when the command named an estate.</summary>
     internal static string Prefix(ParseResult parse, CommandContext context) =>
         parse.GetResult(context.EstateOption) is { Implicit: false } ? "vericairn --estate " + Quote(parse.GetValue(context.EstateOption)!) : "vericairn";
 
     /// <summary>
-    /// A word quoted for a command line when it holds a space, a quote or a shell metacharacter. A placeholder for what only the operator
-    /// can supply, such as <c>&lt;operator-id&gt;</c>, stays as written.
+    /// A word as a POSIX shell reads it back exactly: as written when it holds only safe characters, otherwise in double quotes with
+    /// <c>"</c>, <c>$</c>, the backtick and the backslash escaped. A control character cannot be written back, so it is shown escaped. A
+    /// placeholder for what only the operator can supply, such as <c>&lt;your reason&gt;</c> inside a dismissal, is quoted with the rest.
     /// </summary>
-    internal static string Quote(string value) =>
-        value.Length > 2 && value[0] == '<' && value[^1] == '>' && value[1..^1].All(c => char.IsAsciiLetterLower(c) || c == '-') ? value : ServingRuntime.Quote(value);
-
-    /// <summary>
-    /// The item id a name means: a work-order key, in any case and without a kind, names its close item, so <c>FIX-12</c> is
-    /// <c>close:FIX-12</c>; any other name is kept as written.
-    /// </summary>
-    internal static string ItemId(string name)
+    internal static string Quote(string value)
     {
-        if (string.IsNullOrEmpty(name) || name.Contains(':', StringComparison.Ordinal)) return name ?? string.Empty;
-        string key = name.ToUpperInvariant();
-        return Patterns.WorkKey.IsMatch(key) ? "close:" + key : name;
+        if (value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '=' or '@' or '%' or '+' or ',')) return value;
+        var quoted = new StringBuilder("\"");
+        foreach (char c in value)
+        {
+            if (c is '"' or '$' or '`' or '\\') quoted.Append('\\').Append(c);
+            else if (char.IsControl(c)) quoted.Append(PresenceNoticeReader.Sanitize(c.ToString()));
+            else quoted.Append(c);
+        }
+
+        return quoted.Append('"').ToString();
     }
 
-    /// <summary>The work-order key a name means for operator close: a key in any case, or the act's close item id <c>close:KEY</c>.</summary>
-    internal static string StepKey(string name)
+    /// <summary>Text from outside the command line (a record's title, a held item's reason, a saved listing) with its control and format characters shown escaped.</summary>
+    internal static string Plain(string? text) => PresenceNoticeReader.Sanitize(text);
+
+    /// <summary>The work-order key a name means: a key in any case, alone or as <c>close:&lt;key&gt;</c>; null when it means none.</summary>
+    internal static string? KeyOf(string name, out bool close)
     {
-        string key = name.StartsWith("close:", StringComparison.OrdinalIgnoreCase) ? name["close:".Length..] : name;
-        return Patterns.WorkKey.IsMatch(key.ToUpperInvariant()) ? key.ToUpperInvariant() : key;
+        close = name.StartsWith("close:", StringComparison.OrdinalIgnoreCase);
+        string key = (close ? name["close:".Length..] : name).ToUpperInvariant();
+        return !key.Contains(':', StringComparison.Ordinal) && Patterns.WorkKey.IsMatch(key) ? key : null;
+    }
+
+    /// <summary>The work-order key a name means for operator close: a key in any case, or the act's close item id <c>close:&lt;key&gt;</c>.</summary>
+    internal static string StepKey(string name) => KeyOf(name, out _) ?? name;
+
+    /// <summary>
+    /// The ids a name accepts among items given as (id, work-order key): the id itself, in any case; a key alone, every item about that work
+    /// order (its close item, its milestone's acceptance, its milestone result's acceptance); <c>close:&lt;key&gt;</c>, only the close item.
+    /// An act takes a name only when it accepts exactly one item, ready or held.
+    /// </summary>
+    internal static string[] Accepts(string name, IEnumerable<(string Id, string? Key)> items)
+    {
+        (string Id, string? Key)[] all = [.. items];
+        if (all.Any(i => i.Id == name)) return [name];
+        string? key = KeyOf(name, out bool close);
+        if (key is not null)
+            return [.. all.Where(i => i.Id == "close:" + key || (!close && string.Equals(i.Key, key, StringComparison.Ordinal))).Select(i => i.Id).Distinct(StringComparer.Ordinal)];
+        return [.. all.Where(i => string.Equals(i.Id, name, StringComparison.OrdinalIgnoreCase)).Select(i => i.Id).Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// The ready ids a name could mean in a printed command: what it accepts, or else the one ready item whose id after its kind is the name,
+    /// such as an ask's id for its answer.
+    /// </summary>
+    internal static string[] Means(string name, IReadOnlyList<(string Id, string? Key)> items)
+    {
+        string[] accepted = Accepts(name, items);
+        if (accepted.Length > 0) return accepted;
+        string[] suffix = [.. items.Select(i => i.Id).Where(i => string.Equals(i[(i.IndexOf(':', StringComparison.Ordinal) + 1)..], name, StringComparison.OrdinalIgnoreCase))];
+        return suffix.Length == 1 ? suffix : [];
     }
 
     /// <summary>
@@ -57,36 +91,27 @@ internal static class OperatorCommandLines
         return text.ToString();
     }
 
-    /// <summary>What holds an item, as operator act and operator close list it apart from the ready ones.</summary>
+    /// <summary>What holds an item, as operator act and operator close list it apart from the ready ones, every outside word escaped.</summary>
     internal static void ShowHeld(TextWriter output, IReadOnlyList<OperatorHeldItem>? held, string heading)
     {
         if (held is not { Count: > 0 }) return;
-        output.WriteLine($"{heading}: {held.Count} {(held.Count == 1 ? "item" : "items")} not offered until what holds {(held.Count == 1 ? "it" : "them")} clears");
+        output.WriteLine($"{Plain(heading)}: {held.Count} {(held.Count == 1 ? "item" : "items")} not offered until what holds {(held.Count == 1 ? "it" : "them")} clears");
         foreach (OperatorHeldItem item in held)
         {
-            output.WriteLine($"{item.Id}  [{item.Kind}] {item.Title}  held: {item.Hold}");
-            output.WriteLine($"  Subject: {item.SubjectType} {item.Subject.Id} at {item.Subject.Hash}");
-            foreach (OperatorActReview review in item.Reviews ?? []) output.WriteLine($"  Held by review {review.Id} at {review.Hash} by {review.By}: {review.Outcome}, {review.Independence}, of {review.SubjectHash}");
-            output.WriteLine($"  Why: {item.Reason}");
-            output.WriteLine("  Clears: " + item.Clears.ReplaceLineEndings("\n").Replace("\n", "\n          ", StringComparison.Ordinal));
+            output.WriteLine($"{Plain(item.Id)}  [{Plain(item.Kind)}] {Plain(item.Title)}  held: {Plain(item.Hold)}");
+            output.WriteLine($"  Subject: {Plain(item.SubjectType)} {Plain(item.Subject.Id)} at {Plain(item.Subject.Hash)}");
+            foreach (OperatorActReview review in item.Reviews ?? [])
+                output.WriteLine($"  Held by review {Plain(review.Id)} at {Plain(review.Hash)} by {Plain(review.By)}: {Plain(review.Outcome)}, {Plain(review.Independence)}, of {Plain(review.SubjectHash)}");
+            output.WriteLine($"  Why: {Plain(item.Reason)}");
+            output.WriteLine("  Clears: " + string.Join("\n          ", Lines(item.Clears)));
         }
     }
 
-    /// <summary>Why each name is not a ready item: held, with what holds it; another item's id written differently; or in neither list.</summary>
-    internal static string NotReady(IEnumerable<string> names, IReadOnlyList<OperatorHeldItem>? held, Func<OperatorHeldItem, string> heldId,
-        Func<string, string?> like, string absent)
-    {
-        var text = new StringBuilder();
-        foreach (string name in names)
-        {
-            OperatorHeldItem? holding = (held ?? []).FirstOrDefault(h => heldId(h) == name);
-            text.Append(holding is not null ? $"{name} is held, not offered. {holding.Reason}\n{holding.Clears}"
-                : like(name) is string other ? $"{name} is not an item id here; {other} is."
-                : $"{name} {absent}").Append('\n');
-        }
+    /// <summary>A held item's reason and what clears it, each line escaped, for a refusal.</summary>
+    internal static string Holding(string name, OperatorHeldItem held) =>
+        $"{Plain(name)} is held, not offered{(name == held.Id ? string.Empty : " (" + Plain(held.Id) + ")")}. {Plain(held.Reason)}\n" + string.Join('\n', Lines(held.Clears));
 
-        return text.ToString();
-    }
+    private static IEnumerable<string> Lines(string? text) => (text ?? string.Empty).ReplaceLineEndings("\n").Split('\n').Select(Plain);
 }
 
 /// <summary>From 0.9.6 (FIX-202): an operator act's command line, rendered exactly, so that a refusal prints the one that would work.</summary>
@@ -115,12 +140,39 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
     }
 
     /// <summary>
-    /// Every command that would carry out this request: each item named once (a dismissal before a skip before a selection), either
-    /// <c>--all</c> or <c>--select</c>, <c>--skip</c> only with <c>--all</c>, <c>--from</c> only with a choice, and <c>--by</c> on an act,
-    /// <paramref name="by"/> when the operator is known and a placeholder otherwise. Where the request can mean two things, both, the
-    /// likelier first.
+    /// Every command that would carry out this request against the runtime's own ready items, as <paramref name="by"/>, the real operator:
+    /// each name as the ready id it means (one command for each where it could mean several, none where it means none), each item once (a
+    /// dismissal before a skip before a selection), a dismissal of an item that is no request left waiting instead, either <c>--all</c> or
+    /// <c>--select</c>, <c>--skip</c> only with <c>--all</c>, and <c>--from</c> only with a choice. The likelier command comes first.
     /// </summary>
-    public IReadOnlyList<OperatorActLine> Corrections(string? by = null)
+    public IReadOnlyList<OperatorActLine> Corrections(string by, IReadOnlyList<OperatorActItem> ready)
+    {
+        (string Id, string? Key)[] items = [.. ready.Select(i => (i.Id, i.Key))];
+        IEnumerable<OperatorActLine> lines = [this with { By = by, Select = [], Skip = [], Dismiss = [] }];
+        foreach (string name in Select)
+        {
+            string[] ids = OperatorCommandLines.Means(name, items);
+            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => l with { Select = [.. l.Select, id] }));
+        }
+
+        foreach (string name in Skip)
+        {
+            string[] ids = OperatorCommandLines.Means(name, items);
+            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => l with { Skip = [.. l.Skip, id] }));
+        }
+
+        foreach (KeyValuePair<string, string> dismissal in Dismiss)
+        {
+            string[] ids = OperatorCommandLines.Means(dismissal.Key, items);
+            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => ready.Single(i => i.Id == id).Dismissable
+                ? l with { Dismiss = [.. l.Dismiss, new(id, dismissal.Value)] } : All ? l with { Skip = [.. l.Skip, id] } : l));
+        }
+
+        return [.. lines.SelectMany(l => l.Settled(ready))];
+    }
+
+    // One resolved line made consistent, or the two it could mean.
+    private IEnumerable<OperatorActLine> Settled(IReadOnlyList<OperatorActItem> ready)
     {
         KeyValuePair<string, string>[] dismiss = [.. Dismiss.DistinctBy(d => d.Key, StringComparer.Ordinal)];
         string[] skip = [.. Skip.Distinct(StringComparer.Ordinal).Where(s => !dismiss.Any(d => d.Key == s))];
@@ -129,8 +181,11 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
         if (All && select.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false, Skip = [] } });
         lines = lines.SelectMany(l => l.All || l.Skip.Count == 0 ? [l]
             : l.Select.Count > 0 ? new[] { l with { Skip = [] }, l with { All = true, Select = [] } } : [l with { All = true }, l with { Skip = [] }]);
-        lines = lines.SelectMany(l => !l.Acting && l.From is not null ? new[] { l with { From = null }, l with { Select = ["<item>"] } } : [l]);
-        return [.. lines.Select(l => l.Acting && l.By is null ? l with { By = by ?? OperatorCommandLines.Operator } : l)];
+        // A saved listing without a choice: the listing alone, or an act on its first ready item.
+        lines = lines.SelectMany(l => l.Acting || l.From is null ? [l]
+            : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Id] } } : [l with { From = null }]);
+        // A line left with nothing to sign is the listing.
+        return lines.Select(l => l.Acting ? l : l with { From = null, Skip = [] });
     }
 
     /// <summary>
@@ -163,19 +218,24 @@ internal sealed record OperatorCloseLine(string Prefix, string? By, bool All, IR
         return string.Join(' ', words);
     }
 
-    /// <summary>Every command that would carry out this request: each key once, either <c>--all</c> or <c>--select</c>, <c>--from</c> only with a selection and <c>--by</c> with one.</summary>
-    public IReadOnlyList<string> Corrections(string? by = null)
+    /// <summary>
+    /// Every command that would carry out this request against the runtime's own candidates, as <paramref name="by"/>, the real operator:
+    /// each key once and only a ready one, either <c>--all</c> or <c>--select</c>, and <c>--from</c> only with a selection.
+    /// </summary>
+    public IReadOnlyList<string> Corrections(string by, IReadOnlyList<OperatorCloseItem> ready)
     {
-        IEnumerable<OperatorCloseLine> lines = [this with { Select = [.. Select.Distinct(StringComparer.Ordinal)] }];
-        if (All && Select.Count > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false } });
-        lines = lines.SelectMany(l => !l.Closing && l.From is not null ? new[] { l with { From = null }, l with { Select = ["<key>"] } } : [l]);
-        return [.. lines.Select(l => (l.Closing && l.By is null ? l with { By = by ?? OperatorCommandLines.Operator } : l).ToString())];
+        string[] keys = [.. Select.Select(k => ready.FirstOrDefault(i => i.Key == OperatorCommandLines.StepKey(k))?.Key).OfType<string>().Distinct(StringComparer.Ordinal)];
+        IEnumerable<OperatorCloseLine> lines = [this with { By = by, Select = keys }];
+        if (All && keys.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false } });
+        lines = lines.SelectMany(l => l.Closing || l.From is null ? [l]
+            : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Key] } } : [l with { From = null }]);
+        return [.. lines.Select(l => (l.Closing ? l : l with { From = null }).ToString())];
     }
 
     /// <summary>The listing saved to the line's own file (or closing.json), then the selection from it.</summary>
     public string Rebind()
     {
         string file = From is null or "-" ? "closing.json" : From;
-        return $"{Prefix} operator close --json > {OperatorCommandLines.Quote(file)}\nthen: {this with { From = file, Json = Json }}";
+        return $"{Prefix} operator close --json > {OperatorCommandLines.Quote(file)}\nthen: {this with { From = file }}";
     }
 }
