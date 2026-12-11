@@ -1070,9 +1070,9 @@ public sealed partial class EstateService
     // From 0.9.6 (FIX-204): what a change's latest record needs if its client stops waiting all the same, by the status it records.
     private static string ChangeStopStep(ChangeClaim claim) => claim.Status switch
     {
-        "not-started" => $"Operation {claim.Written.Id} is recorded not-started and requested no repository effect. Its rerun is refused until it is settled: "
-            + $"the operator cancels it with vericairn changes observe --operation {claim.Written.Id} --by <operator-id> --cancel \"No effect: the command stopped before dispatch.\", "
-            + "and the same command then runs again with --reconciliation",
+        "not-started" => $"Operation {claim.Written.Id} is recorded not-started. Its rerun is refused until it is settled: observe it with {ObserveStep(claim)}, "
+            + $"and if the host shows no effect, the operator cancels it with vericairn changes observe --operation {claim.Written.Id} --by <operator-id> --cancel \"No effect: the command stopped before dispatch.\"; "
+            + "the same command then runs again with --reconciliation",
         "dispatched" or "uncertain" => $"Operation {claim.Written.Id} is recorded {claim.Status}; observe it with {ObserveStep(claim)}",
         "known-failure" or "canceled" => $"Operation {claim.Written.Id} is recorded {claim.Status}; the same command runs again with --reconciliation",
         _ => $"Operation {claim.Written.Id} is recorded {claim.Status}",

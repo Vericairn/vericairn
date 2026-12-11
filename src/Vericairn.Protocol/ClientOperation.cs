@@ -120,7 +120,20 @@ internal sealed record StoppedRead(string Operation, TimeSpan Limit, string? Jud
 /// rather than a stretch without progress before it had written any record.
 /// </summary>
 internal sealed record StoppedWrite(string Operation, TimeSpan Deadline, TimeSpan Stall, string? Stage, string? Recorded, string? Next,
-    bool InProcess = false, bool Interrupted = false);
+    bool InProcess = false, bool Interrupted = false)
+{
+    /// <summary>
+    /// From 0.9.6 (FIX-204): whether the operation had begun writing when its client stopped. False only where the client stopped it
+    /// before its first write and no write can follow (<see cref="ClientOperationActivity.TryAbandon"/>), so nothing was written.
+    /// </summary>
+    internal bool Committed { get; init; } = true;
+
+    /// <summary>From 0.9.6 (FIX-204): whether the client stopped at <see cref="ClientOperation.WriteCeiling"/>, after the operation had begun writing.</summary>
+    internal bool Ceiling { get; init; }
+
+    /// <summary>From 0.9.6 (FIX-204): whether nothing was written: a runtime in this process that its client stopped before its first write.</summary>
+    internal bool NothingWritten => InProcess && !Committed && !Interrupted && !Ceiling;
+}
 
 /// <summary>
 /// From 0.9.4 (FIX-152): what one client operation's runtime reports it is judging, as far as it knows, so that a read stopped at its
@@ -132,7 +145,7 @@ internal sealed record StoppedWrite(string Operation, TimeSpan Deadline, TimeSpa
 /// From 0.9.6 (FIX-204) it also carries what an operation that may write needs so that its deadline never abandons it mid-step: every
 /// stage it reports is progress, which keeps its client waiting; once its deadline has passed and it then makes no progress for a
 /// stretch, the client asks it to stop at its next safe point, before any repository effect is dispatched (<see cref="StopRequested"/>);
-/// once it has begun to write a record (<see cref="Committed"/>) or dispatched an effect (<see cref="Dispatched"/>), the client waits
+/// once it has begun to write a record (<see cref="Commit"/>) or dispatched an effect (<see cref="Dispatched"/>), the client waits
 /// for its answer, whatever the time; and it names the operation record it wrote and the step that follows, and whether a runtime in
 /// this process runs it (<see cref="Hosted"/>), which the client prints if it stops waiting all the same.
 /// </remarks>
@@ -144,7 +157,9 @@ internal sealed class ClientOperationActivity : IDisposable
     private string? judging;
     private long progressed;
     private int inFlight;
-    private int committed;
+    // 0 while the operation has written nothing; 1 once it begins to write; 2 once its client stopped waiting before that, after which it
+    // writes nothing (Commit refuses).
+    private int writing;
     private int hosted;
     private string? recorded;
     private string? next;
@@ -175,7 +190,13 @@ internal sealed class ClientOperationActivity : IDisposable
     internal string? Next => Volatile.Read(ref resume) ?? Volatile.Read(ref next);
 
     /// <summary>From 0.9.6 (FIX-204): whether the operation has begun to write a record, after which its client waits for its answer.</summary>
-    internal bool HasCommitted => Volatile.Read(ref committed) != 0;
+    internal bool HasCommitted => Volatile.Read(ref writing) == 1;
+
+    /// <summary>
+    /// From 0.9.6 (FIX-204): the client stops waiting before the operation writes anything, and the operation may then write nothing: true
+    /// unless it had begun to write, which its client then waits for.
+    /// </summary>
+    internal bool TryAbandon() => Interlocked.CompareExchange(ref writing, 2, 0) != 1;
 
     /// <summary>From 0.9.6 (FIX-204): whether a runtime in this process runs the operation, so that it would end with this process.</summary>
     internal bool InProcess => Volatile.Read(ref hosted) != 0;
@@ -299,14 +320,16 @@ internal sealed class ClientOperationActivity : IDisposable
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-204): marks that the calling flow's operation has begun to write a record (its store takes the working tree's write
-    /// lock): from then its client waits for its answer, so that it is never left part written by a client that stopped waiting.
+    /// From 0.9.6 (FIX-204): marks that the calling flow's operation begins to write a record, before its store takes the working tree's write
+    /// lock: from then its client waits for its answer, up to <see cref="ClientOperation.WriteCeiling"/>, so that it is never left part
+    /// written by a client that stopped waiting. False when its client already stopped waiting before any write: the write must not happen,
+    /// so that what the client said, that nothing was written, stays true. True outside an operation.
     /// </summary>
-    internal static void Committed()
+    internal static bool Commit()
     {
-        if (Current.Value is not { } activity) return;
+        if (Current.Value is not { } activity) return true;
         activity.Progress();
-        Volatile.Write(ref activity.committed, 1);
+        return Interlocked.CompareExchange(ref activity.writing, 1, 0) != 2;
     }
 
     /// <summary>From 0.9.6 (FIX-204): marks that a runtime in this process runs the calling flow's operation, which ends with this process.</summary>
@@ -482,6 +505,13 @@ public static class ClientOperation
     public static TimeSpan StallLimit { get; } = PresenceWait * 3;
 
     /// <summary>
+    /// From 0.9.6 (FIX-204): the longest the client of an operation that may write waits once it has begun writing or dispatched an effect,
+    /// counted from its start: past it, the client stops waiting and says that its records may be part-written and how to reconcile them.
+    /// Every step has a bound of its own far below it; it ends a wait on a step that hangs. Set here alone.
+    /// </summary>
+    public static TimeSpan WriteCeiling { get; } = TimeSpan.FromHours(2);
+
+    /// <summary>
     /// The deadline by operation name, for an observation that cannot write: interactive reads have a short deadline; checks, transfers
     /// and effect preparation have time to finish. An operation that may write uses <see cref="Deadline(string, bool)"/>.
     /// </summary>
@@ -555,17 +585,25 @@ public static class ClientOperation
         // From 0.9.4 (FIX-152) the work this operation starts reports its stages to this operation alone, and a read stopped at its own
         // deadline names it, the deadline and the stage its runtime last reported; a timeout that was not this deadline names none.
         ClientOperationActivity activity = ClientOperationActivity.Begin(clock);
-        ClientTimeoutException TimedOut(bool outcomeUnknown, Exception? inner = null) => new(outcomeUnknown, inner)
+        // From 0.9.6 (FIX-204) a write its client stopped before it wrote anything, in this process, wrote nothing and writes nothing: its
+        // outcome is known.
+        bool abandoned = false, ceiling = false;
+        bool NothingWritten() => abandoned && activity.InProcess;
+        ClientTimeoutException TimedOut(bool outcomeUnknown, Exception? inner = null) => new(outcomeUnknown && !NothingWritten(), inner)
         {
             Read = !mayHaveEffect() && (deadline.IsCancellationRequested || DeadlineElapsed()) ? new StoppedRead(operation, budget, activity.Judging) : null,
-            Write = progressing && deadline.IsCancellationRequested ? Stopped(interrupted: false) : null,
+            Write = progressing && deadline.IsCancellationRequested ? Stopped(interrupted: false) with { Committed = !abandoned, Ceiling = ceiling } : null,
         };
-        StoppedWrite Stopped(bool interrupted) => new(operation, budget, StallLimit, activity.Judging, activity.Recorded, activity.Next, activity.InProcess, interrupted);
+        StoppedWrite Stopped(bool interrupted) => new(operation, budget, StallLimit, activity.Judging, activity.Recorded, activity.Next, activity.InProcess, interrupted)
+        {
+            Committed = activity.HasCommitted || activity.InFlight,
+        };
         Task<T>? pending = null;
         try
         {
             pending = action(linked.Token);
-            T result = progressing ? await Progressing(pending, activity, budget, started, clock, deadline, () => Stopped(interrupted: true), cancellationToken).ConfigureAwait(false)
+            T result = progressing ? await Progressing(pending, activity, budget, started, clock, deadline, () => Stopped(interrupted: true),
+                    before => { if (before) abandoned = true; else ceiling = true; }, cancellationToken).ConfigureAwait(false)
                 : await pending.WaitAsync(linked.Token).ConfigureAwait(false);
             // A completed task can beat an overdue timer callback (or bypass WaitAsync's cancelled token).
             // Decide at observation using monotonic elapsed time, preserving caller cancellation's precedence. From 0.9.6 (FIX-204) a write
@@ -640,7 +678,7 @@ public static class ClientOperation
     /// </para>
     /// </summary>
     private static async Task<T> Progressing<T>(Task<T> pending, ClientOperationActivity activity, TimeSpan budget, long started, TimeProvider clock,
-        CancellationTokenSource deadline, Func<StoppedWrite> interrupted, CancellationToken cancellationToken)
+        CancellationTokenSource deadline, Func<StoppedWrite> interrupted, Action<bool> stopping, CancellationToken cancellationToken)
     {
         ClientInterrupt? interrupt = ClientInterrupt.Active;
         bool holding = false;
@@ -667,17 +705,29 @@ public static class ClientOperation
                 if (quiet >= StallLimit)
                 {
                     activity.RequestStop();
-                    if (!activity.HasCommitted && !activity.InFlight)
+                    // Before any write the client stops waiting, and the operation then writes nothing.
+                    if (!activity.InFlight && activity.TryAbandon())
                     {
+                        stopping(true);
                         await deadline.CancelAsync().ConfigureAwait(false);
                         throw new OperationCanceledException(deadline.Token);
                     }
 
-                    // Written records and a dispatched effect are never abandoned: the stop is answered at the next safe point.
+                    // Written records and a dispatched effect are not abandoned: the stop is answered at the next safe point.
                     wait = StallLimit;
                 }
                 else wait = StallLimit - quiet;
             }
+
+            // A step that hangs after the operation began writing is waited for up to the ceiling, past which the records may be part-written.
+            if ((activity.HasCommitted || activity.InFlight) && elapsed >= WriteCeiling)
+            {
+                stopping(false);
+                await deadline.CancelAsync().ConfigureAwait(false);
+                throw new OperationCanceledException(deadline.Token);
+            }
+
+            if ((activity.HasCommitted || activity.InFlight) && WriteCeiling - elapsed < wait) wait = WriteCeiling - elapsed;
 
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(holding ? interrupt!.Force : cancellationToken);
             Task delay = Task.Delay(wait, clock, tick.Token);

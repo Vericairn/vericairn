@@ -105,6 +105,17 @@ public sealed class LocalPushTests : IDisposable
         Assert.Equal(basis + ".." + head, plan.Range);
     }
 
+    [Theory]
+    [InlineData(false, "/home/a b/clone \"x\" $HOME `id`", "\"/home/a b/clone \\\"x\\\" \\$HOME \\`id\\`\"")]
+    [InlineData(true, @"C:\Users\a b\clone", "\"C:\\Users\\a b\\clone\"")]
+    [InlineData(true, @"\\server\share\clone", "\"\\\\server\\share\\clone\"")]
+    public void TheFetchFirstCommandQuotesThePathForThePlatformsShell(bool windows, string path, string quoted)
+    {
+        // FIX-204 and lesson L-044: a Windows path keeps its backslashes, as cmd and PowerShell read them; a POSIX shell gets its escapes.
+        // Both are checked on every platform.
+        Assert.Equal(quoted, GitPushAdapter.Quoted(path, windows));
+    }
+
     [Fact]
     public void AWorktreePushScansFromTheRegisteredCloneAndLeavesItOnMain()
     {

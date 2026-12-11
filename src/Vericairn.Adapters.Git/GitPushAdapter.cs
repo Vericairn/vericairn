@@ -117,9 +117,18 @@ public sealed class GitPushAdapter : IPushAdapter
         return ProviderRefusedException.FetchFirst(summary + $" Run: git -C {Quoted(directory)} fetch {source} {target}", summary);
     }
 
-    // A path or address as a POSIX shell reads it back exactly, inside double quotes, so that the command pastes as given.
-    private static string Quoted(string value) => "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
-        .Replace("$", "\\$", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal) + "\"";
+    // A path or address in double quotes, so that the command pastes as given in this platform's shell (Quoted(string, bool)).
+    private static string Quoted(string value) => Quoted(value, OperatingSystem.IsWindows());
+
+    /// <summary>
+    /// From 0.9.6 (FIX-204): a path or address in double quotes as the platform's shell reads it back exactly. A POSIX shell takes backslash,
+    /// double quote, dollar and backquote escaped; on Windows, where a backslash is the path separator and cmd and PowerShell take it as it
+    /// is, the value is quoted as it is (a Windows path cannot hold a double quote), and a double quote, were there one, is doubled.
+    /// </summary>
+    internal static string Quoted(string value, bool windows) => windows
+        ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+        : "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("$", "\\$", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal) + "\"";
 
     // The name of the clone's remote whose address is the declared one, read from the clone's own configuration alone; null when none is.
     private string? RemoteName(string directory, string remote)

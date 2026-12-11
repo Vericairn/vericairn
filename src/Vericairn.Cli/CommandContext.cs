@@ -46,14 +46,17 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
 
     public int Invoke(Func<int> action) => Invoke(action, json: false);
 
-    /// <summary>Runs one invocation; from 0.9.6 (FIX-204) with --json, an unknown outcome also prints its JSON result on standard output.</summary>
-    public int Invoke(Func<int> action, bool json)
+    /// <summary>
+    /// Runs one invocation; from 0.9.6 (FIX-204) with --json, an unknown outcome also prints its JSON result on standard output, and a stop
+    /// names <paramref name="command"/>, the command's words after vericairn.
+    /// </summary>
+    public int Invoke(Func<int> action, bool json, string? command = null)
     {
         daemonWarnings.Clear();
         served = null;
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
-        try { return invocation.Invoke(action, json, Output); }
+        try { return invocation.Invoke(action, json, Output, command); }
         catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
         {
             return Fail(exception.Message);

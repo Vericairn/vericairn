@@ -21,13 +21,20 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
 
     public int Invoke(Func<int> action) => Invoke(action, json: false, output: null);
 
+    /// <summary>Runs the invocation's action as <see cref="Invoke(Func{int}, bool, TextWriter?, string?)"/> does, naming no command.</summary>
+    public int Invoke(Func<int> action, bool json, TextWriter? output) => Invoke(action, json, output, command: null);
+
     /// <summary>
     /// Runs the invocation's action. From 0.9.6 (FIX-204) a write whose client stopped waiting, or that a second interrupt stopped, names
     /// the stage its runtime last reported, the operation it recorded and what the person does next; with --json, a failure whose outcome
     /// is unknown, the timeout included, also prints one JSON result on <paramref name="output"/>, as every other outcome of such a
     /// command does; and an interrupt of a write that has begun writing waits for its answer, saying so, unless a second one follows.
     /// </summary>
-    public int Invoke(Func<int> action, bool json, TextWriter? output)
+    /// <param name="action">The command's action.</param>
+    /// <param name="json">Whether the command was given --json.</param>
+    /// <param name="output">Where its JSON result goes.</param>
+    /// <param name="command">The command's words after <c>vericairn</c>, which a stop names, or null.</param>
+    public int Invoke(Func<int> action, bool json, TextWriter? output, string? command)
     {
         Console.CancelKeyPress += OnInterrupt;
         using IDisposable interruptible = ClientInterrupt.Open(line =>
@@ -44,10 +51,12 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
         {
             ClientFailure failure = ClientFailure.FromException(exception)!;
             StoppedWrite? write = failure.Code is "timed-out" or "cancelled" ? StoppedWriting(exception) : null;
-            string message = failure.Message + (failure.Code == "timed-out" && Stopped(exception) is { } read ? " " + Describe(read) : string.Empty)
-                + (write is null ? string.Empty : " " + Describe(write));
+            // From 0.9.6 (FIX-204) a write stopped before it wrote anything says so, without the shared "outcome is unknown" diagnostic.
+            string message = write is { NothingWritten: true } ? StoppedBeforeWriting + " " + Describe(write, command)
+                : failure.Message + (failure.Code == "timed-out" && Stopped(exception) is { } read ? " " + Describe(read) : string.Empty)
+                    + (write is null ? string.Empty : " " + Describe(write, command));
             error.WriteLine("error: " + message);
-            if (json && output is not null && failure.OutcomeUnknown)
+            if (json && output is not null && (failure.OutcomeUnknown || write is not null))
             {
                 output.WriteLine(Result(failure, message, write));
                 output.Flush();
@@ -72,14 +81,25 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
     /// From 0.9.6 (FIX-204): what follows the shared diagnostic for a write whose client stopped waiting or that a second interrupt stopped:
     /// why, the stage its runtime last reported, the operation it recorded and what the person does next (<see cref="NextStep"/>).
     /// </summary>
-    internal static string Describe(StoppedWrite write)
+    internal static string Describe(StoppedWrite write) => Describe(write, command: null);
+
+    /// <summary>As <see cref="Describe(StoppedWrite)"/>, naming the command as the person typed its words, or else after its operation.</summary>
+    internal static string Describe(StoppedWrite write, string? command)
     {
+        string name = command is { Length: > 0 } words ? "vericairn " + words : Words(write.Operation);
         string stage = write.Stage is { } doing ? " while the runtime was " + doing + "." : "; the runtime did not report what it was doing.";
         string recorded = write.Recorded is { } id ? " It last recorded operation " + id + "." : string.Empty;
         string why = write.Interrupted ? "A second interrupt stopped it at once"
-            : $"The {Words(write.Operation)} command passed its {Limit(write.Deadline)} deadline, and its client stopped waiting after a {Limit(write.Stall)} stretch without progress";
+            : write.Ceiling ? $"The {name} command reached its {Limit(ClientOperation.WriteCeiling)} ceiling after the operation had begun writing, and its client stopped waiting"
+            : $"The {name} command passed its {Limit(write.Deadline)} deadline, and its client stopped waiting after a {Limit(write.Stall)} stretch without progress";
         return $"{why}{stage}{recorded} {NextStep(write)}";
     }
+
+    /// <summary>From 0.9.6 (FIX-204): what a write stopped before it wrote anything says first, in place of the shared diagnostic.</summary>
+    internal const string StoppedBeforeWriting = "The command stopped before the operation wrote anything, so nothing was written.";
+
+    /// <summary>From 0.9.6 (FIX-204): the JSON status and problem code of a write stopped before it wrote anything.</summary>
+    internal const string StoppedBeforeWritingCode = "stopped-before-writing";
 
     /// <summary>
     /// From 0.9.6 (FIX-204): what the person does next: the step the runtime named, such as how an operator record resumes or what a change's
@@ -87,10 +107,12 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
     /// operation wrote any record, so the same command runs it again, or after a second interrupt that what it wrote stands; and for a
     /// runtime in another process, that it keeps running there and records its outcome.
     /// </summary>
-    internal static string NextStep(StoppedWrite write) => write.Next is { } step ? Sentence(step)
+    internal static string NextStep(StoppedWrite write) => write.Ceiling
+        ? "Its records may be part-written. " + (write.Next is { } reconcile ? Sentence(reconcile) : "Read what it recorded, with vericairn status, before running it again.")
+        : write.Next is { } step ? Sentence(step)
         : !write.InProcess ? "The runtime serving it runs in another process, which keeps running and records the outcome; read it before any retry."
         : write.Interrupted ? "This command ran it in its own process, which ends here: the records it had written stand, and it wrote nothing more. Read what was recorded before running it again."
-        : "This command ran it in its own process, which ends here, and it had written no record, so the action resumes with the same command: run it again.";
+        : "This command ran it in its own process, which ends here, so the action resumes with the same command: run it again.";
 
     // A step the runtime named, as a sentence of its own.
     private static string Sentence(string step)
@@ -102,13 +124,14 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
     /// <summary>From 0.9.6 (FIX-204): the one JSON result a --json command prints when its outcome is unknown, the timeout included.</summary>
     internal static string Result(ClientFailure failure, string message, StoppedWrite? write)
     {
+        bool before = write is { NothingWritten: true };
         var result = new JsonObject
         {
             ["ok"] = false,
-            ["status"] = "uncertain",
+            ["status"] = before ? StoppedBeforeWritingCode : "uncertain",
             ["message"] = message,
-            ["problem"] = new JsonObject { ["code"] = failure.Code, ["message"] = message, ["findings"] = new JsonArray() },
-            ["outcomeUnknown"] = failure.OutcomeUnknown,
+            ["problem"] = new JsonObject { ["code"] = before ? StoppedBeforeWritingCode : failure.Code, ["message"] = message, ["findings"] = new JsonArray() },
+            ["outcomeUnknown"] = failure.OutcomeUnknown && !before,
         };
         if (write?.Recorded is { } recorded) result["operation"] = new JsonObject { ["id"] = recorded };
         if (write?.Stage is { } stage) result["stage"] = stage;
@@ -155,7 +178,8 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
     }
 
     private static string Limit(TimeSpan limit) =>
-        limit >= TimeSpan.FromMinutes(1) && limit.Ticks % TimeSpan.TicksPerMinute == 0 ? string.Create(CultureInfo.InvariantCulture, $"{(long)limit.TotalMinutes}-minute")
+        limit >= TimeSpan.FromHours(1) && limit.Ticks % TimeSpan.TicksPerHour == 0 ? string.Create(CultureInfo.InvariantCulture, $"{(long)limit.TotalHours}-hour")
+        : limit >= TimeSpan.FromMinutes(1) && limit.Ticks % TimeSpan.TicksPerMinute == 0 ? string.Create(CultureInfo.InvariantCulture, $"{(long)limit.TotalMinutes}-minute")
         : limit.Ticks % TimeSpan.TicksPerSecond == 0 ? string.Create(CultureInfo.InvariantCulture, $"{(long)limit.TotalSeconds}-second")
         : string.Create(CultureInfo.InvariantCulture, $"{limit.TotalSeconds:0.###}-second");
 
@@ -168,7 +192,12 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
         return new Registration(() => interrupt = previous);
     }
 
-    private void OnInterrupt(object? sender, ConsoleCancelEventArgs args)
+    /// <summary>
+    /// The console's interrupt: Ctrl+C or Ctrl+Break on Windows, SIGINT or SIGQUIT elsewhere, as <see cref="Console.CancelKeyPress"/> raises
+    /// them on every platform. It keeps the process running, so that the invocation answers (<see cref="Interrupt"/>): a second one reaches
+    /// this handler again, the same way on each platform, and forces the stop.
+    /// </summary>
+    internal void OnInterrupt(object? sender, ConsoleCancelEventArgs args)
     {
         args.Cancel = true;
         Interrupt();

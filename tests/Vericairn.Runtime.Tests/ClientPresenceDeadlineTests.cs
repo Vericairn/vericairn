@@ -114,7 +114,7 @@ public sealed class ClientPresenceDeadlineTests
         var release = new ManualResetEventSlim();
         Task<bool> observed = ClientOperation.RunAsync("NewRecord", _ => Task.Run(() =>
         {
-            ClientOperationActivity.Committed();
+            Assert.True(ClientOperationActivity.Commit());
             writing.SetResult();
             Assert.True(release.Wait(TestTiming.HangTimeout));
             return ClientOperationActivity.StopRequested;
@@ -150,7 +150,7 @@ public sealed class ClientPresenceDeadlineTests
         {
             observed = ClientOperation.RunAsync("ChangesPush", _ => Task.Run(() =>
             {
-                ClientOperationActivity.Committed();
+                Assert.True(ClientOperationActivity.Commit());
                 ClientOperationActivity.Wrote("01M9JJ4R3M793QQ2H718F7JX68", "Operation 01M9JJ4R3M793QQ2H718F7JX68 is recorded not-started");
                 writing.SetResult();
                 Assert.True(release.Wait(TestTiming.HangTimeout));
@@ -177,6 +177,72 @@ public sealed class ClientPresenceDeadlineTests
 
         release.Set();
         Assert.Equal("stopped at the next safe point", await observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AWriteThatHangsAfterItBeganWritingStopsAtTheCeilingSayingItsRecordsMayBePartWritten()
+    {
+        // FIX-204: the wait for a write that has begun writing is bounded by the ceiling, set in one place; past it the client stops waiting
+        // and says the records may be part-written, never that nothing was written.
+        var clock = new ClientClock();
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        Task<string> observed = ClientOperation.RunAsync("ChangesPush", _ => Task.Run(() =>
+        {
+            ClientOperationActivity.Hosted();
+            Assert.True(ClientOperationActivity.Commit());
+            ClientOperationActivity.Wrote("01M9JJ4R3M793QQ2H718F7JX68", "Operation 01M9JJ4R3M793QQ2H718F7JX68 is recorded not-started");
+            writing.SetResult();
+            Assert.True(release.Wait(TestTiming.HangTimeout));
+            return "hung step returned";
+        }), () => true, null, clock, TestContext.Current.CancellationToken);
+
+        await writing.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        TimeSpan step = ClientOperation.Deadline("ChangesPush", mayHaveEffect: true) + ClientOperation.StallLimit;
+        for (TimeSpan passed = step; passed < ClientOperation.WriteCeiling; passed += step)
+        {
+            clock.Elapse(step);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            Assert.False(observed.IsCompleted);
+        }
+
+        clock.Elapse(step);
+        ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        Assert.True(failure.OutcomeUnknown);
+        StoppedWrite write = Assert.IsType<StoppedWrite>(failure.Write);
+        Assert.True(write.Ceiling);
+        Assert.True(write.Committed);
+        Assert.False(write.NothingWritten);
+        Assert.Equal("01M9JJ4R3M793QQ2H718F7JX68", write.Recorded);
+        Assert.Equal(TimeSpan.FromHours(2), ClientOperation.WriteCeiling);
+        release.Set();
+    }
+
+    [Fact]
+    public async Task AWriteStoppedBeforeItWritesWritesNothingAfterwardsAndItsOutcomeIsKnown()
+    {
+        // FIX-204: the client stops waiting before the first write only by marking the operation so that it writes nothing afterwards: "nothing
+        // was written" stays true however late the runtime gets to its write.
+        var clock = new ClientClock();
+        var judging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        Task<bool>? inner = null;
+        Task<bool> observed = ClientOperation.RunAsync("OperatorRequestDone", _ => inner = Task.Run(() =>
+        {
+            ClientOperationActivity.Hosted();
+            judging.SetResult();
+            Assert.True(release.Wait(TestTiming.HangTimeout));
+            return ClientOperationActivity.Commit();
+        }), () => true, null, clock, TestContext.Current.CancellationToken);
+
+        await judging.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        clock.Elapse(ClientOperation.EffectDeadline + ClientOperation.StallLimit);
+        ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        Assert.False(failure.OutcomeUnknown);
+        StoppedWrite write = Assert.IsType<StoppedWrite>(failure.Write);
+        Assert.True(write.NothingWritten);
+        release.Set();
+        Assert.False(await inner!.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -166,6 +167,7 @@ public sealed class ChangeDeadlineTests
 
         Assert.True(write.InProcess);
         Assert.False(write.Interrupted);
+        Assert.True(write.NothingWritten);
         Assert.Null(write.Recorded);
         Assert.Null(write.Next);
         Assert.Equal(writes, stall.WritesWhenStopped);
@@ -175,7 +177,7 @@ public sealed class ChangeDeadlineTests
     [InlineData("operator act")]
     [InlineData("operator close")]
     [InlineData("operator answer")]
-    [InlineData("operator request done")]
+    [InlineData("operator done")]
     public async Task AnOperatorActionStalledBeforeItWritesStopsWaitingWithNothingRecordedAndResumesWithTheSameCommand(string action)
     {
         using var f = new OperatorCloseFixture();
@@ -197,9 +199,47 @@ public sealed class ChangeDeadlineTests
         // The command line then says the action resumes with the same command (ChangesDeadlineCommandTests): nothing was written, and the
         // process the runtime ran in ends with the command.
         Assert.True(write.InProcess);
+        Assert.True(write.NothingWritten);
         Assert.Null(write.Recorded);
         Assert.Null(write.Next);
         Assert.Equal(writes, stall.WritesWhenStopped);
+    }
+
+    [Fact]
+    public async Task AWriteWhoseClientStoppedBeforeItWroteIsRefusedWhenItReachesTheWriteLock()
+    {
+        // FIX-204: the stop before any write marks the operation, and a write it reaches afterwards is refused at the write lock, so the stop's
+        // "nothing was written" holds even in a process that outlives the client, as the Workbench or MCP does.
+        using var f = new ChangesFlowTests.Fixture();
+        var clock = new ClientClock();
+        var judging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        long writes = f.Service.Session.Writes;
+        int decisions = f.Service.Session.Load().OfType("decision").Count();
+        using JsonDocument decision = JsonDocument.Parse($$"""
+            {"title":"A late decision","statement":"Written after the client stopped waiting.","summary":"Late.","synthesis":"Late.","effects":["None."],
+             "affects":[],"decidedBy":"{{f.Estate.OperatorId}}","decidedAt":"2026-12-11T12:00:00Z","stake":"low","notAuthorized":["publication"]}
+            """);
+        Task<WriteOutcome>? inner = null;
+        Task<WriteOutcome> observed = ClientOperation.RunAsync("NewRecord", _ => inner = Task.Run(() =>
+        {
+            using IDisposable retained = f.Service.RetainClientOperation();
+            judging.SetResult();
+            Assert.True(release.Wait(TestTiming.HangTimeout));
+            return f.Service.NewRecord(new NewRecordRequest("decision", f.Estate.OperatorId, decision.RootElement));
+        }), () => true, null, clock, Token);
+
+        await judging.Task.WaitAsync(TestTiming.HangTimeout, Token);
+        clock.Elapse(ClientOperation.EffectDeadline + ClientOperation.StallLimit);
+        ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => observed.WaitAsync(TestTiming.HangTimeout, Token));
+        Assert.True(Assert.IsType<StoppedWrite>(failure.Write).NothingWritten);
+        release.Set();
+
+        WriteOutcome late = await inner!.WaitAsync(TestTiming.HangTimeout, Token);
+        Assert.False(late.Ok);
+        Assert.Contains("stopped waiting before this write", late.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(writes, f.Service.Session.Writes);
+        Assert.Equal(decisions, f.Service.Session.Load().OfType("decision").Count());
     }
 
     [Fact]
@@ -295,7 +335,8 @@ public sealed class ChangeDeadlineTests
             Assert.False(pending.IsCompleted);
             clock.Elapse(ClientOperation.StallLimit);
             ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => pending.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
-            Assert.True(failure.OutcomeUnknown);
+            // Nothing was written and nothing will be: the outcome is known.
+            Assert.False(failure.OutcomeUnknown);
             WritesWhenStopped = service.Session.Writes;
             return Assert.IsType<StoppedWrite>(failure.Write);
         }
