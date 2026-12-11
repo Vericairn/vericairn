@@ -265,7 +265,7 @@ allowances are its own, each for a value that is not the credential its rule fin
 - for Vault service tokens, a value without a digit;
 - from 0.9.4, for every rule, a line of a history checkpoint's inventory in the
   estate's objects, as the next paragraph describes;
-- from 0.9.5, for the Sourcegraph rule alone, a git revision that a release basis
+- from 0.9.5, for the access-token rule described below, a git revision that a release basis
   the push carries records, in the objects that hold that basis, as the paragraph
   after next describes.
 
@@ -301,10 +301,10 @@ without it, each by its own SHA-256.
 From 0.9.5 (FIX-168, decision 01M85A6F7T3MVC1EXHAAXH1ZDV), the scan passes the
 git revisions a release basis records. A basis names the candidate's commit and
 each repository it read at an exact commit by that commit's id, 40 hexadecimal
-digits, and gitleaks' Sourcegraph rule takes any 40 hexadecimal digits standing
-alone for a token wherever the text names Sourcegraph, as a basis does that lists
-a file such as `DocumentSourceGraph.cs`; 0.9.4's candidate records were refused
-for it with 33 findings in six evidence objects, each a commit id. Before
+digits. One of Gitleaks' access-token rules can flag a standalone value of that
+form when the scanned text contains one of the rule's keywords, including in a
+filename. The scan refused 0.9.4's candidate records with 33 findings in six
+evidence objects, each a commit id. Before
 gitleaks runs, the scanner finds the release bases the pushed commits add or
 change in the `objects/` folder at the repository's root: a file named by 64
 lower-case hexadecimal digits whose bytes hash to its name and are a release
@@ -314,7 +314,7 @@ reads their bytes, and keeps only their revisions: the submission's commit, each
 repository's revision and the two commits of each of its tree comparisons, in
 the basis itself, in the basis its policy view holds and in its repositories,
 wherever each is 40 lower-case hexadecimal digits. The scan then applies one more
-allowance, for the Sourcegraph rule alone: a value that is exactly one of those
+allowance for that access-token rule alone: a value that is exactly one of those
 revisions, in exactly the objects that hold those bases' bytes, a basis's one
 object or the parts of a split one. Every other value, rule and path is scanned
 exactly as before: a secret of any other kind in a basis, any other 40-digit

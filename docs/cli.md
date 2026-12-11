@@ -535,8 +535,8 @@ worker runs in the workspace before each such run, outside the agent's sandbox.
 `--setup-timeout <seconds>` sets its deadline, 1 through 600 and 300 when
 omitted. The command runs work-branch content as you; from 0.9.2 it receives
 the environment a harness would, without credential or loader variables, and
-`--setup-variable <name>`, repeatable, passes a named variable besides. From
-0.9.4 (FIX-161) a relative executable with a directory part names the
+`--setup-variable <name>`, repeatable, passes a named variable besides.
+From 0.9.4 (FIX-161) a relative executable with a directory part names the
 workspace's file, a bare name is found in an absolute directory of `PATH`, and
 an executable that can never be started is refused here and reported unreadable
 where it was stored earlier. From 0.9.4 (FIX-165), on Windows a `.cmd` or `.bat`
@@ -737,8 +737,7 @@ vericairn estate upgrade --to <published-version> --check
 vericairn estate upgrade --to <published-version> --by <principal id> --one-way
 ```
 
-From 0.9.5 (FIX-174), the restore point exports the live store from its file on disk, whichever runtime applies the upgrade: in
-0.9.4 the command line's upgrade of a repository-synced estate with no daemon serving it kept no live store, since it opens the
+From 0.9.5 (FIX-174), the restore point exports the live store from its file on disk, whichever runtime applies the upgrade. In 0.9.4 the command line's upgrade of a repository-synced estate with no daemon serving it kept no live store, since it opens the
 estate read-only and exported an in-memory stand-in, which wrote no file. Every SQLite database beside the live store, such as the
 daemon's `events.db` and a local-only estate's `objects.db`, is exported the same way, as one file read through SQLite, never as its
 files copied while a runtime holds them open, so the restore point holds no database's `-wal`, `-shm` or `-journal` file. Before the
@@ -1773,6 +1772,9 @@ communication setting (`GOAL-11`), in an estate at record format 3:
 
 A change keeps the values it does not name. `communication show --recipient <person>` adds the availability and quiet
 hours in force and whether quiet hours hold notifications now. Both belong to a person's own scope only.
+
+In 0.9.5, Remote's **Preferences** screen shows effective communication settings read-only. Use the command line
+or Workbench to change them.
 
 ```sh
 vericairn communication set --as <person> --availability away --away-until 2026-12-02T09:00:00Z

@@ -120,14 +120,13 @@ the [SDK guide](docs/api-v1.md#the-sdk).
   it together.
 - **Unsigned builds.** The archives are developer builds without code signing or notarization. Verify each
   download against the release's `SHA256SUMS`, as the [install guide](docs/install.md) shows.
-- **Platforms.** The command line is qualified on Linux x64, macOS on Apple silicon and Windows x64. The
+- **Published 0.9.4 platforms.** The command line is qualified on Linux x64, macOS on Apple silicon and Windows x64. The
   other archives are provided but unqualified, and Workbench is not qualified on any platform.
 - **Agents.** The worker runs only exact coding-agent versions, configured on each machine: the release's
   baselines, or another version a person qualifies there. Live runs have qualified one Codex configuration,
   which the [software guide](docs/software.md#native-inventory-qualification-run-02-and-run-03) describes.
   Spending caps are soft: unknown usage is charged at the cap.
-- **Remote.** The phone companion for iOS and Android is a developer build: you build it from source, it is not
-  in an app store, and no real-device qualification is recorded ([Remote](docs/remote.md)).
+- **Remote.** Build the phone companion for iOS and Android from source. See the [Remote guide](docs/remote.md#limits) for device support.
 - **Not built yet.** Every entry of the planned catalog below.
 - **Support.** Help is self-service, with no promised response time.
 
@@ -181,7 +180,9 @@ release and pins the one it runs on.
 
 ## What is here
 
-The following capabilities are in 0.9.4.
+This source tree describes 0.9.5. It adds Remote interventions, paired relay access and private notices,
+an opt-in OAuth listener for network MCP, and run admission and outward-effect checks.
+See the [operator guide](docs/operator-guide.md) and [platform limits](docs/limitations-and-platforms.md).
 
 - `Vericairn.Records`: record formats 1, 2 and 3 (canonical JSON, ULIDs, content hashes, signed records, devices
   and admission, estate loading, validation, cleanliness checks, status, living documents), documented in
@@ -195,7 +196,8 @@ The following capabilities are in 0.9.4.
 - `Vericairn.Protocol`, `Vericairn.Daemon`, `Vericairn.Sdk`: the versioned API contract, the daemon that owns
   an estate's live state and serves it over a local socket, pinned loopback TLS and, when the operator
   configures a private address, the local network to paired devices with mutual TLS and requests signed for that
-  runtime, and the typed client with the device's side of pairing and its connections, documented in
+  runtime. Paired clients with usable tickets can also connect through a configured relay. The typed client handles
+  pairing and saved connections, documented in
   [docs/api-v1.md](docs/api-v1.md) with the threat model of pairing.
 - The software journey: `Vericairn.Packs.Software` (repositories as resources, build and test checks as
   verification evidence, and the coding-agent launchers and independent Git workspaces the worker uses),
@@ -223,7 +225,7 @@ The following capabilities are in 0.9.4.
   its own on a work branch, with each run's cap from the goal's budget recorded before it starts and its observed usage
   after, unknown usage charged at the cap and a stop's facts kept apart. In 0.9.4 the worker checks the operators' and the goal sponsor's
   device custody before launch. An applicable, unexpired sponsor custody exception can allow the launch.
-  On main, RUN-06 strengthens the launch guard for 0.9.5. The worker checks available keys for people,
+  From 0.9.5 (RUN-06), the worker applies a stronger launch guard. The worker checks available keys for people,
   including keys for other estates, and refuses launch if it cannot establish that none can sign unattended.
   A custody exception leaves that guard in force. `vericairn goal next` routes a goal's eligible steps by
   its roster from the machine it runs on: each reaches the first available principal of its role, an agent where a
@@ -262,10 +264,9 @@ The following capabilities are in 0.9.4.
   [docs/workbench.md](docs/workbench.md). `Vericairn.Presentation` holds
   the state language Workbench shares with the command line and Remote.
 - `Vericairn.Remote`, with its iOS and Android heads in `src/Vericairn.Mobile.slnx`: Remote, the phone companion, a
-  client of an estate's runtime on the local network that uses the same presentation, state language and SDK as
-  Workbench: pairing, attention, work, decision and policy views, and the presence key that alone signs a decision
-  on the phone. It is a developer build, not in an app store, with no real-device qualification recorded,
-  documented in [docs/remote.md](docs/remote.md).
+  client of an estate's runtime over the local network or a configured relay. It shares Workbench's presentation,
+  state language and SDK. From 0.9.5 it offers reviewed interventions, private notifications, readable companions
+  and desktop handoff. Build instructions and device limits are in the [Remote guide](docs/remote.md).
 - `tools/Vericairn.DocsTool`: build tooling, never shipped. It generates a release's command-line, API and record
   references and its manifest from the build, and refuses a set that disagrees with the build. The release
   workflow runs that comparison and `vericairn docs check` before it builds a draft.

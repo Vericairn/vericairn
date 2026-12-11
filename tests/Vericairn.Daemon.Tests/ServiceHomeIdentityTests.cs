@@ -95,6 +95,81 @@ public sealed class ServiceHomeIdentityTests
         }
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("docs")]
+    public void InvalidOperatingSystemProfileRefusesServicePlanningBeforeCreatingState(string profile)
+    {
+        using var scratch = new Scratch();
+        using var estate = new TestEstate();
+        Directory.CreateDirectory(Path.Combine(estate.Root, "docs"));
+        string[] before = EstateTree(estate.Root);
+        string home = Path.Combine(scratch.Path, "new home");
+        string workingDirectory = Directory.GetCurrentDirectory();
+        string variable = VericairnHome.EnvironmentVariable;
+        string? previousHome = Environment.GetEnvironmentVariable(variable);
+        var previousProfile = VericairnHome.ProfileLookup.Value;
+        var previousXdg = VericairnHome.XdgConfigLookup.Value;
+        using IDisposable scope = DaemonTestHome.UseEnvironmentHome();
+        try
+        {
+            Directory.SetCurrentDirectory(estate.Root);
+            VericairnHome.ProfileLookup.Value = _ => profile;
+            VericairnHome.XdgConfigLookup.Value = () => null;
+            Environment.SetEnvironmentVariable(variable, null);
+            Assert.Null(ServiceInstaller.LegacyPlanHere(estate.Root));
+
+            Environment.SetEnvironmentVariable(variable, home);
+            var plan = Assert.Throws<IOException>(() => ServiceInstaller.PlanHere(estate.Root));
+            Assert.Contains("absolute user profile directory", plan.Message, StringComparison.Ordinal);
+            Assert.Contains("Fix your user profile settings", plan.Message, StringComparison.Ordinal);
+            var install = Assert.Throws<IOException>(() => ServiceInstaller.PlanHereForInstall(estate.Root));
+            Assert.Equal(plan.Message, install.Message);
+            Assert.False(Directory.Exists(home));
+            Assert.Equal(before, EstateTree(estate.Root));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previousHome);
+            VericairnHome.ProfileLookup.Value = previousProfile;
+            VericairnHome.XdgConfigLookup.Value = previousXdg;
+            Directory.SetCurrentDirectory(workingDirectory);
+        }
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(".config", false)]
+    [InlineData("xdg", true)]
+    public void LinuxServiceUsesAnAbsoluteXdgConfigHomeOrTheProfileDefault(string config, bool absolute)
+    {
+        using var scratch = new Scratch();
+        using var estate = new TestEstate();
+        string[] before = EstateTree(estate.Root);
+        string profile = Path.Combine(scratch.Path, "profile");
+        string home = Path.Combine(scratch.Path, "vericairn");
+        string xdg = absolute ? Path.Combine(scratch.Path, config) : config;
+        var previous = VericairnHome.XdgConfigLookup.Value;
+        try
+        {
+            VericairnHome.XdgConfigLookup.Value = () => xdg;
+            ServicePlan plan = ServiceInstaller.Plan("linux", estate.Root, estate.Estate.Id, ["vericairn"], profile, home, 1000);
+            string configHome = absolute ? xdg : Path.Combine(profile, ".config");
+            Assert.Equal(Path.Combine(configHome, "systemd", "user", plan.Label + ".service"), plan.UnitPath);
+
+            ServiceInstaller.Install(plan, null, _ => new ServiceCommandResult(0));
+            Assert.True(File.Exists(plan.UnitPath));
+            Assert.Equal(before, EstateTree(estate.Root));
+        }
+        finally
+        {
+            VericairnHome.XdgConfigLookup.Value = previous;
+        }
+    }
+
+    private static string[] EstateTree(string root) =>
+        Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+
     private static ServicePlan Plan(string home) =>
         ServiceInstaller.Plan(VericairnHome.Platform(), home, "01ESTATE", ["vericairn"], home, home, 501);
 

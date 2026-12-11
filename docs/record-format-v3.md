@@ -340,8 +340,8 @@ TPL-01 in 0.8.4 added optional fields and one type within
 format 3. Estates with no template continue using their existing declarations,
 reviews and result outputs. No migration rewrites older records, and no template
 field is admitted in formats 1 or 2. The contract and workflows are described in
-[Templates](templates.md); the [generated reference](reference/record-reference.md)
-comes from the registered type and field descriptions.
+[Templates](templates.md). The generated record reference and `vericairn records describe`
+both use the registered type and field descriptions.
 
 | Record | Additive contract |
 | --- | --- |
@@ -699,8 +699,8 @@ has unknown device reach and can affect any signing device.
 
 The runtime accepts verified Android presence signatures on instruction-file reviews and run
 reconciliations through the SDK. Verification relies on the pairing evidence in the device and its
-signed admission. Declared phone presence is insufficient. Remote in 0.9.5 offers neither operation.
-Phone support for both is **planned in REMOTE-13**. Run admission checks the instruction review's
+signed admission. Declared phone presence is insufficient. Use the SDK or the desktop command line for both operations.
+Run admission checks the instruction review's
 clean local origin, the prepared bytes and the reviewed commit's ancestry.
 Closing the upgrade request checks clean local origin and the current committed instruction paths and
 bytes. A later commit or branch with identical instruction content can still close it. After closure,

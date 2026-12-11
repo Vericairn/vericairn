@@ -25,8 +25,9 @@ existing `accept-work` grant; releases and milestones still need a person.
 ## Set up a practice estate
 
 Install the [command line](install.md) first. These examples require Bash, Git and
-Python 3, with `vericairn` on the command search path. Git Bash supplies Bash on
-Windows; the blocks are not PowerShell syntax. With the NuGet tool, replace the
+Python 3, with `vericairn` on the command search path. On Windows, install
+[Git and Python](install.md#prerequisites-for-the-examples), then open Git Bash
+to run the blocks. With the NuGet tool, replace the
 executable `vericairn` with `dotnet vc` throughout. Run the blocks in order in one
 Bash session, starting in an empty practice directory. `field` reads one field
 from a JSON receipt, so the examples use the identities your estate actually creates.
@@ -60,8 +61,8 @@ per-signature presence where that matters. From 0.9.5, a repository baseline, co
 review can cut when the runtime observes a person's verified-presence signature from a device outside the open
 unconfined reading intervals that would list it. Use a Mac with the Secure Enclave helper after clearing open
 reading runs. The runtime accepts verified Android presence signatures on instruction-file reviews and run
-reconciliations through the SDK. Remote in 0.9.5 offers neither. Phone support for both is **planned in
-REMOTE-13**. In 0.9.5 the runtime also verifies rendered cuts of individual records and exact stop approvals.
+reconciliations through the SDK. Use the SDK or desktop command line for these actions. In 0.9.5 the runtime
+also verifies rendered cuts of individual records and exact stop approvals.
 Remote shows eligible cuts whose material it can render in full.
 [Review procedure](holds-reads-sends.md)
 
@@ -72,6 +73,10 @@ agent-signed record when it lacks evidence of an admitted run write.
 
 ```bash
 set -euo pipefail
+if ! command -v python3 >/dev/null; then
+  python3() { python "$@"; }
+fi
+python3 --version
 field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
 }
