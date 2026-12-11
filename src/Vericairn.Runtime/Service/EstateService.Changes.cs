@@ -800,15 +800,16 @@ public sealed partial class EstateService
                 changeEffects.Add(claim.Identity);
             }
 
-            // From 0.9.6 (FIX-204) an observation stops only before it records anything, once the command's deadline has passed; the
-            // original's outcome is unchanged and the same command observes it again.
-            ClientOperationActivity.Wrote(claim.Written.Id, ObserveStep(claim));
-            if (ClientOperationActivity.StopRequested && request.Cancel is null) return ObservationDeadlineStop(claim, "before it recorded anything");
+            // From 0.9.6 (FIX-204) an observation stopped by its deadline stops only before it observes the host, saying what it recorded;
+            // the same command observes it again.
+            ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
+            if (ClientOperationActivity.StopRequested && request.Cancel is null) return ObservationDeadlineStop(claim, bridged: false);
 
             // A queued merge whose place in the merge queue was confirmed waits there as dispatched; the queue's outcome settles it (CODE-71).
             bool waiting = claim.Status == "dispatched" && claim.Action == "change-merge" && QueuedMerge(claim.Body) && request.Cancel is null;
             if (waiting) lock (gate) waiting = QueuedConfirmed(session.Load(), claim);
-            if (claim.Status is "not-started" or "dispatched" && !waiting)
+            bool bridged = claim.Status is "not-started" or "dispatched" && !waiting;
+            if (bridged)
             {
                 ExpectPresence(request.By, [OperationSignature(claim.Action, "uncertain", OperationKey(EstateServiceValues.Element(claim.Body)))], "the original intent has no confirmed outcome, so it is recorded as uncertain first");
                 FinishChange(claim, "uncertain", "The original intent has no confirmed outcome; reconcile it by observation before any retry.");
@@ -827,7 +828,7 @@ public sealed partial class EstateService
             if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
             bool confirmed;
             RecordWritten observation;
-            if (ClientOperationActivity.StopRequested) return ObservationDeadlineStop(claim, "before it observed the host");
+            if (ClientOperationActivity.StopRequested) return ObservationDeadlineStop(claim, bridged);
             if (action == "change-push")
             {
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
@@ -988,7 +989,7 @@ public sealed partial class EstateService
                 }
                 changeEffects.Add(claim.Identity);
             }
-            ClientOperationActivity.Wrote(claim.Written.Id, ObserveStep(claim));
+            ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
             return effect(claim);
         }
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
@@ -1055,12 +1056,27 @@ public sealed partial class EstateService
         return stopped with { Message = message, Problem = new(DeadlineStopCode, message, []) };
     }
 
-    // From 0.9.6 (FIX-204): an observation that stopped at its deadline before it recorded or observed anything; the original is unchanged.
-    private static ChangeResponse ObservationDeadlineStop(ChangeClaim claim, string where)
+    // From 0.9.6 (FIX-204): an observation that stopped at its deadline before it observed the host, saying exactly what it recorded: nothing,
+    // or, for an intent with no confirmed outcome, the uncertain revision every observation records first, with its dispatch time.
+    private static ChangeResponse ObservationDeadlineStop(ChangeClaim claim, bool bridged)
     {
-        string message = $"The command's deadline passed {where}; the original operation's outcome is unchanged. Observe it again with the same command: {ObserveStep(claim)}.";
+        string recorded = bridged
+            ? $"after it recorded the original operation as uncertain (revision {claim.Written.Id}), as observation records first for an intent with no confirmed outcome, and before it observed the host"
+            : "before it recorded or observed anything; the original operation is unchanged";
+        string message = $"The command's deadline passed {recorded}. Observe it again with the same command: {ObserveStep(claim)}.";
         return ChangeAnswer(claim, false, message) with { CheckStatus = "uncertain", Problem = new(DeadlineStopCode, message, []) };
     }
+
+    // From 0.9.6 (FIX-204): what a change's latest record needs if its client stops waiting all the same, by the status it records.
+    private static string ChangeStopStep(ChangeClaim claim) => claim.Status switch
+    {
+        "not-started" => $"Operation {claim.Written.Id} is recorded not-started and requested no repository effect. Its rerun is refused until it is settled: "
+            + $"the operator cancels it with vericairn changes observe --operation {claim.Written.Id} --by <operator-id> --cancel \"No effect: the command stopped before dispatch.\", "
+            + "and the same command then runs again with --reconciliation",
+        "dispatched" or "uncertain" => $"Operation {claim.Written.Id} is recorded {claim.Status}; observe it with {ObserveStep(claim)}",
+        "known-failure" or "canceled" => $"Operation {claim.Written.Id} is recorded {claim.Status}; the same command runs again with --reconciliation",
+        _ => $"Operation {claim.Written.Id} is recorded {claim.Status}",
+    };
 
     // The command that observes a recorded change, named to the client in case it stops waiting (FIX-204).
     private static string ObserveStep(ChangeClaim claim) => $"vericairn changes observe --operation {claim.Written.Id} --by {claim.By}";
@@ -1425,6 +1441,7 @@ public sealed partial class EstateService
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;
         claim.Written = saved.Written!;
+        if (claim.Action != "change-observe") ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
     }
 
     private void FinishChange(ChangeClaim claim, string status, string summary)

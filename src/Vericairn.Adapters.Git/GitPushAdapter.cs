@@ -110,11 +110,16 @@ public sealed class GitPushAdapter : IPushAdapter
     // this machine, through the clone's own remote for the declared address when it has one, or else from the address itself.
     private ProviderRefusedException FetchFirst(string directory, string remote, string target)
     {
-        string source = RemoteName(directory, remote) ?? remote;
+        // A remote's name is checked to be letters, digits and . _ - / alone; an address is quoted.
+        string source = RemoteName(directory, remote) ?? Quoted(remote);
         string summary = $"Fetch first: the remote's head of the target branch {target} is a commit the registered clone does not hold, so the clone's "
             + $"remote-tracking ref of {target} is behind and the exact push range cannot be computed. Nothing was pushed; fetch {target} into the registered clone, then push again.";
-        return ProviderRefusedException.FetchFirst(summary + $" Run: git -C \"{directory}\" fetch {source} {target}", summary);
+        return ProviderRefusedException.FetchFirst(summary + $" Run: git -C {Quoted(directory)} fetch {source} {target}", summary);
     }
+
+    // A path or address as a POSIX shell reads it back exactly, inside double quotes, so that the command pastes as given.
+    private static string Quoted(string value) => "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
+        .Replace("$", "\\$", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal) + "\"";
 
     // The name of the clone's remote whose address is the declared one, read from the clone's own configuration alone; null when none is.
     private string? RemoteName(string directory, string remote)

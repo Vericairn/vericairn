@@ -84,8 +84,14 @@ public sealed class LocalPushTests : IDisposable
         string head = Git(repository, "rev-parse", "HEAD");
         Assert.Equal(basis, Git(repository, "rev-parse", "refs/remotes/origin/main"));
         var adapter = Adapter();
+        string refs = Git(repository, "for-each-ref", "--format=%(refname) %(objectname)");
+        string objects = Git(repository, "count-objects", "-v");
 
         ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() => adapter.Prepare(repository, remote, "work/change", "main", head, []));
+
+        // The refusal only reads: the clone's refs and objects are as they were, and its tracking ref still names the old head.
+        Assert.Equal(refs, Git(repository, "for-each-ref", "--format=%(refname) %(objectname)"));
+        Assert.Equal(objects, Git(repository, "count-objects", "-v"));
 
         Assert.StartsWith("Fetch first: ", refused.SharedSummary, StringComparison.Ordinal);
         Assert.Contains("Nothing was pushed", refused.SharedSummary, StringComparison.Ordinal);

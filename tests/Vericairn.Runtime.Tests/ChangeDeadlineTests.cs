@@ -13,8 +13,9 @@ namespace Vericairn.Runtime.Tests;
 /// regression of December 11, 2026: the push of <c>records/candidate-review-and-096</c> recorded its intent, its next signed writes were
 /// slowed by a contended disk past the client's fixed six-minute deadline, and the client walked away with no outcome, leaving the
 /// intent <c>not-started</c> and its rerun refused. Here the same push, its signed writes slowed on the operation's clock, either
-/// completes or records a no-effect outcome with its operation, and its rerun is admitted; a dispatched effect is never abandoned; and a
-/// client that stops waiting on a stalled step names that step, the operation and the observe command. No real time passes.
+/// completes while it progresses, or, once it stalls past its deadline, records a no-effect outcome with its operation, and its rerun
+/// is admitted. Once its intent is written the client waits for its answer: a dispatched effect and a stalled step are never abandoned.
+/// A write that stalls before its first record stops waiting, saying the action resumes with the same command. No real time passes.
 /// </summary>
 public sealed class ChangeDeadlineTests
 {
@@ -45,14 +46,14 @@ public sealed class ChangeDeadlineTests
         using var f = new ChangesFlowTests.Fixture();
         var clock = new ClientClock();
         f.Service.OperationClock = clock;
-        // Once the intent is recorded, the next judgment is slowed past the command's deadline, as the December 11 push's writes after its
-        // intent were: it recorded its intent at 12:44:41, and nothing more before its client gave up six minutes later.
+        // Once the intent is recorded, the next judgment stalls past the command's deadline and a stretch without progress, as the December 11
+        // push's writes after its intent were slowed: it recorded its intent at 12:44:41, and nothing more before its client gave up.
         bool slowed = false;
         f.Service.Session.Judged = model =>
         {
             if (slowed || !model.Current("operation").Any(o => EstateModel.BodyString(o, "action") == "change-push")) return;
             slowed = true;
-            clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + TimeSpan.FromMinutes(1));
+            clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + ClientOperation.StallLimit + TimeSpan.FromMinutes(1));
             Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout), "The client asks the change to stop at its next safe point.");
         };
 
@@ -112,40 +113,129 @@ public sealed class ChangeDeadlineTests
     }
 
     [Fact]
-    public async Task AClientThatStopsWaitingOnAStalledStepNamesItAndTheIntentIsStillSettled()
+    public async Task AStepStalledAfterTheIntentIsWaitedForAndTheIntentSettledBeforeTheCommandAnswers()
     {
         using var f = new ChangesFlowTests.Fixture();
         var clock = new ClientClock();
         f.Service.OperationClock = clock;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new ManualResetEventSlim();
+        bool released = false;
         f.Scanner.BeforeScan = () =>
         {
             entered.TrySetResult();
             Assert.True(release.Wait(TestTiming.HangTimeout));
+            released = true;
         };
 
         Task<ChangeResponse> pushing = ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token);
         await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
-        TimeSpan deadline = ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true);
-        clock.Elapse(deadline);
-        await Task.Delay(50, Token);
+        // Far past the deadline and the stretch without progress: the intent is written, so the client keeps waiting.
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + ClientOperation.StallLimit);
+            await Task.Delay(50, Token);
+        }
+
         Assert.False(pushing.IsCompleted);
-        clock.Elapse(ClientOperation.StallLimit);
-
-        ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => pushing.WaitAsync(TestTiming.HangTimeout, Token));
-        Assert.True(failure.OutcomeUnknown);
-        StoppedWrite write = Assert.IsType<StoppedWrite>(failure.Write);
-        RecordEnvelope intent = f.Current("change-push");
-        Assert.Equal("scanning exactly the push's commits", write.Stage);
-        Assert.Equal(intent.Id, write.Recorded);
-        Assert.Equal($"vericairn changes observe --operation {intent.Id} --by {f.Estate.OperatorId}", write.Next);
-        Assert.Equal(deadline, write.Deadline);
-
-        // The runtime, still running, settles its intent at its next safe point: never left not-started.
         release.Set();
-        Assert.True(SpinWait.SpinUntil(() => EstateModel.BodyString(f.Current("change-push"), "status") == "known-failure", TestTiming.HangTimeout));
+        ChangeResponse stopped = await pushing.WaitAsync(TestTiming.HangTimeout, Token);
+
+        // The answer comes only once the stalled step ended and the intent is settled at the next safe point, so the outcome the command
+        // prints is the recorded one, whatever happens to its process afterwards.
+        Assert.True(released);
+        Assert.Equal("known-failure", stopped.Status);
+        Assert.Equal(EstateService.DeadlineStopCode, stopped.Problem?.Code);
+        RecordEnvelope intent = f.Current("change-push");
+        Assert.Equal(stopped.Operation!.Id, intent.Id);
+        Assert.Equal("known-failure", EstateModel.BodyString(intent, "status"));
         Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public async Task AChangeStalledBeforeItsIntentStopsWaitingWithNothingRecordedAndResumesWithTheSameCommand()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        var clock = new ClientClock();
+        f.Service.OperationClock = clock;
+        long writes = f.Service.Session.Writes;
+        using var stall = new FirstJudgmentStall(f.Service);
+
+        Task<ChangeResponse> pushing = ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token);
+        StoppedWrite write = await stall.StopWaitingAsync(pushing, clock, ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true));
+
+        Assert.True(write.InProcess);
+        Assert.False(write.Interrupted);
+        Assert.Null(write.Recorded);
+        Assert.Null(write.Next);
+        Assert.Equal(writes, stall.WritesWhenStopped);
+    }
+
+    [Theory]
+    [InlineData("operator act")]
+    [InlineData("operator close")]
+    [InlineData("operator answer")]
+    [InlineData("operator request done")]
+    public async Task AnOperatorActionStalledBeforeItWritesStopsWaitingWithNothingRecordedAndResumesWithTheSameCommand(string action)
+    {
+        using var f = new OperatorCloseFixture();
+        var clock = new ClientClock();
+        f.Api.OperationClock = clock;
+        long writes = f.Api.Session.Writes;
+        string by = f.Estate.OperatorId;
+        using var stall = new FirstJudgmentStall(f.Api);
+
+        (Task pending, string operation) = action switch
+        {
+            "operator act" => ((Task)f.Api.OperatorActAsync(new OperatorActRequest(by, [], All: true), Token), nameof(EstateService.OperatorAct)),
+            "operator close" => (f.Api.OperatorCloseAsync(new OperatorCloseRequest(by, [], All: true), Token), nameof(EstateService.OperatorClose)),
+            "operator answer" => (f.Api.OperatorAnswerAsync(new OperatorAnswerRequest(by, [], All: true), Token), nameof(EstateService.OperatorAnswer)),
+            _ => (((IEstateApi)f.Api).OperatorRequestDoneAsync(new string('0', 26), new OperatorRequestCloseRequest(by), Token), nameof(IEstateApi.OperatorRequestDone)),
+        };
+        StoppedWrite write = await stall.StopWaitingAsync(pending, clock, ClientOperation.Deadline(operation, mayHaveEffect: true));
+
+        // The command line then says the action resumes with the same command (ChangesDeadlineCommandTests): nothing was written, and the
+        // process the runtime ran in ends with the command.
+        Assert.True(write.InProcess);
+        Assert.Null(write.Recorded);
+        Assert.Null(write.Next);
+        Assert.Equal(writes, stall.WritesWhenStopped);
+    }
+
+    [Fact]
+    public async Task AnObserveStoppedAfterItsUncertainRevisionSaysWhatItRecorded()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        // An intent left not-started, as an abandoned command leaves it.
+        f.Adapter.BeforePrepare = () => throw new NotSupportedException("The command's process ended here.");
+        Assert.Throws<NotSupportedException>(() => f.Service.ChangesPush(f.Push));
+        RecordEnvelope intent = f.Current("change-push");
+        Assert.Equal("not-started", EstateModel.BodyString(intent, "status"));
+        var clock = new ClientClock();
+        f.Adapter.BeforePrepare = null;
+        // The daemon serving the observation asks it to stop once the uncertain revision is written and the deadline and a stretch without
+        // progress have passed, before it observes the host.
+        using IDisposable serving = ClientOperationActivity.Serving(TimeSpan.FromMinutes(1), clock);
+        bool stopped = false;
+        Action<RecordEnvelope>? journal = f.Service.Session.Written;
+        f.Service.Session.Written = record =>
+        {
+            journal?.Invoke(record);
+            if (stopped || record.Supersedes is null || EstateModel.BodyString(record, "status") != "uncertain") return;
+            stopped = true;
+            clock.Elapse(TimeSpan.FromMinutes(1) + ClientOperation.StallLimit);
+        };
+
+        ChangeResponse observed = f.Service.ChangesObserve(new(intent.Id, f.Estate.OperatorId));
+
+        Assert.True(stopped);
+        Assert.False(observed.Ok);
+        Assert.Equal(EstateService.DeadlineStopCode, observed.Problem?.Code);
+        RecordEnvelope bridge = f.Current("change-push");
+        Assert.Equal("uncertain", EstateModel.BodyString(bridge, "status"));
+        Assert.Contains("after it recorded the original operation as uncertain (revision " + bridge.Id + ")", observed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("unchanged", observed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), o => EstateModel.BodyString(o, "action") == "change-observe");
     }
 
     [Fact]
@@ -158,15 +248,65 @@ public sealed class ChangeDeadlineTests
         int records = f.Service.Session.Load().OfType("operation").Count();
         var clock = new ClientClock();
         f.Adapter.BeforePrepare = () => Assert.Fail("Nothing is prepared.");
-        // A daemon serves the observation under its deadline, which has passed when the observation begins.
+        // A daemon serves the observation under its deadline, which has passed, with a stretch without progress, when the observation begins.
         using IDisposable serving = ClientOperationActivity.Serving(TimeSpan.FromMinutes(1), clock);
-        clock.Elapse(TimeSpan.FromMinutes(2));
+        clock.Elapse(TimeSpan.FromMinutes(1) + ClientOperation.StallLimit);
 
         ChangeResponse observed = f.Service.ChangesObserve(new(uncertain.Operation!.Id, f.Estate.OperatorId));
 
         Assert.False(observed.Ok);
         Assert.Equal(EstateService.DeadlineStopCode, observed.Problem?.Code);
         Assert.Contains($"vericairn changes observe --operation {uncertain.Operation.Id} --by {f.Estate.OperatorId}", observed.Message, StringComparison.Ordinal);
+        Assert.Contains("before it recorded or observed anything; the original operation is unchanged", observed.Message, StringComparison.Ordinal);
         Assert.Equal(records, f.Service.Session.Load().OfType("operation").Count());
+    }
+
+    // Stalls an operation in its first judgment of the estate, before it writes anything, with no progress; StopWaitingAsync passes the
+    // deadline and a stretch without progress on the operation's clock and returns what the client says it stopped at, then ends the stall.
+    private sealed class FirstJudgmentStall : IDisposable
+    {
+        private readonly EstateService service;
+        private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim release = new();
+        private readonly ManualResetEventSlim ended = new();
+        private int stalled;
+
+        internal FirstJudgmentStall(EstateService service)
+        {
+            this.service = service;
+            service.Session.Judged = _ =>
+            {
+                if (Interlocked.Exchange(ref stalled, 1) == 1) return;
+                entered.TrySetResult();
+                Assert.True(release.Wait(TestTiming.HangTimeout));
+                ended.Set();
+                // The operation ends here, as it would with the command's process.
+                throw new IOException("The command's process ended.");
+            };
+        }
+
+        internal long WritesWhenStopped { get; private set; } = -1;
+
+        internal async Task<StoppedWrite> StopWaitingAsync(Task pending, ClientClock clock, TimeSpan deadline)
+        {
+            await entered.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+            clock.Elapse(deadline);
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            Assert.False(pending.IsCompleted);
+            clock.Elapse(ClientOperation.StallLimit);
+            ClientTimeoutException failure = await Assert.ThrowsAsync<ClientTimeoutException>(() => pending.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+            Assert.True(failure.OutcomeUnknown);
+            WritesWhenStopped = service.Session.Writes;
+            return Assert.IsType<StoppedWrite>(failure.Write);
+        }
+
+        public void Dispose()
+        {
+            release.Set();
+            if (Volatile.Read(ref stalled) == 1) Assert.True(ended.Wait(TestTiming.HangTimeout));
+            // The operation unwinds from the stall before the estate it reads is disposed.
+            Thread.Sleep(100);
+            service.Session.Judged = null;
+        }
     }
 }

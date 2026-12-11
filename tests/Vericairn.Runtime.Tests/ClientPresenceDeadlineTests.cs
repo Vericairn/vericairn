@@ -72,10 +72,10 @@ public sealed class ClientPresenceDeadlineTests
     }
 
     [Fact]
-    public async Task AWriteThatKeepsReportingProgressIsWaitedForPastItsDeadlineAndAskedToStop()
+    public async Task AWriteThatKeepsReportingProgressIsWaitedForPastItsDeadlineAndNotAskedToStop()
     {
-        // FIX-204: each stage the write's runtime reports is progress; past its deadline the client asks it to stop at a safe point and
-        // waits, whatever the total, while it progresses.
+        // FIX-204: each stage the write's runtime reports is progress; past its deadline the client waits, whatever the total, while it
+        // progresses, and asks it to stop only after a stretch without progress.
         var clock = new ClientClock();
         var progressing = new SemaphoreSlim(0);
         var proceed = new SemaphoreSlim(0);
@@ -102,7 +102,98 @@ public sealed class ClientPresenceDeadlineTests
         }
 
         Assert.Equal("answered at a safe point", await observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
-        Assert.True(asked);
+        Assert.False(asked);
+    }
+
+    [Fact]
+    public async Task AWriteThatHasBegunWritingIsAskedToStopButNeverGivenUpOnAStall()
+    {
+        // FIX-204: once the operation takes the write lock its client waits for its answer: a stall past the deadline only asks it to stop.
+        var clock = new ClientClock();
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        Task<bool> observed = ClientOperation.RunAsync("NewRecord", _ => Task.Run(() =>
+        {
+            ClientOperationActivity.Committed();
+            writing.SetResult();
+            Assert.True(release.Wait(TestTiming.HangTimeout));
+            return ClientOperationActivity.StopRequested;
+        }), () => true, null, clock, TestContext.Current.CancellationToken);
+
+        await writing.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Elapse(ClientOperation.EffectDeadline + ClientOperation.StallLimit);
+            await Task.Delay(30, TestContext.Current.CancellationToken);
+        }
+
+        Assert.False(observed.IsCompleted);
+        release.Set();
+        Assert.True(await observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFirstInterruptOfAWriteThatHasBegunWritingAsksItToStopAndASecondStopsAtOnce(bool second)
+    {
+        // FIX-204: under the command line's interrupt, a write that has begun writing is asked to stop at its next safe point and waited for,
+        // with a notice; a second interrupt stops at once, naming what it last recorded.
+        var clock = new ClientClock();
+        using var caller = new CancellationTokenSource();
+        using var force = new CancellationTokenSource();
+        var notices = new List<string>();
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        Task<string> observed;
+        using (ClientInterrupt.Open(notices.Add, force.Token))
+        {
+            observed = ClientOperation.RunAsync("ChangesPush", _ => Task.Run(() =>
+            {
+                ClientOperationActivity.Committed();
+                ClientOperationActivity.Wrote("01M9JJ4R3M793QQ2H718F7JX68", "Operation 01M9JJ4R3M793QQ2H718F7JX68 is recorded not-started");
+                writing.SetResult();
+                Assert.True(release.Wait(TestTiming.HangTimeout));
+                return ClientOperationActivity.StopRequested ? "stopped at the next safe point" : "not asked";
+            }), () => true, null, clock, caller.Token);
+        }
+
+        await writing.Task.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        await caller.CancelAsync();
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.False(observed.IsCompleted);
+        Assert.Equal([ClientOperation.InterruptNotice], notices);
+        if (second)
+        {
+            await force.CancelAsync();
+            ClientCancelledException stopped = await Assert.ThrowsAsync<ClientCancelledException>(() => observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+            Assert.True(stopped.OutcomeUnknown);
+            StoppedWrite write = Assert.IsType<StoppedWrite>(stopped.Write);
+            Assert.True(write.Interrupted);
+            Assert.Equal("01M9JJ4R3M793QQ2H718F7JX68", write.Recorded);
+            release.Set();
+            return;
+        }
+
+        release.Set();
+        Assert.Equal("stopped at the next safe point", await observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AnInterruptBeforeAWriteBeginsWritingStopsAtOnce()
+    {
+        var clock = new ClientClock();
+        using var caller = new CancellationTokenSource();
+        using var force = new CancellationTokenSource();
+        var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string> observed;
+        using (ClientInterrupt.Open(_ => Assert.Fail("Nothing to wait for is announced."), force.Token))
+            observed = ClientOperation.RunAsync("ChangesPush", _ => answer.Task, () => true, null, clock, caller.Token);
+
+        await caller.CancelAsync();
+        ClientCancelledException stopped = await Assert.ThrowsAsync<ClientCancelledException>(() => observed.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        Assert.Null(stopped.Write);
+        answer.SetResult("late");
     }
 
     [Fact]

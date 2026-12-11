@@ -593,6 +593,8 @@ public sealed class EstateSession : IDisposable
         Drop();
         WorkingTreeLock.Hold hold = held.Enter();
         Drop();
+        // From 0.9.6 (FIX-204) an operation that takes the lock to write has begun writing: its client waits for its answer.
+        ClientOperationActivity.Committed();
         return hold;
     }
 

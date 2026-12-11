@@ -331,7 +331,9 @@ public sealed partial class EstateService
                     counted = true;
                     // From 0.9.6 (FIX-204) the wait is a stage of its own: the client keeps waiting for it, longer than the device's own wait,
                     // and names it if it stops waiting all the same.
-                    using IDisposable waiting = ClientOperationActivity.Stage($"waiting for the person's presence on device {(deviceName is null ? held.DeviceId : deviceName + " (" + held.DeviceId + ")")}, up to {(int)DeviceKeyStores.PresenceWait.TotalMinutes} minutes for this signature");
+                    // The stage names the device by its id alone: a recorded name is the runtime's data, which only a display that marks and
+                    // escapes it may show.
+                    using IDisposable waiting = ClientOperationActivity.Stage($"waiting for the person's presence on device {held.DeviceId}, up to {(int)DeviceKeyStores.PresenceWait.TotalMinutes} minutes for this signature");
                     RecordSignature signature = content is null ? held.Sign(digest, reason) : held.SignRecord(content, digest, reason);
                     owner.presence.Signed(own);
                     return signature;

@@ -252,7 +252,7 @@ public sealed class OperatorRecordTests
         f.OnStep = step =>
         {
             if (step != "scan") return;
-            clock.Elapse(ClientOperation.Deadline(nameof(EstateService.OperatorRecord), mayHaveEffect: true) + TimeSpan.FromMinutes(1));
+            clock.Elapse(ClientOperation.Deadline(nameof(EstateService.OperatorRecord), mayHaveEffect: true) + ClientOperation.StallLimit + TimeSpan.FromMinutes(1));
             Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout));
         };
 

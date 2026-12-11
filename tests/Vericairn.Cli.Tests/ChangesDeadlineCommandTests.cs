@@ -16,29 +16,26 @@ namespace Vericairn.Cli.Tests;
 /// <summary>
 /// From 0.9.6 (FIX-204; decision 01M9JRWET1HRMXKNP3FBAGZBDE): <c>changes push --json</c> prints one JSON result on standard output on
 /// every path, the client's timeout included. On December 11, 2026 the estate flow read "no valid JSON response" because a push whose
-/// client passed its deadline wrote only to standard error. A push stopped at its deadline before dispatch answers with its recorded
-/// operation and how the same command runs again; a client that stops waiting on a stalled step prints the stage, the operation and the
-/// observe command. Time passes only on the runtime's operation clock.
+/// client passed its deadline wrote only to standard error. A push stalled past its deadline before dispatch answers with its recorded
+/// no-effect outcome and how the same command runs again, and the command answers only once that is recorded; a push that stalls before
+/// its intent stops waiting, saying truthfully that nothing was written and the same command runs again. Time passes only on the
+/// runtime's operation clock.
 /// </summary>
 [Collection("cli")]
 public sealed class ChangesDeadlineCommandTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    // Whether the calling flow's operation was asked to stop at its next safe point, which the protocol keeps internal.
-    private static bool StopRequested() => (bool)typeof(ClientOperation).Assembly.GetType("Vericairn.Protocol.ClientOperationActivity", throwOnError: true)!
-        .GetProperty("StopRequested", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
-
     [Fact]
     public async Task APushStoppedAtItsDeadlinePrintsItsRecordedNoEffectOutcomeAsJson()
     {
         CliHarness.EnsureHome();
         using var push = new PushBench();
-        // Once the intent is recorded, its scan is slowed past the command's deadline.
+        // Once the intent is recorded, its scan stalls past the command's deadline and a stretch without progress.
         push.Scanner.BeforeScan = () =>
         {
-            push.Clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + TimeSpan.FromMinutes(1));
-            Assert.True(SpinWait.SpinUntil(StopRequested, TestTiming.HangTimeout), "The client asks the push to stop at its next safe point.");
+            push.Clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + ClientOperation.StallLimit + TimeSpan.FromMinutes(1));
+            Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout), "The client asks the push to stop at its next safe point.");
         };
 
         CliHarness.Outcome result = await Task.Run(() => push.Run(), Token).WaitAsync(TestTiming.HangTimeout, Token);
@@ -52,17 +49,63 @@ public sealed class ChangesDeadlineCommandTests
     }
 
     [Fact]
-    public async Task AClientThatStopsWaitingStillPrintsOneJsonResultWithTheStageAndOperation()
+    public async Task APushStalledAfterItsIntentAnswersOnlyOnceTheIntentIsSettled()
     {
         CliHarness.EnsureHome();
-        using var push = new PushBench();
+        var push = new PushBench();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new ManualResetEventSlim();
+        bool released = false;
         // Once the intent is recorded, its scan stalls with no progress.
         push.Scanner.BeforeScan = () =>
         {
             entered.TrySetResult();
             Assert.True(release.Wait(TestTiming.HangTimeout));
+            released = true;
+        };
+
+        Task<CliHarness.Outcome> running = Task.Run(() => push.Run(), Token);
+        await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
+        for (int i = 0; i < 3; i++)
+        {
+            push.Clock.Elapse(ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true) + ClientOperation.StallLimit);
+            await Task.Delay(50, Token);
+        }
+
+        // The intent is written, so the command keeps waiting however long the step stalls.
+        Assert.False(running.IsCompleted);
+        release.Set();
+        CliHarness.Outcome result = await running.WaitAsync(TestTiming.HangTimeout, Token);
+
+        // The command answered only after the step ended and the intent was settled at the next safe point: what it printed is what is
+        // recorded at the moment its process would end. The runtime is closed right away, as the process's end closes it.
+        Assert.True(released);
+        RecordEnvelope intent = push.Service.Session.Load().Current("operation").Single(o => EstateModel.BodyString(o, "action") == "change-push");
+        push.Dispose();
+        Assert.Equal(1, result.Code);
+        Assert.Equal("known-failure", result.Json.GetProperty("status").GetString());
+        Assert.Equal(EstateService.DeadlineStopCode, result.Json.GetProperty("problem").GetProperty("code").GetString());
+        Assert.Equal(intent.Id, result.Json.GetProperty("operation").GetProperty("id").GetString());
+        Assert.Equal("known-failure", EstateModel.BodyString(intent, "status"));
+        Assert.DoesNotContain("error:", result.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task APushStalledBeforeItsIntentSaysNothingWasWrittenAndTheSameCommandRunsAgain()
+    {
+        CliHarness.EnsureHome();
+        using var push = new PushBench();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        long writes = push.Service.Session.Writes;
+        int stalled = 0;
+        // The first judgment, before the intent is written, stalls with no progress.
+        push.Service.Session.Judged = _ =>
+        {
+            if (Interlocked.Exchange(ref stalled, 1) == 1) return;
+            entered.TrySetResult();
+            Assert.True(release.Wait(TestTiming.HangTimeout));
+            throw new IOException("The command's process ended.");
         };
 
         Task<CliHarness.Outcome> running = Task.Run(() => push.Run(), Token);
@@ -72,30 +115,62 @@ public sealed class ChangesDeadlineCommandTests
         Assert.False(running.IsCompleted);
         push.Clock.Elapse(ClientOperation.StallLimit);
         CliHarness.Outcome result = await running.WaitAsync(TestTiming.HangTimeout, Token);
+        long written = push.Service.Session.Writes;
+        release.Set();
+        await Task.Delay(100, Token);
 
-        try
+        Assert.Equal(writes, written);
+        Assert.Equal(124, result.Code);
+        const string Resumes = "This command ran it in its own process, which ends here, and it had written no record, so the action resumes with the same command: run it again.";
+        Assert.Contains(Resumes, result.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("another process", result.Err, StringComparison.Ordinal);
+        JsonElement json = result.Json;
+        Assert.Equal("uncertain", json.GetProperty("status").GetString());
+        Assert.Equal("timed-out", json.GetProperty("problem").GetProperty("code").GetString());
+        Assert.False(json.TryGetProperty("operation", out _));
+        Assert.Equal(Resumes, json.GetProperty("nextStep").GetString());
+        Assert.Contains("judging the estate", json.GetProperty("stage").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhatTheClientSaysWhenItStopsWaitingIsTrueOfWhereTheOperationRan()
+    {
+        TimeSpan deadline = TimeSpan.FromMinutes(15);
+        StoppedWrite Stopped(string? recorded, string? next, bool inProcess, bool interrupted) =>
+            new("OperatorAct", deadline, ClientOperation.StallLimit, "judging the estate", recorded, next, inProcess, interrupted);
+
+        // In this process, before any record: the same command runs again, for operator act, close, answer and request done alike.
+        Assert.Equal("This command ran it in its own process, which ends here, and it had written no record, so the action resumes with the same command: run it again.",
+            ClientBoundary.NextStep(Stopped(null, null, true, false)));
+        Assert.StartsWith("The operator act command passed its 15-minute deadline, and its client stopped waiting after a 15-minute stretch without progress while the runtime was judging the estate.",
+            ClientBoundary.Describe(Stopped(null, null, true, false)), StringComparison.Ordinal);
+        // Stopped at once by a second interrupt after it began writing: what it wrote stands.
+        Assert.StartsWith("A second interrupt stopped it at once while the runtime was judging the estate.", ClientBoundary.Describe(Stopped(null, null, true, true)), StringComparison.Ordinal);
+        Assert.Contains("the records it had written stand", ClientBoundary.NextStep(Stopped(null, null, true, true)), StringComparison.Ordinal);
+        // A runtime in another process keeps running; only then is that said.
+        Assert.StartsWith("The runtime serving it runs in another process", ClientBoundary.NextStep(Stopped(null, null, false, false)), StringComparison.Ordinal);
+        // A step the runtime named stands first.
+        Assert.Equal("The action resumes with the same command: vericairn operator record decision --by X --body -.",
+            ClientBoundary.NextStep(Stopped("01M9JJ4R3M793QQ2H718F7JX68", "The action resumes with the same command: vericairn operator record decision --by X --body -", true, false)));
+    }
+
+    [Fact]
+    public void ASecondInterruptForcesTheStopAfterTheFirstCancels()
+    {
+        using var boundary = new ClientBoundary(TextWriter.Null);
+        CancellationToken force = default;
+        int code = boundary.Invoke(() =>
         {
-            Assert.Equal(124, result.Code);
-            JsonElement json = result.Json;
-            Assert.False(json.GetProperty("ok").GetBoolean());
-            Assert.Equal("uncertain", json.GetProperty("status").GetString());
-            Assert.Equal("timed-out", json.GetProperty("problem").GetProperty("code").GetString());
-            Assert.True(json.GetProperty("outcomeUnknown").GetBoolean());
-            RecordEnvelope intent = push.Service.Session.Load().Current("operation").Single(o => EstateModel.BodyString(o, "action") == "change-push");
-            Assert.Equal(intent.Id, json.GetProperty("operation").GetProperty("id").GetString());
-            Assert.Equal($"vericairn changes observe --operation {intent.Id} --by {push.Estate.OperatorId}", json.GetProperty("nextStep").GetString());
-            Assert.Equal("scanning exactly the push's commits", json.GetProperty("stage").GetString());
-            Assert.Contains("stopped waiting after a 15-minute stretch without progress", result.Err, StringComparison.Ordinal);
-            Assert.Contains("It last recorded operation " + intent.Id + ".", result.Err, StringComparison.Ordinal);
-        }
-        finally
-        {
-            release.Set();
-            bool settled = SpinWait.SpinUntil(() => push.Service.Session.Load().Current("operation")
-                .Any(o => EstateModel.BodyString(o, "action") == "change-push" && EstateModel.BodyString(o, "status") == "known-failure"), TestTiming.HangTimeout);
-            Assert.True(settled, string.Join("; ", push.Service.Session.Load().OfType("operation").Select(o => EstateModel.BodyString(o, "action") + "=" + EstateModel.BodyString(o, "status")))
-                + " | " + result.Code + " " + result.Out + " " + result.Err);
-        }
+            force = ClientInterrupt.Active!.Force;
+            boundary.Interrupt();
+            Assert.True(boundary.Token.IsCancellationRequested);
+            Assert.False(force.IsCancellationRequested);
+            boundary.Interrupt();
+            Assert.True(force.IsCancellationRequested);
+            return 0;
+        }, json: false, output: null);
+        Assert.Equal(0, code);
+        Assert.Null(ClientInterrupt.Active);
     }
 
     [Fact]
