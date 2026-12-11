@@ -281,7 +281,7 @@ internal static partial class ReferenceSet
     /// command line's check finds incomplete, a file the set should not hold, and a frozen set whose files changed; freezing an
     /// unchanged frozen set changes nothing.
     /// </summary>
-    public static int Freeze(string directory, bool json, string? declaration = null)
+    public static int Freeze(string directory, bool json, string? declaration = null, IReadOnlyList<string>? also = null)
     {
         try
         {
@@ -303,8 +303,9 @@ internal static partial class ReferenceSet
                 string? declared = declaration ?? (File.Exists(Path.Combine(set.Releases, "documents.json")) ? Path.Combine(set.Releases, "documents.json") : null);
                 var report = new StringWriter { NewLine = "\n" };
                 // From 0.9.6 (FIX-208): a set in the build's own repository has every commit id it names judged against that repository's
-                // history, read as the tooling reads it, so that a linked worktree judges them as its clone does.
-                int check = Docs.Check(new CommandContext(report, report), set.Set, declared, json, InBuildRepository(set.Set) ? BuildPublications : null);
+                // history, read as the tooling reads it, so that a linked worktree judges them as its clone does; an id in plain text may
+                // be published by another repository named with --also, such as the estate whose records the notes render.
+                int check = Docs.Check(new CommandContext(report, report), set.Set, declared, json, InBuildRepository(set.Set) ? BuildPublications : null, also);
                 if (check != Commands.Clean)
                 {
                     Console.Out.Write(report.ToString());
@@ -399,8 +400,10 @@ internal static partial class ReferenceSet
     /// confirmed against its index and described; a step that refuses stops the rest.
     /// </summary>
     public static int Prepare(string output, string declaration, bool json, string? estate = null, string? from = null, string? since = null, string? overview = null,
-        string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false)
+        string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false, IReadOnlyList<string>? also = null)
     {
+        // From 0.9.6 (FIX-208): the estate whose records the notes render may publish a commit they quote in plain text.
+        string[] others = [.. (estate is null ? [] : new[] { estate }).Concat(also ?? [])];
         SetPaths set;
         bool frozen;
         try
@@ -455,7 +458,7 @@ internal static partial class ReferenceSet
             if (code != Commands.Clean) return code;
             code = CompareWithBuild(set.Set, json);
             if (code != Commands.Clean) return code;
-            code = Freeze(set.Set, json, declaration);
+            code = Freeze(set.Set, json, declaration, others);
             if (code != Commands.Clean) return code;
         }
 

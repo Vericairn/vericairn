@@ -230,8 +230,9 @@ public interface ISourceAdapter
     /// <summary>
     /// From 0.9.6 (FIX-208): whether a remote-tracking branch or a tag of the repository holding the path reaches each commit id, with
     /// the clone's origin URL, read without fetching or changing the repository: the local stand-in for "pushed", so that a document
-    /// names no commit only one machine holds. Null when unsupported, when the path is in no repository, when an id is not forty
-    /// lower-case hexadecimal digits, or when the history cannot be read.
+    /// names no commit only one machine holds. Null when unsupported or when an id is not forty lower-case hexadecimal digits; throws
+    /// <see cref="ProviderRefusedException"/>, saying why, when the path is in no repository or its history cannot be read safely, such
+    /// as a linked worktree whose metadata lies outside it or a clone whose object files are hard-linked with another clone.
     /// </summary>
     CommitPublications? Publications(string path, IReadOnlyCollection<string> commits) => null;
 

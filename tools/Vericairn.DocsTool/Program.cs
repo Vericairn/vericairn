@@ -65,9 +65,11 @@ root.Subcommands.Add(insert);
 var freeze = new Command("freeze", "Freeze a complete set: add every file's SHA-256 to frozen-sha256.json beside it; refuse an incomplete set, an unexpected file and a frozen set that changed.");
 var freezeDirectory = new Argument<string>("directory") { Description = "The documentation set." };
 var freezeDocuments = new Option<string?>("--documents") { Description = "The product's declaration the set is checked against; documents.json beside the sets when omitted." };
+var alsoOption = new Option<string[]>("--also") { Description = "Another repository's clone, such as the estate's, whose remote-tracking branches and tags may reach a commit the set names in plain text; repeat for each." };
 freeze.Arguments.Add(freezeDirectory);
 freeze.Options.Add(freezeDocuments);
-freeze.SetAction(parseResult => ReferenceSet.Freeze(parseResult.GetValue(freezeDirectory)!, parseResult.GetValue(jsonOption), parseResult.GetValue(freezeDocuments)));
+freeze.Options.Add(alsoOption);
+freeze.SetAction(parseResult => ReferenceSet.Freeze(parseResult.GetValue(freezeDirectory)!, parseResult.GetValue(jsonOption), parseResult.GetValue(freezeDocuments), parseResult.GetValue(alsoOption)));
 root.Subcommands.Add(freeze);
 
 var index = new Command("index", "Add a frozen set's paragraph to the release index, README.md beside the sets, newest first under its documentation sets heading.");
@@ -93,7 +95,7 @@ root.Subcommands.Add(pointRoot);
 var prepare = new Command("prepare", "Prepare a version's set in one command: assemble, render the notes when the set has none, insert the approved section, write its llms files, compare with this build, freeze, point the root llms.txt at it and index.");
 var prepareOut = new Option<string>("--out") { Description = "Directory of the documentation set, named for this build's version.", Required = true };
 var prepareDocuments = new Option<string>("--documents") { Description = "The product's declaration of the documents every set holds.", Required = true };
-var estateOption = new Option<string?>("--estate") { Description = "The estate whose records the notes render; needed while the set has no notes." };
+var estateOption = new Option<string?>("--estate") { Description = "The estate whose records the notes render; needed while the set has no notes. From 0.9.6 its clone may also publish a commit the set names in plain text." };
 var fromOption = new Option<string?>("--from") { Description = "The earlier published release the notes follow, as vericairn docs notes takes it; needed while the set has no notes." };
 var sinceOption = new Option<string?>("--since") { Description = "An earlier start for the notes, as vericairn docs notes takes it." };
 var securityOption = new Option<string?>("--security") { Description = "The approved section the notes open with, inserted byte for byte before their contents." };
@@ -110,9 +112,10 @@ prepare.Options.Add(securityHashOption);
 prepare.Options.Add(prepareParagraph);
 prepare.Options.Add(guidesOption);
 prepare.Options.Add(keepOption);
+prepare.Options.Add(alsoOption);
 prepare.SetAction(parseResult => ReferenceSet.Prepare(parseResult.GetValue(prepareOut)!, parseResult.GetValue(prepareDocuments)!, parseResult.GetValue(jsonOption), parseResult.GetValue(estateOption),
     parseResult.GetValue(fromOption), parseResult.GetValue(sinceOption), parseResult.GetValue(overviewOption), parseResult.GetValue(securityOption), parseResult.GetValue(securityHashOption),
-    parseResult.GetValue(prepareParagraph), parseResult.GetValue(guidesOption), parseResult.GetValue(keepOption)));
+    parseResult.GetValue(prepareParagraph), parseResult.GetValue(guidesOption), parseResult.GetValue(keepOption), parseResult.GetValue(alsoOption)));
 root.Subcommands.Add(prepare);
 
 var mcpTools = new Command("mcp-tools", "Print this build's MCP tool definitions for the release notes: each tool's behavior hints and definition SHA-256, and the set's SHA-256 that initialize carries; with --json, the definitions themselves.");

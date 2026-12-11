@@ -66,8 +66,11 @@ internal sealed partial class ReleaseCoordinationService
 
     // From 0.9.6 (FIX-208): every forty-digit commit id the release's documentation set names at the requested commit, in any of its
     // files, must be reached by a remote-tracking branch or a tag of the release repository's registered clone, read without fetching:
-    // the release workflow compares the set where only the pushed history exists. A product without a set at docs/releases/<version>
-    // has nothing judged; a set that exists and cannot be read completely, such as from a shallow clone, is an objection.
+    // the release workflow compares the set where only the pushed history exists. An id written in plain text that the release clone
+    // does not publish passes when the estate's own repository or another registered clone publishes it, such as an estate commit the
+    // notes quote from a record; those are read only for such ids. A product without a set at docs/releases/<version> has nothing
+    // judged; a set that exists and cannot be read completely, such as from a shallow clone, is an objection, and a clone the adapter
+    // cannot read at all, such as one whose object files are hard-linked with another clone, is already refused by the source check.
     private void CheckDocumentationCommits(EstateModel model, ReleaseSubmitRequest request, string? commit, ProviderDescriptor provider, string destination,
         List<FindingDto> objections)
     {
@@ -99,11 +102,33 @@ internal sealed partial class ReleaseCoordinationService
                 .Where(f => f.Path.StartsWith(set + "/", StringComparison.Ordinal)).Select(f => (f.Path[(set.Length + 1)..], f.Bytes)));
             if (found.Count == 0) continue;
             CommitPublications? publications;
+            string? reason = null;
             try { publications = source.Publications(path, [.. found.Select(o => o.Commit).Distinct(StringComparer.Ordinal)]); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { publications = null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException)
+            {
+                publications = null;
+                reason = error is ProviderRefusedException ? " " + error.Message : null;
+            }
+
             if (publications is null)
-                objections.Add(new("error", Code, set, "Whether a remote-tracking branch or tag of the registered clone reaches each commit id the documentation set names could not be read."));
-            else objections.AddRange(DocumentationCommits.Judge(found, publications, Code, "the registered clone", set + "/", "error"));
+            {
+                objections.Add(new("error", Code, set, "Whether a remote-tracking branch or tag of the registered clone reaches each commit id the documentation set names could not be read." + reason));
+                continue;
+            }
+
+            var others = new List<CommitPublications>();
+            string[] unresolved = DocumentationCommits.Unresolved(found, publications);
+            HashSet<string> release = [.. releaseRepositories.Where(clones.ContainsKey).Select(id => clones[id])];
+            foreach (string other in unresolved.Length == 0 ? [] : new[] { model.Root }.Concat(clones.Values.Order(StringComparer.Ordinal)).Where(p => !release.Contains(p)).Distinct(StringComparer.Ordinal))
+            {
+                try { if (source.Publications(other, unresolved) is { } read) others.Add(read); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { }
+                if (unresolved.All(id => others.Any(o => o.Commits.TryGetValue(id, out CommitPublication held) && held == CommitPublication.Published))) break;
+            }
+
+            objections.AddRange(DocumentationCommits.Judge(found, publications, Code, "the registered clone", set + "/", "error", others,
+                othersName: "the estate's and the other registered clones",
+                hint: "another repository's commit passes when a link names that repository, or when the estate's repository or another registered clone publishes it"));
         }
     }
 
