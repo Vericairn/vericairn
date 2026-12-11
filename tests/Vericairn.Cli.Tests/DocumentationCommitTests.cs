@@ -163,6 +163,15 @@ public sealed class DocumentationCommitTests
         Assert.Equal("gitlab.com/example/group/widget", DocumentationCommits.LinkRepository("gitlab.com/example/group/widget/-/commit/"));
         Assert.Null(DocumentationCommits.LinkRepository("api.github.com/users/example/"));
         Assert.Null(DocumentationCommits.LinkRepository("example.com/"));
+
+        // A path names a repository only on a known forge host or the origin's own host, before any query or fragment (review round 2).
+        foreach (string link in new[] { $"https://example.com/a/b/{Fabricated}", $"https://vericairn.com/releases/notes/{Fabricated}", $"ssh://git@github.com/example/widget.git#{Fabricated}" })
+            Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
+        Assert.Null(DocumentationCommits.LinkRepository("example.com/a/b/"));
+        Assert.Equal("git.example.org/team/other", DocumentationCommits.LinkRepository("git.example.org/team/other/commit/", "git.example.org"));
+        const string SelfHosted = "https://git.example.org/team/widget.git";
+        Assert.False(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", $"https://git.example.org/team/other/commit/{Fabricated}")), SelfHosted));
+        Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", $"https://git.example.org/team/widget/commit/{Fabricated}")), SelfHosted));
     }
 
     [Fact]
@@ -203,7 +212,7 @@ public sealed class DocumentationCommitTests
             Assert.True(passed.Code == 0, passed.Out + passed.Err);
             Assert.Contains("complete: 0 errors, 0 warnings", passed.Out, StringComparison.Ordinal);
 
-            // A set that lies in no repository, and one in a shallow clone that lacks a commit, are not judged; a warning says so.
+            // A set that lies in no repository is not judged, and a warning says so.
             string outside = Path.Combine(root, "outside", "0.7.0");
             Directory.CreateDirectory(outside);
             foreach (string file in Directory.GetFiles(set)) File.Copy(file, Path.Combine(outside, Path.GetFileName(file)));
@@ -221,10 +230,11 @@ public sealed class DocumentationCommitTests
             Directory.CreateDirectory(clipped);
             File.WriteAllText(Path.Combine(clipped, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = "0.7.0", commit = history.Local, documents = ReadmeOnly }));
             File.WriteAllText(Path.Combine(clipped, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Local}` generated the references, after `{history.Pushed}`.\n");
+            // A set that is not a frozen set of an earlier release is refused when its own shallow clone cannot judge an id (review round 2).
             CliHarness.Outcome partial = CliHarness.Run("--json", "docs", "check", clipped);
-            Assert.True(partial.Code == 0, partial.Out + partial.Err);
+            Assert.True(partial.Code == 1, partial.Out + partial.Err);
             JsonElement unknown = Assert.Single(partial.Json.GetProperty("findings").EnumerateArray());
-            Assert.Equal("warning", unknown.GetProperty("severity").GetString());
+            Assert.Equal("error", unknown.GetProperty("severity").GetString());
             Assert.Contains("a shallow clone, lacks", unknown.GetProperty("Message").GetString(), StringComparison.Ordinal);
         }
         finally { CliHarness.Delete(root); }
@@ -290,15 +300,43 @@ public sealed class DocumentationCommitTests
             Assert.StartsWith($"Line 5 names commit {estate.Local}, a commit that one of the other repositories named with --also holds and no remote-tracking branch or tag of it reaches",
                 Assert.Single(local.Json.GetProperty("findings").EnumerateArray()).GetProperty("Message").GetString(), StringComparison.Ordinal);
 
+            // A commit the set's own repository holds is judged by it alone: a clone of it that still reaches the commit, even one whose
+            // origin names another repository, cannot publish it (review round 2).
+            Git(history.Root, "branch", "keep", history.PreRebase);
+            string mirror = Path.Combine(root, "mirror");
+            Git(root, "clone", "--quiet", "--no-local", "--no-hardlinks", history.Root, mirror);
+            Git(mirror, "config", "remote.origin.url", "https://github.com/example/mirror.git");
+            Git(history.Root, "branch", "--quiet", "-D", "keep");
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.PreRebase}` generated the references.\n");
+            CliHarness.Outcome mirrored = CliHarness.Run("--json", "docs", "check", set, "--also", mirror, "--also", estate.Root);
+            Assert.Equal(1, mirrored.Code);
+            Assert.StartsWith($"Line 3 names commit {history.PreRebase}, which no remote-tracking branch or tag of the repository reaches",
+                Assert.Single(mirrored.Json.GetProperty("findings").EnumerateArray()).GetProperty("Message").GetString(), StringComparison.Ordinal);
+
+            // A shallow clone named with --also never weakens the check: what it lacks is not published there, and nothing more.
+            string shallowEstate = Path.Combine(root, "shallow-estate");
+            Git(root, "clone", "--quiet", "--depth", "1", "--branch", "main", "file://" + estate.Root, shallowEstate);
+            Git(shallowEstate, "config", "remote.origin.url", "https://github.com/example/estate.git");
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Pushed}` generated the references.\nSource commit: `{Fabricated}`.\n");
+            CliHarness.Outcome clipped = CliHarness.Run("--json", "docs", "check", set, "--also", shallowEstate);
+            Assert.Equal(1, clipped.Code);
+            JsonElement absent = Assert.Single(clipped.Json.GetProperty("findings").EnumerateArray());
+            Assert.Equal("error", absent.GetProperty("severity").GetString());
+            Assert.StartsWith("Line 4 names a forty-digit id that is no commit of the repository", absent.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            (int code, string text) = Tool(() => ReferenceSet.Freeze(set, json: false, declaration: null, also: [shallowEstate]), CommitPublication.Published);
+            Assert.True(code == 1, text);
+            Assert.Contains("is incomplete, so it is not frozen", text, StringComparison.Ordinal);
+
             // The build tooling's freeze takes the same clones: refused without them, frozen with them.
             File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Pushed}` generated the references.\nCommitted only that file as {estate.Pushed}.\n");
-            (int code, string text) = Tool(() => ReferenceSet.Freeze(set, json: false, declaration: null), CommitPublication.Published);
+            (code, text) = Tool(() => ReferenceSet.Freeze(set, json: false, declaration: null), CommitPublication.Published);
             Assert.True(code == 1, text);
             Assert.Contains("is no commit of the repository", text, StringComparison.Ordinal);
             (code, text) = Tool(() => ReferenceSet.Freeze(set, json: false, declaration: null, also: [estate.Root]), CommitPublication.Published);
             Assert.True(code == 0, text);
 
-            // Checking a frozen set reports what it names that no branch or tag reaches, and does not refuse it.
+            // Checking a frozen set of an earlier release than this build's reports what it names that no branch or tag reaches, and does
+            // not refuse it; the release's own frozen set is refused (TheReleasesOwnFrozenSetIsRefused...).
             File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index.Replace("\"0.0.9\"", "\"0.7.0\"", StringComparison.Ordinal));
             File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.PreRebase}` generated the references.\n");
             CliHarness.Outcome reported = CliHarness.Run("--json", "docs", "check", set);
@@ -307,7 +345,7 @@ public sealed class DocumentationCommitTests
             JsonElement warning = Assert.Single(reported.Json.GetProperty("findings").EnumerateArray());
             Assert.Equal("warning", warning.GetProperty("severity").GetString());
             Assert.Contains($"names commit {history.PreRebase}", warning.GetProperty("Message").GetString(), StringComparison.Ordinal);
-            Assert.EndsWith("The set is frozen, so this is reported, not refused: a frozen set is never changed, and a correction goes into the next set.", warning.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            Assert.EndsWith("The set is a frozen set of an earlier release, so this is reported, not refused: a frozen set is never changed, and a correction goes into the next set.", warning.GetProperty("Message").GetString(), StringComparison.Ordinal);
         }
         finally { CliHarness.Delete(root); }
     }
@@ -327,12 +365,52 @@ public sealed class DocumentationCommitTests
             Directory.CreateDirectory(set);
             File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = "0.7.0", commit = history.Pushed, documents = ReadmeOnly }));
             File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Pushed}` generated the references.\n");
+            // A set the check cannot judge is refused unless it is a frozen set of an earlier release (review round 2).
             CliHarness.Outcome unjudged = CliHarness.Run("--json", "docs", "check", set);
-            Assert.True(unjudged.Code == 0, unjudged.Out + unjudged.Err);
-            string message = Assert.Single(unjudged.Json.GetProperty("findings").EnumerateArray()).GetProperty("Message").GetString()!;
+            Assert.True(unjudged.Code == 1, unjudged.Out + unjudged.Err);
+            JsonElement refusal = Assert.Single(unjudged.Json.GetProperty("findings").EnumerateArray());
+            Assert.Equal("error", refusal.GetProperty("severity").GetString());
+            string message = refusal.GetProperty("Message").GetString()!;
             Assert.Contains("could not be read safely, so none is judged", message, StringComparison.Ordinal);
             Assert.Contains("hard links", message, StringComparison.Ordinal);
             Assert.Contains("git repack -a -d", message, StringComparison.Ordinal);
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    // 0.9.5's frozen set at the two commits that named build commit b36db3ce, which no branch or tag reaches: at 087180e4 in the manifest
+    // and the overview, at 842a4127 in the overview alone. Release preparation freezes the release's set before the release workflow's
+    // docs check reads it in a clone of the pushed history, built at the release commit; that check refuses both (review round 2).
+    [Theory]
+    [InlineData("087180e4")]
+    [InlineData("842a4127")]
+    public void TheReleasesOwnFrozenSetIsRefusedWhereItNamesAnUnpushedCommit(string at)
+    {
+        const string Unpushed = "b36db3ce59d5bf3de4e604f18175513643afbc4c", Reachable = "e0cfc6ff38862a7d5d76675de8fcd369280384dd";
+        string root = CliHarness.TempDirectory("docs-check-095-" + at);
+        try
+        {
+            History history = History.Create(Path.Combine(root, "repository"), "vericairn");
+            string fixture = Path.Combine(RepositoryRoot(), "tests", "fixtures", "release-095-sets", at);
+            string version = ReferenceSet.ReleaseVersion;
+            string releases = Path.Combine(history.Root, "docs", "releases"), set = Path.Combine(releases, version);
+            Directory.CreateDirectory(set);
+            // The set is this build's own, as the release workflow's command line is built at the release commit; the manifest's reachable
+            // build commit is this repository's pushed one.
+            foreach (string name in new[] { "README.md", "manifest.json" })
+                File.WriteAllText(Path.Combine(set, name), File.ReadAllText(Path.Combine(fixture, name)).Replace("0.9.5", version, StringComparison.Ordinal).Replace(Reachable, history.Pushed, StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index.Replace("\"0.0.9\"", "\"" + version + "\"", StringComparison.Ordinal));
+            string declaration = Path.Combine(releases, "documents.json");
+            File.WriteAllText(declaration, JsonSerializer.Serialize(ReadmeOnly));
+
+            CliHarness.Outcome check = CliHarness.Run("--json", "docs", "check", set, "--documents", declaration);
+            Assert.True(check.Code == 1, check.Out + check.Err);
+            JsonElement[] commits = [.. check.Json.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("Code").GetString() == "docs.commit")];
+            Assert.All(commits, f => Assert.Equal("error", f.GetProperty("severity").GetString()));
+            Assert.Contains(commits, f => f.GetProperty("Location").GetString() == "README.md"
+                && f.GetProperty("Message").GetString()!.StartsWith("Line 46 names a forty-digit id that is no commit of the repository", StringComparison.Ordinal));
+            Assert.Equal(at == "087180e4", commits.Any(f => f.GetProperty("Location").GetString() == "manifest.json"));
+            Assert.DoesNotContain(Unpushed, check.Out, StringComparison.Ordinal);
         }
         finally { CliHarness.Delete(root); }
     }
@@ -527,6 +605,14 @@ public sealed class DocumentationCommitTests
         CliHarness.Delete(other);
     }
 
+    private static string RepositoryRoot()
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        return root;
+    }
+
     // A set for this build's own version beside the sets, with the documents it declares, as the preparation tests make one.
     private static (string Releases, string Set, string Declaration) BuildSet(string root)
     {
@@ -594,7 +680,7 @@ public sealed class DocumentationCommitTests
         {
             Directory.CreateDirectory(root);
             Git(root, "init", "--quiet", "--initial-branch=main");
-            Git(root, "config", "remote.origin.url", "https://github.com/example/widget.git");
+            Git(root, "config", "remote.origin.url", $"https://github.com/example/{label}.git");
             string Commit(string file)
             {
                 File.WriteAllText(Path.Combine(root, file), label + " " + file + "\n");

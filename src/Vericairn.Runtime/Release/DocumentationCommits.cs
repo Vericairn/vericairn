@@ -12,9 +12,10 @@ namespace Vericairn.Runtime.Release;
 /// From 0.9.6 (FIX-208): the forty-digit commit ids a release's documentation set names in any of its files, hand-kept ones such as
 /// README.md included, judged against the published history of the repository that holds the set. A remote-tracking branch or a tag
 /// must reach each, so that a set never depends on a commit only one machine holds, as 0.9.5's set did when it retained a build commit
-/// a rebase had left behind. An id inside a link whose host and path name another repository is that repository's and is left to it;
+/// a rebase had left behind. An id inside a link that names another repository on a forge host is that repository's and is left to it;
 /// an id in a link to this repository, in any of its forms, or in a link that names no repository is judged. An id written in plain
-/// text passes when another repository the caller names, such as the estate's, publishes it. A finding names a commit only when a
+/// text that the set's repository does not hold passes when another hosted repository the caller names, such as the estate's,
+/// publishes it; a commit the set's repository holds is judged by that repository alone. A finding names a commit only when a
 /// repository holds it as one; any other id is located by its file and line and never repeated, since it may be a secret rather than
 /// a commit.
 /// </summary>
@@ -92,16 +93,23 @@ internal static partial class DocumentationCommits
         return host.Length == 0 ? null : (host + address[slash..]).ToLowerInvariant();
     }
 
+    // The hosts whose paths name a repository as owner and name (or GitLab's group path before /-/); on any other host but the
+    // origin's own, a link's path names no repository, and an id in it is judged.
+    private static readonly HashSet<string> ForgeHosts = new(StringComparer.Ordinal) { "github.com", "gitlab.com", "bitbucket.org", "codeberg.org" };
+
     /// <summary>
-    /// The repository a link names, as <see cref="Repository"/> writes one, from the link's text after its scheme up to the id: its host
-    /// without <c>www.</c>, and the owner and name that follow, or the group path before GitLab's <c>/-/</c>, without <c>.git</c>.
-    /// GitHub's raw-content and API hosts name the github.com repository of their owner and name. Null for a link that names no
-    /// repository, such as one whose path holds fewer than two segments before the id.
+    /// The repository a link names, as <see cref="Repository"/> writes one, from the link's text after its scheme up to the id: on a
+    /// known forge host, or on <paramref name="originHost"/>, the host without <c>www.</c> and the owner and name that follow, or the
+    /// group path before GitLab's <c>/-/</c>, without <c>.git</c> and before any query or fragment. GitHub's raw-content and API hosts
+    /// name the github.com repository of their owner and name. Null for a link that names no repository: one on another host, or one
+    /// whose path holds fewer than two segments before the id.
     /// </summary>
-    internal static string? LinkRepository(string link)
+    internal static string? LinkRepository(string link, string? originHost = null)
     {
         ArgumentNullException.ThrowIfNull(link);
         string address = WithoutUser(link);
+        int end = address.IndexOfAny(['?', '#']);
+        if (end >= 0) address = address[..end];
         int slash = address.IndexOf('/', StringComparison.Ordinal);
         if (slash <= 0) return null;
         string host = Host(address[..slash]);
@@ -114,43 +122,66 @@ internal static partial class DocumentationCommits
             segments = segments[1..];
         }
 
+        if (host.Length == 0 || (!ForgeHosts.Contains(host) && host != originHost)) return null;
         int dash = Array.IndexOf(segments, "-");
         string[] repository = dash >= 2 ? segments[..dash] : segments.Length >= 2 ? segments[..2] : [];
-        if (repository.Length == 0 || host.Length == 0) return null;
+        if (repository.Length == 0) return null;
         if (repository[^1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)) repository[^1] = repository[^1][..^4];
         return repository[^1].Length == 0 ? null : (host + "/" + string.Join('/', repository)).ToLowerInvariant();
     }
 
     /// <summary>
-    /// Whether an occurrence is judged: every id but one inside a link whose host and path name a repository other than the one the
-    /// origin names. A link to this repository in any of its forms (with <c>www.</c>, with <c>.git</c>, raw content, the API) and a link
-    /// that names no repository are judged; with no origin to compare, every id is judged.
+    /// Whether an occurrence is judged: every id but one inside a link that names, on a known forge host or the origin's own host, a
+    /// repository other than the one the origin names. A link to this repository in any of its forms (with <c>www.</c>, with
+    /// <c>.git</c>, raw content, the API), a link that names no repository and a link on any other host are judged; with no origin to
+    /// compare, every id is judged.
     /// </summary>
     internal static bool Judged(Occurrence occurrence, string? origin)
     {
         ArgumentNullException.ThrowIfNull(occurrence);
-        if (occurrence.Link is null || LinkRepository(occurrence.Link) is not string named || Repository(origin) is not string repository) return true;
+        if (occurrence.Link is null || Repository(origin) is not string repository) return true;
+        string originHost = repository[..repository.IndexOf('/', StringComparison.Ordinal)];
+        if (LinkRepository(occurrence.Link, originHost) is not string named) return true;
         string address = WithoutUser(occurrence.Link);
         int slash = address.IndexOf('/', StringComparison.Ordinal);
         string link = (Host(address[..slash]) + address[slash..]).ToLowerInvariant();
         return named == repository || link.StartsWith(repository + "/", StringComparison.Ordinal);
     }
 
-    /// <summary>The ids of judged occurrences that the repository's remote-tracking branches and tags do not reach: those another repository may publish.</summary>
+    /// <summary>
+    /// The ids of judged occurrences that the set's repository does not hold as commits, absent from it or beyond a shallow clone's
+    /// boundary: the only ones another repository may publish. A commit the set's repository holds is its own, and only its own
+    /// remote-tracking branches and tags say whether it was pushed.
+    /// </summary>
     internal static string[] Unresolved(IReadOnlyList<Occurrence> occurrences, CommitPublications publications)
     {
         ArgumentNullException.ThrowIfNull(occurrences);
         ArgumentNullException.ThrowIfNull(publications);
         return [.. occurrences.Where(o => Judged(o, publications.Origin)).Select(o => o.Commit).Distinct(StringComparer.Ordinal)
-            .Where(c => !publications.Commits.TryGetValue(c, out CommitPublication held) || held != CommitPublication.Published)];
+            .Where(c => !publications.Commits.TryGetValue(c, out CommitPublication held) || held is CommitPublication.Absent or CommitPublication.Unknown)];
+    }
+
+    /// <summary>
+    /// Whether another repository's answer may speak for an id the set's repository does not hold: its origin names a hosted
+    /// repository, and a different one from the set's. A clone of the set's own repository, or one whose origin is a local path or
+    /// unknown, never does.
+    /// </summary>
+    internal static bool Speaks(CommitPublications other, CommitPublications publications)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        ArgumentNullException.ThrowIfNull(publications);
+        return Repository(other.Origin) is string theirs && Repository(publications.Origin) is string ours && theirs != ours;
     }
 
     /// <summary>
     /// The findings for the ids a set names, judged against the repository and the <paramref name="others"/> the caller names, such as
-    /// the estate's: none for an id a remote-tracking branch or tag of any of them reaches; a finding of <paramref name="severity"/> for
-    /// one a repository holds and none of them reaches, naming it, and for one that is no commit of any of them, without repeating it;
-    /// and a finding of <paramref name="unknownSeverity"/> for one a shallow clone lacks. Each names the file, as
-    /// <paramref name="prefix"/> and the file's path, and its lines, and ends with <paramref name="suffix"/> when one is given.
+    /// the estate's. An id the set's repository holds is judged by that repository alone: none for one its remote-tracking branches or
+    /// tags reach, and a finding of <paramref name="severity"/> naming one they do not. For an id it does not hold, another repository
+    /// whose origin names a different hosted repository may speak: none when one publishes it, a finding naming it when one holds it
+    /// and does not, and otherwise a finding of <paramref name="severity"/> without repeating the id, or of
+    /// <paramref name="unknownSeverity"/> when the set's repository is a shallow clone that lacks it. Another clone's shallowness never
+    /// counts. Each finding names the file, as <paramref name="prefix"/> and the file's path, and its lines, and ends with
+    /// <paramref name="suffix"/> when one is given.
     /// </summary>
     internal static List<FindingDto> Judge(IReadOnlyList<Occurrence> occurrences, CommitPublications publications, string code, string repository, string prefix,
         string unknownSeverity, IReadOnlyList<CommitPublications>? others = null, string severity = "error", string? suffix = null,
@@ -158,9 +189,9 @@ internal static partial class DocumentationCommits
     {
         ArgumentNullException.ThrowIfNull(occurrences);
         ArgumentNullException.ThrowIfNull(publications);
-        others ??= [];
+        CommitPublications[] speaking = [.. (others ?? []).Where(o => Speaks(o, publications))];
         string tail = suffix is null ? string.Empty : " " + suffix;
-        string elsewhere = others.Count == 0 ? string.Empty : " or of " + othersName;
+        string elsewhere = speaking.Length == 0 ? string.Empty : " or of " + othersName;
         var findings = new List<FindingDto>();
         foreach (IGrouping<(string File, string Commit), Occurrence> named in occurrences.Where(o => Judged(o, publications.Origin))
             .GroupBy(o => (o.File, o.Commit)).OrderBy(g => g.Key.File, StringComparer.Ordinal).ThenBy(g => g.Min(o => o.Line)))
@@ -168,13 +199,18 @@ internal static partial class DocumentationCommits
             (string lines, string verb) = Lines([.. named.Select(o => o.Line).Distinct().Order()]);
             string location = prefix + named.Key.File, id = named.Key.Commit;
             CommitPublication own = publications.Commits.TryGetValue(id, out CommitPublication held) ? held : CommitPublication.Unknown;
-            CommitPublication[] theirs = [.. others.Select(o => o.Commits.TryGetValue(id, out CommitPublication their) ? their : CommitPublication.Unknown)];
-            if (own == CommitPublication.Published || theirs.Contains(CommitPublication.Published)) continue;
+            if (own == CommitPublication.Published) continue;
             if (own == CommitPublication.Unpublished)
-                findings.Add(new(severity, code, location, $"{lines} {verb} commit {id}, which no remote-tracking branch or tag of {repository}{elsewhere} reaches, such as a local commit or one a rebase left behind. A documentation set names only commits of the pushed history: build from a pushed commit, or name one.{tail}"));
-            else if (theirs.Contains(CommitPublication.Unpublished))
+            {
+                findings.Add(new(severity, code, location, $"{lines} {verb} commit {id}, which no remote-tracking branch or tag of {repository} reaches, such as a local commit or one a rebase left behind. A documentation set names only commits of the pushed history: build from a pushed commit, or name one.{tail}"));
+                continue;
+            }
+
+            CommitPublication[] theirs = [.. speaking.Select(o => o.Commits.TryGetValue(id, out CommitPublication their) ? their : CommitPublication.Unknown)];
+            if (theirs.Contains(CommitPublication.Published)) continue;
+            if (theirs.Contains(CommitPublication.Unpublished))
                 findings.Add(new(severity, code, location, $"{lines} {verb} commit {id}, a commit that one of {othersName} holds and no remote-tracking branch or tag of it reaches, such as a local commit or one a rebase left behind. Name a commit of its pushed history instead.{tail}"));
-            else if (own == CommitPublication.Unknown || theirs.Contains(CommitPublication.Unknown))
+            else if (own == CommitPublication.Unknown)
                 findings.Add(new(unknownSeverity, code, location, $"{lines} {verb} a forty-digit id that {repository}, a shallow clone, lacks, so whether a branch or tag reaches it cannot be judged here; fetch the full history and check again.{tail}"));
             else
                 findings.Add(new(severity, code, location, $"{lines} {verb} a forty-digit id that is no commit of {repository}{elsewhere}, so no branch or tag reaches it; the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; {hint}.{tail}"));

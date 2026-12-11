@@ -67,8 +67,9 @@ internal sealed partial class ReleaseCoordinationService
     // From 0.9.6 (FIX-208): every forty-digit commit id the release's documentation set names at the requested commit, in any of its
     // files, must be reached by a remote-tracking branch or a tag of the release repository's registered clone, read without fetching:
     // the release workflow compares the set where only the pushed history exists. An id written in plain text that the release clone
-    // does not publish passes when the estate's own repository or another registered clone publishes it, such as an estate commit the
-    // notes quote from a record; those are read only for such ids. A product without a set at docs/releases/<version> has nothing
+    // does not hold passes when the estate's own repository or another registered clone, whose origin names a different hosted
+    // repository, publishes it, such as an estate commit the notes quote from a record; those are read only for such ids. A commit the
+    // release clone holds is judged by the release clone alone. A product without a set at docs/releases/<version> has nothing
     // judged; a set that exists and cannot be read completely, such as from a shallow clone, is an objection, and a clone the adapter
     // cannot read at all, such as one whose object files are hard-linked with another clone, is already refused by the source check.
     private void CheckDocumentationCommits(EstateModel model, ReleaseSubmitRequest request, string? commit, ProviderDescriptor provider, string destination,
@@ -121,7 +122,7 @@ internal sealed partial class ReleaseCoordinationService
             HashSet<string> release = [.. releaseRepositories.Where(clones.ContainsKey).Select(id => clones[id])];
             foreach (string other in unresolved.Length == 0 ? [] : new[] { model.Root }.Concat(clones.Values.Order(StringComparer.Ordinal)).Where(p => !release.Contains(p)).Distinct(StringComparer.Ordinal))
             {
-                try { if (source.Publications(other, unresolved) is { } read) others.Add(read); }
+                try { if (source.Publications(other, unresolved) is { } read && DocumentationCommits.Speaks(read, publications)) others.Add(read); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { }
                 if (unresolved.All(id => others.Any(o => o.Commits.TryGetValue(id, out CommitPublication held) && held == CommitPublication.Published))) break;
             }

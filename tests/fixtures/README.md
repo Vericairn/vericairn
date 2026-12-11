@@ -44,3 +44,9 @@ runs every session against a test build of the helper on macOS, with a key witho
 the helper's canonical parser to the runtime's serializer on the same bytes; the runtime's checks of a list (ID-16) are to read
 the same file. Records are written as JSON objects and sent in the runtime's compact canonical form, so their hashes come from
 that serializer; a session that changes what the helper answers changes here and in the helper together.
+
+`release-095-sets/` holds the overview (`README.md`) and manifest of 0.9.5's documentation set as release preparation froze it at
+two commits on `release/0.9.5`, each a defect FIX-208 (0.9.6) refuses. At `087180e4` the manifest and the overview name build
+commit `b36db3ce`, which a rebase had left on one machine; at `842a4127` the manifest names a reachable build commit and the
+overview still names `b36db3ce`. `DocumentationCommitTests` places each as the release's own frozen set in a scratch repository,
+as the release workflow's check meets it, and requires `vericairn docs check` to refuse it. Their bytes never change.
