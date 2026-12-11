@@ -53,6 +53,7 @@ public class StaleStepReassignmentTests
         run.AssertValid();
         EstateModel model = run.Estate.Load();
         Assert.True(model.IsCurrent(model.ById[reviewing.Id]));
+        Assert.True(model.IsCurrent(model.ById[passed.Id]));
         FlowPosition.StepInstance reassigned = run.Step("release-commit");
         Assert.Equal("next", reassigned.State);
         Assert.Equal(repinned.Id, reassigned.Assignment!.Id);
@@ -65,15 +66,15 @@ public class StaleStepReassignmentTests
         Assert.Contains($"attempt {earlier.Attempt.Id} under assignment {merging.Id}: completed (result {firstCommit.Id})", FlowPosition.RenderText(model, run.Position()), StringComparison.Ordinal);
 
         // The step is merged again under its current assignment, whose newest result it reads: in review, never stale. The earlier
-        // review stands for the result it names, and the new index awaits its own review.
+        // review stands for the result it names, and the new index, made from the repinned manifest, awaits its own review.
         RecordEnvelope secondCommit = Result(run, repinned, ("frozen-index", '5', "application/json"));
         FlowPosition.StepInstance merged = run.Step("release-commit");
         Assert.Equal("in-review", merged.State);
         Assert.Equal(secondCommit.Id, merged.Result!.Id);
         Assert.Equal([(merging.Id, firstCommit.Id), (repinned.Id, secondCommit.Id)], merged.Attempts.Select(a => (a.Assignment.Id, a.Result!.Id)).ToArray());
         FlowPosition.ItemState index = Assert.Single(merged.Items);
-        Assert.Equal("stale", index.State);
-        Assert.Contains(index.Reasons, r => r.StartsWith($"it changed after review {passed.Id} passed an earlier version", StringComparison.Ordinal));
+        Assert.Equal("in-review", index.State);
+        Assert.Contains("it awaits an independent review at its exact hash", index.Reasons);
         FlowPosition.PendingReview pending = Assert.Single(merged.Reviews);
         Assert.Equal(secondCommit.Id, pending.Subject.Id);
         Assert.Empty(pending.Assignments);
@@ -116,6 +117,172 @@ public class StaleStepReassignmentTests
         Assert.Contains(other, pending.Authors);
         Assert.Equal(reviewing.Id, pending.Assignments[^1].Id);
     }
+
+    [Fact]
+    public void AReviewAssignmentStatedBeforeTheRevisionWhoseResultItNamesIsRefused()
+    {
+        // The review's subject and the authors it is judged against come from the same revisions, those recorded before it: a review
+        // assignment stated earlier than the revision that carries its subject names no result of the step's work as it then stood, and
+        // so never escapes that revision's authors, here the reviewer itself.
+        using var run = new ReleaseFlowFixture(options: new JsonObject { ["review"] = "independent" });
+        RecordEnvelope set = SetReviewed(run);
+        string other = Agent(run);
+        RecordEnvelope first = Assign(run, "release-commit", set);
+        Result(run, first, ("frozen-index", '3', "application/json"));
+        DateTimeOffset merged = run.Estate.Clock;
+        run.Estate.SetClock(merged.AddSeconds(30));
+        RecordEnvelope taken = Assign(run, "release-commit", set, supersedes: first.Id, contributor: other);
+        RecordEnvelope later = Result(run, taken, ("frozen-index", '5', "application/json"), by: other);
+        DateTimeOffset resume = run.Estate.Clock;
+        run.Estate.SetClock(merged.AddSeconds(4));
+        RecordEnvelope early = ReviewAssignment(run, other, later, set);
+        run.Estate.SetClock(resume);
+        Assert.True(GoalRules.Before(early, taken));
+        Assert.Contains(Errors(run, early), f => f.Code == "assignment.review" && f.Message.EndsWith($"result {later.Id} is neither.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ADecisionUnderASupersededRevisionCountsForNothingAndTheCurrentRevisionsDecisionStands()
+    {
+        // The position reads a decision step's decisions from its current assignments only, as the record rules for a later decision do:
+        // the gate's decider decides again under the revision that superseded the assignment, and that decision is the one taken.
+        using var run = new FlowFixture(FlowFixture.Gate(), subject: f => new JsonObject { ["recording"] = new JsonObject { ["type"] = "work-order", ["id"] = f.Work.Id } },
+            rolesOf: f => new JsonArray(FlowFixture.Role("writer", f.Estate.BuilderId), FlowFixture.Role("approver", f.Estate.OperatorId)));
+        run.Result(run.Assign("draft", run.Estate.BuilderId), "completed", ("lyrics", FlowFixture.Hash('a'), null));
+        RecordEnvelope first = run.Assign("gate", run.Estate.OperatorId);
+        RecordEnvelope ship = run.Decide(first, ["ship"], "Ship it.");
+        Assert.Equal(ship.Id, run.Step("gate").Decision!.Record!.Id);
+
+        RecordEnvelope second = run.Add("assignment", FlowFixture.AssignmentBody("gate", run.Estate.OperatorId), subject: run.Work.Reference, supersedes: first.Id);
+        RecordEnvelope drop = run.Decide(second, ["drop"], "Shelve it.");
+        Assert.Empty(run.Estate.Load().Findings.Where(f => f.Severity == Severity.Error).Select(f => f.ToString()));
+        FlowPosition.StepInstance gate = run.Step("gate");
+        Assert.Equal(("done", "taken", drop.Id), (gate.State, gate.Decision!.State, gate.Decision.Record!.Id));
+        Assert.Equal(["drop"], gate.Decision.Paths);
+        Assert.Equal("off", run.Step("release").State);
+
+        // The superseded revision's decision stays readable among the step's attempts.
+        Assert.Equal([(first.Id, ship.Id), (second.Id, drop.Id)], gate.Attempts.Select(a => (a.Assignment.Id, a.Result!.Id)).ToArray());
+    }
+
+    [Fact]
+    public void AReviewStepsSupersededContributorNeitherClosesItNorJudgesTheStepItReviews()
+    {
+        // A review step taken from one principal by superseding its assignment admits only the current contributor and the role's
+        // principals: the earlier contributor's pass closes nothing, and its failure takes no failure route.
+        using var run = new FlowFixture();
+        RecordEnvelope lyrics = run.Result(run.Assign("draft", run.Estate.BuilderId), "completed", ("lyrics", FlowFixture.Hash('a'), "text/markdown"));
+        string outsider = run.Add("principal", JsonNode.Parse("""{"kind":"agent","name":"Outside Agent","roles":["contributor"],"agent":{"vendor":"Another","product":"Another Agent"}}""")!.AsObject()).Id;
+        RecordEnvelope first = run.Assign("review-lyrics", outsider);
+        run.Add("assignment", FlowFixture.AssignmentBody("review-lyrics", run.Estate.OperatorId), subject: run.Work.Reference, supersedes: first.Id);
+
+        Verdict(run, lyrics, outsider, "pass");
+        FlowPosition.StepInstance review = run.Step("review-lyrics");
+        Assert.NotEqual("done", review.State);
+        Assert.Null(review.Review);
+
+        Verdict(run, lyrics, outsider, "fail");
+        Assert.Null(run.Step("draft").Failed);
+        Assert.Empty(run.Estate.Load().Findings.Where(f => f.Severity == Severity.Error).Select(f => f.ToString()));
+    }
+
+    [Fact]
+    public void APassOfASupersededRevisionsResultNeverSatisfiesTheCurrentResultsItemAtTheSameHash()
+    {
+        // Item versions are read from the step's current assignments: the index merged again from the repinned manifest is reviewed
+        // afresh even when its bytes match the earlier result's, which the Reviewer passed.
+        using var run = new ReleaseFlowFixture(options: new JsonObject { ["review"] = "independent" });
+        RecordEnvelope docs = Assign(run, "docs-set");
+        RecordEnvelope firstSet = Result(run, docs, ("manifest", '1', "application/json"), ("notes", '2', "text/markdown"));
+        Pass(run, firstSet);
+        RecordEnvelope merging = Assign(run, "release-commit", firstSet);
+        Pass(run, Result(run, merging, ("frozen-index", '3', "application/json")));
+        RecordEnvelope secondSet = Result(run, docs, ("manifest", '4', "application/json"), ("notes", '2', "text/markdown"));
+        Pass(run, secondSet);
+        Assert.Equal("stale", run.State("release-commit"));
+
+        RecordEnvelope repinned = Assign(run, "release-commit", secondSet, supersedes: merging.Id);
+        RecordEnvelope again = Result(run, repinned, ("frozen-index", '3', "application/json"));
+        FlowPosition.StepInstance merged = run.Step("release-commit");
+        Assert.Equal(("in-review", again.Id), (merged.State, merged.Result!.Id));
+        Assert.Equal("in-review", Assert.Single(merged.Items).State);
+        Assert.Equal(again.Id, Assert.Single(merged.Reviews).Subject.Id);
+        run.AssertValid();
+    }
+
+    [Fact]
+    public void AFailedResultUnderASupersededRevisionNeverCountsTowardConsecutiveFailures()
+    {
+        JsonObject flow = FlowFixture.Song();
+        JsonObject notes = FlowFixture.Step("notes", "work", "writer", optional: "on");
+        notes["after"] = new JsonArray();
+        flow["steps"]!.AsArray().Add(notes);
+        using var run = new FlowFixture(flow, run: false);
+        JsonObject body = run.GoalBody(new JsonObject { ["step.review-lyrics"] = "off" });
+        body["limits"] = new JsonObject { ["consecutiveFailures"] = 2 };
+        RecordEnvelope goal = run.Add("goal", body);
+        run.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activated for the test." }, subject: goal.Reference);
+
+        // The draft's abandoned result is under a revision the writer's assignment superseded; the notes' blocked result is one failure.
+        RecordEnvelope drafting = run.Assign("draft", run.Estate.BuilderId);
+        run.Result(drafting, "abandoned");
+        run.Add("assignment", FlowFixture.AssignmentBody("draft", run.Estate.BuilderId), subject: run.Work.Reference, supersedes: drafting.Id);
+        run.Result(run.Assign("notes", run.Estate.BuilderId), "blocked");
+        FlowPosition.Position position = FlowPosition.Derive(run.Estate.Load(), goal, run.Estate.Clock);
+        Assert.Empty(position.RunAttention);
+        Assert.Null(Assert.Single(position.Steps, s => s.Name == "draft").Failed);
+    }
+
+    [Fact]
+    public void AReviewOfAResultUnderAPlainPredecessorOfTheStepAssignmentStaysValid()
+    {
+        // A step's assignment chain is every revision of its current assignment, whatever an earlier revision names, as before 0.9.6: a
+        // plain assignment of the work order recorded before the run, then superseded by the step's assignment, carries the step's work.
+        using var run = new FlowFixture(run: false);
+        JsonObject plain = FlowFixture.AssignmentBody("draft", run.Estate.BuilderId);
+        plain.Remove("step");
+        RecordEnvelope before = run.Add("assignment", plain, subject: run.Work.Reference);
+        RecordEnvelope lyrics = run.Result(before, "completed", ("lyrics", FlowFixture.Hash('a'), "text/markdown"));
+        RecordEnvelope goal = run.Add("goal", run.GoalBody(new JsonObject { ["review"] = "independent", ["step.review-lyrics"] = "off" }));
+        run.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activated for the test." }, subject: goal.Reference);
+        RecordEnvelope taken = run.Add("assignment", FlowFixture.AssignmentBody("draft", run.Estate.BuilderId), subject: run.Work.Reference, supersedes: before.Id);
+
+        RecordEnvelope reviewing = run.Add("assignment", new JsonObject
+        {
+            ["contributor"] = run.Estate.OperatorId,
+            ["step"] = new JsonObject
+            {
+                ["key"] = "draft",
+                ["review"] = new JsonObject { ["items"] = new JsonArray("lyrics"), ["subject"] = new JsonObject { ["type"] = lyrics.Type, ["id"] = lyrics.Id, ["hash"] = lyrics.ComputedHash } },
+            },
+            ["brief"] = FlowFixture.AssignmentBody("draft", run.Estate.OperatorId)["brief"]!.DeepClone(),
+        }, subject: run.Work.Reference);
+        EstateModel model = run.Estate.Load();
+        Assert.DoesNotContain(model.Findings, f => f.Severity == Severity.Error && f.Location.StartsWith(reviewing.ExpectedPath, StringComparison.Ordinal));
+        Assert.Empty(model.Findings.Where(f => f.Severity == Severity.Error).Select(f => f.ToString()));
+        FlowPosition.StepInstance draft = Assert.Single(FlowPosition.Derive(model, goal, run.Estate.Clock).Steps, s => s.Name == "draft");
+        Assert.Equal(taken.Id, draft.Assignment!.Id);
+        Assert.Equal([before.Id], draft.Attempts.Select(a => a.Assignment.Id).ToArray());
+    }
+
+    /// <summary>The placed work accepted, the guides checked and the set prepared and passed by the Reviewer: the result that carries its manifest.</summary>
+    private static RecordEnvelope SetReviewed(ReleaseFlowFixture run)
+    {
+        run.Accept(run.First);
+        run.Accept(run.Second);
+        run.GuidesChecked();
+        RecordEnvelope set = Result(run, Assign(run, "docs-set"), ("manifest", '1', "application/json"), ("notes", '2', "text/markdown"));
+        Pass(run, set);
+        return set;
+    }
+
+    /// <summary>Another agent principal, on another harness than the builder's, named in the reviewer role.</summary>
+    private static string Agent(ReleaseFlowFixture run) =>
+        run.Add("principal", JsonNode.Parse("""{"kind":"agent","name":"Second Agent","roles":["reviewer"],"agent":{"vendor":"Another","product":"Another Agent"}}""")!.AsObject()).Id;
+
+    /// <summary>An agent's review of a result with an outcome, signed as that agent.</summary>
+    private static void Verdict(FlowFixture run, RecordEnvelope result, string reviewer, string outcome) =>
+        run.Estate.Add("review", reviewer, new JsonObject { ["independence"] = "independent-agent", ["outcome"] = outcome, ["summary"] = "Reviewed it.", ["findings"] = new JsonArray() }.ToJsonString(), result.Reference);
 
     /// <summary>An assignment of a step to the builder, or another contributor, pinning the set's manifest when given, as a revision when it supersedes one.</summary>
     private static RecordEnvelope Assign(ReleaseFlowFixture run, string step, RecordEnvelope? manifest = null, string? supersedes = null, string? contributor = null)

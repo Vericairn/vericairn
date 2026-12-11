@@ -243,7 +243,10 @@ public static partial class FlowPosition
         /// <summary>The instance in words: key, or key[item].</summary>
         public string Name => Ref.ToString();
 
-        /// <summary>Every attempt at its work, under each assignment that carried it, oldest first: no attempt or result is ever lost.</summary>
+        /// <summary>
+        /// Every attempt at its work, under each assignment that carried it, oldest first: no attempt or result is ever lost. From 0.9.6
+        /// (FIX-207) that includes every superseded revision of the step's current assignments.
+        /// </summary>
         public IReadOnlyList<AttemptState> Attempts { get; init; } = [];
 
         /// <summary>The agent runs its work has had, charged, counted against the goal's attempts per step across every assignment of it.</summary>
@@ -605,6 +608,7 @@ public static partial class FlowPosition
         private readonly Dictionary<string, FlowTiming> timings = new(StringComparer.Ordinal);
         private readonly Dictionary<FlowRuns.StepRef, StepInstance> derived = [];
         private readonly Dictionary<FlowRuns.StepRef, List<RecordEnvelope>> held;
+        private readonly Dictionary<FlowRuns.StepRef, List<RecordEnvelope>> history;
         private readonly Dictionary<FlowRuns.StepRef, RecordEnvelope> holders;
         private readonly Dictionary<FlowRuns.StepRef, List<RecordEnvelope>> reviewing;
         private readonly Dictionary<FlowRuns.StepRef, Failure> failures = [];
@@ -628,11 +632,12 @@ public static partial class FlowPosition
             judging = discounted is null;
             List<(FlowRuns.StepRef Ref, RecordEnvelope Assignment)> stepped = work is null ? []
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
-            // From 0.9.6 (FIX-207) held keeps every revision of each step assignment too, so that one superseded to repin its inputs keeps
-            // its attempts and results in the step's history, its authors among the step's authors.
-            held = work is null ? [] : Routing.Revisions(model, work).Where(a => FlowRuns.StepOf(a) is { Review: false }).GroupBy(a => FlowRuns.StepOf(a)!)
-                .ToDictionary(g => g.Key, g => g.ToList());
-            // From 0.9.4 (ID-11): who holds each step now is the holder rule's; held keeps every assignment, for authorship and history.
+            // From 0.9.4 (ID-11): who holds each step now is the holder rule's; held keeps every current assignment, for its history.
+            held = stepped.Where(s => !s.Ref.Review).GroupBy(s => s.Ref).ToDictionary(g => g.Key, g => g.Select(s => s.Assignment).ToList());
+            // From 0.9.6 (FIX-207) history keeps every revision of each step's current assignments, so that one superseded to repin its
+            // inputs keeps its attempts and results readable and its authors among the step's authors. Everything else reads held: the
+            // step's decisions, its review step's reviewers and judges, its failures, provenance and the versions of its items.
+            history = held.ToDictionary(h => h.Key, h => Routing.Revisions(model, h.Value).ToList());
             holders = work is null ? [] : Routing.Holding(model, work).Where(a => FlowRuns.StepOf(a) is { Review: false }).GroupBy(a => FlowRuns.StepOf(a)!)
                 .ToDictionary(g => g.Key, g => g.Last());
             reviewing = stepped.Where(s => s.Ref.Review).GroupBy(s => s.Ref.Work).ToDictionary(g => g.Key, g => g.Select(s => s.Assignment).ToList());
@@ -1012,7 +1017,7 @@ public static partial class FlowPosition
                 .Concat(items.Where(i => i.Satisfied).SelectMany(i => i.Evidence.Prepend(i.Review)))
                 .OfType<RecordEnvelope>().Select(r => (DateTimeOffset?)r.AtTime).Max() : null;
             List<Input> inputs = Inputs(step, item, holder, complete && holder is null ? doneAt : null);
-            List<AttemptState> attempts = AttemptsOf(assignments);
+            List<AttemptState> attempts = AttemptsOf(history.GetValueOrDefault(reference) ?? []);
             List<AgentRuns.Run> carried = RunsOf(assignments);
             int used = carried.Count(r => r.Charged);
 
@@ -1041,7 +1046,7 @@ public static partial class FlowPosition
                 // turned off settles the steps after it: the step counts as done no earlier than that revision, unless the item was
                 // satisfied before it, so no step after it reads asked from an earlier result that lacked the item.
                 RecordEnvelope? judged = step.Reserved is not null ? (result is not null && IsReservedAct(model, result) ? result : null) : result;
-                IReadOnlySet<string> authors = FlowRuns.Authors(model, assignments);
+                IReadOnlySet<string> authors = AuthorsOf(reference);
                 RecordEnvelope? stepReview = step.Kind == "review" ? review : null;
                 List<string> reasons = [Completed(step, result, review, done)];
                 if (ItemsTurnedOff(step, output => Judge(step, output, judged, done, assignments, reviews, authors, stepReview, on: true)) is { } settled && doneAt is DateTimeOffset finished && settled.At > finished)
@@ -1884,7 +1889,6 @@ public static partial class FlowPosition
         /// </summary>
         private Failure? FailureOf(FlowStep step, string? item)
         {
-            List<RecordEnvelope> assignments = held.GetValueOrDefault(new FlowRuns.StepRef(step.Key, item)) ?? [];
             RecordEnvelope? holder = holders.GetValueOrDefault(new FlowRuns.StepRef(step.Key, item));
             RecordEnvelope? result = holder is null ? null : LatestResult(holder);
             if (result is null)
@@ -1897,7 +1901,7 @@ public static partial class FlowPosition
                 return new Failure(result, $"its result {result.Id} is {EstateModel.BodyString(result, "outcome")}", step.FailureRoute);
             }
 
-            RecordEnvelope? verdict = Verdicts(step, item, assignments, result).Where(r => EstateModel.BodyString(r, "outcome") == "fail")
+            RecordEnvelope? verdict = Verdicts(step, item, result).Where(r => EstateModel.BodyString(r, "outcome") == "fail")
                 .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
             return verdict is null ? null : new Failure(verdict, $"review {verdict.Id} failed {verdict.Subject!.Type} {verdict.Subject.Id}", step.FailureRoute);
         }
@@ -1907,7 +1911,7 @@ public static partial class FlowPosition
         {
             List<RecordEnvelope> assignments = held.GetValueOrDefault(new FlowRuns.StepRef(step.Key, item)) ?? [];
             Func<RecordEnvelope, bool> judges = Judges(step, item);
-            IReadOnlySet<string> authors = FlowRuns.Authors(model, assignments);
+            IReadOnlySet<string> authors = AuthorsOf(new FlowRuns.StepRef(step.Key, item));
             foreach (AttemptState attempt in AttemptsOf(assignments).Where(a => a.Result is not null))
             {
                 if (attempt.Outcome is "blocked" or "abandoned")
@@ -1930,9 +1934,9 @@ public static partial class FlowPosition
         /// The verdicts that stand on a work step instance's latest work: for each subject, its current result or a record item it produced,
         /// the latest review of it by a principal who judges the step and is not its author.
         /// </summary>
-        private IEnumerable<RecordEnvelope> Verdicts(FlowStep step, string? item, List<RecordEnvelope> assignments, RecordEnvelope result)
+        private IEnumerable<RecordEnvelope> Verdicts(FlowStep step, string? item, RecordEnvelope result)
         {
-            IReadOnlySet<string> authors = FlowRuns.Authors(model, assignments);
+            IReadOnlySet<string> authors = AuthorsOf(new FlowRuns.StepRef(step.Key, item));
             Func<RecordEnvelope, bool> judges = Judges(step, item);
             var subjects = new List<IReadOnlyList<string>> { model.Chain(model.Latest(result)) };
             IReadOnlyDictionary<string, string> bindings = FlowRuns.Bindings(model, goal, flow, step, item, input => Carrier(input, item));
@@ -2399,6 +2403,13 @@ public static partial class FlowPosition
             assignments.SelectMany(a => WorkView.AttemptsOf(model, a).Select(t => new AttemptState(a, t, WorkView.ResultOf(model, t))))
                 .OrderBy(t => t.Attempt.At, StringComparer.Ordinal).ThenBy(t => t.Attempt.Id, StringComparer.Ordinal).ToList();
 
+        /// <summary>
+        /// The authors of a step instance's work (<see cref="FlowRuns.Authors"/>): from 0.9.6 (FIX-207) over every revision of its current
+        /// assignments, so that a principal whose assignment of the step was superseded stays an author, as the record rules judge a review
+        /// assignment.
+        /// </summary>
+        private IReadOnlySet<string> AuthorsOf(FlowRuns.StepRef reference) => FlowRuns.Authors(model, history.GetValueOrDefault(reference) ?? []);
+
         /// <summary>The agent runs on a step's assignments, any revision of them, oldest first.</summary>
         private List<AgentRuns.Run> RunsOf(IEnumerable<RecordEnvelope> assignments)
         {
@@ -2417,7 +2428,7 @@ public static partial class FlowPosition
         private Closing Completion(FlowStep step, string? item, List<RecordEnvelope> assignments, List<RecordEnvelope> reviews, RecordEnvelope? result, List<Check> done)
         {
             bool doneMet = done.All(d => d.Verdict.Value == "met");
-            IReadOnlySet<string> authors = FlowRuns.Authors(model, assignments);
+            IReadOnlySet<string> authors = AuthorsOf(new FlowRuns.StepRef(step.Key, item));
 
             // A reserved act closes only on the records of the operator's act: its done predicates, counted from the operator's records,
             // and its items; a result counts only when the operator recorded it. No agent's work or claim closes it (design/flow.md § 8).
@@ -2437,7 +2448,7 @@ public static partial class FlowPosition
             {
                 StepInstance? reviewed = step.Inputs.Where(i => i.Step is not null).Select(i => Producer(i, item)).FirstOrDefault();
                 RecordEnvelope? subject = reviewed?.Result;
-                stepReview = subject is null ? null : Passing(subject, FlowRuns.Authors(model, held.GetValueOrDefault(reviewed!.Ref) ?? []), flow.Role(step.Role)?.Holder == "person", Reviewers(step, assignments));
+                stepReview = subject is null ? null : Passing(subject, AuthorsOf(reviewed!.Ref), flow.Role(step.Role)?.Holder == "person", Reviewers(step, assignments));
             }
             else if (step.Kind == "work" && result is not null)
             {

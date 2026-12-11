@@ -774,29 +774,28 @@ public static partial class Routing
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-207): every revision of a work order's current assignments (<see cref="Assignments(EstateModel, RecordEnvelope)"/>),
-    /// each once, oldest first by the time each states: the assignment chains, superseded revisions included, so that an assignment
-    /// superseded to repin a step's inputs keeps its attempts and results in the step's history and its authors.
-    /// </summary>
-    internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope order)
-    {
-        ArgumentNullException.ThrowIfNull(model);
-        ArgumentNullException.ThrowIfNull(order);
-        return Assignments(model, order).SelectMany(a => model.Chain(a)).Distinct(StringComparer.Ordinal)
-            .Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(a => a.Type == "assignment")
-            .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).ToList();
-    }
-
-    /// <summary>
-    /// From 0.9.6 (FIX-207): one step's assignment chain: of <see cref="Revisions(EstateModel, RecordEnvelope)"/>, each revision that names
-    /// the step (of a run's work order the same flow step and item, its review apart; of any other work order none), oldest first. Who
-    /// holds the step now, and so whose newest result the step reads, stays <see cref="Holding(EstateModel, RecordEnvelope, FlowRuns.StepRef?)"/>'s.
+    /// From 0.9.6 (FIX-207): one step's assignment chains: every revision of each current assignment of the step
+    /// (<see cref="Assignments(EstateModel, RecordEnvelope, FlowRuns.StepRef?)"/>), whatever an earlier revision names, each once, oldest
+    /// first by the time each states. A step assignment superseded to repin its inputs keeps its attempts and results here, for the
+    /// step's history, its authors and a review's subject. Everything else about the step, who holds it and whose newest result it reads
+    /// (<see cref="Holding(EstateModel, RecordEnvelope, FlowRuns.StepRef?)"/>), its decisions, its failures and the versions of its items,
+    /// still reads its current assignments only.
     /// </summary>
     internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope order, FlowRuns.StepRef? step)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(order);
-        return [.. Revisions(model, order).Where(a => FlowRuns.StepOf(a) == step)];
+        return Revisions(model, Assignments(model, order, step));
+    }
+
+    /// <summary>From 0.9.6 (FIX-207): every revision of some assignments, each once, oldest first by the time each states.</summary>
+    internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, IEnumerable<RecordEnvelope> assignments)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(assignments);
+        return assignments.SelectMany(a => model.Chain(a)).Distinct(StringComparer.Ordinal)
+            .Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(a => a.Type == "assignment")
+            .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>
