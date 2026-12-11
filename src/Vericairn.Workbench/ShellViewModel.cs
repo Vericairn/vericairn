@@ -609,11 +609,19 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             : selectedActing is not null && selectedActing.Principal == id
             ? $"{name} (device {selectedActing.Name ?? selectedActing.Id})"
             : (await SignaturesRequiredAsync(cancellationToken: cancellationToken).ConfigureAwait(true))
-                ? $"{name} (named with --as; no admitted device of this principal is held here, so writes will be refused)"
-                : $"{name} (named with --as; no device of this principal is held here, so its records will be unsigned)";
+                ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here)"
+                : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here)";
         Raise(nameof(ActingPrincipalId));
         return principal;
     }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-205), the whole acting line in the inspector, for a keyboard user who reaches the target bar's acting line, which a
+    /// narrow window shortens. From 0.9.6 a line for a principal named with --as leads with what happens to its writes.
+    /// </summary>
+    public void InspectActing() => Inspector = "Who acts: " + ActingPrincipal + "." + (ActingPrincipalId is null
+        ? " Workbench writes nothing until a principal acts; the chooser beside this line lists the admitted devices held on this machine."
+        : " Workbench's writes are authored as this principal; the chooser beside this line lists the admitted devices held on this machine.");
 
     /// <summary>Whether the estate's current policy requires every record to be signed, read as the runtime reads it.</summary>
     private async Task<bool> SignaturesRequiredAsync(CancellationToken cancellationToken = default)

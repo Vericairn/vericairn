@@ -14,11 +14,15 @@ namespace Vericairn.Workbench.Tests;
 /// </summary>
 internal static class Keys
 {
-    /// <summary>Focuses the control with an automation name (the platform's Tab traversal is not reproduced headless from a focused control).</summary>
+    /// <summary>
+    /// Focuses the control with an automation name (the platform's Tab traversal is not reproduced headless from a focused control). From
+    /// 0.9.6 (FIX-205) each center tab is named for its document's title, which can be a control's name inside it, such as "Readable
+    /// collections"; the tab itself is never the control meant, so tabs are passed over.
+    /// </summary>
     public static void Focus(Window window, string automationName)
     {
         window.UpdateLayout();
-        InputElement target = window.GetVisualDescendants().OfType<InputElement>().First(i => Avalonia.Automation.AutomationProperties.GetName(i) == automationName && i.IsEffectivelyVisible);
+        InputElement target = window.GetVisualDescendants().OfType<InputElement>().First(i => i is not TabItem && Avalonia.Automation.AutomationProperties.GetName(i) == automationName && i.IsEffectivelyVisible);
         target.Focus();
     }
 

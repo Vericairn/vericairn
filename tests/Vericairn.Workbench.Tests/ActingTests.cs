@@ -85,7 +85,7 @@ public class ActingTests(HeadlessFixture fixture)
         await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(reviewer, shell.ActingPrincipalId);
         Assert.Null(shell.SelectedActing);
-        Assert.Equal("Reviewer (named with --as; no admitted device of this principal is held here, so writes will be refused)", shell.ActingPrincipal);
+        Assert.Equal("Reviewer: writes will be refused (named with --as; no admitted device of this principal is held here)", shell.ActingPrincipal);
     }
 
     private static string Device(string root, string principal, string name, string op)

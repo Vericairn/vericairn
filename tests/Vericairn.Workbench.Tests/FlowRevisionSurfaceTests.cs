@@ -79,6 +79,31 @@ public class FlowRevisionSurfaceTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public void EachKindOfDoneStepNamesTheRecordThatSettledIt()
+    {
+        using var goal = System.Text.Json.JsonDocument.Parse("""
+            {"status":"active","goal":{"id":"G3","body":{"title":"Decide and ship"}},
+             "flow":{"pin":{"id":"example/flow","version":"1.0.0","hash":"sha256:0123"},"available":true,"complete":false,"steps":[
+               {"key":"gate","kind":"decision","state":"done","reasons":["decided: path ship (publish), by Operator, a person at 2026-12-11T10:00:00Z"],
+                "result":{"type":"result","id":"R1","hash":"sha256:aaaa"},
+                "decision":{"state":"decided","decider":"person","record":{"type":"result","id":"R1","hash":"sha256:aaaa"},"review":{"type":"review","id":"V1","hash":"sha256:bbbb"}}},
+               {"key":"publish","kind":"operation","state":"done","reasons":["done"],"result":{"type":"result","id":"R2","hash":"sha256:cccc"}},
+               {"key":"watch","kind":"effect","state":"done","reasons":["its done predicates hold"]},
+               {"key":"tidy","kind":"effect","state":"done","reasons":["done"]},
+               {"key":"later","kind":"work","state":"blocked","reasons":["it waits on publish"],"result":{"type":"result","id":"R3","hash":"sha256:dddd"}}]}}
+            """);
+        using var next = System.Text.Json.JsonDocument.Parse("""
+            {"format":"vericairn.next/1","next":null,"steps":[
+              {"key":"gate","title":"Decide","status":"done"},{"key":"publish","title":"Publish","status":"done"},{"key":"watch","title":"Watch","status":"done"},
+              {"key":"tidy","title":"Tidy","status":"done"},{"key":"later","title":"Later","status":"blocked"}]}
+            """);
+        GoalPresentation view = GoalPresentation.From(goal.RootElement, next.RootElement);
+        Assert.Equal(
+            ["Settled by decision result R1 at sha256:aaaa and review V1 at sha256:bbbb.", "Settled by result R2 at sha256:cccc.", "Settled: its done predicates hold.", null, null],
+            view.Steps.Select(s => s.Settled));
+    }
+
+    [Fact]
     public async Task TheGoalsPageShowsTheFlowRevisionAndTheRecordsThatSettledTheSteps()
     {
         using FlowFixture run = Starter();

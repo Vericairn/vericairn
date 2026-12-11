@@ -3,6 +3,7 @@
 
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -63,7 +64,26 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                         Assert.True(text.Bounds.Width >= whole.DesiredSize.Width - 0.5, $"{text.Name} is shortened at the default width: {text.Bounds.Width} of {whole.DesiredSize.Width}");
                     }
                 }
+
+                // The acting line leads with what happens to writes, and keeps room for that part whole, at the default and the smallest width.
+                string acting = window.ActingText.Text!;
+                Assert.StartsWith("Sample Approver: ", acting, StringComparison.Ordinal);
+                string consequence = acting[..acting.IndexOf(" (named with --as", StringComparison.Ordinal)];
+                var lead = new TextBlock { Text = consequence, FontFamily = window.ActingText.FontFamily, FontSize = window.ActingText.FontSize };
+                lead.Measure(Size.Infinity);
+                Assert.True(window.ActingText.Bounds.Width >= lead.DesiredSize.Width - 0.5, $"the acting line is {window.ActingText.Bounds.Width} wide; '{consequence}' needs {lead.DesiredSize.Width}");
+                Assert.Equal(acting, AutomationProperties.GetName(window.ActingText));
+
             });
+
+            // Tab meets the acting chooser, then the acting line, then the record box, as the chooser came before the box at the base.
+            Assert.Same(window.ActingText, await fixture.Ui(() => { window.ActingBox.Focus(); return window.FocusManager!.FindNextElement(NavigationDirection.Next, new FindNextElementOptions()); }));
+            Assert.Same(window.RecordIdBox, await fixture.Ui(() => { window.ActingText.Focus(); return window.FocusManager!.FindNextElement(NavigationDirection.Next, new FindNextElementOptions()); }));
+
+            // A keyboard user who reaches the acting line reads it whole in the inspector, however short the window made it.
+            await fixture.Ui(() => window.ActingText.Focus());
+            Assert.Contains(shell.ActingPrincipal, shell.Inspector, StringComparison.Ordinal);
+            await fixture.Ui(() => { window.Focus(); window.KeyPress(Key.G, RawInputModifiers.Meta, PhysicalKey.G, null); });
 
             // What is typed there opens that record.
             await fixture.UiAsync(async () =>
@@ -110,6 +130,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 AssertInWindow(window, window.HomePanel);
             });
 
+            // From the navigation, Cmd+2, Focus documents, reaches the tab open beside Home rather than Home's attention list. (Headless, a
+            // control focused earlier can keep its focused state, so the deciding check is that the attention list does not take the keyboard.)
+            await fixture.Ui(() => window.KeyPress(Key.D1, RawInputModifiers.Meta, PhysicalKey.Digit1, null));
+            Assert.True(await fixture.Ui(() => window.Navigation.IsKeyboardFocusWithin));
+            await fixture.Ui(() => window.KeyPress(Key.D2, RawInputModifiers.Meta, PhysicalKey.Digit2, null));
+            Assert.False(await fixture.Ui(() => window.AttentionList.IsKeyboardFocusWithin), "Cmd+2 went to Home's attention list, not the tab open beside Home");
+            Assert.True(await fixture.Ui(() => window.DocumentTabs.IsKeyboardFocusWithin), "Cmd+2 did not reach the tab open beside Home");
+
             // More center tabs of several kinds, each opened by its shortcut, then Records from the navigation.
             foreach ((Key key, PhysicalKey physical, RawInputModifiers modifiers) in new[]
             {
@@ -134,25 +162,29 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             });
             Assert.Equal(["Goals", "Progress", "Result inbox", "Hand-over and resume", "Runtime", "Records"], shell.Documents.Select(d => d.Title));
 
-            // Every tab carries its own close control, named for the tab and of the compact minimum.
+            // Every tab is announced by its title, and carries its own close control, named for the tab and of the compact minimum.
             await fixture.Ui(() =>
             {
                 window.UpdateLayout();
                 foreach (Document document in shell.Documents)
                 {
+                    TabItem tab = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>(), t => ReferenceEquals(t.DataContext, document));
+                    Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
                     Button close = CloseControl(window, document);
                     Assert.True(close.IsEffectivelyVisible, document.Title);
                     Assert.True(close.Bounds.Width >= 24 && close.Bounds.Height >= 24, $"{document.Title}: {close.Bounds.Size}");
                     Assert.Equal("Close " + document.Title, AutomationProperties.GetName(close));
+                    Assert.Equal("Close " + document.Title, ControlAutomationPeer.CreatePeerForElement(close).GetName());
                 }
             });
 
-            // A tab's close control closes that tab even when another is open, and the open one stays open.
+            // A tab's close control closes that tab even when another is open; the open one stays open and keeps the keyboard.
             Document goals = shell.Documents[0];
             Document open = shell.SelectedDocument!;
             await fixture.Ui(() => Click(CloseControl(window, goals)));
             Assert.DoesNotContain(goals, shell.Documents);
             Assert.Same(open, shell.SelectedDocument);
+            Assert.True(await fixture.Ui(() => window.DocumentTabs.IsKeyboardFocusWithin), "the keyboard was left nowhere after a tab's own control closed it");
 
             // Cmd+W, as on macOS, closes the open tab, and the tab beside it opens.
             await fixture.UiAsync(async () =>
@@ -163,6 +195,18 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             Document closing = shell.SelectedDocument!;
             Document beside = shell.Documents[2];
             await fixture.Ui(() => window.KeyPress(Key.W, RawInputModifiers.Meta, PhysicalKey.W, null));
+            Assert.DoesNotContain(closing, shell.Documents);
+            Assert.Same(beside, shell.SelectedDocument);
+
+            // View, then Close the open tab, does the same.
+            closing = shell.SelectedDocument!;
+            beside = shell.Documents[shell.Documents.IndexOf(closing) + 1];
+            await fixture.Ui(() =>
+            {
+                MenuItem item = Assert.Single(window.MainMenu.GetLogicalDescendants().OfType<MenuItem>(), m => Equals(m.Header, "_Close the open tab"));
+                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+            });
             Assert.DoesNotContain(closing, shell.Documents);
             Assert.Same(beside, shell.SelectedDocument);
 
@@ -180,6 +224,50 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             await fixture.UiAsync(() => shell.PendingOperation);
             await fixture.Ui(() => window.KeyPress(Key.W, RawInputModifiers.Control, PhysicalKey.W, null));
             Assert.Empty(shell.Documents);
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+    }
+
+    [Fact]
+    public async Task AtTheSmallestWindowEachTabsCloseControlStaysInsideTheTabStrip()
+    {
+        string root = Seed.Temp("wb-tabs-small");
+        Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-small-prefs")));
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell) { Width = 720, Height = 480 }; w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+
+            // Tabs with the longest titles, in the center at its narrowest, with both side panels shown.
+            foreach ((Key key, RawInputModifiers modifiers) in new[] { (Key.H, RawInputModifiers.Meta | RawInputModifiers.Shift), (Key.I, RawInputModifiers.Meta) })
+            {
+                await fixture.UiAsync(async () =>
+                {
+                    window.Focus();
+                    window.KeyPress(key, modifiers, key == Key.H ? PhysicalKey.H : PhysicalKey.I, null);
+                    await shell.PendingOperation;
+                });
+            }
+
+            Assert.Equal(["Hand-over and resume", "Result inbox"], shell.Documents.Select(d => d.Title));
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                Rect strip = new Rect(window.DocumentTabs.Bounds.Size).TransformToAABB(window.DocumentTabs.TransformToVisual(window)!.Value);
+                foreach (Document document in shell.Documents)
+                {
+                    Button close = CloseControl(window, document);
+                    Rect bounds = new Rect(close.Bounds.Size).TransformToAABB(close.TransformToVisual(window)!.Value);
+                    Assert.True(bounds.Left >= strip.Left - 0.5 && bounds.Right <= strip.Right + 0.5, $"the close control of {document.Title} at {bounds} leaves the tab strip at {strip}");
+                    AssertInWindow(window, close);
+                    TabItem tab = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>(), t => ReferenceEquals(t.DataContext, document));
+                    Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
+                }
+            });
         }
         finally
         {
@@ -249,10 +337,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>().Where(t => ReferenceEquals(t.DataContext, document))
             .SelectMany(t => t.GetVisualDescendants().OfType<Button>()), b => AutomationProperties.GetName(b)?.StartsWith("Close ", StringComparison.Ordinal) == true);
 
-    /// <summary>Clicks a control as the repository's headless tests do: its click event, since headless drawing renders no scene to hit-test.</summary>
+    /// <summary>
+    /// Clicks a control as the repository's headless tests do, by its click event, since headless drawing renders no scene to hit-test;
+    /// it takes the keyboard first, as a pointer press on it does.
+    /// </summary>
     private static void Click(Button control)
     {
         Assert.True(control.IsEffectivelyEnabled && control.IsEffectivelyVisible);
+        Assert.True(control.Focus(), "the control did not take the keyboard");
         control.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
     }

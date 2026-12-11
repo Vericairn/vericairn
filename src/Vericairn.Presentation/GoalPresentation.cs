@@ -321,21 +321,26 @@ public sealed class GoalPresentation
     }
 
     /// <summary>
-    /// What settled each done step of a run, by its name, from the run's position: a work step's result and the review that passed the
-    /// step, each by id and hash, or the runtime's own reason when no record settled it (its done predicates hold).
+    /// What settled each done step of a run, by its name, from the run's position, each record by id and hash: a decision step's decision
+    /// and a review of it; a review step's review; any other step's result and the review that passed it. Where no record settled a step
+    /// (its done predicates hold) the runtime's own reason stands in, and nothing when the runtime gives no more than "done".
     /// </summary>
     private static Dictionary<string, string> Settlements(JsonElement flow)
     {
         var settled = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (JsonElement step in Items(flow, "steps").Where(s => Str(s, "state") == "done"))
         {
+            string? kind = Str(step, "kind");
+            JsonElement decision = Obj(step, "decision");
+            JsonElement carrier = kind == "decision" && Obj(decision, "record").ValueKind == JsonValueKind.Object ? Obj(decision, "record") : kind == "review" ? default : Obj(step, "result");
+            JsonElement passed = Obj(step, "review").ValueKind == JsonValueKind.Object ? Obj(step, "review") : Obj(decision, "review");
             var records = new List<string>();
-            if (Str(step, "kind") == "work" && Reference(Obj(step, "result")) is string result)
+            if (Reference(carrier) is string result)
             {
-                records.Add(result);
+                records.Add(kind == "decision" ? "decision " + result : result);
             }
 
-            if (Reference(Obj(step, "review")) is string review)
+            if (Reference(passed) is string review)
             {
                 records.Add(review);
             }

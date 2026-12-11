@@ -55,10 +55,11 @@
       </MenuItem>
     </Menu>
 
-    <!-- From 0.9.6 (FIX-205) the record box keeps its width at the right of the target bar, so Cmd+G (Ctrl+G) always lands in a box in view,
-         and the context beside it takes two short rows: the estate, its runtime and its pin; then the acting principal's chooser, the
-         freshness and who acts. At the default width each part shows in full; in a narrower window a text shortens with an ellipsis, last
-         in each row first, and its tooltip gives it whole, rather than the bar drawing past the window's edge. -->
+    <!-- From 0.9.6 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
+         (MainWindow.OnTargetBarSized), so Cmd+G (Ctrl+G) always lands in a box in view; the context beside it takes two short rows: the
+         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. At the default width the usual
+         context shows in full; where a part does not fit it shortens with an ellipsis, the last in its row first, and its tooltip gives it
+         whole. The acting line leads with what happens to writes, and it is a Tab stop that shows its whole text in the inspector. -->
     <Border DockPanel.Dock="Top" Name="TargetBar" Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1" AutomationProperties.Name="Target context">
       <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
         <DockPanel Grid.Row="0" Grid.Column="0" Name="TargetContext" LastChildFill="False" VerticalAlignment="Center">
@@ -66,7 +67,6 @@
           <TextBlock DockPanel.Dock="Left" Name="RuntimeText" Text="{Binding RuntimeLabel}" ToolTip.Tip="{Binding RuntimeLabel}" TextTrimming="CharacterEllipsis" Margin="0,0,18,0" VerticalAlignment="Center" />
           <TextBlock DockPanel.Dock="Left" Name="PinText" Text="{Binding Pin}" ToolTip.Tip="{Binding Pin}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         </DockPanel>
-        <TextBox Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Name="RecordIdBox" PlaceholderText="Record id, then Enter" Width="300" MinHeight="28" Margin="18,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="Open a record by id" />
         <DockPanel Grid.Row="1" Grid.Column="0" Name="ActingContext" LastChildFill="False" Margin="0,2,0,0">
           <ComboBox DockPanel.Dock="Left" Name="ActingBox" ItemsSource="{Binding ActingCandidates}" SelectedItem="{Binding SelectedActing}" MinHeight="24" MinWidth="160" Padding="8,2" Margin="0,0,18,0" IsVisible="{Binding HasEstate}" AutomationProperties.Name="Acting principal (admitted devices held here)">
             <ComboBox.ItemTemplate>
@@ -75,9 +75,10 @@
               </DataTemplate>
             </ComboBox.ItemTemplate>
           </ComboBox>
-          <TextBlock DockPanel.Dock="Left" Name="FreshnessText" Text="{Binding Freshness}" ToolTip.Tip="{Binding Freshness}" TextTrimming="CharacterEllipsis" Margin="0,0,18,0" VerticalAlignment="Center" />
-          <TextBlock DockPanel.Dock="Left" Name="ActingText" Text="{Binding ActingPrincipal}" ToolTip.Tip="{Binding ActingPrincipal}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <SelectableTextBlock DockPanel.Dock="Left" Name="ActingText" Text="{Binding ActingPrincipal}" ToolTip.Tip="{Binding ActingPrincipal}" TextTrimming="CharacterEllipsis" MaxWidth="420" MinHeight="24" Margin="0,0,18,0" VerticalAlignment="Center" Focusable="True" GotFocus="OnActingTextFocused" AutomationProperties.Name="{Binding ActingPrincipal}" />
+          <TextBlock DockPanel.Dock="Left" Name="FreshnessText" Text="{Binding Freshness}" ToolTip.Tip="{Binding Freshness}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         </DockPanel>
+        <TextBox Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Name="RecordIdBox" PlaceholderText="Record id, then Enter" Width="300" MinHeight="28" Margin="18,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="Open a record by id" />
       </Grid>
     </Border>
 
@@ -252,16 +253,23 @@
             </ScrollViewer>
           </Border>
           <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" AutomationProperties.Name="Documents">
+            <!-- From 0.9.6 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
+            <TabControl.ItemContainerTheme>
+              <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
+                <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+              </ControlTheme>
+            </TabControl.ItemContainerTheme>
             <TabControl.ItemTemplate>
-              <!-- From 0.9.6 (FIX-205) every center tab closes by its own control, and the open one by Cmd+W (Ctrl+W). -->
+              <!-- From 0.9.6 (FIX-205) every center tab closes by its own control, docked inside the header with the title shortened before it,
+                   and the open one by Cmd+W (Ctrl+W). -->
               <DataTemplate x:DataType="local:Document">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <TextBlock Text="{Binding Title}" MinHeight="24" VerticalAlignment="Center" />
-                  <Button Classes="close-tab" Content="×" Click="OnCloseTab" MinWidth="24" MinHeight="24" Padding="0" VerticalAlignment="Center"
+                <DockPanel LastChildFill="True">
+                  <Button DockPanel.Dock="Right" Classes="close-tab" Content="×" Click="OnCloseTab" MinWidth="24" MinHeight="24" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
                           HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0"
                           ToolTip.Tip="Close this tab (Cmd+W on macOS, Ctrl+W on Windows and Linux)"
                           AutomationProperties.Name="{Binding Title, StringFormat='Close {0}'}" />
-                </StackPanel>
+                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MinHeight="24" VerticalAlignment="Center" />
+                </DockPanel>
               </DataTemplate>
             </TabControl.ItemTemplate>
             <TabControl.DataTemplates>

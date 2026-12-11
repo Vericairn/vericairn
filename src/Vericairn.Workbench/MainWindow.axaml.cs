@@ -48,6 +48,7 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, OnWindowTunnelKeyDown, RoutingStrategies.Tunnel);
         shell.PropertyChanged += OnShellChanged;
         shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
+        TargetBar.SizeChanged += OnTargetBarSized;
         ApplyLayout();
         ApplyCenter();
         // Home's lists sit in a scroll viewer from 0.9.6 (FIX-205); its content joins the visual tree when its template is applied, so apply it
@@ -119,7 +120,8 @@ public partial class MainWindow : Window
         }
         else if (command && e.Key == Key.D2)
         {
-            FocusRegion(shell.HomeSelected && shell.HasEstate ? AttentionList : DocumentTabs);
+            // From 0.9.6 (FIX-205) a tab open beside Home's summary is what Focus documents reaches; Home's attention list otherwise.
+            FocusRegion(shell.HomeSelected && shell.HasEstate && shell.Documents.Count == 0 ? AttentionList : DocumentTabs);
         }
         else if (command && e.Key == Key.D3)
         {
@@ -852,20 +854,21 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Closes a tab; the keyboard stays in the documents while one is open and returns to the navigation once none is.</summary>
+    /// <summary>
+    /// Closes a tab; the keyboard stays in the documents while one is open, also when the closed tab's own control had it, and returns to
+    /// the navigation once none is.
+    /// </summary>
     private void CloseTab(Document document)
     {
-        bool wasOpen = ReferenceEquals(shell.SelectedDocument, document);
         shell.Close(document);
-        if (shell.Documents.Count == 0)
-        {
-            FocusRegion(Navigation);
-        }
-        else if (wasOpen)
-        {
-            FocusRegion(DocumentTabs);
-        }
+        FocusRegion(shell.Documents.Count == 0 ? Navigation : DocumentTabs);
     }
+
+    /// <summary>From 0.9.6 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>
+    private void OnTargetBarSized(object? sender, SizeChangedEventArgs e) => RecordIdBox.Width = e.NewSize.Width < 1000 ? 200 : 300;
+
+    /// <summary>The acting line is a Tab stop: focused, it shows its whole text in the inspector, where a shortened line keeps nothing back.</summary>
+    private void OnActingTextFocused(object? sender, FocusChangedEventArgs e) => shell.InspectActing();
 
     private void OnFocusNavigation(object? sender, RoutedEventArgs e) => FocusRegion(Navigation);
 

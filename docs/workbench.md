@@ -8,7 +8,7 @@ stops of the estate's runs and its history line, and from 0.9.3 the presence pro
 work proposed for a goal. From 0.8.2
 (FIX-39), a record stored while its companion publication was interrupted keeps its identity beside the
 recovery action in the assignment, review, acceptance and document-review views.
-From 0.9.6 (FIX-205) it also covers the target bar's wrapping record box, closable tabs and the flow revision on the Goals workspace, and gives every shortcut in its macOS form, with Cmd.
+From 0.9.6 (FIX-205) it also covers the target bar's record box kept in view, closable tabs and the flow revision on the Goals workspace, and gives every shortcut in its macOS form, with Cmd.
 It retains UPDATE-01's release notices and FIX-22's compact current attention. The shared runtime includes FIX-19's independent worker repositories,
 FIX-20's command-audit corrections and FIX-21's concurrent TLS certificate preparation and diagnostics.
 Workbench retains the qualification and control limits below.
@@ -78,28 +78,39 @@ Continue with the reported `--exposure-offset`.
 
 From 0.9.6 (FIX-205), after the operator's own run of Workbench on macOS:
 
-- The record box keeps its width at the right of the target bar, so Cmd+G (Ctrl+G on Windows and Linux) lands in a box in view at
-  any window width; type a record's id, or a work order's key, and press Enter. Beside it the context takes two short rows: the
-  estate, its runtime and its pinned release, then the acting principal's chooser, the freshness and who acts. Each part shows in
-  full while there is room, as the usual context does at the default window width; a part that does not fit, such as a long
-  acting line or any part in a narrower window, shortens with an ellipsis, the last in its row first, and its tooltip gives it whole.
-- Every center tab has its own close control (×), named "Close" and the tab's title for a screen reader, and Cmd+W (Ctrl+W), or
-  **View → Close the open tab**, closes the open one; the tab beside it opens. Closing sends, records and cancels nothing: a draft
-  that was not sent goes with its tab, and an effect the session could not confirm stays in the reconciliation notice under the
-  status line until its original operation is reconciled. Once no tab is left, Home's summary returns.
-- A document opened while Home is selected, by its shortcut or from an attention item, shares the center with Home's summary: the
+- The record box stays at the right of the target bar, 300 units wide, or 200 in a narrow window, so Cmd+G (Ctrl+G on Windows and
+  Linux) lands in a box in view at any window width; type a record's id, or a work order's key, and press Enter. Beside it the
+  context takes two short rows: the estate, its runtime and its pinned release, then the acting principal's chooser, who acts and
+  the freshness. The usual context shows in full at the default window width; a part that does not fit, such as a long acting line
+  or any part in a narrower window, shortens with an ellipsis, the last in its row first, and its tooltip gives it whole.
+- The acting line for a principal named with `--as` leads with what happens to its writes, such as `Sample Approver: writes will be
+  refused (named with --as; …)`, so a shortened line keeps that part. It is a Tab stop, after the chooser and before the record box:
+  focused, it shows the whole line in the inspector (Cmd+3, or Ctrl+3, reaches the inspector), and a screen reader reads it whole.
+- Every center tab is announced by its title and has its own close control (×) at the right of its header, named "Close" and the
+  tab's title for a screen reader; a long title shortens before the control, which stays inside the tab. Cmd+W (Ctrl+W), or **View
+  → Close the open tab**, closes the open one; the tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
+  and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the
+  reconciliation notice under the status line until its original operation is reconciled; the activity log says so when such a
+  tab closes. Once no tab is left, Home's summary returns.
+- A document opened while Home is selected, from an attention item or by its shortcut, shares the center with Home's summary: the
   documents take two thirds and Home's summary scrolls in the top third, where before a busy Home could leave the document no
-  height at all. Home's summary scrolls whenever it is taller than the center.
+  height at all. Cmd+2 (Ctrl+2) then focuses the document. Hand-over and resume, communication settings and the operator act are
+  the exception: as before, they move the navigation to Work and take the whole center. Home's summary scrolls whenever it is
+  taller than the center. At the smallest window the documents' share is small, and the tab strip can take most of it.
 - For a run of a flow, the Goals workspace names the flow revision the run pins, its id, version and hash, which `vericairn goal show`
   prints as `Flow: <id> <version> (<hash>)`, and adds that the run is complete once it is, or why it is not run here. Each done
-  step names what settled it, by id and hash, from the run's position: a work step its result, and a step a review passed that
-  review. A step that no record settled, whose done predicates hold, says so. A revised result leaves the approval of the earlier
-  one unsettled until it is approved again. The ids can be selected and copied into the record box.
+  step names what settled it, by id and hash, from the run's position: a decision step its decision and a review of it, a review
+  step its review, and any other step its result and the review that passed it. A step that no record settled says why in the
+  runtime's words, such as that its done predicates hold, and a step for which the runtime gives no more than "done" names nothing.
+  A revised result leaves the approval of the earlier one unsettled until it is approved again. The ids can be selected and copied
+  into the record box.
 - On macOS the menus show each shortcut with Cmd, and the [keyboard](#keyboard) table gives both forms.
 
-Headless tests check the target bar at 1200 by 800 and at 720 by 480, the close controls, Cmd+W and Ctrl+W, the center shared
-with Home, and the Goals page's flow revision and settling records. They do not establish the native desktop: a native check on macOS is
-observed by a person and recorded per cell in the platform obligations, as for the rest of Workbench.
+Headless tests check the target bar at 1200 by 800 and at 720 by 480, the acting line and its keyboard route, the Tab order of the
+bar, each tab's accessible name, the close controls inside the tab strip at 720 by 480, Cmd+W, Ctrl+W and the View menu's item,
+closing a tab with an unconfirmed effect, the center shared with Home, and the Goals page's flow revision and settling records.
+They do not establish the native desktop: a native check on macOS is observed by a person and recorded per cell in the platform
+obligations, as for the rest of Workbench.
 
 ## Readable views (0.8.0)
 
@@ -175,7 +186,7 @@ Escape and Tab are the same everywhere.
 
 | Action | Windows and Linux | macOS |
 |---|---|---|
-| Focus the navigation, the documents (or the attention list on Home), the inspector, the activity log | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Cmd+1, Cmd+2, Cmd+3, Cmd+4 |
+| Focus the navigation, the documents (Home's attention list when Home is selected and no tab is open), the inspector, the activity log | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Cmd+1, Cmd+2, Cmd+3, Cmd+4 |
 | Toggle the navigation, inspector and activity panels | Ctrl+Shift+L, Ctrl+Shift+R, Ctrl+Shift+B | Cmd+Shift+L, Cmd+Shift+R, Cmd+Shift+B |
 | Reset the layout | Ctrl+Shift+0 | Cmd+Shift+0 |
 | Focus the estate path | Ctrl+O | Cmd+O |
