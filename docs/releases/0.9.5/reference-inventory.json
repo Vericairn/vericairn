@@ -1,21 +1,21 @@
 {
   "format": "vericairn.reference-inventory/1",
-  "commit": "b36db3ce59d5bf3de4e604f18175513643afbc4c",
+  "commit": "e0cfc6ff38862a7d5d76675de8fcd369280384dd",
   "references": [
     {
       "category": "api-operation",
       "path": "api-reference.md",
-      "hash": "sha256:6af7d4bb71ef46e613a4a5acb7e2a6b50aa4576997919ae13d0077e15fe653d8"
+      "hash": "sha256:0be4f3ecc0fc3f27fbc6b836e3f3093b4021ae8caa5f476127d92720e4ffcd91"
     },
     {
       "category": "command",
       "path": "cli-reference.md",
-      "hash": "sha256:d14b46755296758e34f3fb715daab3e56289863e7e2b4a13c3fcee6cc3e3fb6f"
+      "hash": "sha256:8452eeaf214a9132a3067f4034827e13565afac0927ee0277e9ab9fc4c1d25d1"
     },
     {
       "category": "record-type",
       "path": "record-reference.md",
-      "hash": "sha256:e9fc92afdca516e58d0d5be750e857553b20f3a83a6fb4b586e095fcf2a5ea8b"
+      "hash": "sha256:24db7f72592dcd6dcdd9bd309c3da16f347bf5ed0c3e66390c02df65769f1078"
     }
   ],
   "items": [
