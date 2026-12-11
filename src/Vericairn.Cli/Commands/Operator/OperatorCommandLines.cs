@@ -144,36 +144,40 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
 
     /// <summary>
     /// Every command that would carry out this request against the runtime's own ready items, as <paramref name="by"/>, the real operator:
-    /// each name as the ready id it means (one command for each where it could mean several, none where it means none), each item once (a
-    /// dismissal before a skip before a selection), a dismissal of an item that is no request left waiting instead, either <c>--all</c> or
-    /// <c>--select</c>, <c>--skip</c> only with <c>--all</c>, and <c>--from</c> only with a choice. The likelier command comes first.
+    /// each name as the ready id it means, each item once (a dismissal before a skip before a selection), a dismissal of an item that is no
+    /// request left waiting instead, either <c>--all</c> or <c>--select</c>, <c>--skip</c> only with <c>--all</c>, and <c>--from</c> only
+    /// with a choice. The likelier command comes first. From the reviews of rounds 2 and 3: a command that signs is printed only when
+    /// every name means exactly one ready item; a selection that could mean several gets one command for each, each signing one item the
+    /// name named. Where any name means no ready item, or a skip or a dismissal could mean several, only the listing is printed, so that
+    /// no printed command signs an item no one named, or one the operator meant to leave waiting.
     /// </summary>
     public IReadOnlyList<OperatorActLine> Corrections(string by, IReadOnlyList<OperatorActItem> ready)
     {
         bool named = Select.Count > 0 || Skip.Count > 0 || Dismiss.Count > 0;
         (string Id, string? Key)[] items = [.. ready.Select(i => (i.Id, i.Key))];
+        string[][] selects = [.. Select.Select(n => OperatorCommandLines.Means(n, items))];
+        string[][] skips = [.. Skip.Select(n => OperatorCommandLines.Means(n, items))];
+        string[][] dismissals = [.. Dismiss.Select(d => OperatorCommandLines.Means(d.Key, items))];
+        if (selects.Any(ids => ids.Length == 0) || skips.Any(ids => ids.Length != 1) || dismissals.Any(ids => ids.Length != 1)) return [Unresolved(by)];
         IEnumerable<OperatorActLine> lines = [this with { By = by, Select = [], Skip = [], Dismiss = [] }];
-        foreach (string name in Select)
-        {
-            string[] ids = OperatorCommandLines.Means(name, items);
-            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => l with { Select = [.. l.Select, id] }));
-        }
-
-        foreach (string name in Skip)
-        {
-            string[] ids = OperatorCommandLines.Means(name, items);
-            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => l with { Skip = [.. l.Skip, id] }));
-        }
-
-        foreach (KeyValuePair<string, string> dismissal in Dismiss)
-        {
-            string[] ids = OperatorCommandLines.Means(dismissal.Key, items);
-            if (ids.Length > 0) lines = lines.SelectMany(l => ids.Select(id => ready.Single(i => i.Id == id).Dismissable
-                ? l with { Dismiss = [.. l.Dismiss, new(id, dismissal.Value)] } : All ? l with { Skip = [.. l.Skip, id] } : l));
-        }
-
+        foreach (string[] ids in selects) lines = lines.SelectMany(l => ids.Select(id => l with { Select = [.. l.Select, id] }));
+        foreach (string[] ids in skips) lines = lines.Select(l => l with { Skip = [.. l.Skip, ids[0]] });
+        foreach ((string[] ids, string reason) in dismissals.Zip(Dismiss.Select(d => d.Value)))
+            lines = lines.Select(l => ready.Single(i => i.Id == ids[0]).Dismissable
+                ? l with { Dismiss = [.. l.Dismiss, new(ids[0], reason)] } : All ? l with { Skip = [.. l.Skip, ids[0]] } : l);
         return [.. lines.SelectMany(l => l.Settled(ready, named))];
     }
+
+    /// <summary>The names that mean no ready item, and the skips and dismissals that could mean several, as typed: each leaves only the listing.</summary>
+    public string[] UnresolvedNames(IReadOnlyList<OperatorActItem> ready)
+    {
+        (string Id, string? Key)[] items = [.. ready.Select(i => (i.Id, i.Key))];
+        return [.. Select.Where(n => OperatorCommandLines.Means(n, items).Length == 0)
+            .Concat(Skip.Concat(Dismiss.Select(d => d.Key)).Where(n => OperatorCommandLines.Means(n, items).Length != 1)).Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>The listing alone, as the operator named: what a refusal prints when a name means no one ready item.</summary>
+    public OperatorActLine Unresolved(string by) => this with { By = by, All = false, Select = [], Skip = [], Dismiss = [], Stake = null, From = null };
 
     // One resolved line made consistent, or the two it could mean. Where the operator named items and none is ready, only the listing:
     // never a command that signs an item no one named.
@@ -225,17 +229,24 @@ internal sealed record OperatorCloseLine(string Prefix, string? By, bool All, IR
 
     /// <summary>
     /// Every command that would carry out this request against the runtime's own candidates, as <paramref name="by"/>, the real operator:
-    /// each key once and only a ready one, either <c>--all</c> or <c>--select</c>, and <c>--from</c> only with a selection.
+    /// each key once, either <c>--all</c> or <c>--select</c>, and <c>--from</c> only with a selection; where any key names no ready step,
+    /// only the listing.
     /// </summary>
     public IReadOnlyList<string> Corrections(string by, IReadOnlyList<OperatorCloseItem> ready)
     {
-        string[] keys = [.. Select.Select(k => ready.FirstOrDefault(i => i.Key == OperatorCommandLines.StepKey(k))?.Key).OfType<string>().Distinct(StringComparer.Ordinal)];
+        // From the review of round 3: a selection is printed only when every key names a ready step; otherwise only the listing.
+        string?[] resolved = [.. Select.Select(k => ready.FirstOrDefault(i => i.Key == OperatorCommandLines.StepKey(k))?.Key)];
+        if (resolved.Any(k => k is null)) return [Listing];
+        string[] keys = [.. resolved.OfType<string>().Distinct(StringComparer.Ordinal)];
         IEnumerable<OperatorCloseLine> lines = [this with { By = by, Select = keys }];
         if (All && keys.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false } });
         lines = lines.SelectMany(l => l.Closing || l.From is null ? [l]
             : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Key] } } : [l with { From = null }]);
         return [.. lines.Select(l => (l.Closing ? l : l with { From = null }).ToString())];
     }
+
+    /// <summary>The listing alone, as the operator asked for it.</summary>
+    public string Listing => (this with { All = false, Select = [], From = null }).ToString();
 
     /// <summary>The listing saved to the line's own file (or closing.json), then the selection from it.</summary>
     public string Rebind()

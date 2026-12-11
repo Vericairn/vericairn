@@ -147,7 +147,11 @@ internal sealed class OperatorCloseCommand : Command
             string Commands(IEstateApi api)
             {
                 OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
-                return live.Ok && Operator(api) is string operatorId ? OperatorCommandLines.Run(asked.Corrections(operatorId, live.Items)) : string.Empty;
+                if (!live.Ok || Operator(api) is not string operatorId) return string.Empty;
+                // From the review of round 3: a key that names no ready step leaves only the listing, and the refusal says which.
+                string[] unresolved = [.. typed.Where(k => !live.Items.Any(i => i.Key == OperatorCommandLines.StepKey(k))).Distinct(StringComparer.Ordinal)];
+                return (unresolved.Length == 0 ? string.Empty : "\nNo ready step is named by " + string.Join(", ", unresolved.Select(OperatorCommandLines.Plain))
+                    + ", so only the listing is printed and nothing is closed.") + OperatorCommandLines.Run(asked.Corrections(operatorId, live.Items));
             }
 
             // The listing to save again and the selection from it, as the operator named, keys that are ready only.
@@ -155,8 +159,9 @@ internal sealed class OperatorCloseCommand : Command
             {
                 OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
                 if (!live.Ok || Operator(api) is not string operatorId) return string.Empty;
-                OperatorCloseLine line = asked with { By = operatorId, Select = [.. keys.Where(k => live.Items.Any(i => i.Key == k)).Distinct(StringComparer.Ordinal)] };
-                return OperatorCommandLines.Run([line.Closing ? line.Rebind() : (line with { From = null }).ToString()]);
+                // From the review of round 3: the save-then-close pair only when every selected key is still a ready step; else the listing.
+                OperatorCloseLine line = asked with { By = operatorId, Select = [.. keys.Distinct(StringComparer.Ordinal)] };
+                return OperatorCommandLines.Run([line.Closing && keys.All(k => live.Items.Any(i => i.Key == k)) ? line.Rebind() : line.Listing]);
             }
         });
     }

@@ -53,7 +53,8 @@ public sealed class OperatorCommandLineTests
             "no-operator" => (["--ready", "--select", "close:STEP-1", "--from", listing], 2, "An act requires --by <operator>", act + " --select close:STEP-1", null, 1),
             "held" => (["--ready", "--select", "close:HELD", "--select", "step-1", "--by", op, "--from", listing], 1,
                 $"close:HELD is held, not offered. Every current review of this exact result must pass, and review {held.Review.Id} by {held.Review.By} has outcome findings.",
-                act + " --select close:STEP-1", null, 1),
+                // From the review of round 3: one name that is not a ready item leaves only the listing, and nothing is signed.
+                $"{Prefix(f)} operator act --ready --by {op}", null, 0),
             "written-differently" => (["--ready", "--select", request.Id, "--by", op, "--from", listing], 1, $"{request.Id} is not an item id here; request:{request.Id} is.", act + " --select request:" + request.Id, null, 0),
             "dismiss-not-request" => (["--ready", "--all", "--dismiss", "close:STEP-1=Not this.", "--by", op, "--from", listing], 1, "Item close:STEP-1 is not a request", act + " --all --skip close:STEP-1", null, 0),
             "select-and-skip" => (["--ready", "--select", "close:STEP-1", "--skip", "request:" + request.Id, "--by", op, "--from", listing], 2, "--skip leaves items waiting from --all",
@@ -198,6 +199,135 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(0, acted.Code);
         Assert.DoesNotContain('\u001b', acted.Out);
         Assert.Contains("\\u{001B}[2JForged title", acted.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AllWithASkipTypoFromASavedListingIsRefusedAndPrintsOnlyTheListing()
+    {
+        // The review of round 3: --all --skip STEP-9, meaning STEP-2, must never print --all, which would sign STEP-2.
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        f.Add("STEP-2");
+        string listing = Save(f), op = f.Estate.OperatorId;
+
+        CliHarness.Outcome refused = Act(f, "--ready", "--all", "--skip", "STEP-9", "--by", op, "--from", listing);
+
+        AssertListingOnly(f, refused, $"{Prefix(f)} operator act --ready --by {op}", "STEP-9");
+        Assert.Contains("STEP-9 is not in this listing of ready items, nor held in it.", refused.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AllWithADismissalTypoIsRefusedAndPrintsOnlyTheListing()
+    {
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        OperatorActTests.Request(f, "action");
+        string listing = Save(f), op = f.Estate.OperatorId;
+
+        CliHarness.Outcome refused = Act(f, "--ready", "--all", "--dismiss", "request:0TYPO=No longer needed.", "--by", op, "--from", listing);
+
+        AssertListingOnly(f, refused, $"{Prefix(f)} operator act --ready --by {op}", "request:0TYPO");
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+    }
+
+    [Fact]
+    public void ASelectionOfOneGoodNameAndOneTypoIsRefusedWholeAndPrintsOnlyTheListing()
+    {
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        f.Add("STEP-2");
+        string listing = Save(f), op = f.Estate.OperatorId;
+
+        CliHarness.Outcome refused = Act(f, "--ready", "--select", "STEP-1", "--select", "STEP-9", "--by", op, "--from", listing);
+
+        AssertListingOnly(f, refused, $"{Prefix(f)} operator act --ready --by {op}", "STEP-9");
+        Assert.DoesNotContain("--select close:STEP-1", refused.Err, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("act", "select-typo")]
+    [InlineData("act", "select-good-and-typo")]
+    [InlineData("act", "select-held")]
+    [InlineData("act", "all-skip-typo")]
+    [InlineData("act", "all-skip-typo-with-select")]
+    [InlineData("act", "all-skip-ambiguous")]
+    [InlineData("act", "all-dismiss-typo")]
+    [InlineData("act", "all-dismiss-ambiguous")]
+    [InlineData("act", "select-and-dismiss-typo")]
+    [InlineData("act", "skip-typo-without-all")]
+    [InlineData("act", "no-ready-with-typo")]
+    [InlineData("act", "no-operator-with-typo")]
+    [InlineData("act", "all-skip-typo-without-from")]
+    [InlineData("act", "from-key-changed")]
+    [InlineData("close", "select-good-and-typo")]
+    [InlineData("close", "select-held")]
+    [InlineData("close", "all-and-select-typo")]
+    [InlineData("close", "repeated-typo")]
+    [InlineData("close", "no-operator-with-typo")]
+    [InlineData("close", "from-typo")]
+    public void NoNameThatResolvesToNoOneReadyItemEverYieldsASigningCommand(string command, string form)
+    {
+        // The review of round 3: over every option that names items, a name that means no one ready item refuses the whole act and leaves
+        // only the listing; no printed command signs, closes, skips or dismisses anything.
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        f.Add("STEP-2");
+        f.Add("HELD", reviewOutcome: "findings");
+        var milestone = f.Add("MS-1", kind: "milestone");
+        f.Estate.Add("work-status", f.Estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", milestone.Order.Reference);
+        f.Estate.Add("review", f.Estate.BuilderId, JsonSerializer.Serialize(new { independence = "independent-agent", outcome = "pass",
+            summary = "Inspected the exact milestone.", findings = Array.Empty<string>() }), milestone.Order.Reference);
+        OperatorActTests.Request(f, "action");
+        string op = f.Estate.OperatorId, listing = Save(f);
+        string closing = Path.Combine(f.Estate.Root, "closing-" + Records.Identity.Ulid.NewUlid().Value + ".json");
+        File.WriteAllText(closing, Close(f, "--json").Out);
+        JsonObject changed = JsonNode.Parse(File.ReadAllText(listing))!.AsObject();
+        changed["items"]!.AsArray().OfType<JsonObject>().Single(i => i["id"]!.GetValue<string>() == "close:STEP-2")["key"] = "OTHER-2";
+        string changedPath = Path.Combine(f.Estate.Root, "changed-" + Records.Identity.Ulid.NewUlid().Value + ".json");
+        File.WriteAllText(changedPath, changed.ToJsonString());
+        (string[] Arguments, string Unresolved) Case() => (command, form) switch
+        {
+            ("act", "select-typo") => (["--ready", "--select", "STEP-9", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "select-good-and-typo") => (["--ready", "--select", "STEP-1", "--select", "STEP-9", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "select-held") => (["--ready", "--select", "HELD", "--select", "STEP-1", "--by", op, "--from", listing], "HELD"),
+            ("act", "all-skip-typo") => (["--ready", "--all", "--skip", "STEP-9", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "all-skip-typo-with-select") => (["--ready", "--all", "--skip", "STEP-9", "--select", "STEP-1", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "all-skip-ambiguous") => (["--ready", "--all", "--skip", "MS-1", "--by", op, "--from", listing], "MS-1"),
+            ("act", "all-dismiss-typo") => (["--ready", "--all", "--dismiss", "request:0TYPO=Gone.", "--by", op, "--from", listing], "request:0TYPO"),
+            ("act", "all-dismiss-ambiguous") => (["--ready", "--all", "--dismiss", "MS-1=Gone.", "--by", op, "--from", listing], "MS-1"),
+            ("act", "select-and-dismiss-typo") => (["--ready", "--select", "STEP-1", "--dismiss", "request:0TYPO=Gone.", "--by", op, "--from", listing], "request:0TYPO"),
+            ("act", "skip-typo-without-all") => (["--ready", "--select", "STEP-1", "--skip", "STEP-9", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "no-ready-with-typo") => (["--select", "STEP-1", "--select", "STEP-9", "--by", op, "--from", listing], "STEP-9"),
+            ("act", "no-operator-with-typo") => (["--ready", "--select", "STEP-1", "--select", "STEP-9", "--from", listing], "STEP-9"),
+            ("act", "all-skip-typo-without-from") => (["--ready", "--all", "--skip", "STEP-9", "--by", op], "STEP-9"),
+            ("act", _) => (["--ready", "--select", "OTHER-2", "--by", op, "--from", changedPath], "OTHER-2"),
+            (_, "select-good-and-typo") => (["--select", "STEP-1", "--select", "STEP-9", "--by", op], "STEP-9"),
+            (_, "select-held") => (["--select", "HELD", "--select", "STEP-1", "--by", op], "HELD"),
+            (_, "all-and-select-typo") => (["--all", "--select", "STEP-9", "--by", op], "STEP-9"),
+            (_, "repeated-typo") => (["--select", "STEP-9", "--select", "step-9", "--by", op], "STEP-9"),
+            (_, "no-operator-with-typo") => (["--select", "STEP-1", "--select", "STEP-9"], "STEP-9"),
+            _ => (["--select", "STEP-9", "--by", op, "--from", closing], "STEP-9"),
+        };
+        var (arguments, unresolved) = Case();
+        string listed = command == "act" ? $"{Prefix(f)} operator act --ready --by {op}" : $"{Prefix(f)} operator close";
+
+        CliHarness.Outcome refused = command == "act" ? Act(f, arguments) : Close(f, arguments);
+
+        AssertListingOnly(f, refused, listed, unresolved);
+    }
+
+    // A refusal that wrote nothing, named the name that means no one ready item, and printed only the listing: no printed command (Run:,
+    // or:, then:) chooses, skips, dismisses or acts from a saved listing.
+    private static void AssertListingOnly(OperatorCloseFixture f, CliHarness.Outcome refused, string listing, string unresolved)
+    {
+        Assert.NotEqual(0, refused.Code);
+        Assert.Empty(f.Estate.Load().OfType("acceptance"));
+        Assert.Empty(f.Estate.Load().OfType("decision"));
+        Assert.Contains(unresolved, refused.Err, StringComparison.OrdinalIgnoreCase);
+        string[] printed = [.. refused.Err.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n')
+            .Where(l => l.StartsWith("Run: ", StringComparison.Ordinal) || l.StartsWith(" or: ", StringComparison.Ordinal) || l.StartsWith("then: ", StringComparison.Ordinal))];
+        Assert.Equal(new[] { listing }, printed.Select(l => l[(l.IndexOf(": ", StringComparison.Ordinal) + 2)..]));
+        Assert.All(printed, l => Assert.DoesNotMatch(" --(all|select|skip|dismiss|from)( |$)", l));
     }
 
     [Theory]
@@ -380,7 +510,8 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(1, refused.Code);
         Assert.Contains($"HELD is held, not offered (close:HELD). Every current review of this exact result must pass, and review {held.Review.Id}", refused.Err, StringComparison.Ordinal);
         Assert.Contains("Ready to close: STEP-1. Nothing was written.", refused.Err, StringComparison.Ordinal);
-        Assert.Equal(run, FirstRun(refused.Err));
+        Assert.Contains("No ready step is named by HELD, so only the listing is printed and nothing is closed.", refused.Err, StringComparison.Ordinal);
+        Assert.Equal($"{Prefix(f)} operator close", FirstRun(refused.Err));
         CliHarness.Outcome anonymous = Close(f, "--select", "STEP-1");
         Assert.Equal(2, anonymous.Code);
         Assert.Contains("A selection requires --by <operator>", anonymous.Err, StringComparison.Ordinal);

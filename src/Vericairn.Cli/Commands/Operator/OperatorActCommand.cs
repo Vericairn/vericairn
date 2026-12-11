@@ -240,7 +240,11 @@ internal sealed class OperatorActCommand : Command
             {
                 OperatorActListResponse live = api.OperatorActItems(actor);
                 if (!live.Ok && actor is not null) live = api.OperatorActItems();
-                return live.Ok && live.By is not null ? OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind) : string.Empty;
+                if (!live.Ok || live.By is null) return string.Empty;
+                // From the review of round 3: a name that means no one ready item leaves only the listing, and the refusal says which.
+                string[] unresolved = line.UnresolvedNames(live.Items ?? []);
+                return (unresolved.Length == 0 ? string.Empty : "\nNo one ready item is named by " + string.Join(", ", unresolved.Select(OperatorCommandLines.Plain))
+                    + ", so only the listing is printed and nothing is signed.") + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind);
             }
         });
     }
