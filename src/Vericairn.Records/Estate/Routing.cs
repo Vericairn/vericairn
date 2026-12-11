@@ -774,6 +774,32 @@ public static partial class Routing
     }
 
     /// <summary>
+    /// From 0.9.6 (FIX-207): every revision of a work order's current assignments (<see cref="Assignments(EstateModel, RecordEnvelope)"/>),
+    /// each once, oldest first by the time each states: the assignment chains, superseded revisions included, so that an assignment
+    /// superseded to repin a step's inputs keeps its attempts and results in the step's history and its authors.
+    /// </summary>
+    internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope order)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(order);
+        return Assignments(model, order).SelectMany(a => model.Chain(a)).Distinct(StringComparer.Ordinal)
+            .Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(a => a.Type == "assignment")
+            .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-207): one step's assignment chain: of <see cref="Revisions(EstateModel, RecordEnvelope)"/>, each revision that names
+    /// the step (of a run's work order the same flow step and item, its review apart; of any other work order none), oldest first. Who
+    /// holds the step now, and so whose newest result the step reads, stays <see cref="Holding(EstateModel, RecordEnvelope, FlowRuns.StepRef?)"/>'s.
+    /// </summary>
+    internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope order, FlowRuns.StepRef? step)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(order);
+        return [.. Revisions(model, order).Where(a => FlowRuns.StepOf(a) == step)];
+    }
+
+    /// <summary>
     /// From 0.9.4 (ID-11; design/events-and-presence.md § 10): the current assignment that holds the step an assignment carries, the
     /// last of the current assignments of its work order, by any revision, that carry the same step: for a run's work order the same
     /// flow step and item (and for a review before hand-off the same reviewed subject and items), for a standing agent's the same

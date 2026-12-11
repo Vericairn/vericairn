@@ -628,7 +628,10 @@ public static partial class FlowPosition
             judging = discounted is null;
             List<(FlowRuns.StepRef Ref, RecordEnvelope Assignment)> stepped = work is null ? []
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
-            held = stepped.Where(s => !s.Ref.Review).GroupBy(s => s.Ref).ToDictionary(g => g.Key, g => g.Select(s => s.Assignment).ToList());
+            // From 0.9.6 (FIX-207) held keeps every revision of each step assignment too, so that one superseded to repin its inputs keeps
+            // its attempts and results in the step's history, its authors among the step's authors.
+            held = work is null ? [] : Routing.Revisions(model, work).Where(a => FlowRuns.StepOf(a) is { Review: false }).GroupBy(a => FlowRuns.StepOf(a)!)
+                .ToDictionary(g => g.Key, g => g.ToList());
             // From 0.9.4 (ID-11): who holds each step now is the holder rule's; held keeps every assignment, for authorship and history.
             holders = work is null ? [] : Routing.Holding(model, work).Where(a => FlowRuns.StepOf(a) is { Review: false }).GroupBy(a => FlowRuns.StepOf(a)!)
                 .ToDictionary(g => g.Key, g => g.Last());
