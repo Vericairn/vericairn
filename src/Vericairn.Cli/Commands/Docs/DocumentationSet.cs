@@ -12,6 +12,8 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
@@ -180,10 +182,11 @@ internal static partial class Docs
 
     /// <summary>
     /// Refuses a set that lacks a document its manifest or the product's declaration requires, or a heading for a command, an
-    /// operation or a record type its manifest lists, naming every gap at once. Whether the manifest matches a build is the
+    /// operation or a record type its manifest lists, naming every gap at once; from 0.9.6 (FIX-208) also a set that names, in any of
+    /// its files, a commit no remote-tracking branch or tag of its repository reaches. Whether the manifest matches a build is the
     /// product's own build tooling's question, asked where that build is (the release workflow asks it before any draft).
     /// </summary>
-    public static int Check(CommandContext context, string directory, string? declaration, bool json)
+    public static int Check(CommandContext context, string directory, string? declaration, bool json, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null)
     {
         var findings = new List<FindingDto>();
         if (!Directory.Exists(directory))
@@ -293,8 +296,46 @@ internal static partial class Docs
             }
         }
 
+        findings.AddRange(Commits(directory, history));
         int errors = findings.Count(f => f.Severity == "error");
-        return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, 0, findings), json);
+        return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, findings.Count(f => f.Severity == "warning"), findings), json);
+    }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-208): every forty-digit commit id in any of the set's files, hand-kept ones such as README.md included, must be
+    /// reached by a remote-tracking branch or a tag of the repository holding the set, read without fetching, so that the set depends on
+    /// no commit only one machine holds; an id in a link to another repository is that repository's. A finding names a commit only when
+    /// the repository holds it as one. The repository is read through the git adapter, whose hardened read takes no metadata from
+    /// outside the working tree; the build tooling, preparing a set in its own repository, passes that repository's history instead. A set
+    /// the check cannot judge, in no repository, in a shallow clone that lacks an id or in a working tree whose history the adapter cannot
+    /// read, such as a linked worktree, gets a warning that says so.
+    /// </summary>
+    internal static List<FindingDto> Commits(string directory, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null)
+    {
+        var files = new List<(string Path, byte[] Bytes)>();
+        foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+            files.Add((Path.GetRelativePath(directory, path).Replace('\\', '/'), File.ReadAllBytes(path)));
+        }
+
+        IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find(files);
+        if (found.Count == 0) return [];
+        string[] ids = [.. found.Select(o => o.Commit).Distinct(StringComparer.Ordinal)];
+        if (history is null && !InRepository(directory))
+            return [new("warning", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids and lies in no repository, so whether a remote-tracking branch or tag reaches each is not judged; check the set in its repository's working tree.")];
+        CommitPublications? publications = history is null ? CommandProviders.SourceAdapter?.Publications(directory, ids) : history(ids);
+        if (publications is null)
+            return [new(history is null ? "warning" : "error", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched. Check the set in a clone whose history is readable, not in a linked worktree.")];
+        return DocumentationCommits.Judge(found, publications, "docs.commit", "the repository", string.Empty, "warning");
+    }
+
+    // Whether the directory is inside a working tree: it or a directory above it holds a .git entry.
+    private static bool InRepository(string directory)
+    {
+        for (string? path = Path.GetFullPath(directory); path is not null; path = Path.GetDirectoryName(path))
+            if (Directory.Exists(Path.Combine(path, ".git")) || File.Exists(Path.Combine(path, ".git"))) return true;
+        return false;
     }
 
     /// <summary>The documents a set's llms files cover: every document its manifest lists, in that order, but the two files themselves.</summary>

@@ -21,7 +21,7 @@ public sealed partial class GitCommandAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(directories);
         if (!Directory.Exists(root) || commit is null || !Patterns.Commit.IsMatch(commit) || directories.Count == 0
-            || directories.Any(d => d.Length == 0 || d.Contains('/', StringComparison.Ordinal) || d.Contains('\\', StringComparison.Ordinal) || d is "." or ".."))
+            || directories.Any(d => d.Length == 0 || d.Contains('\\', StringComparison.Ordinal) || d.Split('/').Any(s => s.Length == 0 || s is "." or "..")))
             return null;
 
         // The estate's own repository only: never a containing repository, and never a shallow clone whose history is incomplete.

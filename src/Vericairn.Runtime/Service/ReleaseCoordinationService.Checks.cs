@@ -6,6 +6,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 
 namespace Vericairn.Runtime.Service;
 
@@ -63,6 +64,49 @@ internal sealed partial class ReleaseCoordinationService
         }
     }
 
+    // From 0.9.6 (FIX-208): every forty-digit commit id the release's documentation set names at the requested commit, in any of its
+    // files, must be reached by a remote-tracking branch or a tag of the release repository's registered clone, read without fetching:
+    // the release workflow compares the set where only the pushed history exists. A product without a set at docs/releases/<version>
+    // has nothing judged; a set that exists and cannot be read completely, such as from a shallow clone, is an objection.
+    private void CheckDocumentationCommits(EstateModel model, ReleaseSubmitRequest request, string? commit, ProviderDescriptor provider, string destination,
+        List<FindingDto> objections)
+    {
+        if (commit is null || !Patterns.Commit.IsMatch(commit) || !DocumentationCommits.IsSetVersion(request.Version ?? "") || model.Manifest is not { } manifest) return;
+        HashSet<string> releaseRepositories = ReleaseRepositories(model, provider, destination);
+        ISourceAdapter? source = Providers.Source("git");
+        if (releaseRepositories.Count == 0 || source is null) return;
+        IReadOnlyDictionary<string, string> clones;
+        try { clones = RepositoryClones.All(manifest.Estate); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return; }
+        string set = "docs/releases/" + request.Version;
+        const string Code = "release.documentation-commit";
+        foreach (string path in releaseRepositories.Where(clones.ContainsKey).Select(id => clones[id]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            IReadOnlyList<SourceFile>? files;
+            try { files = source.ReadTreeAtCommit(path, commit, [set]); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { files = null; }
+            if (files is null)
+            {
+                byte[]? present;
+                try { present = source.FileAtCommit(path, commit, set + "/manifest.json"); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { present = null; }
+                if (present is not null)
+                    objections.Add(new("error", Code, set, "The documentation set at the requested commit could not be read completely from the registered clone, such as a shallow clone, so the commit ids it names cannot be judged."));
+                continue;
+            }
+
+            IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find(files
+                .Where(f => f.Path.StartsWith(set + "/", StringComparison.Ordinal)).Select(f => (f.Path[(set.Length + 1)..], f.Bytes)));
+            if (found.Count == 0) continue;
+            CommitPublications? publications;
+            try { publications = source.Publications(path, [.. found.Select(o => o.Commit).Distinct(StringComparer.Ordinal)]); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { publications = null; }
+            if (publications is null)
+                objections.Add(new("error", Code, set, "Whether a remote-tracking branch or tag of the registered clone reaches each commit id the documentation set names could not be read."));
+            else objections.AddRange(DocumentationCommits.Judge(found, publications, Code, "the registered clone", set + "/", "error"));
+        }
+    }
+
     private static ReleaseObjection Objection(FindingDto finding)
     {
         int next = finding.Message.IndexOf(" Next: ", StringComparison.Ordinal);
@@ -72,6 +116,7 @@ internal sealed partial class ReleaseCoordinationService
             "release.default-head" => "Refresh and verify the registered clone's origin default branch separately, then supply that exact commit and check again. The check never fetches.",
             "release.clone-dirty" => "Commit, stash or remove the changes in every registered clone read by the gate, then check again.",
             "release.clone" or "release.clones" or "release.repository" => "Register a readable clone of the destination repository resource and install its source adapter, then check again.",
+            "release.documentation-commit" => "Name in the documentation set only commits a remote-tracking branch or tag of the registered clone reaches: generate its references from a pushed commit, revise any file that names another, commit and push, fetch the clone with its full history, then check again. The check never fetches.",
             "release.basis-size" => "Reduce what the basis names, the repositories and files it reads and the records it covers, to fit a basis's bound, then check again.",
             "release.basis-file-size" => "Reduce the retained source selection to fit each object within the estate's object limit, then check again.",
             "release.basis-retained" => "Reduce the files the basis reads from working trees, the estate's own documents and any selected repository read without an exact commit, then check again.",

@@ -929,6 +929,16 @@ the sets, the repository's root `llms.txt`.
 `--json` prints one JSON object per step. Exit 0 means the step is done or was already done, 1 that the set is incomplete
 (`freeze`) or differs from the build (`compare` within `prepare`), and 2 a refusal. See the [operator's guide](operator-guide.md#preparing-a-set-with-the-build-tooling-092).
 
+From 0.9.6 (FIX-208) a set names only commits of the repository's pushed history. `vericairn docs check` refuses a
+forty-digit commit id, in any of the set's files, `README.md` included, that no remote-tracking branch or tag of the
+repository holding the set reaches (`docs.commit`), read without fetching; it repeats an id only when the repository holds
+it as a commit, leaves an id in a link to another repository to that repository, and warns when it cannot judge, as in no
+repository, a shallow clone or a linked worktree. `compare` refuses such a retained build commit (`docs.build-commit`), and
+`prepare` refuses this build's commit, or a kept or frozen set's, before it writes any file: build the tooling from a
+pushed commit. `assemble` and `freeze` refuse an overview whose sentence about the build names another commit than the
+set's build commit, and never rewrite it. `release submit --check` reads the set at the release commit in the registered
+clone and objects to such a commit with `release.documentation-commit`.
+
 ## `vericairn security-reports` (0.9.2)
 
 Reads the security advisories of the repositories a product's `securityReports` declaration names, drafts and private

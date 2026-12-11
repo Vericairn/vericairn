@@ -8,7 +8,7 @@ namespace Vericairn.Cli;
 internal sealed class DocsCheckCommand : Command
 {
     public DocsCheckCommand(CommandContext context)
-        : base("check", "Refuse a documentation set that lacks a document, or a heading for a command, an API operation or a record type its manifest lists; every gap is listed at once.")
+        : base("check", "Refuse a documentation set that lacks a document, or a heading for a command, an API operation or a record type its manifest lists, or that names a commit no remote-tracking branch or tag of its repository reaches; every gap is listed at once.")
     {
         var directoryArgument = new Argument<string>("directory") { Description = "The documentation set to check." };
         var documentsOption = new Option<string?>("--documents") { Description = "The product's declaration of the documents every set holds (a JSON array of file names); the set's manifest is checked against it." };
