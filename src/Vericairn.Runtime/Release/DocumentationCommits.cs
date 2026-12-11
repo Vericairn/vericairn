@@ -100,9 +100,10 @@ internal static partial class DocumentationCommits
     /// <summary>
     /// The repository a link names, as <see cref="Repository"/> writes one, from the link's text after its scheme up to the id: on a
     /// known forge host, or on <paramref name="originHost"/>, the host without <c>www.</c> and the owner and name that follow, or the
-    /// group path before GitLab's <c>/-/</c>, without <c>.git</c> and before any query or fragment. GitHub's raw-content and API hosts
-    /// name the github.com repository of their owner and name. Null for a link that names no repository: one on another host, or one
-    /// whose path holds fewer than two segments before the id.
+    /// group path before GitLab's <c>/-/</c>, without <c>.git</c> and before any query or fragment. GitHub's raw-content host names the
+    /// github.com repository of its owner and name. Null for a link that names no repository: one on another host (a forge's API host
+    /// included, so that its links are judged), one whose path holds fewer than two segments before the id, and one whose path holds a
+    /// dot segment or a percent-encoded character.
     /// </summary>
     internal static string? LinkRepository(string link, string? originHost = null)
     {
@@ -115,14 +116,10 @@ internal static partial class DocumentationCommits
         string host = Host(address[..slash]);
         string[] segments = address[(slash + 1)..].Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (host == "raw.githubusercontent.com") host = "github.com";
-        else if (host == "api.github.com")
-        {
-            if (segments.Length == 0 || segments[0] != "repos") return null;
-            host = "github.com";
-            segments = segments[1..];
-        }
-
         if (host.Length == 0 || (!ForgeHosts.Contains(host) && host != originHost)) return null;
+        // A dot segment or a percent-encoded character can make a path resolve elsewhere than it reads; such a link names no
+        // repository, and its id is judged.
+        if (segments.Any(s => s is "." or ".." || s.Contains('%', StringComparison.Ordinal))) return null;
         int dash = Array.IndexOf(segments, "-");
         string[] repository = dash >= 2 ? segments[..dash] : segments.Length >= 2 ? segments[..2] : [];
         if (repository.Length == 0) return null;
@@ -133,8 +130,8 @@ internal static partial class DocumentationCommits
     /// <summary>
     /// Whether an occurrence is judged: every id but one inside a link that names, on a known forge host or the origin's own host, a
     /// repository other than the one the origin names. A link to this repository in any of its forms (with <c>www.</c>, with
-    /// <c>.git</c>, raw content, the API), a link that names no repository and a link on any other host are judged; with no origin to
-    /// compare, every id is judged.
+    /// <c>.git</c>, raw content), a link that names no repository and a link on any other host, a forge's API host included, are judged;
+    /// with no origin to compare, every id is judged.
     /// </summary>
     internal static bool Judged(Occurrence occurrence, string? origin)
     {

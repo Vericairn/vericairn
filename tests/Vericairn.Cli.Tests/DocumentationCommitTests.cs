@@ -150,16 +150,22 @@ public sealed class DocumentationCommitTests
             $"https://github.com/example/widget.git/commit/{Fabricated}", $"https://api.github.com/repos/example/widget/commits/{Fabricated}",
             $"x://{Fabricated}", $"https://example.com/{Fabricated}", $"{{\"url\":\"https://github.com/example/other\",\"commit\":\"{Fabricated}\"}}",
             $"<https://github.com/Example/WIDGET/tree/{Fabricated}>", $"https://github.com/example/widget/blob/{Fabricated}/README.md",
+            // A forge's API host names no repository here, so that the foundation holds no GitHub request endpoint; its links are judged.
+            $"https://api.github.com/repos/example/other/commits/{Fabricated}",
+            // A dot segment or a percent-encoded character can make a path resolve elsewhere than it reads (review round 3).
+            $"https://github.com/example/other/../widget/commit/{Fabricated}", $"https://github.com/example/./widget/commit/{Fabricated}",
+            $"https://github.com/example/widget%2Fcommit/{Fabricated}",
         ];
         string[] theirs =
         [
             $"https://github.com/example/other/commit/{Fabricated}", $"https://www.github.com/example/other/tree/{Fabricated}",
-            $"https://raw.githubusercontent.com/example/other/{Fabricated}/README.md", $"https://api.github.com/repos/example/other/commits/{Fabricated}",
+            $"https://raw.githubusercontent.com/example/other/{Fabricated}/README.md",
             $"[a fork](https://github.com/someone/widget.git/commit/{Fabricated})", $"https://gitlab.com/example/group/widget/-/commit/{Fabricated}",
         ];
         foreach (string link in ours) Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
         foreach (string link in theirs) Assert.False(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
-        Assert.Equal("github.com/example/widget", DocumentationCommits.LinkRepository("api.github.com/repos/Example/Widget/commits/"));
+        Assert.Null(DocumentationCommits.LinkRepository("api.github.com/repos/Example/Widget/commits/"));
+        Assert.Equal("github.com/example/widget", DocumentationCommits.LinkRepository("raw.githubusercontent.com/Example/Widget/"));
         Assert.Equal("gitlab.com/example/group/widget", DocumentationCommits.LinkRepository("gitlab.com/example/group/widget/-/commit/"));
         Assert.Null(DocumentationCommits.LinkRepository("api.github.com/users/example/"));
         Assert.Null(DocumentationCommits.LinkRepository("example.com/"));
@@ -544,8 +550,12 @@ public sealed class DocumentationCommitTests
         var provider = new FakeReleaseProvider();
         api.Providers = new ProviderRegistry();
         api.Providers.Register(provider);
-        string other = CliHarness.TempDirectory("release-check-other-clone");
+        var mirrorRepository = estate.Add("resource", estate.OperatorId, """
+            {"kind":"repository","name":"Fixture mirror","role":"Fixture mirror of the release repository.","location":{"github":"Example/widget-mirror"},"visibility":"public"}
+            """);
+        string other = CliHarness.TempDirectory("release-check-other-clone"), mirror = CliHarness.TempDirectory("release-check-mirror-clone");
         RepositoryClones.Register(api.Session.Load().Manifest!.Estate, estateRepository.Id, other);
+        RepositoryClones.Register(api.Session.Load().Manifest!.Estate, mirrorRepository.Id, mirror);
         string published = new('1', 40), local = new('2', 40), estateCommit = new('3', 40);
         var set = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -555,14 +565,18 @@ public sealed class DocumentationCommitTests
         IReadOnlyList<SourceFile>? readable = [.. set.Select(f => new SourceFile(f.Key, Encoding.UTF8.GetBytes(f.Value)))];
         var asked = new List<string>();
         var askedOther = new List<string>();
-        // The release clone publishes the build commit; another registered clone, the estate's, publishes the commit the notes quote.
+        // The release clone publishes the build commit; another registered clone, the estate's, publishes the commit the notes quote, and
+        // would publish the release clone's unpushed commit if it were asked. A clone whose origin is the release repository's own, as a
+        // mirror's may be, would publish every id; it never speaks (review round 3).
         CommitPublications? Held(string path, IReadOnlyCollection<string> commits)
         {
             if (path == other)
             {
                 askedOther.AddRange(commits);
-                return new("https://github.com/Example/estate.git", commits.ToDictionary(c => c, c => c == estateCommit ? CommitPublication.Published : CommitPublication.Absent, StringComparer.Ordinal));
+                return new("https://github.com/Example/estate.git", commits.ToDictionary(c => c, c => c == estateCommit || c == local ? CommitPublication.Published : CommitPublication.Absent, StringComparer.Ordinal));
             }
+
+            if (path == mirror) return new("https://github.com/Example/widget.git", commits.ToDictionary(c => c, _ => CommitPublication.Published, StringComparer.Ordinal));
 
             asked.AddRange(commits);
             return new("https://github.com/Example/widget.git", commits.ToDictionary(c => c, c => c == published ? CommitPublication.Published
@@ -588,6 +602,7 @@ public sealed class DocumentationCommitTests
         Assert.Contains(local, asked);
         Assert.Contains(estateCommit, askedOther);
         Assert.DoesNotContain(published, askedOther);
+        Assert.DoesNotContain(local, askedOther);
         Assert.Empty(provider.Dispatches);
 
         // Every id reached, the check passes; a set that exists and cannot be read completely is refused.
@@ -602,7 +617,7 @@ public sealed class DocumentationCommitTests
         Assert.Equal("docs/releases/1.0.0", objection.GetProperty("location").GetString());
         Assert.Contains("could not be read completely", objection.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Empty(provider.Dispatches);
-        CliHarness.Delete(other);
+        CliHarness.Delete(other, mirror);
     }
 
     private static string RepositoryRoot()
