@@ -663,6 +663,8 @@ public sealed class PushProviderTests
                 return Success((Moved == (target ? "target" : "remote") ? PushProviderTests.Moved : Basis) + "\t" + args[^1] + "\n");
             }
             if (args.Contains("merge-base")) return Divergent ? new(ProcessOutcome.Exited, true, 1, string.Empty, string.Empty) : Success(Basis);
+            // From 0.9.6 (FIX-204) the clone is asked whether it holds the target's remote head before the range is computed.
+            if (args.Contains("cat-file") && args.Contains("-e")) return Success();
             if (args.Contains("push")) return Success();
             throw new InvalidOperationException("Unscripted git invocation.");
         }

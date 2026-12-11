@@ -324,9 +324,14 @@ public sealed partial class EstateService
                 if (inner is StoreSigner held && owner.NeedsPresence(held, draft, model))
                 {
                     if (content is not null && RecordedCutHash(draft) is null && owner.SessionSignature(held, draft, model, content) is RecordSignature underSession) return underSession;
-                    // From 0.9.4 (CODE-80) the prompt's notice names the record's short hash, as the helper's own label does.
-                    string reason = owner.presence.Prompt(DescribeRecord(draft, model), content is null ? null : PresenceText.Hash(content)[7..19], out own);
+                    // From 0.9.4 (CODE-80) the prompt's notice names the record's short hash, as the helper's own label does; from 0.9.6 (FIX-204)
+                    // also the device whose owner's presence it waits for.
+                    string? deviceName = model.Current("device").FirstOrDefault(d => model.Chain(d)[0] == held.DeviceId) is { } device ? EstateModel.BodyString(device, "name") : null;
+                    string reason = owner.presence.Prompt(DescribeRecord(draft, model), content is null ? null : PresenceText.Hash(content)[7..19], held.DeviceId, deviceName, out own);
                     counted = true;
+                    // From 0.9.6 (FIX-204) the wait is a stage of its own: the client keeps waiting for it, longer than the device's own wait,
+                    // and names it if it stops waiting all the same.
+                    using IDisposable waiting = ClientOperationActivity.Stage($"waiting for the person's presence on device {(deviceName is null ? held.DeviceId : deviceName + " (" + held.DeviceId + ")")}, up to {(int)DeviceKeyStores.PresenceWait.TotalMinutes} minutes for this signature");
                     RecordSignature signature = content is null ? held.Sign(digest, reason) : held.SignRecord(content, digest, reason);
                     owner.presence.Signed(own);
                     return signature;

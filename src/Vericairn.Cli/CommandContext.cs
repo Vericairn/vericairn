@@ -44,13 +44,16 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
 
     public CancellationToken CancellationToken => boundary?.Token ?? cancellationToken;
 
-    public int Invoke(Func<int> action)
+    public int Invoke(Func<int> action) => Invoke(action, json: false);
+
+    /// <summary>Runs one invocation; from 0.9.6 (FIX-204) with --json, an unknown outcome also prints its JSON result on standard output.</summary>
+    public int Invoke(Func<int> action, bool json)
     {
         daemonWarnings.Clear();
         served = null;
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
-        try { return invocation.Invoke(action); }
+        try { return invocation.Invoke(action, json, Output); }
         catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
         {
             return Fail(exception.Message);

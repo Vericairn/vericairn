@@ -202,10 +202,12 @@ public static class ApiRoutes
         app.MapPost($"{v}/releases/check", (ReleaseSubmitRequest request) => Results.Json(service.ReleaseCheck(request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/submit", (ReleaseSubmitRequest request) => Results.Json(service.ReleaseSubmit(request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/observe", (ReleaseObserveRequest request) => Results.Json(service.ReleaseObserve(request), ProtocolJson.Options));
-        app.MapPost($"{v}/changes/push", (ChangesPushRequest request) => Results.Json(service.ChangesPush(request), ProtocolJson.Options));
-        app.MapPost($"{v}/changes/open", (ChangesOpenRequest request) => Results.Json(service.ChangesOpen(request), ProtocolJson.Options));
-        app.MapPost($"{v}/changes/merge", (ChangesMergeRequest request) => Results.Json(service.ChangesMerge(request), ProtocolJson.Options));
-        app.MapPost($"{v}/changes/observe", (ChangesObserveRequest request) => Results.Json(service.ChangesObserve(request), ProtocolJson.Options));
+        // From 0.9.6 (FIX-204) a checked change the daemon serves stops at its next safe point once its deadline passes, counted from the
+        // request's arrival, and answers with what it recorded; a dispatched effect runs to its own bound.
+        app.MapPost($"{v}/changes/push", (ChangesPushRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesPush), () => service.ChangesPush(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/open", (ChangesOpenRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesOpen), () => service.ChangesOpen(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/merge", (ChangesMergeRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesMerge), () => service.ChangesMerge(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/observe", (ChangesObserveRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesObserve), () => service.ChangesObserve(request)), ProtocolJson.Options));
         app.MapPost($"{v}/packages/observe", async (PackagesObserveRequest request, CancellationToken cancellationToken) => Results.Json(await service.PackagesObserveAsync(request, cancellationToken).ConfigureAwait(false), ProtocolJson.Options));
         app.MapPost($"{v}/packages/unlist", (PackagesUnlistRequest request) => Results.Json(service.PackagesUnlist(request), ProtocolJson.Options));
         app.MapPost($"{v}/packages/deprecate", (PackagesDeprecateRequest request) => Results.Json(service.PackagesDeprecate(request), ProtocolJson.Options));
@@ -256,6 +258,13 @@ public static class ApiRoutes
             shutdown();
             return Results.Accepted();
         });
+    }
+
+    // From 0.9.6 (FIX-204): runs a checked change asked to stop at its next safe point once its deadline passes.
+    private static ChangeResponse Deadlined(string operation, Func<ChangeResponse> change)
+    {
+        using IDisposable serving = ClientOperationActivity.Serving(ClientOperation.Deadline(operation, mayHaveEffect: true));
+        return change();
     }
 
     private static IResult Outcome(WriteOutcome outcome) =>
