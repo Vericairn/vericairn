@@ -80,8 +80,9 @@ public partial class GoalsTests(HeadlessFixture fixture)
             Assert.EndsWith("findings by Reviewer, the current evaluation", evaluation.Heading, StringComparison.Ordinal);
             Assert.StartsWith("Next: nothing to dispatch", page.Next, StringComparison.Ordinal);
 
-            // The workspace shows and never acts: it offers no button that activates, accepts, funds, answers or takes a step (a scroll bar's are no action).
-            Assert.Empty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<Button>().Where(b => b.GetType() == typeof(Button) && ReferenceEquals(b.DataContext, page)).ToList()));
+            // The workspace shows and never acts: it offers no button that activates, accepts, funds, answers or takes a step (a scroll bar's are no
+            // action, nor is its tab's close control, from 0.9.6, which closes the tab and touches no record).
+            Assert.Empty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<Button>().Where(b => b.GetType() == typeof(Button) && ReferenceEquals(b.DataContext, page) && !b.Classes.Contains("close-tab")).ToList()));
             Assert.NotEmpty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<ListBox>().Where(l => ReferenceEquals(l.DataContext, page)).ToList()));
             IReadOnlyList<Target> targets = await fixture.Ui(() => Probe.Measure(window));
             Assert.All(targets.Where(t => !t.Exempt), t => Assert.True(t.MeetsMinimum, $"{t.Type} {t.Name}: {t.Width} x {t.Height}"));
@@ -142,7 +143,7 @@ public partial class GoalsTests(HeadlessFixture fixture)
             ListBox list = await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<ListBox>().Single(l => Avalonia.Automation.AutomationProperties.GetName(l) == "Proposed work orders"));
             Assert.True(await fixture.Ui(() => list.IsEffectivelyVisible));
             Assert.Same(page.Proposed, list.ItemsSource);
-            Assert.Empty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<Button>().Where(b => b.GetType() == typeof(Button) && ReferenceEquals(b.DataContext, page)).ToList()));
+            Assert.Empty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<Button>().Where(b => b.GetType() == typeof(Button) && ReferenceEquals(b.DataContext, page) && !b.Classes.Contains("close-tab")).ToList()));
         }
         finally
         {

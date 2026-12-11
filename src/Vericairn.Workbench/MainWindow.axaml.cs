@@ -4,9 +4,11 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -34,6 +36,8 @@ public partial class MainWindow : Window
         this.shell = shell;
         DataContext = shell;
         InitializeComponent();
+        // From 0.9.6 (FIX-205) the menus name the key the shortcuts take on this platform: Cmd on macOS, Ctrl elsewhere.
+        ShowCommandKey(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
         // Enter on a list or a box acts before the control's own key handling can swallow it.
         RecordIdBox.AddHandler(KeyDownEvent, OnRecordIdKeyDown, RoutingStrategies.Tunnel);
         EstatePathBox.AddHandler(KeyDownEvent, OnEstatePathKeyDown, RoutingStrategies.Tunnel);
@@ -43,7 +47,13 @@ public partial class MainWindow : Window
         // Lists inside documents are templated, so Enter for them is caught at the window before any list sees it.
         AddHandler(KeyDownEvent, OnWindowTunnelKeyDown, RoutingStrategies.Tunnel);
         shell.PropertyChanged += OnShellChanged;
+        shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
         ApplyLayout();
+        ApplyCenter();
+        // Home's lists sit in a scroll viewer from 0.9.6 (FIX-205); its content joins the visual tree when its template is applied, so apply it
+        // now, and Home's lists can take the keyboard as soon as an estate opens, before the first layout pass reaches them.
+        HomeScroll.ApplyTemplate();
+        (HomeScroll.Presenter as ContentPresenter)?.UpdateChild();
         Closing += OnClosing;
         progressTimer.Tick += (_, _) => _ = shell.RefreshProgressAsync();
         TicketTimer.Tick += (_, _) => { if (shell.RelayRefreshDue) _ = shell.RefreshAsync(); };
@@ -60,6 +70,21 @@ public partial class MainWindow : Window
 
     /// <summary>The view model.</summary>
     public ShellViewModel Shell => shell;
+
+    /// <summary>
+    /// Shows each menu shortcut with the platform's command key in place of Ctrl, as the shortcuts are pressed there: the window takes
+    /// Ctrl or Cmd alike, and the menus and the Workbench guide name Cmd on macOS.
+    /// </summary>
+    internal void ShowCommandKey(KeyModifiers command)
+    {
+        foreach (MenuItem item in MainMenu.GetLogicalDescendants().OfType<MenuItem>())
+        {
+            if (item.InputGesture is KeyGesture gesture && (gesture.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0)
+            {
+                item.InputGesture = new KeyGesture(gesture.Key, (gesture.KeyModifiers & ~(KeyModifiers.Control | KeyModifiers.Meta)) | command);
+            }
+        }
+    }
 
     /// <inheritdoc />
     protected override void OnKeyDown(KeyEventArgs e)
@@ -111,6 +136,10 @@ public partial class MainWindow : Window
         else if (command && !shift && e.Key == Key.G)
         {
             FocusRegion(RecordIdBox);
+        }
+        else if (command && !shift && e.Key == Key.W)
+        {
+            CloseOpenTab();
         }
         else if (command && e.Key == Key.I)
         {
@@ -352,11 +381,27 @@ public partial class MainWindow : Window
         Body.RowDefinitions[1].Height = layout.BottomVisible ? new GridLength(4) : new GridLength(0);
     }
 
+    /// <summary>
+    /// From 0.9.6 (FIX-205), the center's share between Home's summary and the documents: Home alone fills it; a tab open beside Home
+    /// takes two thirds, with Home's summary scrolling in the top third, rather than whatever Home's summary left, which was nothing in a
+    /// busy estate; without Home the documents fill it.
+    /// </summary>
+    private void ApplyCenter()
+    {
+        bool home = shell.HomeSelected, documents = shell.Documents.Count > 0;
+        Center.RowDefinitions[0].Height = home ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        Center.RowDefinitions[1].Height = !documents && home ? new GridLength(0) : new GridLength(home ? 2 : 1, GridUnitType.Star);
+    }
+
     private void OnShellChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ShellViewModel.Layout) or nameof(ShellViewModel.LeftVisible) or nameof(ShellViewModel.RightVisible) or nameof(ShellViewModel.BottomVisible))
         {
             ApplyLayout();
+        }
+        else if (e.PropertyName is nameof(ShellViewModel.HomeSelected))
+        {
+            ApplyCenter();
         }
     }
 
@@ -785,6 +830,42 @@ public partial class MainWindow : Window
     private void OnToggleBottom(object? sender, RoutedEventArgs e) => shell.ToggleBottom();
 
     private void OnResetLayout(object? sender, RoutedEventArgs e) => shell.ResetLayout();
+
+    /// <summary>A tab's own close control closes that tab, whichever tab is open.</summary>
+    private void OnCloseTab(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is Document document)
+        {
+            e.Handled = true;
+            CloseTab(document);
+        }
+    }
+
+    private void OnCloseOpenTab(object? sender, RoutedEventArgs e) => CloseOpenTab();
+
+    /// <summary>Cmd+W (Ctrl+W elsewhere) closes the open tab; with none open it does nothing.</summary>
+    private void CloseOpenTab()
+    {
+        if (shell.SelectedDocument is Document document)
+        {
+            CloseTab(document);
+        }
+    }
+
+    /// <summary>Closes a tab; the keyboard stays in the documents while one is open and returns to the navigation once none is.</summary>
+    private void CloseTab(Document document)
+    {
+        bool wasOpen = ReferenceEquals(shell.SelectedDocument, document);
+        shell.Close(document);
+        if (shell.Documents.Count == 0)
+        {
+            FocusRegion(Navigation);
+        }
+        else if (wasOpen)
+        {
+            FocusRegion(DocumentTabs);
+        }
+    }
 
     private void OnFocusNavigation(object? sender, RoutedEventArgs e) => FocusRegion(Navigation);
 

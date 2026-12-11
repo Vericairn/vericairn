@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+
+namespace Vericairn.Workbench.Tests;
+
+/// <summary>
+/// From 0.9.6 (FIX-205), what the operator's own Workbench run on macOS found: Cmd+G focused the record box but the target bar drew
+/// it outside the window at the default width, and a center tab, once opened, could not be closed. The record box now keeps its width
+/// at the right of the target bar, with the context in two rows beside it, in view at the default and the smallest window; every center
+/// tab closes by its own control and by Cmd+W (Ctrl+W on Windows and Linux); and a tab opened from Home shares the center with it. The
+/// menus and the Workbench guide name Cmd for every shortcut on macOS.
+/// </summary>
+[Collection("workbench")]
+public class TargetBarAndTabsTests(HeadlessFixture fixture)
+{
+    [Theory]
+    [InlineData(1200, 800)]
+    [InlineData(720, 480)]
+    public async Task CommandGFocusesTheRecordBoxInsideTheWindowAndOpensTheRecordTyped(int width, int height)
+    {
+        string root = Seed.Temp("wb-target-bar");
+        string scratch = Seed.Temp("wb-target-bar-scratch");
+        string op = Seed.Init(root, "Example Services");
+        // A principal named with --as whose device this machine does not hold: the target bar's longest acting line.
+        string approver = Seed.Admit(root, op, scratch, "Sample Approver", "human", "contributor");
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-target-bar-prefs"))) { ActingOverride = approver };
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell) { Width = width, Height = height }; w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Contains("named with --as", shell.ActingPrincipal, StringComparison.Ordinal);
+
+            // Cmd+G, as on macOS, puts the keyboard in the record box, and the box and everything else in the target bar are in view.
+            await fixture.Ui(() => { window.Focus(); window.KeyPress(Key.G, RawInputModifiers.Meta, PhysicalKey.G, null); });
+            Assert.True(await fixture.Ui(() => window.RecordIdBox.IsKeyboardFocusWithin), "Cmd+G did not focus the record box.");
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                AssertInWindow(window, window.RecordIdBox);
+                List<Control> parts = window.TargetBar.GetVisualDescendants().OfType<Control>()
+                    .Where(c => c is TextBlock or ComboBox or TextBox && c.IsEffectivelyVisible && c.FindAncestorOfType<ComboBox>() is null && c.FindAncestorOfType<TextBox>() is null).ToList();
+                Assert.True(parts.Count >= 6, $"the target bar shows {parts.Count} parts");
+                Assert.All(parts, part => AssertInWindow(window, part));
+
+                // Each text's tooltip gives it whole; at the default width the estate, its runtime, its pin and the freshness show in full.
+                foreach (TextBlock text in new[] { window.EstateNameText, window.RuntimeText, window.PinText, window.FreshnessText, window.ActingText })
+                {
+                    Assert.Equal(text.Text, ToolTip.GetTip(text));
+                    if (width >= 1200 && !ReferenceEquals(text, window.ActingText))
+                    {
+                        var whole = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight };
+                        whole.Measure(Size.Infinity);
+                        Assert.True(text.Bounds.Width >= whole.DesiredSize.Width - 0.5, $"{text.Name} is shortened at the default width: {text.Bounds.Width} of {whole.DesiredSize.Width}");
+                    }
+                }
+            });
+
+            // What is typed there opens that record.
+            await fixture.UiAsync(async () =>
+            {
+                Keys.Type(window, approver, "Open a record by id");
+                window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                await shell.PendingOperation;
+            });
+            Assert.Equal(approver, await fixture.Ui(() => window.RecordIdBox.Text));
+            Assert.Contains(shell.Documents, d => d.Title == "Readable " + approver);
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+    }
+
+    [Fact]
+    public async Task EveryCenterTabClosesByItsControlAndByCommandW()
+    {
+        string root = Seed.Temp("wb-tabs");
+        Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-prefs")));
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+
+            // Goals, opened from Home by its shortcut as on macOS, shares the center with Home's summary and has the larger part of it, in
+            // the window.
+            await fixture.UiAsync(async () =>
+            {
+                window.Focus();
+                window.KeyPress(Key.G, RawInputModifiers.Meta | RawInputModifiers.Shift, PhysicalKey.G, null);
+                await shell.PendingOperation;
+            });
+            Assert.True(shell.HomeSelected);
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                Assert.True(window.HomePanel.IsEffectivelyVisible);
+                Assert.True(window.DocumentTabs.Bounds.Height >= 2 * window.HomePanel.Bounds.Height - 1, $"the documents are {window.DocumentTabs.Bounds.Size} beside Home's {window.HomePanel.Bounds.Size}");
+                AssertInWindow(window, window.DocumentTabs);
+                AssertInWindow(window, window.HomePanel);
+            });
+
+            // More center tabs of several kinds, each opened by its shortcut, then Records from the navigation.
+            foreach ((Key key, PhysicalKey physical, RawInputModifiers modifiers) in new[]
+            {
+                (Key.P, PhysicalKey.P, RawInputModifiers.Meta | RawInputModifiers.Shift),
+                (Key.I, PhysicalKey.I, RawInputModifiers.Meta),
+                (Key.H, PhysicalKey.H, RawInputModifiers.Meta | RawInputModifiers.Shift),
+                (Key.U, PhysicalKey.U, RawInputModifiers.Meta | RawInputModifiers.Shift),
+            })
+            {
+                await fixture.UiAsync(async () =>
+                {
+                    window.Focus();
+                    window.KeyPress(key, modifiers, physical, null);
+                    await shell.PendingOperation;
+                });
+            }
+
+            await fixture.UiAsync(async () =>
+            {
+                shell.SelectedRegion = shell.Regions.First(r => r.Name == "Records");
+                await shell.PendingOperation;
+            });
+            Assert.Equal(["Goals", "Progress", "Result inbox", "Hand-over and resume", "Runtime", "Records"], shell.Documents.Select(d => d.Title));
+
+            // Every tab carries its own close control, named for the tab and of the compact minimum.
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                foreach (Document document in shell.Documents)
+                {
+                    Button close = CloseControl(window, document);
+                    Assert.True(close.IsEffectivelyVisible, document.Title);
+                    Assert.True(close.Bounds.Width >= 24 && close.Bounds.Height >= 24, $"{document.Title}: {close.Bounds.Size}");
+                    Assert.Equal("Close " + document.Title, AutomationProperties.GetName(close));
+                }
+            });
+
+            // A tab's close control closes that tab even when another is open, and the open one stays open.
+            Document goals = shell.Documents[0];
+            Document open = shell.SelectedDocument!;
+            await fixture.Ui(() => Click(CloseControl(window, goals)));
+            Assert.DoesNotContain(goals, shell.Documents);
+            Assert.Same(open, shell.SelectedDocument);
+
+            // Cmd+W, as on macOS, closes the open tab, and the tab beside it opens.
+            await fixture.UiAsync(async () =>
+            {
+                shell.SelectedDocument = shell.Documents[1];
+                await Task.Yield();
+            });
+            Document closing = shell.SelectedDocument!;
+            Document beside = shell.Documents[2];
+            await fixture.Ui(() => window.KeyPress(Key.W, RawInputModifiers.Meta, PhysicalKey.W, null));
+            Assert.DoesNotContain(closing, shell.Documents);
+            Assert.Same(beside, shell.SelectedDocument);
+
+            // Ctrl+W, as on Windows and Linux, closes the rest one at a time, then the keyboard returns to the navigation.
+            while (shell.Documents.Count > 0)
+            {
+                int before = shell.Documents.Count;
+                await fixture.Ui(() => window.KeyPress(Key.W, RawInputModifiers.Control, PhysicalKey.W, null));
+                Assert.Equal(before - 1, shell.Documents.Count);
+            }
+
+            Assert.Null(shell.SelectedDocument);
+            Assert.True(shell.HomeSelected, "Home's summary did not return once no tab was left");
+            Assert.True(await fixture.Ui(() => window.Navigation.IsKeyboardFocusWithin), "the keyboard did not return to the navigation");
+            await fixture.UiAsync(() => shell.PendingOperation);
+            await fixture.Ui(() => window.KeyPress(Key.W, RawInputModifiers.Control, PhysicalKey.W, null));
+            Assert.Empty(shell.Documents);
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+    }
+
+    [Fact]
+    public async Task TheMenusAndTheGuideNameCmdOnMacOSForEveryShortcut()
+    {
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-menu-keys-prefs")));
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            List<(string Header, KeyGesture Gesture)> Gestures() => window.MainMenu.GetLogicalDescendants().OfType<MenuItem>()
+                .Where(m => m.InputGesture is not null).Select(m => (m.Header?.ToString() ?? "?", m.InputGesture!)).ToList();
+
+            // The window opens with the menus naming this platform's command key.
+            KeyModifiers platform = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+            List<(string Header, KeyGesture Gesture)> shown = await fixture.Ui(Gestures);
+            Assert.Contains(shown, g => g.Header == "_Close the open tab" && g.Gesture.Key == Key.W && g.Gesture.KeyModifiers == platform);
+            Assert.All(shown.Where(g => g.Gesture.Key != Key.F5), g => Assert.True(g.Gesture.KeyModifiers.HasFlag(platform), g.Header));
+
+            // On macOS every menu shortcut names Cmd and none names Ctrl; elsewhere they name Ctrl.
+            await fixture.Ui(() => window.ShowCommandKey(KeyModifiers.Meta));
+            List<(string Header, KeyGesture Gesture)> mac = await fixture.Ui(Gestures);
+            Assert.All(mac.Where(g => g.Gesture.Key != Key.F5), g => Assert.Equal(KeyModifiers.Meta, g.Gesture.KeyModifiers & (KeyModifiers.Meta | KeyModifiers.Control)));
+            await fixture.Ui(() => window.ShowCommandKey(KeyModifiers.Control));
+            List<(string Header, KeyGesture Gesture)> others = await fixture.Ui(Gestures);
+            Assert.All(others.Where(g => g.Gesture.Key != Key.F5), g => Assert.Equal(KeyModifiers.Control, g.Gesture.KeyModifiers & (KeyModifiers.Meta | KeyModifiers.Control)));
+            Assert.Equal(mac.Select(g => (g.Header, g.Gesture.Key)), others.Select(g => (g.Header, g.Gesture.Key)));
+
+            // The Workbench guide gives each of them in both forms, and never names a Ctrl shortcut without its macOS form beside it.
+            string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "workbench.md"));
+            foreach ((string header, KeyGesture gesture) in others.Where(g => g.Gesture.Key != Key.F5))
+            {
+                string key = gesture.Key switch
+                {
+                    >= Key.D0 and <= Key.D9 => ((int)(gesture.Key - Key.D0)).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Key.Enter => "Enter",
+                    _ => gesture.Key.ToString(),
+                };
+                string keys = (gesture.KeyModifiers.HasFlag(KeyModifiers.Shift) ? "Shift+" : string.Empty) + key;
+                Assert.True(guide.Contains("Ctrl+" + keys, StringComparison.Ordinal) && guide.Contains("Cmd+" + keys, StringComparison.Ordinal), $"{header}: the guide lacks Ctrl+{keys} or Cmd+{keys}");
+            }
+
+            Assert.All(guide.Split('\n').Where(line => line.Contains("Ctrl", StringComparison.Ordinal)), line => Assert.Contains("Cmd", line, StringComparison.Ordinal));
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+    }
+
+    private static string RepositoryRoot()
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+
+        return root ?? throw new InvalidOperationException("repository root not found");
+    }
+
+    private static Button CloseControl(MainWindow window, Document document) =>
+        Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>().Where(t => ReferenceEquals(t.DataContext, document))
+            .SelectMany(t => t.GetVisualDescendants().OfType<Button>()), b => AutomationProperties.GetName(b)?.StartsWith("Close ", StringComparison.Ordinal) == true);
+
+    /// <summary>Clicks a control as the repository's headless tests do: its click event, since headless drawing renders no scene to hit-test.</summary>
+    private static void Click(Button control)
+    {
+        Assert.True(control.IsEffectivelyEnabled && control.IsEffectivelyVisible);
+        control.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static void AssertInWindow(Window window, Control control)
+    {
+        Rect bounds = new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(window)!.Value);
+        Assert.True(new Rect(window.ClientSize).Inflate(0.5).Contains(bounds),
+            $"{(string.IsNullOrEmpty(control.Name) ? control.GetType().Name : control.Name)} at {bounds} is outside the window of {window.ClientSize}.");
+    }
+}

@@ -26,8 +26,12 @@ public sealed record ConditionRow(int Index, string Description, string Verdict,
     public string Detail => $"{Reason} Evaluation: {(Evaluation is null ? "none of this revision yet" : $"{StateLanguage.Label("evaluation", Evaluation)}, {EvaluationReason}")}";
 }
 
-/// <summary>A step of a goal's plan with its state and, when it is eligible, the principal it reaches from the runtime's machine.</summary>
-public sealed record StepRow(string Key, string Title, string Status, string Role, string? Route, string? Principal, string Detail)
+/// <summary>
+/// A step of a goal's plan with its state and, when it is eligible, the principal it reaches from the runtime's machine; from 0.9.6
+/// (FIX-205), for a done step of a run, <paramref name="Settled"/> names the result or review that settled it, by id and hash, as the
+/// run's position gives them.
+/// </summary>
+public sealed record StepRow(string Key, string Title, string Status, string Role, string? Route, string? Principal, string Detail, string? Settled = null)
 {
     /// <summary>The step's route when it is eligible, or the work order's state.</summary>
     public string State => Route is null ? StateLanguage.Label("work-order", Status) : StateLanguage.Label("step-route", Route);
@@ -202,6 +206,12 @@ public sealed class GoalPresentation
     /// <summary>Who sponsors it and who accepts it, and whether it is ready.</summary>
     public string Acceptance { get; private set; } = string.Empty;
 
+    /// <summary>
+    /// For a run of a flow, from 0.9.6 (FIX-205), the flow revision it runs by id, version and hash, as the goal view pins it; empty for a
+    /// goal that is not a run.
+    /// </summary>
+    public string Flow { get; private set; } = string.Empty;
+
     /// <summary>The conditions with their current verdicts.</summary>
     public IReadOnlyList<ConditionRow> Conditions { get; private set; } = [];
 
@@ -253,6 +263,7 @@ public sealed class GoalPresentation
             JsonElement evaluation = Obj(c, "evaluation");
             return new ConditionRow(Int(c, "index"), Str(c, "description") ?? "?", Str(c, "verdict") ?? "unknown", Str(c, "reason") ?? string.Empty, Str(evaluation, "verdict"), Str(evaluation, "reason"));
         }).ToList();
+        view.Flow = FlowRevision(Obj(goal, "flow"));
         view.Stops = StopRow.From(Obj(goal, "flow").ValueKind == JsonValueKind.Object && Obj(goal, "flow").TryGetProperty("stops", out JsonElement stops) ? stops : default);
         view.Due = DueRow.From(Obj(goal, "flow").ValueKind == JsonValueKind.Object && Obj(goal, "flow").TryGetProperty("steps", out JsonElement timed) ? timed : default);
         view.Decisions = DecisionRow.From(Obj(goal, "flow").ValueKind == JsonValueKind.Object && Obj(goal, "flow").TryGetProperty("steps", out JsonElement decided) ? decided : default);
@@ -268,6 +279,7 @@ public sealed class GoalPresentation
             return view;
         }
 
+        Dictionary<string, string> settled = Settlements(Obj(goal, "flow").ValueKind == JsonValueKind.Object ? Obj(goal, "flow") : Obj(next, "flow"));
         view.Steps = Items(next, "steps").Select(s =>
         {
             JsonElement route = Obj(s, "route");
@@ -278,7 +290,8 @@ public sealed class GoalPresentation
                 : Items(s, "holds").Count > 0
                     ? "Held: " + string.Join("; ", Items(s, "holds").Select(h => $"{Str(h, "relation")} {Str(h, "key") ?? Str(h, "type") + " " + Str(h, "id")}: {Str(h, "state")}")) + "."
                     : assignment.ValueKind == JsonValueKind.Object ? $"Assigned to {Str(assignment, "contributorName")} by assignment {Str(assignment, "id")}." : StateLanguage.Label("work-order", Str(s, "status"));
-            return new StepRow(Str(s, "key") ?? "?", Str(s, "title") ?? "?", Str(s, "status") ?? "?", Str(s, "role") ?? "builder", Str(route, "state"), principal, detail);
+            return new StepRow(Str(s, "key") ?? "?", Str(s, "title") ?? "?", Str(s, "status") ?? "?", Str(s, "role") ?? "builder", Str(route, "state"), principal, detail,
+                settled.GetValueOrDefault(StepName(s)));
         }).ToList();
         string? nextKey = Str(next, "next");
         view.Next = nextKey is null ? "Next: nothing to dispatch; every eligible step is held, or none is eligible." : $"Next: {nextKey}, taken by vericairn goal step.";
@@ -291,6 +304,58 @@ public sealed class GoalPresentation
         view.Asks = Items(next, "asks").Select(a => new AskRow(Str(a, "id") ?? "?", Str(a, "state") ?? "?", Str(a, "toName") ?? Str(a, "to") ?? "?", Str(a, "recommendation") ?? string.Empty, Str(a, "question") ?? string.Empty, Str(a, "consequence") ?? string.Empty)).ToList();
         return view;
     }
+
+    /// <summary>The flow revision a run pins, in words: its id, version and hash, and why it is not run here when the runtime says so.</summary>
+    private static string FlowRevision(JsonElement flow)
+    {
+        if (flow.ValueKind != JsonValueKind.Object)
+        {
+            return string.Empty;
+        }
+
+        JsonElement pin = Obj(flow, "pin");
+        string revision = pin.ValueKind == JsonValueKind.Object
+            ? $"Flow {Str(pin, "id") ?? "?"}, version {Str(pin, "version") ?? "?"}, hash {Str(pin, "hash") ?? "?"}"
+            : "Flow: none the records pin";
+        return Bool(flow, "available") ? revision + (Bool(flow, "complete") ? "; the run is complete" : string.Empty) : $"{revision}; not run here: {Str(flow, "unavailable") ?? "unavailable"}";
+    }
+
+    /// <summary>
+    /// What settled each done step of a run, by its name, from the run's position: a work step's result and the review that passed the
+    /// step, each by id and hash, or the runtime's own reason when no record settled it (its done predicates hold).
+    /// </summary>
+    private static Dictionary<string, string> Settlements(JsonElement flow)
+    {
+        var settled = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (JsonElement step in Items(flow, "steps").Where(s => Str(s, "state") == "done"))
+        {
+            var records = new List<string>();
+            if (Str(step, "kind") == "work" && Reference(Obj(step, "result")) is string result)
+            {
+                records.Add(result);
+            }
+
+            if (Reference(Obj(step, "review")) is string review)
+            {
+                records.Add(review);
+            }
+
+            string? reason = Items(step, "reasons").Select(r => r.ValueKind == JsonValueKind.String ? r.GetString() : null).FirstOrDefault(r => !string.IsNullOrEmpty(r));
+            string? words = records.Count > 0 ? "Settled by " + string.Join(" and ", records) + "." : reason is null or "done" ? null : $"Settled: {reason}.";
+            if (words is not null)
+            {
+                settled[StepName(step)] = words;
+            }
+        }
+
+        return settled;
+
+        static string? Reference(JsonElement record) =>
+            Str(record, "id") is string id ? $"{Str(record, "type") ?? "record"} {id}{(Str(record, "hash") is string hash ? " at " + hash : string.Empty)}" : null;
+    }
+
+    /// <summary>A step's name in a run: its key, and an instance's in brackets.</summary>
+    private static string StepName(JsonElement step) => Str(step, "instance") is string instance ? $"{Str(step, "key")}[{instance}]" : Str(step, "key") ?? "?";
 
     private static string Custody(JsonElement custody)
     {
