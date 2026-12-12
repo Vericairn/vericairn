@@ -33,6 +33,7 @@ internal sealed class GitBlobBatch : IDisposable
     {
         this.process = process;
         this.ownedView = ownedView;
+        GitChildren.Track(process);
         input = process.StandardInput;
         requests = input.BaseStream;
         responses = new BufferedStream(process.StandardOutput.BaseStream, 1 << 16);
@@ -98,15 +99,18 @@ internal sealed class GitBlobBatch : IDisposable
         {
             // Closing the requests ends the batch; git then exits on its own.
             input.Dispose();
-            if (!process.WaitForExit(5_000)) Kill();
-            else errors.Wait(5_000);
+            if (process.WaitForExit(5_000)) errors.Wait(5_000);
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or AggregateException)
         {
-            Kill();
+            // Ended below.
         }
         finally
         {
+            // From 0.9.6 (FIX-212): the reader and its process tree are gone before its view is removed, so no file of the view is
+            // still open when it is deleted, which Windows refuses, and nothing outlives its owner.
+            GitChildren.End(process, TimeSpan.FromSeconds(5));
+            GitChildren.Release(process);
             responses.Dispose();
             process.Dispose();
             ownedView?.Dispose();

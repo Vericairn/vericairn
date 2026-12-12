@@ -290,7 +290,8 @@ public sealed partial class GitFileSource : IDocumentSource
             Task<string> error = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(30_000))
             {
-                process.Kill(entireProcessTree: true);
+                // Gone before the caller removes the view it read (FIX-212).
+                GitChildren.End(process, TimeSpan.FromSeconds(5));
                 output = [];
                 return -1;
             }
@@ -335,8 +336,10 @@ public sealed partial class GitFileSource : IDocumentSource
     internal static Process Start(ProcessStartInfo info)
     {
         Process process = ProgramPath.Start(info) ?? throw new InvalidOperationException("git did not start.");
+        // From 0.9.6 (FIX-212) no git process outlives this one.
+        GitChildren.Contain(process);
         if (StartedProcesses.Value is { } started) Interlocked.Increment(ref started.Value);
-        GitReadCounts.Started(info.ArgumentList);
+        GitReadCounts.Started(info.ArgumentList, process);
         return process;
     }
 

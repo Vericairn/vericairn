@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
@@ -230,6 +231,82 @@ public sealed class OperationReadTests
                 return late;
             }));
             Assert.True(late.Disposed);
+        }
+    }
+
+    [Fact]
+    public void NoGitProcessOutlivesTheCommandAndARetiredReaderEndsBeforeItsCopyIsRemoved()
+    {
+        using var fixture = new PolicyFixture();
+        (string clone, RecordEnvelope resource) = ExactCommitReadTests.Repository(fixture);
+        GitHistory.Import(clone, history => history.Commit("Files", ExactCommitReadTests.File("docs/a.md", "a\n"), ExactCommitReadTests.File("docs/b.md", "b\n")));
+        string first = Assert.Single(GitHistory.Commits(clone));
+        EstateModel model = fixture.Estate.Load();
+        IPolicyRepositorySource? previous = PolicySources.RepositorySource;
+        var counts = new GitReadCounts();
+        try
+        {
+            PolicySources.RepositorySource = new GitPolicySource(0);
+            using var api = EstateService.Open(fixture.Estate.Root);
+            GitReadCounts.Observed.Value = counts;
+            using (api.Command())
+            {
+                // The read leaves its batch reader running for the rest of the operation.
+                Assert.True(new GitPolicySource(0).Read(model, resource, first).Complete);
+                int[] reading = [.. counts.Processes];
+                Assert.Contains(reading, pid => !Gone(pid));
+                string copy = GitCommitReads.Current!.View(clone, out _)!.Control;
+                // A reference move retires the view: its reader has ended before its copy is removed.
+                GitHistory.Run(clone, "update-ref", "refs/heads/moved", first);
+                Assert.NotEqual(copy, GitCommitReads.Current!.View(clone, out _)!.Control);
+                Assert.False(Directory.Exists(copy));
+                Assert.All(reading, pid => Assert.True(Gone(pid), $"git process {pid} outlived its retired view."));
+            }
+            GitReadCounts.Observed.Value = null;
+            // When the command ends, every git process it started has exited.
+            Assert.NotEmpty(counts.Processes);
+            Assert.All(counts.Processes, pid => Assert.True(Gone(pid), $"git process {pid} outlived its command."));
+        }
+        finally
+        {
+            GitReadCounts.Observed.Value = null;
+            PolicySources.RepositorySource = previous;
+        }
+    }
+
+    [Fact]
+    public void AReaderStillRunningWhenTheProcessExitsIsEnded()
+    {
+        using var fixture = new PolicyFixture();
+        (string clone, _) = ExactCommitReadTests.Repository(fixture);
+        GitHistory.Import(clone, history => history.Commit("File", ExactCommitReadTests.File("docs/a.md", "a\n")));
+        var counts = new GitReadCounts();
+        GitReadCounts.Observed.Value = counts;
+        GitBlobBatch? batch;
+        try { batch = GitBlobBatch.Start(clone); }
+        finally { GitReadCounts.Observed.Value = null; }
+        Assert.NotNull(batch);
+        int pid = Assert.Single(counts.Processes);
+        Assert.False(Gone(pid));
+        // On Windows the reader is in this process's kill-on-close job, so it ends with this process however this process ends.
+        using (Process reader = Process.GetProcessById(pid))
+            Assert.Equal(OperatingSystem.IsWindows() ? true : null, GitChildren.Contained(reader));
+        // What the process-exit hook runs: every tracked reader and its tree is ended.
+        GitChildren.EndAll();
+        Assert.True(Gone(pid));
+        batch!.Dispose();
+    }
+
+    private static bool Gone(int pid)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(pid);
+            return process.HasExited;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        {
+            return true;
         }
     }
 

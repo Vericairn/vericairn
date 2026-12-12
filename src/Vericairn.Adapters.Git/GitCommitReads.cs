@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using Vericairn.Records.Hashing;
 using Vericairn.Runtime.Providers;
@@ -228,9 +229,13 @@ internal sealed class GitReadCounts
         if (Observed.Value is { } counts) Interlocked.Increment(ref counts.views);
     }
 
-    internal static void Started(IList<string> arguments)
+    /// <summary>Every git process started on the observed flow, so a test can check that each has exited.</summary>
+    internal ConcurrentBag<int> Processes { get; } = [];
+
+    internal static void Started(IList<string> arguments, Process process)
     {
         if (Observed.Value is not { } counts) return;
+        counts.Processes.Add(process.Id);
         int command = arguments.IndexOf("ls-tree");
         if (command < 0 || !arguments.Skip(command).Contains("-r")) return;
         int full = arguments.IndexOf("--full-tree");
