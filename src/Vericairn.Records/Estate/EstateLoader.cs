@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 
@@ -104,10 +105,15 @@ public static class EstateLoader
         return findings;
     }
 
-    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
+    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings, JudgmentContext? judgment = null)
     {
         ValidateSubject(model, record, type, findings);
-        type.Validate(new ValidationContext(model, record, findings));
+        var context = new ValidationContext(model, record, findings);
+        bool measure = judgment?.MeasureTypeValidation == true;
+        long started = measure ? Stopwatch.GetTimestamp() : 0;
+        type.Validate(context);
+        judgment?.ValidatedType();
+        if (measure) judgment!.TimedTypeValidation(Stopwatch.GetElapsedTime(started));
     }
 
     /// <summary>
@@ -319,14 +325,14 @@ public static class EstateLoader
             {
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
-                ValidateStoredRecord(model, record, type, own);
+                ValidateStoredRecord(model, record, type, own, context);
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
                 continue;
             }
 
-            ValidateStoredRecord(model, record, type, findings);
+            ValidateStoredRecord(model, record, type, findings, context);
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }

@@ -20,6 +20,9 @@ internal sealed class JudgmentContext
     private long imports;
     private long evictedInUse;
     private long repositoryChecks;
+    private long runDiscoveryBodyLookups;
+    private long typeValidations;
+    private long typeValidationTicks;
 
     /// <summary>A context reading the given tables, or the process's.</summary>
     internal JudgmentContext(SignatureTables? tables = null) => Tables = tables ?? SignatureTables.Process;
@@ -44,6 +47,18 @@ internal sealed class JudgmentContext
 
     /// <summary>From 0.9.4 (FIX-152): passes of the repository checks (the walk and the writing scan) the runtime ran.</summary>
     internal long RepositoryCheckPasses => Interlocked.Read(ref repositoryChecks);
+
+    /// <summary>Operation body lookups to discover runs and their goal and assignment during this context's judgments.</summary>
+    internal long RunDiscoveryBodyLookups => Interlocked.Read(ref runDiscoveryBodyLookups);
+
+    /// <summary>Stored records passed to their type's full validator during this context's judgments.</summary>
+    internal long TypeValidations => Interlocked.Read(ref typeValidations);
+
+    /// <summary>Whether this measurement context also times each type validator.</summary>
+    internal bool MeasureTypeValidation { get; init; }
+
+    /// <summary>Elapsed time spent in type validators when timing is enabled.</summary>
+    internal TimeSpan TypeValidationElapsed => TimeSpan.FromTicks(Interlocked.Read(ref typeValidationTicks));
 
     /// <summary>
     /// A test's stand-in for a platform that refuses to import a key: true refuses the import of that key text, as a platform refusal
@@ -70,4 +85,10 @@ internal sealed class JudgmentContext
     internal void EvictedInUse() => Interlocked.Increment(ref evictedInUse);
 
     internal void CheckedRepository() => Interlocked.Increment(ref repositoryChecks);
+
+    internal void ReadRunDiscoveryBody() => Interlocked.Increment(ref runDiscoveryBodyLookups);
+
+    internal void ValidatedType() => Interlocked.Increment(ref typeValidations);
+
+    internal void TimedTypeValidation(TimeSpan elapsed) => Interlocked.Add(ref typeValidationTicks, elapsed.Ticks);
 }

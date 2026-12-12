@@ -129,22 +129,80 @@ public static class AgentRuns
     public static IReadOnlyList<Run> All(EstateModel model, RecordEnvelope? before = null)
     {
         ArgumentNullException.ThrowIfNull(model);
-        var runs = new List<Run>();
-        foreach (RecordEnvelope intent in model.OfType("operation").Where(o => o.Supersedes is null && EstateModel.BodyString(o, "action") == OperationType.AgentRun && (before is null || GoalRules.Before(o, before))))
+        return model.AgentRunIndex.All(before).ToList();
+    }
+
+    internal static List<Run> ForGoal(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null) =>
+        model.AgentRunIndex.ForGoals(model.Chain(model.Latest(goal)), before).ToList();
+
+    // Index the intent's exact targets. The caller still decides which revisions of a goal or assignment belong together.
+    internal sealed class RunIndex
+    {
+        private readonly Run[] runs;
+        private readonly ILookup<string, Run> byGoal;
+        private readonly ILookup<string, Run> byAssignment;
+
+        internal RunIndex(EstateModel model)
         {
-            var revisions = new List<RecordEnvelope> { intent };
+            runs = Ordered(model.OfType("operation")
+                .Where(intent => intent.Supersedes is null && Action(model, intent) == OperationType.AgentRun)
+                .Select(intent => Revisions(model, intent))).ToArray();
+            byGoal = ByTarget(model, runs, "goal");
+            byAssignment = ByTarget(model, runs, "assignment");
+        }
+
+        internal IEnumerable<Run> All(RecordEnvelope? before) => Before(runs, before);
+
+        internal IEnumerable<Run> ForGoals(IReadOnlyList<string> goals, RecordEnvelope? before) => ForTargets(byGoal, goals, before);
+
+        internal IEnumerable<Run> ForAssignments(IReadOnlyList<string> assignments, RecordEnvelope? before) => ForTargets(byAssignment, assignments, before);
+
+        private static IEnumerable<Run> ForTargets(ILookup<string, Run> index, IReadOnlyList<string> ids, RecordEnvelope? before) =>
+            Before(ids.Count == 1 ? index[ids[0]] : Ordered(ids.SelectMany(id => index[id])), before);
+
+        private static IOrderedEnumerable<Run> Ordered(IEnumerable<Run> candidates) =>
+            candidates.OrderBy(run => run.Intent.At, StringComparer.Ordinal).ThenBy(run => run.Id, StringComparer.Ordinal);
+
+        private static string? Action(EstateModel model, RecordEnvelope intent)
+        {
+            model.Signatures?.Context?.ReadRunDiscoveryBody();
+            return EstateModel.BodyString(intent, "action");
+        }
+
+        private static ILookup<string, Run> ByTarget(EstateModel model, IEnumerable<Run> runs, string field) => runs.Select(run =>
+        {
+            model.Signatures?.Context?.ReadRunDiscoveryBody();
+            return (Run: run, Target: run.Target(field));
+        }).Where(item => item.Target is not null).ToLookup(item => item.Target!, item => item.Run, StringComparer.Ordinal);
+
+        private static Run Revisions(EstateModel model, RecordEnvelope intent)
+        {
+            var revisions = ImmutableArray.CreateBuilder<RecordEnvelope>();
+            revisions.Add(intent);
             var seen = new HashSet<string>(StringComparer.Ordinal) { intent.Id };
             RecordEnvelope current = intent;
-            while (model.SupersededBy.TryGetValue(current.Id, out string? next) && model.ById.TryGetValue(next, out RecordEnvelope? successor) && successor.Type == "operation" && seen.Add(successor.Id) && (before is null || GoalRules.Before(successor, before)))
+            while (model.SupersededBy.TryGetValue(current.Id, out string? next) && model.ById.TryGetValue(next, out RecordEnvelope? successor)
+                && successor.Type == "operation" && seen.Add(successor.Id))
             {
                 revisions.Add(successor);
                 current = successor;
             }
 
-            runs.Add(new Run(intent, revisions));
+            return new Run(intent, revisions.ToImmutable());
         }
 
-        return runs.OrderBy(r => r.Intent.At, StringComparer.Ordinal).ThenBy(r => r.Intent.Id, StringComparer.Ordinal).ToList();
+        private static IEnumerable<Run> Before(IEnumerable<Run> candidates, RecordEnvelope? before)
+        {
+            if (before is null) return candidates;
+            // Successors can be out of time order in damaged histories. As in the forward walk, stop at the first revision
+            // that cannot be read before the boundary, even if a later successor claims an earlier time.
+            return candidates.TakeWhile(run => GoalRules.Before(run.Intent, before)).Select(run =>
+            {
+                int length = 1;
+                while (length < run.Revisions.Count && GoalRules.Before(run.Revisions[length], before)) length++;
+                return length == run.Revisions.Count ? run : new Run(run.Intent, [.. run.Revisions.Take(length)]);
+            });
+        }
     }
 
     /// <summary>The run an id names: its intent's id, the id of any of its revisions, or its operation's identity; null when none.</summary>
@@ -190,8 +248,7 @@ public static class AgentRuns
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        IReadOnlyList<string> chain = model.Chain(model.Latest(goal));
-        List<Run> runs = All(model, before).Where(r => r.Goal is not null && chain.Contains(r.Goal)).ToList();
+        List<Run> runs = ForGoal(model, goal, before);
         JsonElement budget = goal.Body.TryGetProperty("budget", out JsonElement b) ? b : default;
         var granted = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (string unit in ChargedUnits)
@@ -368,7 +425,7 @@ public static class AgentRuns
         if (assignment is not null)
         {
             IReadOnlyList<string> step = StepAssignments(model, assignment);
-            Run? uncertain = All(model, before).FirstOrDefault(r => r.Status == "uncertain" && r.Assignment is not null && step.Contains(r.Assignment));
+            Run? uncertain = model.AgentRunIndex.ForAssignments(step, before).FirstOrDefault(r => r.Status == "uncertain");
             if (uncertain is not null)
             {
                 refusals.Add(("operation.unreconciled", $"Run {uncertain.Id} of assignment {assignment} is uncertain; reconcile its effect under its original identity before retrying, including on another branch or goal."));

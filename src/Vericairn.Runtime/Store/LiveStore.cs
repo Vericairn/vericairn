@@ -23,6 +23,9 @@ public sealed class LiveStore : IDisposable
     private FileSnapshot? snapshot;
     private long snapshotVersion;
     private long filesRead;
+    private FileSnapshot? repositorySnapshot;
+    private Dictionary<string, long> repositoryTimes = new(StringComparer.Ordinal);
+    private long repositoryEnumerations;
     // Numbers every snapshot taken in this process, so a snapshot's number says which records it holds whichever store took it.
     private static long snapshots;
 
@@ -60,6 +63,13 @@ public sealed class LiveStore : IDisposable
             Execute("PRAGMA journal_mode = WAL;");
             Execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, bytes BLOB NOT NULL);");
             Execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+            if (!readOnly && profile == "repository-synced")
+            {
+                // A record load no longer reads these rows. Visit the table at open so damaged caches still get the rebuild diagnostic.
+                using SqliteCommand probe = connection.CreateCommand();
+                probe.CommandText = "SELECT COUNT(size) FROM files;";
+                probe.ExecuteScalar();
+            }
         }
         catch (SqliteException exception)
         {
@@ -162,6 +172,70 @@ public sealed class LiveStore : IDisposable
 
     /// <summary>The record files held at one moment, numbered by a generation that is new for every snapshot taken and only for a new one.</summary>
     internal sealed record FileSnapshot(IReadOnlyList<RecordFile> Files, IReadOnlyDictionary<string, RecordFile> ByPath, long Generation);
+
+    internal long RepositoryEnumerations
+    {
+        get { lock (connectionSync) return repositoryEnumerations; }
+    }
+
+    // Repository records are canonical on disk. A load refreshes this private view without a SQLite transaction.
+    internal FileSnapshot ReadRepositorySnapshot(string root)
+    {
+        lock (connectionSync)
+        {
+            repositoryEnumerations++;
+            var files = new Dictionary<string, RecordFile>(StringComparer.Ordinal);
+            var times = new Dictionary<string, long>(StringComparer.Ordinal);
+            bool changed = false;
+            EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, stream) =>
+            {
+                long time = File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks;
+                RecordFile? file = repositorySnapshot?.ByPath.GetValueOrDefault(path);
+                if (file is null || file.Bytes.LongLength != stream.Length || !repositoryTimes.TryGetValue(path, out long previous) || previous != time)
+                {
+                    file = new RecordFile(path, EstateFiles.ReadAllBytes(stream));
+                    filesRead++;
+                    changed = true;
+                }
+
+                files.Add(path, file);
+                times.Add(path, time);
+            });
+
+            if (changed || repositorySnapshot is null || repositorySnapshot.Files.Count != files.Count)
+            {
+                repositorySnapshot = NewRepositorySnapshot(files);
+                repositoryTimes = times;
+            }
+
+            return repositorySnapshot;
+        }
+    }
+
+    // Publish an updated view without rereading the records or changing a view an earlier judgment still uses.
+    internal FileSnapshot? UpdateRepositorySnapshot(FileSnapshot? basis, string path, byte[]? bytes)
+    {
+        lock (connectionSync)
+        {
+            repositoryTimes.Remove(path); // Read this path afresh on the next independent visit.
+            if (repositorySnapshot is not null && ReferenceEquals(basis, repositorySnapshot))
+                return repositorySnapshot = Update(repositorySnapshot);
+
+            if (repositorySnapshot is not null) repositorySnapshot = Update(repositorySnapshot);
+            return basis is null ? null : Update(basis);
+        }
+
+        FileSnapshot Update(FileSnapshot previous)
+        {
+            var files = new Dictionary<string, RecordFile>(previous.ByPath, StringComparer.Ordinal);
+            if (bytes is null) files.Remove(path);
+            else files[path] = new RecordFile(path, (byte[])bytes.Clone());
+            return NewRepositorySnapshot(files);
+        }
+    }
+
+    private static FileSnapshot NewRepositorySnapshot(Dictionary<string, RecordFile> files) =>
+        new([.. files.Values.OrderBy(file => file.Path, StringComparer.Ordinal)], files, Interlocked.Increment(ref snapshots));
 
     /// <summary>Number of record files held.</summary>
     public long Count() => Guard(() =>

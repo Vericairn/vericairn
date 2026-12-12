@@ -13,7 +13,7 @@ namespace Vericairn.Records.Tests;
 /// concurrent runs never spend the same allowance twice, and a run that starts only while its goal is active and within its budget.
 /// The record type holds every rule, so a run recorded by any route is judged the same.
 /// </summary>
-public class AgentRunLedgerTests
+public class AgentRunLedgerTests(ITestOutputHelper output)
 {
     [Fact]
     public void AnUncertainAssignmentCannotBeRetriedAndLaterReconciliationDoesNotRewriteAdmission()
@@ -450,6 +450,46 @@ public class AgentRunLedgerTests
         Assert.Equal(-15, AgentRuns.Of(model, model.ById[ledger.Goal]).Remaining("wallMinutes"));
     }
 
+    [Theory]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void AJudgmentDiscoversRunsInOnePassOverOperations(int runCount)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        for (int i = 0; i < runCount; i++)
+        {
+            var ledger = new Ledger("""{"wallMinutes":60,"attemptsPerStep":10}""", estate: estate, key: $"WORK-{i + 1}");
+            ledger.Intent($"run-{i}", Small);
+            for (int j = 0; j < 2; j++)
+            {
+                estate.Add("operation", estate.OperatorId, $$"""{"provider":"example","action":"inspect","identity":"inspect-{{i}}-{{j}}","intent":"Inspect a sample.","target":{},"status":"not-started","evidence":[]}""");
+            }
+        }
+
+        var judgment = new JudgmentContext { MeasureTypeValidation = true };
+        EstateModel model = EstateLoader.Load(estate.Root, EstateLoader.EnumerateRecordFiles(estate.Root), cache: null, context: judgment);
+        output.WriteLine($"{model.Records.Count} records, {runCount} runs: {judgment.RunDiscoveryBodyLookups} run discovery body lookups, {judgment.TypeValidations} type validations in {judgment.TypeValidationElapsed.TotalMilliseconds:F2} ms.");
+        Assert.DoesNotContain(model.Findings, f => f.Severity == Severity.Error);
+        Assert.Equal(1, judgment.Judgments);
+        Assert.Equal(model.Records.Count, judgment.TypeValidations);
+        // One action read per operation plus the two target fields per discovered run.
+        Assert.Equal(5L * runCount, judgment.RunDiscoveryBodyLookups);
+    }
+
+    [Fact]
+    public void ACountingChangeDiscardsTheAlreadyBuiltRunIndex()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        var ledger = new Ledger("""{"wallMinutes":60,"attemptsPerStep":10}""", estate: estate);
+        RecordEnvelope intent = ledger.Intent("discarded-run", Small);
+        EstateModel model = estate.Load();
+        RecordEnvelope goal = model.ById[ledger.Goal];
+        Assert.Equal(intent.Id, Assert.Single(AgentRuns.Of(model, goal).Runs).Id);
+
+        model.ApplyCounting(model.Trust, new HashSet<string>(StringComparer.Ordinal) { intent.Id }, model.SupersededBy);
+        Assert.Empty(AgentRuns.Of(model, goal).Runs);
+    }
+
     private const string Small = """{"wallMinutes":5,"attemptsPerStep":10}""";
 
     private const string Usage = """{"wallMinutes":1,"unreported":[]}""";
@@ -457,9 +497,9 @@ public class AgentRunLedgerTests
     /// <summary>A goal the operator sponsors and activated, its work order and the builder's assignment, and runs recorded against it.</summary>
     private sealed class Ledger
     {
-        public Ledger(string budget, bool activate = true)
+        public Ledger(string budget, bool activate = true, TestEstate? estate = null, string key = "W-1")
         {
-            Estate = new TestEstate(recordFormat: 2);
+            Estate = estate ?? new TestEstate(recordFormat: 2);
             RecordEnvelope goal = Estate.Add("goal", Estate.OperatorId, $$$"""{"title":"Build the widget","objective":"Ship it.","completion":[{"evidence":"It ships.","check":"Read it."}],"constraints":[],"kind":"finite","sponsor":"{{{Estate.OperatorId}}}","budget":{{{budget}}},"plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}""");
             Goal = goal.Id;
             Reference = goal.Reference;
@@ -468,7 +508,7 @@ public class AgentRunLedgerTests
                 Status("active");
             }
 
-            RecordEnvelope order = Estate.Add("work-order", Estate.OperatorId, $$"""{"key":"W-1","kind":"ordinary","title":"Build it","intent":"Build it.","scope":["widget"],"exitQuestion":"Does it build?","inputs":[{"type":"goal","id":"{{Goal}}"}],"deliverables":["widget"]}""");
+            RecordEnvelope order = Estate.Add("work-order", Estate.OperatorId, $$"""{"key":"{{key}}","kind":"ordinary","title":"Build it","intent":"Build it.","scope":["widget"],"exitQuestion":"Does it build?","inputs":[{"type":"goal","id":"{{Goal}}"}],"deliverables":["widget"]}""");
             Assignment = Estate.Add("assignment", Estate.OperatorId, $$$"""{"contributor":"{{{Estate.BuilderId}}}","brief":{"outcome":"A widget.","sources":[],"permittedChanges":["the widget"],"prohibitedEffects":[],"workspace":["widget"],"limits":[],"expectedOutputs":["widget"],"reviewCriteria":["it builds"],"recovery":"Record a result."}}""", order.Reference).Id;
         }
 

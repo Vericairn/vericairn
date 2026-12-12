@@ -760,6 +760,8 @@ public sealed class UpgradeReturnTests
         using (EstateService api = EstateService.Open(f.Estate.Root))
         {
             Assert.False(api.Session.Load().Findings.HasErrors);
+            // Model the populated on-disk cache left by earlier runtimes before this upgrade.
+            api.Session.Live.SyncFromDirectory(f.Estate.Root);
             Assert.True(api.ObserverDeclare(new(f.Estate.OperatorId, "ci-main", "ci", 3600, 900)).Ok);
             clone = Path.GetDirectoryName(api.Session.Live.Path)!;
         }

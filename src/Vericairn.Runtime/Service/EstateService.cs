@@ -3527,7 +3527,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         // Recheck displayed evidence after signing, validation and generation, before even a batch journal is stored.
-        if (precondition?.Invoke(session.Load()) is Problem changed) return ([], changed);
+        if (precondition?.Invoke(session.RecheckWriteBasis()) is Problem changed) return ([], changed);
 
         if (records.Any(record => renderedCuts.TryGetValue(record.Envelope, out _)))
         {
@@ -3858,8 +3858,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return session.Load();
         }
 
-        List<RecordFile> files = session.Files().Concat(records.Select(r => new RecordFile(r.RelativePath, r.Bytes))).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
-        return session.LoadFiles(files);
+        return session.LoadProposed(records);
     }
 
     /// <summary>
@@ -3910,7 +3909,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             relevant.Add(finding);
         }
 
-        foreach (Finding finding in EstateChecks.Run(model).Where(f => f.Severity == Severity.Error && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
+        string[] paths = [.. records.Select(r => r.RelativePath)];
+        foreach (Finding finding in EstateChecks.Run(model, null, null, paths)
+            .Where(f => f.Severity == Severity.Error && paths.Any(path => f.Location.StartsWith(path, StringComparison.Ordinal))))
         {
             relevant.Add(finding);
         }

@@ -1267,7 +1267,7 @@ internal static partial class StandingAgents
             refusals.Add(("operation.standing", $"Standing agent {goal.Id} is held: record {unread.Id} is not read, its line holding an identifier more than one record carries (record.duplicate-id), so no run of it starts until all but one of those records is removed."));
         }
 
-        List<AgentRuns.Run> runs = AgentRuns.All(model, before).Where(r => r.Goal is not null && model.Chain(model.Latest(goal)).Contains(r.Goal)).ToList();
+        List<AgentRuns.Run> runs = AgentRuns.ForGoal(model, goal, before);
         (int failures, _) = Failures(model, goal, runs, before);
         int limit = FailureLimit(goal);
         if (failures >= limit)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jason Furr
 
-"""Compare Vericairn libraries inside the actual .NET single-file distributables.
+"""Check Vericairn libraries and CLI runtime configuration in single-file distributables.
 
 The SDK's bundle format stores the manifest offset immediately before its fixed
 signature in the native host. Format 6 is used by the pinned SDK. Read the managed
@@ -14,6 +14,7 @@ used by PolicySources.Digest equal, including the Runtime's foundation policies.
 
 import argparse
 import hashlib
+import json
 import mmap
 from pathlib import Path
 import struct
@@ -25,13 +26,25 @@ RIDS = ("linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "win-x64", "win-arm6
 BUNDLE_SIGNATURE = bytes.fromhex(
     "8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae"
 )
+TIERED_PGO = "System.Runtime.TieredPGO"
 
 
 class BundleError(ValueError):
     """A missing, unreadable or unequal distributable refuses packaging."""
 
 
-def library_hashes(path):
+def check_cli_runtime_config(path, payload):
+    try:
+        properties = json.loads(payload)["runtimeOptions"]["configProperties"]
+    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        raise BundleError(f"{path}: invalid or missing CLI runtime configuration") from error
+    if not isinstance(properties, dict):
+        raise BundleError(f"{path}: invalid or missing CLI runtime configuration")
+    if properties.get(TIERED_PGO) is not False:
+        raise BundleError(f"{path}: CLI runtime configuration must set {TIERED_PGO} to false")
+
+
+def library_hashes(path, *, check_tiered_pgo=False):
     """Return hashes of the library payloads, failing closed on unknown formats."""
     with Path(path).open("rb") as stream:
         if not stream.seek(0, 2):
@@ -71,7 +84,14 @@ def library_hashes(path):
             if count <= 0 or count > (len(bundle) - cursor) // 26:
                 raise BundleError(f"{path}: invalid bundle entry count")
             string()  # Bundle ID, not an assembly identity.
-            read(40)  # deps.json and runtimeconfig.json offsets/sizes, then flags.
+            read(16)  # deps.json offset and size.
+            config_offset, config_size = unpack("<qq")
+            read(8)  # Flags.
+            if check_tiered_pgo:
+                config_end = config_offset + config_size
+                if config_offset < marker + len(BUNDLE_SIGNATURE) or config_size <= 0 or config_end > header:
+                    raise BundleError(f"{path}: invalid or missing CLI runtime configuration")
+                check_cli_runtime_config(path, bundle[config_offset:config_end])
             libraries = {}
             for _ in range(count):
                 offset, size, compressed, kind = unpack("<qqqB")
@@ -109,9 +129,9 @@ def verify(cli_root, workbench_root):
     baselines = {}
     for rid in RIDS:
         extension = ".exe" if rid.startswith("win-") else ""
-        cli = library_hashes(Path(cli_root) / rid / "bin" / ("vericairn" + extension))
+        cli = library_hashes(Path(cli_root) / rid / "bin" / ("vericairn" + extension), check_tiered_pgo=True)
         desktop = library_hashes(Path(workbench_root) / rid / "bin" / ("vericairn-workbench" + extension))
-        companion = library_hashes(Path(workbench_root) / rid / "bin" / ("vericairn" + extension))
+        companion = library_hashes(Path(workbench_root) / rid / "bin" / ("vericairn" + extension), check_tiered_pgo=True)
         for name, libraries, required in (
             ("CLI", cli, "Vericairn.Runtime.dll"),
             ("Workbench", desktop, "Vericairn.Records.dll"),
@@ -140,6 +160,7 @@ def main(argv=None):
     for name, libraries in baselines.items():
         print(f"{name}: {len(libraries)} identical library assemblies across all {len(RIDS)} platforms")
     print("Policy implementation assembly names and module identities are equal across platforms.")
+    print(f"{TIERED_PGO}=false in all {2 * len(RIDS)} packaged CLI executables.")
     return 0
 
 

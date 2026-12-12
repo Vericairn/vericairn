@@ -31,7 +31,8 @@ public static partial class EstateChecks
     public static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel) => Run(model, ignoredTopLevel, null);
 
     // Tests can change a selected file after classification and before VisitFiles opens it.
-    internal static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen)
+    internal static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen,
+        IReadOnlyList<string>? storedRecordPrefixes = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         var findings = new FindingList();
@@ -49,7 +50,10 @@ public static partial class EstateChecks
             }
             catch (EstatePathRefusedException refused) when (refused.IsLink && ReportLink(refused)) { continue; }
 
-            if (!EstateLayout.IgnoredTopLevel.Contains(name)) EstateFiles.VisitFiles(root, name, CheckFile, select, reportLink: ReportLink);
+            if (!EstateLayout.IgnoredTopLevel.Contains(name))
+                EstateFiles.VisitFiles(root, name, CheckFile, select,
+                    skipEntry: name == EstateLayout.RecordsDirectory && storedRecordPrefixes is not null ? SkipUnrelatedRecordEntry : null,
+                    reportLink: ReportLink);
         }
 
         InstructionFileChecks.CheckRepositories(model, findings);
@@ -57,6 +61,11 @@ public static partial class EstateChecks
         CheckDocuments(model, findings);
         CheckLivingDocuments(model, findings);
         return findings;
+
+        // Record admission keeps only findings whose location starts with a proposed path. Keep its ancestors and any existing
+        // file or directory with that prefix, including sidecars. Full estate checks still walk and scan every entry.
+        bool SkipUnrelatedRecordEntry(string relative) => !storedRecordPrefixes!.Any(path =>
+            relative.StartsWith(path, StringComparison.Ordinal) || path.StartsWith(relative + "/", StringComparison.Ordinal));
 
         bool ReportLink(EstatePathRefusedException refused)
         {

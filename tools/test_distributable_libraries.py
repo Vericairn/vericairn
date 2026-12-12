@@ -18,6 +18,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 CHECK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECK)
+CLI_RUNTIME_CONFIG = b'{"runtimeOptions":{"configProperties":{"System.Runtime.TieredPGO":false}}}'
 
 
 def encoded_string(value):
@@ -31,7 +32,7 @@ def encoded_string(value):
     return prefix + data
 
 
-def bundle(path, libraries, compressed=False):
+def bundle(path, libraries, compressed=False, runtime_config=CLI_RUNTIME_CONFIG):
     """Write the SDK's v6 layout; payloads need not execute to compare bytes."""
     data = bytearray(b"native host" + bytes(8) + CHECK.BUNDLE_SIGNATURE)
     entries = bytearray()
@@ -43,8 +44,16 @@ def bundle(path, libraries, compressed=False):
         entries += struct.pack("<qqqB", len(data), len(payload), len(stored) if compressed else 0, 1)
         entries += encoded_string(name)
         data += stored
+    config_location = bytes(16)
+    if runtime_config is not None:
+        config_location = struct.pack("<qq", len(data), len(runtime_config))
+        entries += struct.pack("<qqqB", len(data), len(runtime_config), 0, 4)
+        entries += encoded_string("vericairn.runtimeconfig.json")
+        data += runtime_config
     struct.pack_into("<q", data, len(b"native host"), len(data))
-    data += struct.pack("<IIi", 6, 0, len(libraries)) + encoded_string("bundle-id") + bytes(40) + entries
+    count = len(libraries) + (runtime_config is not None)
+    data += struct.pack("<IIi", 6, 0, count) + encoded_string("bundle-id")
+    data += bytes(16) + config_location + bytes(8) + entries
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
@@ -76,7 +85,8 @@ class DistributableLibraryTests(unittest.TestCase):
             cli = self.cli_libraries + [("System.Native.dll", rid.encode()), ("vericairn.dll", rid.encode())]
             bundle(self.path(self.cli, rid, "vericairn"), cli)
             bundle(self.path(self.workbench, rid, "vericairn"), cli)
-            bundle(self.path(self.workbench, rid, "vericairn-workbench"), self.desktop_libraries)
+            bundle(self.path(self.workbench, rid, "vericairn-workbench"), self.desktop_libraries,
+                   runtime_config=b'{"runtimeOptions":{}}')
 
     def assert_failed(self, message):
         with contextlib.redirect_stderr(io.StringIO()) as errors:
@@ -88,6 +98,41 @@ class DistributableLibraryTests(unittest.TestCase):
             self.assertEqual(0, CHECK.main([str(self.cli), str(self.workbench)]))
         self.assertIn("across all 6 platforms", output.getvalue())
         self.assertIn("Policy implementation assembly names and module identities are equal", output.getvalue())
+        self.assertIn("System.Runtime.TieredPGO=false in all 12 packaged CLI executables", output.getvalue())
+
+    def test_tiered_pgo_must_be_off_in_every_cli_and_workbench_cli_copy(self):
+        for root in (self.cli, self.workbench):
+            for rid in CHECK.RIDS:
+                with self.subTest(root=root.name, rid=rid):
+                    path = self.path(root, rid, "vericairn")
+                    original = path.read_bytes()
+                    bundle(path, self.cli_libraries, runtime_config=CLI_RUNTIME_CONFIG.replace(b"false", b"true"))
+                    self.assert_failed("must set System.Runtime.TieredPGO to false")
+                    path.write_bytes(original)
+
+    def test_cli_requires_an_explicit_boolean_false(self):
+        path = self.path(self.cli, "linux-x64", "vericairn")
+        for runtime_config in (b'{"runtimeOptions":{"configProperties":{}}}',
+                               CLI_RUNTIME_CONFIG.replace(b"false", b'"false"')):
+            with self.subTest(runtime_config=runtime_config):
+                bundle(path, self.cli_libraries, runtime_config=runtime_config)
+                self.assert_failed("must set System.Runtime.TieredPGO to false")
+
+    def test_cli_missing_or_malformed_runtime_config_fails(self):
+        path = self.path(self.cli, "linux-x64", "vericairn")
+        for runtime_config in (None, b"invalid JSON", b'{"runtimeOptions":[]}'):
+            with self.subTest(runtime_config=runtime_config):
+                bundle(path, self.cli_libraries, runtime_config=runtime_config)
+                self.assert_failed("invalid or missing CLI runtime configuration")
+
+    def test_cli_runtime_config_uses_the_host_header_location(self):
+        path = self.path(self.cli, "linux-x64", "vericairn")
+        data = bytearray(path.read_bytes())
+        header = struct.unpack_from("<q", data, len(b"native host"))[0]
+        config_location = header + 12 + len(encoded_string("bundle-id")) + 16
+        struct.pack_into("<q", data, config_location, len(data))
+        path.write_bytes(data)
+        self.assert_failed("invalid or missing CLI runtime configuration")
 
     def test_any_platforms_policy_implementation_difference_fails(self):
         for rid in CHECK.RIDS:

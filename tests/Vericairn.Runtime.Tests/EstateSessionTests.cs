@@ -174,36 +174,90 @@ public class EstateSessionTests
     }
 
     [Fact]
-    public void RepositorySyncedSessionMirrorsTheRecordFilesAndNeverWritesIntoTheRepository()
+    public void RepositorySyncedLoadsSeeDiskChangesWithoutWritingLiveStoreRowsOrMetadata()
     {
         using var estate = new TestEstate();
         using EstateSession session = EstateSession.Open(estate.Root);
         Assert.Equal("repository-synced", session.Profile);
         Assert.StartsWith(VericairnHome.Path(), session.Live.Path, StringComparison.Ordinal);
         Assert.DoesNotContain(estate.Root, session.Live.Path, StringComparison.Ordinal);
+        session.Live.SetMeta("lastLoadedAt", "before the read");
         EstateModel first = session.Load();
         Assert.False(first.Findings.HasErrors, string.Join("\n", first.Findings));
-        Assert.Equal(3, session.Live.Count());
+        Assert.Equal(3, first.Records.Count);
 
         // A file added behind the runtime's back (a git pull) is picked up; a deleted one is dropped.
         RecordEnvelope order = estate.Add("work-order", estate.BuilderId, """{"key":"W-1","kind":"ordinary","title":"Task","intent":"Sync.","scope":["x"],"exitQuestion":"?","inputs":[],"deliverables":["y"]}""");
         EstateModel second = session.Load();
-        Assert.Equal(4, session.Live.Count());
         Assert.Contains(second.Records, r => r.Id == order.Id);
+        Assert.Contains(session.LoadIdentities().Model.Records, r => r.Id == order.Id);
+        Assert.Contains(session.Files(), r => r.Path == order.ExpectedPath);
         File.Delete(Path.Combine(estate.Root, order.ExpectedPath.Replace('/', Path.DirectorySeparatorChar)));
-        Assert.DoesNotContain(session.Load().Records, r => r.Id == order.Id);
-        Assert.Equal(3, session.Live.Count());
-
-        // Writing through the session lands in the repository as a file, and a discarded record leaves no trace.
-        using JsonDocument body = JsonDocument.Parse("""{"status":"active","note":"Through the session."}""");
-        AuthoredRecord status = RecordAuthor.Create(new RecordDraft("work-status", estate.BuilderId, body.RootElement, new RecordReference("work-order", order.Id, null), null, estate.Clock.AddSeconds(5)));
-        session.Write(status);
-        Assert.True(File.Exists(Path.Combine(estate.Root, status.RelativePath.Replace('/', Path.DirectorySeparatorChar))));
-        session.Discard(status);
-        Assert.False(File.Exists(Path.Combine(estate.Root, status.RelativePath.Replace('/', Path.DirectorySeparatorChar))));
-        Assert.False(session.Live.Has(status.RelativePath));
+        Assert.DoesNotContain(session.JudgeAfresh().Model.Records, r => r.Id == order.Id);
+        Assert.Equal(0, session.Live.Count());
+        Assert.Equal("before the read", session.Live.Meta("lastLoadedAt"));
         Assert.Equal("file", session.Objects.Kind);
         Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(estate.Root), e => e.EndsWith(".db", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OneWriteHoldEnumeratesOnceAndUpdatesTheSnapshotAsRecordsAreStoredOrDiscarded()
+    {
+        using var estate = new TestEstate();
+        using EstateSession session = EstateSession.Open(estate.Root);
+        RecordEnvelope order = estate.Add("work-order", estate.BuilderId, """{"key":"W-1","kind":"ordinary","title":"Task","intent":"Sync.","scope":["x"],"exitQuestion":"?","inputs":[],"deliverables":["y"]}""");
+        using JsonDocument body = JsonDocument.Parse("""{"status":"active","note":"Through the session."}""");
+        AuthoredRecord status = RecordAuthor.Create(new RecordDraft("work-status", estate.BuilderId, body.RootElement, order.Reference, null, estate.Clock.AddSeconds(5)));
+
+        long enumerations = session.Live.RepositoryEnumerations;
+        using (session.HoldWriteLock())
+        {
+            (EstateModel original, IReadOnlyList<RecordFile> originalFiles) = session.LoadWithFiles();
+            Assert.DoesNotContain(status.Envelope.Id, original.ById.Keys);
+            long parsed = session.ParsedFiles;
+            Assert.Contains(status.Envelope.Id, session.LoadProposed([status]).ById.Keys);
+            Assert.Equal(parsed + 1, session.ParsedFiles);
+            Assert.False(session.Holds(status));
+            session.Write(status);
+            Assert.True(session.Holds(status));
+            Assert.Contains(status.Envelope.Id, session.Load().ById.Keys);
+            Assert.DoesNotContain(originalFiles, file => file.Path == status.RelativePath);
+            Assert.Contains(session.Files(), file => file.Path == status.RelativePath);
+            session.Discard(status);
+            Assert.False(session.Holds(status));
+            Assert.DoesNotContain(status.Envelope.Id, session.Load().ById.Keys);
+            Assert.Equal(enumerations + 1, session.Live.RepositoryEnumerations);
+        }
+
+        RecordEnvelope other = estate.Add("work-order", estate.BuilderId, """{"key":"W-2","kind":"ordinary","title":"Another task","intent":"Sync.","scope":["x"],"exitQuestion":"?","inputs":[],"deliverables":["y"]}""");
+        using (session.HoldWriteLock())
+        {
+            Assert.Contains(other.Id, session.Load().ById.Keys);
+            Assert.Equal(enumerations + 2, session.Live.RepositoryEnumerations);
+        }
+    }
+
+    [Fact]
+    public void PublishingChecksTheDestinationEvenWhenTheWriteHasAlreadyReadTheRecords()
+    {
+        using var estate = new TestEstate();
+        using var outside = new TestEstate();
+        using EstateSession session = EstateSession.Open(estate.Root);
+        using JsonDocument body = JsonDocument.Parse("""{"key":"W-1","kind":"ordinary","title":"Task","intent":"Sync.","scope":["x"],"exitQuestion":"?","inputs":[],"deliverables":["y"]}""");
+        AuthoredRecord order = RecordAuthor.Create(new RecordDraft("work-order", estate.BuilderId, body.RootElement, null, null, estate.Clock));
+        string parent = Path.Combine(estate.Root, "records", "work-order");
+        using var hold = session.HoldWriteLock();
+        _ = session.Load();
+        EstateExportTests.DirectoryLink(parent, outside.Root);
+        try
+        {
+            EstatePathRefusedException refused = Assert.Throws<EstatePathRefusedException>(() => session.Write(order));
+            Assert.Equal("records/work-order", refused.Path);
+        }
+        finally
+        {
+            Directory.Delete(parent);
+        }
     }
 
     [Fact]

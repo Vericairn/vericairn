@@ -33,7 +33,7 @@ public sealed class StoppedReadTests
             held.Set();
             release.Wait(TestTiming.HangTimeout);
         };
-        int files = service.Session.Live.Snapshot().Files.Count;
+        int files = service.Session.Files().Count;
         try
         {
             Task<StatusResponse> status = ((IEstateApi)service).StatusAsync(TestContext.Current.CancellationToken);

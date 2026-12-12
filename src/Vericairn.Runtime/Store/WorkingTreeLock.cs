@@ -42,6 +42,7 @@ internal sealed class WorkingTreeLock : IDisposable
     private FileStream? handle;
     private int owner;
     private int depth;
+    private long holdNumber;
 
     private WorkingTreeLock(string directory, string home)
     {
@@ -67,6 +68,12 @@ internal sealed class WorkingTreeLock : IDisposable
     internal bool Held
     {
         get { lock (sync) return depth > 0 && owner == Environment.CurrentManagedThreadId; }
+    }
+
+    /// <summary>The current thread's outer hold, or zero when it does not own this lock.</summary>
+    internal long CurrentHold
+    {
+        get { lock (sync) return depth > 0 && owner == Environment.CurrentManagedThreadId ? holdNumber : 0; }
     }
 
     /// <summary>From 0.9.4 (FIX-148): whether any thread of this runtime holds the lock now, as a load that must be fresh asks.</summary>
@@ -111,6 +118,7 @@ internal sealed class WorkingTreeLock : IDisposable
                 handle = stream;
                 owner = thread;
                 depth = 1;
+                holdNumber++;
             }
 
             Publish();

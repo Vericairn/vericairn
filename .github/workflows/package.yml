@@ -277,6 +277,7 @@ jobs:
         shell: bash
         # Read the assemblies embedded in the finished single-file applications, including Workbench's CLI copy.
         # Equal bytes also hold the assembly name and module identity used by policy implementation digests equal.
+        # Check the runtime configuration embedded in each CLI executable for the explicit TieredPGO setting.
         run: |
           set -eu
           python3 -m unittest discover -s tools -p 'test_distributable_libraries.py'

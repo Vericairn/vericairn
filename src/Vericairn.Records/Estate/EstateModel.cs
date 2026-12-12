@@ -29,6 +29,7 @@ public sealed class EstateModel
     private Lazy<RecordEnvelope?>? overlapCheckBegan;
     private Lazy<IReadOnlyList<AssignmentOverlaps.Overlap>>? recordOverlaps;
     private ILookup<string, RecordEnvelope>? workOrdersByCarrier;
+    private Lazy<AgentRuns.RunIndex> agentRuns;
 
     /// <summary>Creates a model.</summary>
     public EstateModel(string root, IReadOnlyList<RecordEnvelope> records, IReadOnlyDictionary<string, RecordEnvelope> byId, IReadOnlyDictionary<string, string> supersededBy, FindingList findings)
@@ -42,6 +43,7 @@ public sealed class EstateModel
         SupersededBy = supersededBy;
         Findings = findings;
         CountingRecords = records;
+        agentRuns = new(() => new AgentRuns.RunIndex(this));
     }
 
     private static (ILookup<string, RecordEnvelope>, Lazy<ILookup<(string Type, string? Subject), RecordEnvelope>>, Lazy<ILookup<string, (int Position, RecordEnvelope Record)>>,
@@ -190,6 +192,7 @@ public sealed class EstateModel
         overlapCheckBegan = null;
         recordOverlaps = null;
         workOrdersByCarrier = null;
+        agentRuns = new(() => new AgentRuns.RunIndex(this));
         SupersededBy = countingSupersededBy;
         if (excluded.Count == 0) return;
         notCounting = excluded;
@@ -251,6 +254,9 @@ public sealed class EstateModel
     /// deterministic count of the whole-estate passes a judgment and the views derived from it make, for cost tests (FIX-136).
     /// </summary>
     internal IReadOnlyDictionary<string, long> TypeReads => typeReads.ToDictionary(t => t.Key, t => Interlocked.Read(ref t.Value.Value), StringComparer.Ordinal);
+
+    // Like the other record lookups, this index is built from the records that count in this judgment.
+    internal AgentRuns.RunIndex AgentRunIndex => agentRuns.Value;
 
     /// <summary>Current records of a type.</summary>
     public IEnumerable<RecordEnvelope> Current(string type) => OfType(type).Where(IsCurrent);

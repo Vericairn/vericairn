@@ -43,11 +43,12 @@ public class PerformanceBudgetTests
         Assert.Equal(Records + 4, model.Records.Count);
         Assert.True(first.Elapsed < TimeSpan.FromSeconds(90), $"First open of {Records:N0} records took {first.Elapsed}.");
 
-        int reread = session.Live.SyncFromDirectory(estate.Root);
-        Assert.Equal(0, reread);
+        long reads = session.Live.FilesRead;
+        Assert.Equal(Records + 4, reads);
         var second = Stopwatch.StartNew();
         model = session.Load();
         second.Stop();
+        Assert.Equal(reads, session.Live.FilesRead);
         Assert.Equal(Records + 4, model.Records.Count);
         Assert.True(second.Elapsed < TimeSpan.FromSeconds(60), $"Second open took {second.Elapsed}.");
     }

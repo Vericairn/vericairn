@@ -87,6 +87,31 @@ public class EstateChecksTests
         Assert.False(checks.HasErrors, string.Join("\n", checks));
     }
 
+    [Fact]
+    public void AdmissionWalkKeepsRecordPrefixFindingsWithoutOpeningUnrelatedRecordContents()
+    {
+        using var estate = new TestEstate();
+        EstateModel model = estate.Load();
+        const string record = "records/work-order/2026-10/new.json";
+        const string sidecar = record + ".orig/note.txt";
+        const string unrelated = "records/work-order/2026-10/unrelated.txt";
+        foreach (string path in new[] { sidecar, unrelated })
+        {
+            estate.WriteFile(path, string.Empty);
+            File.WriteAllBytes(Path.Combine(estate.Root, path), [0xff]);
+        }
+
+        FindingList full = EstateChecks.Run(model);
+        var opened = new List<string>();
+        FindingList admission = EstateChecks.Run(model, null, opened.Add, [record]);
+        Assert.Equal(full.Where(f => f.Location.StartsWith(record, StringComparison.Ordinal)),
+            admission.Where(f => f.Location.StartsWith(record, StringComparison.Ordinal)));
+        Assert.Contains(admission, f => f.Location == sidecar && f.Code == "layout.encoding");
+        Assert.Contains(full, f => f.Location == unrelated && f.Code == "layout.encoding");
+        Assert.Contains(sidecar, opened);
+        Assert.DoesNotContain(unrelated, opened);
+    }
+
     [Theory]
     [InlineData("events.db", 1, "layout.unexpected")]
     [InlineData("events.db-shm", 1, "layout.unexpected")]
