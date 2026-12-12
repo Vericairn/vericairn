@@ -46,30 +46,36 @@ sha256_of() {
 
 unpack_zip() {
   if unzip_path=$(command -v unzip); then
+    # ksh93 quotes a path that holds a space; take it back to the bare path.
+    case "$unzip_path" in \'*\') unzip_path=${unzip_path#\'}; unzip_path=${unzip_path%\'} ;; esac
     case "$unzip_path" in /*|[A-Za-z]:/*) ;; *) unzip_path="$PWD/$unzip_path" ;; esac
     "$unzip_path" -q "$1" -d "$2"
     return $?
   fi
 
-  windows=$(cygpath -u "${SYSTEMROOT:-${SystemRoot:-C:\Windows}}" 2>/dev/null) || windows=/c/Windows
-  # The tar on Git Bash's PATH may be GNU tar, which cannot read ZIP archives.
-  windows_tar="$windows/System32/tar.exe"
-  if [ -x "$windows_tar" ]; then
-    "$windows_tar" -xf "$1" -C "$2"
-    return $?
-  fi
-
-  powershell="$windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-  if [ -x "$powershell" ] && command -v cygpath >/dev/null 2>&1; then
+  # The Windows tools get Windows paths converted here, not by Git Bash, which skips that when MSYS_NO_PATHCONV=1.
+  if command -v cygpath >/dev/null 2>&1; then
+    windows=$(cygpath -u "${SYSTEMROOT:-${SystemRoot:-C:\Windows}}" 2>/dev/null) || windows=/c/Windows
     archive_windows=$(cygpath -w "$1") || return $?
     dir_windows=$(cygpath -w "$2") || return $?
-    (
-      # Windows PowerShell needs its own module path when launched from PowerShell 7.
-      unset PSModulePath
-      VERICAIRN_BOOTSTRAP_ARCHIVE="$archive_windows" VERICAIRN_BOOTSTRAP_DESTINATION="$dir_windows" \
-        "$powershell" -NoProfile -Command 'Expand-Archive -LiteralPath $env:VERICAIRN_BOOTSTRAP_ARCHIVE -DestinationPath $env:VERICAIRN_BOOTSTRAP_DESTINATION -ErrorAction Stop'
-    )
-    return $?
+
+    # The tar on Git Bash's PATH may be GNU tar, which cannot read ZIP archives.
+    windows_tar="$windows/System32/tar.exe"
+    if [ -x "$windows_tar" ]; then
+      "$windows_tar" -xf "$archive_windows" -C "$dir_windows"
+      return $?
+    fi
+
+    powershell="$windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    if [ -x "$powershell" ]; then
+      (
+        # Windows PowerShell needs its own module path when launched from PowerShell 7.
+        unset PSModulePath
+        VERICAIRN_BOOTSTRAP_ARCHIVE="$archive_windows" VERICAIRN_BOOTSTRAP_DESTINATION="$dir_windows" \
+          "$powershell" -NoProfile -Command 'Expand-Archive -LiteralPath $env:VERICAIRN_BOOTSTRAP_ARCHIVE -DestinationPath $env:VERICAIRN_BOOTSTRAP_DESTINATION -ErrorAction Stop'
+      )
+      return $?
+    fi
   fi
 
   echo "bootstrap: no ZIP extractor available; install unzip or make Windows System32 tar.exe or Windows PowerShell available" >&2

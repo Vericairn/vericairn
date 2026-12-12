@@ -102,12 +102,16 @@ public sealed class EstateBootstrapJourneyTests
     }
 
     [Theory]
-    [InlineData("unzip")]
-    [InlineData("tar")]
-    [InlineData("powershell")]
-    [InlineData("none")]
-    public async Task WindowsZipSelectsTheAvailableExtractorByAbsolutePath(string tool)
+    [InlineData("unzip", false, "/bin/sh")]
+    [InlineData("unzip", false, "/bin/ksh")]
+    [InlineData("tar", false, "/bin/sh")]
+    [InlineData("tar", true, "/bin/sh")]
+    [InlineData("powershell", false, "/bin/sh")]
+    [InlineData("none", false, "/bin/sh")]
+    public async Task WindowsZipSelectsTheAvailableExtractorByAbsolutePath(string tool, bool noPathConversion, string shell)
     {
+        // ksh93 quotes a command -v result that holds a space; only hosts that have it run that case.
+        if (shell != "/bin/sh" && (OperatingSystem.IsWindows() || !File.Exists(shell))) Assert.Skip($"{shell} is not installed here.");
         string scratch = CliHarness.TempDirectory("bootstrap-zip");
         string root = Path.Combine(scratch, "estate with spaces");
         string download = Path.Combine(scratch, "release");
@@ -146,9 +150,11 @@ public sealed class EstateBootstrapJourneyTests
                     archive=$2 dir=$4
                     """);
             if (tool is "unzip" or "tar")
+                // tar.exe is a native program: it must get the paths cygpath -w converted, not rely on Git Bash to convert them.
                 WriteZipExtractor(Path.Combine(system32, "tar.exe"), "tar", """
                     [ "$1" = -xf ] && [ "$3" = -C ] || exit 93
-                    archive=$2 dir=$4
+                    case "$2:$4" in native:/*:native:/*) ;; *) echo "tar.exe got unconverted paths: $2 $4" >&2; exit 96 ;; esac
+                    archive=${2#native:} dir=${4#native:}
                     """);
             if (tool != "none")
                 WriteZipExtractor(Path.Combine(powerShell, "powershell.exe"), "powershell", """
@@ -161,7 +167,7 @@ public sealed class EstateBootstrapJourneyTests
             if (tool == "tar")
             {
                 File.AppendAllText(archive, "bad bytes\n");
-                CliHarness.Outcome rejected = await RunZipProbe(root, download, requireNoUnzip: true);
+                CliHarness.Outcome rejected = await RunZipProbe(root, download, requireNoUnzip: true, noPathConversion, shell);
                 Assert.Equal(2, rejected.Code);
                 Assert.Contains("the manifest pins", rejected.Err, StringComparison.Ordinal);
                 Assert.DoesNotContain("extractor ran", rejected.Err, StringComparison.Ordinal);
@@ -170,7 +176,7 @@ public sealed class EstateBootstrapJourneyTests
                 File.WriteAllText(archive, "pinned archive fixture\n");
             }
 
-            CliHarness.Outcome result = await RunZipProbe(root, download, requireNoUnzip: tool != "unzip");
+            CliHarness.Outcome result = await RunZipProbe(root, download, requireNoUnzip: tool != "unzip", noPathConversion, shell);
             if (tool == "none")
             {
                 Assert.Equal(2, result.Code);
@@ -226,7 +232,8 @@ public sealed class EstateBootstrapJourneyTests
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
     }
 
-    private static async Task<ProcessStartInfo> StartZipBootstrap(string root, bool requireNoUnzip, bool standIns = false)
+    private static async Task<ProcessStartInfo> StartZipBootstrap(string root, bool requireNoUnzip, bool standIns = false,
+        string bootstrapShell = "/bin/sh")
     {
         string shell = "/bin/sh";
         if (OperatingSystem.IsWindows())
@@ -248,19 +255,25 @@ public sealed class EstateBootstrapJourneyTests
             if [ "$2" = true ]; then
               export SYSTEMROOT='fake Windows' PSModulePath='PowerShell 7 modules'
             fi
-            shift 2
-            exec /bin/sh ./bootstrap "$@"
+            bootstrap_shell=$3
+            shift 3
+            exec "$bootstrap_shell" ./bootstrap "$@"
             """);
         start.ArgumentList.Add("bootstrap-test");
         start.ArgumentList.Add(requireNoUnzip ? "true" : "false");
         start.ArgumentList.Add(standIns ? "true" : "false");
+        start.ArgumentList.Add(bootstrapShell);
         return start;
     }
 
-    private static async Task<CliHarness.Outcome> RunZipProbe(string root, string download, bool requireNoUnzip)
+    private static async Task<CliHarness.Outcome> RunZipProbe(string root, string download, bool requireNoUnzip,
+        bool noPathConversion, string shell)
     {
-        ProcessStartInfo start = await StartZipBootstrap(root, requireNoUnzip, standIns: true);
+        ProcessStartInfo start = await StartZipBootstrap(root, requireNoUnzip, standIns: true, shell);
         start.Environment["VERICAIRN_RELEASE_BASE"] = download.Replace('\\', '/');
+        // Git Bash users set this to stop the MSYS runtime rewriting POSIX paths in a native program's arguments.
+        if (noPathConversion) start.Environment["MSYS_NO_PATHCONV"] = "1";
+        else start.Environment.Remove("MSYS_NO_PATHCONV");
         return await CaptureBootstrap(start);
     }
 
