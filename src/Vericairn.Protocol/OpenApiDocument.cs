@@ -1897,7 +1897,7 @@ public static class OpenApiDocument
     private static JsonObject PresenceNoticeSchema()
     {
         JsonObject notice = Required(Object(("sequence", "integer"), ("kind", "string"), ("action", "string"), ("count", "integer"), ("made", "integer"), ("signatures", "array"), ("text", "string"), ("index", "integer"),
-            ("session", "object"), ("shortHash", "string")),
+            ("session", "object"), ("shortHash", "string"), ("device", "string"), ("deviceName", "string")),
             "sequence", "kind", "action", "count", "made", "signatures", "text");
         notice["properties"]!["kind"]!["enum"] = new JsonArray(PresenceNoticeVocabulary.Kinds.Select(k => (JsonNode)k).ToArray());
         notice["properties"]!["signatures"]!["items"] = SchemaReference("PresenceSignature");
@@ -1908,6 +1908,10 @@ public static class OpenApiDocument
         notice["properties"]!["session"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("PresenceSessionNotice")) };
         notice["properties"]!["shortHash"]!["nullable"] = true;
         notice["properties"]!["shortHash"]!["description"] = "From 0.9.4: for signed and a prompt of a record, the first twelve hexadecimal digits of the signed record's content hash.";
+        notice["properties"]!["device"]!["nullable"] = true;
+        notice["properties"]!["device"]!["description"] = "From 0.9.6: for a prompt, the id of the admitted device whose owner's presence it waits for.";
+        notice["properties"]!["deviceName"]!["nullable"] = true;
+        notice["properties"]!["deviceName"]!["description"] = "From 0.9.6: for a prompt, that device's recorded name, when it has one.";
         notice["description"] = "announced lists every record before the first prompt; added lists those added before their prompts; prompt names the signature being asked for; finished says how many were signed. "
             + "From 0.9.4 an action that signs under a presence session raises announced with the session's terms before its check, session with the nonce once the check is asked, "
             + "signed for each signature under it, renewed with new terms and the reason for a renewal, and ended with why the session ended. A client computes the fingerprint the "

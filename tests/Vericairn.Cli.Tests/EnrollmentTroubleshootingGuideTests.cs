@@ -37,7 +37,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
 
         CliHarness.Outcome admitted = e.Step(guide, "vericairn devices admit <laptop-id> --by <operator-id> --note \"The first authority.\"");
         e.Values["<admission-id>"] = admitted.Out.Split("  ")[1];
-        Quoted(guide, admitted.Err, e.Values, 11);
+        Quoted(guide, admitted.Err, e.Values, 13);
         Assert.Contains("Stopped at signature 2 of 2, which was not made; 1 was signed.", admitted.Err, StringComparison.Ordinal);
         Assert.Contains("warning: No history checkpoint with trigger adoption was written: The record could not be signed on this machine", admitted.Err, StringComparison.Ordinal);
 
@@ -58,7 +58,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
         CliHarness.Outcome check = e.Step(guide, "vericairn estate checkpoint --adopt --check");
         e.Values["<plan>"] = Line(check.Out, "plan: ")["plan: ".Length..];
         CliHarness.Outcome adopted = e.Step(guide, "vericairn estate checkpoint --adopt --expect-plan <plan> --by <operator-id>");
-        Quoted(guide, adopted.Err, e.Values, 7);
+        Quoted(guide, adopted.Err, e.Values, 9);
         Assert.Contains("Signed 1 of 1.", adopted.Err, StringComparison.Ordinal);
         Assert.StartsWith("History: adopted", Line(e.Step(guide, "vericairn status").Out, "History: "), StringComparison.Ordinal);
         e.Step(guide, "vericairn estate check");
@@ -90,13 +90,14 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
     {
         string guide = Guide();
         using Estate e = Estate.Born("guide-second");
-        e.Admitted("Operator's laptop");
+        // From 0.9.6 (FIX-204) the first prompt names the device that signs, the laptop.
+        e.Values["<laptop-id>"] = e.Admitted("Operator's laptop");
         e.Values["<desktop-id>"] = e.Device("Operator's desktop");
         // The next signature the custody is asked for: the laptop's of the desktop's admission.
         e.Custody.DeclineAt = e.Custody.Reasons.Count + 1;
 
         CliHarness.Outcome expired = e.Step(guide, "vericairn devices admit <desktop-id> --by <operator-id> --note \"The operator's desktop.\"", refused: true);
-        Quoted(guide, expired.Err, e.Values, 7);
+        Quoted(guide, expired.Err, e.Values, 9);
         Assert.Contains("Stopped at signature 1 of 1, which was not made; 0 were signed.", expired.Err, StringComparison.Ordinal);
         Assert.Contains("error: The record could not be signed on this machine (the device's key store refused to sign, InvalidOperationException).", expired.Err, StringComparison.Ordinal);
         Assert.Equal(string.Empty, expired.Out);
@@ -107,7 +108,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
         // The one missing step, once, with a fresh prompt.
         e.Custody.DeclineAt = 0;
         CliHarness.Outcome reopened = e.Step(guide, "vericairn devices admit <desktop-id> --by <operator-id> --note \"The operator's desktop.\"");
-        Quoted(guide, reopened.Err, e.Values, 6);
+        Quoted(guide, reopened.Err, e.Values, 8);
         Assert.Contains("Signed 1 of 1.", reopened.Err, StringComparison.Ordinal);
         Assert.Equal("admitted", Listed(e.Step(guide, "vericairn devices list --json"), e.Values["<desktop-id>"]).GetProperty("admission").GetString());
         EstateModel model = e.Api.Session.Load();
@@ -168,6 +169,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
         string section = Section(guide, "## A signed command that fails at once (0.9.4)");
         using Estate e = Estate.Born("guide-sandbox");
         string laptop = e.Admitted("Operator's laptop");
+        e.Values["<laptop-id>"] = laptop;
         e.Values["<desktop-id>"] = e.Device("Operator's desktop");
         int asked = e.Custody.Reasons.Count;
         e.Custody.Unavailable = true;
@@ -175,7 +177,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
         const string Admit = "vericairn devices admit <desktop-id> --by <operator-id> --note \"The operator's desktop.\"";
         Assert.Contains("\n" + Admit + "\n", section, StringComparison.Ordinal);
         CliHarness.Outcome refused = e.Step(guide, Admit, refused: true);
-        Quoted(section, refused.Err, e.Values, 7);
+        Quoted(section, refused.Err, e.Values, 9);
         Assert.Contains("Stopped at signature 1 of 1, which was not made; 0 were signed.", refused.Err, StringComparison.Ordinal);
         Assert.Contains("error: The record could not be signed on this machine (the device's key store refused to sign, InvalidOperationException).", refused.Err, StringComparison.Ordinal);
         // The runtime describes the failure by its kind: the helper's words do not reach the command, and no prompt was asked.
@@ -193,7 +195,7 @@ public sealed partial class EnrollmentTroubleshootingGuideTests
         // The one retry, from a context that reaches the enclave: the same command, once, with its prompt.
         e.Custody.Unavailable = false;
         CliHarness.Outcome signed = e.Step(guide, Admit);
-        Quoted(guide, signed.Err, e.Values, 6);
+        Quoted(guide, signed.Err, e.Values, 8);
         Assert.Contains("Signed 1 of 1.", signed.Err, StringComparison.Ordinal);
         Assert.Equal(asked + 1, e.Custody.Reasons.Count);
         Assert.Equal("admitted", Listed(e.Step(guide, "vericairn devices list --json"), e.Values["<desktop-id>"]).GetProperty("admission").GetString());

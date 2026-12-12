@@ -27,6 +27,8 @@ public sealed partial class EstateService : IClientOperationLifetime, IClientOpe
         {
             ObjectDisposedException.ThrowIf(closeRequested, this);
             clientOperations++;
+            // From 0.9.6 (FIX-204): the operation runs in this process and ends with it, which its client says if it stops waiting.
+            ClientOperationActivity.Hosted();
             return new ClientLease(this);
         }
     }

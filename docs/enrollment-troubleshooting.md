@@ -34,9 +34,13 @@ runtime: record it signs:
 runtime:  1. admission device <desktop-id>: admits the device
 runtime: Signature 1 of 1: admission device <desktop-id>: admits
 runtime: the device (<short hash>)
+runtime: asks on device Operator's laptop (<laptop-id>)
+Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to 5 minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.
 ```
 
-When the signature is made the action ends with `runtime: Signed 1 of 1.` and standard output prints the record's path, id and hash.
+From 0.9.6 the first prompt on a device names the device that asks, and the command says it keeps waiting while the prompt is
+open (FIX-204). When the signature is made the action ends with `runtime: Signed 1 of 1.` and standard output prints the record's
+path, id and hash.
 Three other endings look alike but are not the same:
 
 - **Presence expired.** Nobody answered the dialog. Vericairn waits 300 seconds for the `vericairn-enclave` helper to make one
@@ -197,6 +201,8 @@ runtime: record it signs:
 runtime:  1. admission device <desktop-id>: admits the device
 runtime: Signature 1 of 1: admission device <desktop-id>: admits
 runtime: the device (<short hash>)
+runtime: asks on device Operator's laptop (<laptop-id>)
+Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to 5 minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.
 runtime: Stopped at signature 1 of 1, which was not made; 0 were signed.
 error: The record could not be signed on this machine (the device's key store refused to sign, InvalidOperationException).
 ```
@@ -233,6 +239,8 @@ runtime:  2. history-checkpoint trigger adoption: adopts history checkpoints,
 runtime: witnessing the estate's history up to now
 runtime: Signature 1 of 2: admission device <laptop-id>: admits
 runtime: the device (<short hash>)
+runtime: asks on device Operator's laptop (<laptop-id>)
+Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to 5 minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.
 runtime: Signature 2 of 2: history-checkpoint trigger adoption: adopts history
 runtime: checkpoints, witnessing the estate's history up to now (<short hash>)
 runtime: Stopped at signature 2 of 2, which was not made; 1 was signed.
@@ -267,6 +275,8 @@ runtime:  1. history-checkpoint trigger adoption: adopts history checkpoints,
 runtime: witnessing the estate's history up to now
 runtime: Signature 1 of 1: history-checkpoint trigger adoption: adopts history
 runtime: checkpoints, witnessing the estate's history up to now (<short hash>)
+runtime: asks on device Operator's laptop (<laptop-id>)
+Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to 5 minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.
 runtime: Signed 1 of 1.
 ```
 
@@ -287,6 +297,8 @@ runtime: record it signs:
 runtime:  1. admission device <desktop-id>: admits the device
 runtime: Signature 1 of 1: admission device <desktop-id>: admits
 runtime: the device (<short hash>)
+runtime: asks on device Operator's laptop (<laptop-id>)
+Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to 5 minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.
 runtime: Stopped at signature 1 of 1, which was not made; 0 were signed.
 error: The record could not be signed on this machine (the device's key store refused to sign, InvalidOperationException).
 ```
