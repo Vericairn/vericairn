@@ -14,11 +14,8 @@ internal sealed record CommunicationSelection(string? Recipient = null, string? 
 internal static class CommandPresentation
 {
 
-    private static CommunicationProfile Profile(IEstateApi api, string kind, CommunicationSelection? selection) =>
+    internal static CommunicationProfile Profile(IEstateApi api, string kind, CommunicationSelection? selection) =>
         api.Communication(selection?.Recipient, selection?.Assignment, selection?.Values(kind));
-
-    public static string Status(IEstateApi api, StatusResponse status, CommunicationSelection? selection) =>
-        CommunicationPresentation.Status(status, Profile(api, "status", selection)) + Attention(api, selection?.Recipient);
 
     public static string Attention(IEstateApi api, string? recipient)
     {
@@ -35,5 +32,8 @@ internal static class CommandPresentation
     }
 
     public static string Protected(IEstateApi api, string kind, string subject, string original, CommunicationSelection? selection) =>
-        CommunicationPresentation.Protected(Profile(api, kind, selection), kind, subject, "Complete source material follows; no recorded content is shortened.", original);
+        Protected(Profile(api, kind, selection), kind, subject, original);
+
+    internal static string Protected(CommunicationProfile profile, string kind, string subject, string original) =>
+        CommunicationPresentation.Protected(profile, kind, subject, "Complete source material follows; no recorded content is shortened.", original);
 }

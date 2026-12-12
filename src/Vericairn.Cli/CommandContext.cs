@@ -141,16 +141,18 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     /// Runs an operation against the estate's API, retaining the existing ownership and failure boundary. An operation that may write
     /// shows the presence prompts it asks for unless <paramref name="presence"/> is false, as for a server that runs for a session.
     /// </summary>
-    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly = false, bool upgrade = false, bool presence = true) =>
-        WithApi(root, operation, readOnly, upgrade, presence, longLived: false);
+    public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly = false, bool upgrade = false, bool presence = true, bool deferViewCache = false, bool presentsStatusAttention = false) =>
+        WithApi(root, operation, readOnly, upgrade, presence, longLived: false, deferViewCache: deferViewCache,
+            presentsStatusAttention: presentsStatusAttention);
 
     /// <summary>
-    /// Runs an operation as <see cref="WithApi(string, Func{IEstateApi, int}, bool, bool, bool)"/> does. From 0.9.4 (FIX-148) a runtime
+    /// Runs an operation as <see cref="WithApi(string, Func{IEstateApi, int}, bool, bool, bool, bool, bool)"/> does. From 0.9.4 (FIX-148) a runtime
     /// this command hosts itself is one-shot, judging the estate once for the command, unless <paramref name="longLived"/> says the
     /// command serves calls until it is stopped (mcp serve, a worker run in the foreground), whose runtime judges at every call.
     /// </summary>
     public int WithApi(string root, Func<IEstateApi, int> operation, bool readOnly, bool upgrade, bool presence, bool longLived,
-        string? runMcpTicket = null, bool mcpServing = false, string? mcpPrincipal = null)
+        string? runMcpTicket = null, bool mcpServing = false, string? mcpPrincipal = null, bool deferViewCache = false,
+        bool presentsStatusAttention = false)
     {
         try
         {
@@ -167,8 +169,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using IDisposable? borrowedBinding = runMcpTicket is not null
                     ? (BorrowedApi as EstateService)?.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                     : mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest(principal: mcpPrincipal) : null;
-                using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command(reads: !longLived);
-                return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
+                return RunCommand(BorrowedApi);
             }
 
             served = null;
@@ -197,10 +198,18 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             using IDisposable? binding = runMcpTicket is not null
                 ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                 : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
-            // From 0.9.6 (FIX-212) a command's calls also read each pinned commit once, until the runtime starts supervising a run in
-            // the foreground, which ends the shared reads; mcp serve's calls read their own.
-            using IDisposable command = service.Command(reads: !longLived);
-            return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
+            return RunCommand(service);
+
+            int RunCommand(IEstateApi api)
+            {
+                var embedded = api as EstateService;
+                // From 0.9.6 (FIX-212) a command's calls also read each pinned commit once, until the runtime starts supervising a run in
+                // the foreground, which ends the shared reads; mcp serve's calls read their own.
+                using IDisposable? command = embedded?.Command(reads: !longLived, deferViewCache, presentsStatusAttention);
+                int result = Showing(new CancellationBoundApi(api, CancellationToken), operation, readOnly || !presence);
+                if (deferViewCache && result is Clean or HasErrors) embedded?.CompleteViewCommand();
+                return result;
+            }
         }
         catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException) && exception is not IClientOperationFailure)
         {

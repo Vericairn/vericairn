@@ -164,12 +164,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using ViewRead view = BeginView();
             using IDisposable pin = EstateFiles.Pin(session.Root);
             using IDisposable stage = ClientOperationActivity.Stage("deriving status");
             EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
             EstateModel model = McpReadView(judged);
             PolicySections sections = SharedPolicySections(model, observe);
-            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model), sections), observe);
+            // Paired clients use this response to decide whether the device can proceed with a judgment.
+            bool trusted = !McpActive && (requestDevice.Value is { Closed: false } || journal is not null && PresentsStatusAttention);
+            FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model, forView: true, trusted: trusted), sections), observe);
             IReadOnlyList<AgentRuns.Run> runs = AgentRuns.All(model);
             ExposureOrigins? origins = McpActive ? null : runAdmission.Origins(model);
             RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
@@ -211,7 +214,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
             }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
-            return journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) };
+            return view.Complete(journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) });
         }
     }
 
@@ -243,12 +246,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         lock (gate)
         {
+            using ViewRead view = BeginView();
             EstateModel judged = session.Load();
             EstateModel model = McpReadView(judged);
-            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model)) : SharedProgress(model);
+            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model, forView: true)) : SharedProgress(model);
             JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
             json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
-            return progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) };
+            return view.Complete(progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) });
         }
     }
 
@@ -3618,9 +3622,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// The estate's checks with this machine's interrupted batches among them, and from 0.9.3 the settled operator-action trails this
     /// clone holds uncommitted (FIX-126), as status, the estate check, reconcile and inspect show them. Caller holds the gate.
     /// </summary>
-    private FindingList ChecksWithBatches(EstateModel model)
+    private FindingList ChecksWithBatches(EstateModel model, bool forView = false, bool trusted = false)
     {
-        FindingList checks = SharedRepositoryChecks(model);
+        FindingList checks = forView ? SharedViewRepositoryChecks(model, trusted) : RepositoryChecks(model);
         foreach (Finding finding in InterruptedBatches(model))
         {
             checks.Add(finding);
@@ -3635,15 +3639,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     // Each pass is counted in the runtime's context (FIX-152), so a test shows how many a command runs.
-    private FindingList RepositoryChecks(EstateModel model)
+    private FindingList RepositoryChecks(EstateModel model, bool forView = false, bool trusted = false,
+        Dictionary<string, EstateSession.ReplayedRecordContent>? replayed = null)
     {
         using IDisposable stage = ClientOperationActivity.Stage("running the repository checks (the working tree walk and the writing scan)");
         session.Judgments.CheckedRepository();
-        FindingList checks = EstateChecks.Run(model, Providers.Source("git")?.IgnoredEstateEntries(model.Root));
-        // Protected trees are a read boundary, including aliases with a different on-disk case.
-        if (checks.FirstOrDefault(f => f.Code == "layout.symlink" && EstateFiles.IsProtected(f.Location)) is { } linked)
-            throw new EstatePathRefusedException(linked.Location);
-        return checks;
+        IReadOnlySet<string>? ignored = Providers.Source("git")?.IgnoredEstateEntries(model.Root);
+        Action<Action>? stagePublication = activeView is { } view ? view.Stage : null;
+        return session.CheckRepository(model, ignored, forView, trusted, stagePublication, replayed);
     }
 
     /// <summary>

@@ -66,11 +66,17 @@ public sealed class StatusRequestLimitCommandTests : IDisposable
             source.Release.TrySetResult();
         }
 
-        // The stopped read finishes on its own; the next status on the same runtime waits for it and answers within the same limit.
+        // Wait for the stopped read to release the gate. Its cache must stay empty, so the clean retry scans the same bytes.
+        _ = service.Communication();
+        long discardedScans = service.Session.ScannedRecordContents;
+        Assert.True(discardedScans > 0);
+
+        // The next status on the same runtime answers within the same limit.
         CliHarness.Outcome next = await Task.Run(() => CliHarness.RunWithApi(service, null, status), TestContext.Current.CancellationToken)
             .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
         Assert.True(next.Code == 0, next.Err);
         Assert.Empty(Diagnostics(next.Err));
+        Assert.Equal(2 * discardedScans, service.Session.ScannedRecordContents);
         Assert.Contains(json ? "\"workOrders\"" : "estate status", next.Out, StringComparison.Ordinal);
     }
 

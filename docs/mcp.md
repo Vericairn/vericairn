@@ -375,6 +375,8 @@ material refuses the brief and sets the MCP error flag.
 Each connection sees the read tools its scope allows, and the runtime applies exposure and record reach when serving their results. Read tools include `estate_health`, `estate_status` (the canonical status document), `estate_check` (validation and repository checks), `estate_progress` (the progress report as `vericairn progress` prints it, or with `form` `json` its canonical JSON), `work_brief` (the brief as Markdown, with the latest result's next step), `work_observe`, from 0.9.4 `work_overlap` (CODE-73: the active assignments by repository and every overlap of their effective permitted paths with its witnesses, resolution and the concurrent-paths policies that hold it, as `vericairn work overlap` prints it or with `form` `json` its `vericairn.overlaps/1` JSON; with `repository`, one repository's; with `brief`, a draft brief's overlaps before it is recorded), from 0.9.4 `goal_due` (GOAL-07: a standing agent's occurrences as of an explicit time, `asOf` or the runtime's clock, as `vericairn goal due` prints them or with `form` `json` its `vericairn.due/1` JSON; it carries no occurrence), `record_get`, `records_list` (the current records of one type, as compact rows), `decisions_list`, `decision_get`, `releases_list`, `devices_list`, `documents_due` (the living documents that are due or unavailable, with their levels and reasons), `goal_get` (a goal in the machine form of `vericairn goal show`, from 0.9.2 with a run's position in its flow, or without an id the estate's goals with their status), `goal_progress` (a goal condition by condition: each verdict and its reason, the current evaluation, the steps, a run's position, and what still stands between the goal and its acceptance), from 0.6.0, `asks_list` (what waits on a principal named by `to`, or on every principal: the asks still open or notified, at most three in one delivery with the recommendation first and the consequence of leaving each unanswered, the rest waiting in order, as `vericairn ask` prints it or with `form` `json` its canonical JSON) and, from 0.9.2, `events_read` (the events after a cursor that the connected principal may read, for a harness that hides notifications; see [Subscriptions and notifications](#subscriptions-and-notifications-092)).
 Status and progress include repository checks, documents read local covered files and installed contributions, and device availability depends on keys held here. Those portions are observations from this runtime, not solely from the shared records.
 
+From 0.9.6 (CODE-92), `estate_status` and `estate_progress` can reuse findings from record text when the file bytes and scanner version match. A successful call can populate the machine-local live store with those findings. `estate_check` scans record content afresh.
+
 From 0.7.3, `estate_status` and the JSON form of `estate_progress` include
 [compact current attention](required-attention.md), with complete source and
 subject references, current state, freshness and an inspection command. Status
@@ -447,8 +449,8 @@ no tool, so every change reaches this guide with the release that makes it.
 | `documents_due` | yes | no | yes | `ed7755a5c11d` | 0.9.4 |
 | `estate_check` | yes | no | yes | `c7e76e889378` | 0.9.4 |
 | `estate_health` | yes | no | yes | `ecdd7d982030` | 0.9.4 |
-| `estate_progress` | yes | no | yes | `106472a820e2` | 0.9.4 |
-| `estate_status` | yes | no | yes | `64854ad7ef78` | 0.9.4 |
+| `estate_progress` | yes | no | yes | `cb8d9ed9ec16` | 0.9.6 |
+| `estate_status` | yes | no | yes | `c99a5e18c62c` | 0.9.6 |
 | `events_read` | yes | no | yes | `be3f7a1e467c` | 0.9.4 |
 | `goal_activate` | no | no | no | `c5677569e43f` | 0.9.5 |
 | `goal_decide` | no | no | no | `2101fd20d4c9` | 0.9.4 |

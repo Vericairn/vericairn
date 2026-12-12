@@ -159,14 +159,15 @@ public sealed partial class EstateService
     private static Problem McpOutsideRecord(RecordEnvelope record) =>
         McpExposure($"Outside-derived source {record.Reference} requires its exact context pin.");
 
-    private FindingList McpChecks(EstateModel judged, EstateModel view)
+    private FindingList McpChecks(EstateModel judged, EstateModel view, bool forView = false, bool trusted = false)
     {
-        if (!McpActive) return ChecksWithBatches(judged);
+        if (!McpActive) return ChecksWithBatches(judged, forView, trusted);
 
         // Machine-local recovery messages and raw writing diagnostics must not expose the withheld originals.
         var checks = new FindingList();
         HashSet<string> withheldPaths = McpWithheldPaths(judged, view.ById);
-        foreach (Finding finding in SharedRepositoryChecks(judged).Where(finding => !McpWithheldLocation(withheldPaths, finding.Location)))
+        FindingList repository = forView ? SharedViewRepositoryChecks(judged) : RepositoryChecks(judged);
+        foreach (Finding finding in repository.Where(finding => !McpWithheldLocation(withheldPaths, finding.Location)))
             checks.Add(finding);
         return checks;
     }
@@ -187,7 +188,11 @@ public sealed partial class EstateService
     private static bool McpWithheldLocation(HashSet<string> paths, string location)
     {
         int fragment = location.IndexOf('#', StringComparison.Ordinal);
-        return paths.Contains(fragment < 0 ? location : location[..fragment]);
+        string path = fragment < 0 ? location : location[..fragment];
+        if (paths.Contains(path)) return true;
+        // The text scanner also locates findings by line. Cached suffixes still belong to the record that supplied the bytes.
+        int line = path.LastIndexOf(':');
+        return line >= 0 && EstateChecks.IsLineSuffix(path.AsSpan(line)) && paths.Contains(path[..line]);
     }
 
     private Problem? McpWorkViewProtection(EstateModel model, RecordEnvelope order) => McpRecordProblem(model, order);
