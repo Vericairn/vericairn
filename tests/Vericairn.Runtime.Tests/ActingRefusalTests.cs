@@ -21,7 +21,6 @@ namespace Vericairn.Runtime.Tests;
 /// reports another error the surfaces with effects outside the records refuse as well, and a record is judged by the write boundary as before. An
 /// estate that reports no error acts as before.
 /// </summary>
-[Collection("home")]
 public sealed class ActingRefusalTests
 {
     private const string ProductBody = """

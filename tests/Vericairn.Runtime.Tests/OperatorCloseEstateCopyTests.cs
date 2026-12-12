@@ -20,7 +20,6 @@ namespace Vericairn.Runtime.Tests;
 /// copy of Vericairn's own estate, it shows the work orders the operator accepted in October before acceptances named a result's exact
 /// hash gone from the listing, and the one whose result came after that acceptance still there. Skipped unless the variable is set.
 /// </summary>
-[Collection("home")]
 public sealed class OperatorCloseEstateCopyTests(ITestOutputHelper output)
 {
     private const string EnvironmentVariable = "VERICAIRN_ESTATE_COPY";

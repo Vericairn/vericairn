@@ -2,14 +2,16 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Win32.SafeHandles;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class ContainedProcessTests
 {
     [Fact]
@@ -213,6 +215,228 @@ public class ContainedProcessTests
         Assert.True(supervisor.NativeResourcesClosed);
         Assert.Null(directory.Read()!.ExitedAt);
         Assert.Null(directory.Read()!.Settled);
+    }
+
+    [Theory]
+    [InlineData("run")]
+    [InlineData("native")]
+    [InlineData("host")]
+    public async Task AStandInExitsWhenItsFixtureHostExitsWithoutDisposing(string fixture)
+    {
+        string directory = Directory.CreateTempSubdirectory("vericairn-stand-in-").FullName;
+        string ready = Path.Combine(directory, "owner-ready");
+        using Process owner = StartFixtureHost(ProcessHarness.StandInOwnerPrefix + fixture, ready);
+        ContainedProcess? standIn = null;
+        try
+        {
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            using var changed = new FileSignal(directory);
+            owner.EnableRaisingEvents = true;
+            owner.Exited += (_, _) => changed.Notify();
+            await changed.UntilAsync(() => File.Exists(ready) || owner.HasExited, "the owner to publish its fixture command", TestTiming.ParallelHangTimeout, cancellation);
+            Assert.True(File.Exists(ready), owner.HasExited ? await owner.StandardError.ReadToEndAsync(cancellation) : "The owner did not publish its command.");
+
+            standIn = StartOwnedStandIn(ready, out string waiting);
+            await changed.UntilAsync(() => File.Exists(waiting), "the fixture stand-in to start waiting", TestTiming.ParallelHangTimeout, cancellation);
+            Assert.False(standIn.WaitForExit(TimeSpan.Zero));
+
+            File.WriteAllText(ready + ".exit", "exit");
+            await owner.WaitForExitAsync(cancellation).WaitAsync(TestTiming.ParallelHangTimeout, cancellation);
+            Assert.Equal(0, owner.ExitCode);
+            Assert.True(standIn.WaitForExit(TimeSpan.FromSeconds(15)), "The stand-in did not exit after its fixture host exited.");
+            Assert.Equal(FakeHarness.OwnerGoneExitCode, standIn.ExitCode);
+        }
+        finally
+        {
+            if (!owner.HasExited)
+            {
+                owner.Kill();
+                owner.WaitForExit((int)TestTiming.ParallelHangTimeout.TotalMilliseconds);
+            }
+
+            if (standIn is not null)
+            {
+                if (!standIn.WaitForExit(TimeSpan.Zero)) standIn.Signal(force: true);
+                standIn.Close();
+            }
+
+            WorkspaceCleanup.Delete(directory);
+        }
+    }
+
+    [Theory]
+    [InlineData("stand-in-owner-run", false)]
+    [InlineData("stand-in-owner-native", false)]
+    [InlineData("stand-in-owner-host", false)]
+    [InlineData("hold-stdout", false)]
+    [InlineData("hold-stderr", false)]
+    [InlineData("hold-stdout", true)]
+    [InlineData("hold-stderr", true)]
+    public async Task FixtureSubprocessesExitWhenTheOuterTestHostExits(string scenario, bool watchPipeLeader)
+    {
+        string directory = Directory.CreateTempSubdirectory("vericairn-outer-host-").FullName;
+        string ready = Path.Combine(directory, "host-ready");
+        string fixtureReady = watchPipeLeader ? ready + ".child" : ready;
+        string childReady = fixtureReady + ".child";
+        bool ownsStandIn = scenario.StartsWith(ProcessHarness.StandInOwnerPrefix, StringComparison.Ordinal);
+        TimeSpan ownerExit = TimeSpan.FromSeconds(15);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        string fixtureScenario = ProcessHarness.FixtureHostPrefix + scenario;
+        using Process host = StartFixtureHost(watchPipeLeader ? ProcessHarness.FixtureHostPrefix + fixtureScenario : fixtureScenario,
+            ready, watchPipeLeader);
+        ContainedProcess? standIn = null;
+        Process? fixture = null;
+        Process? child = null;
+        try
+        {
+            using var changed = new FileSignal(directory);
+            host.EnableRaisingEvents = true;
+            host.Exited += (_, _) => changed.Notify();
+            await changed.UntilAsync(() => File.Exists(ready) || host.HasExited, "the outer test host to signal readiness", TestTiming.ParallelHangTimeout, cancellation);
+            Assert.True(File.Exists(ready), host.HasExited ? await host.StandardError.ReadToEndAsync(cancellation) : "The outer test host did not become ready.");
+            if (watchPipeLeader)
+            {
+                fixture = Process.GetProcessById(int.Parse(File.ReadAllText(ready), CultureInfo.InvariantCulture));
+            }
+            Process holderHost = fixture ?? host;
+            long hostStarted = holderHost.StartTime.ToUniversalTime().Ticks;
+            string expectedOwner = FakeHarness.HostOwnerIdentity(holderHost.Id, hostStarted);
+            string identity = File.ReadAllText(ownsStandIn ? ready : childReady);
+            child = Process.GetProcessById(int.Parse(identity, CultureInfo.InvariantCulture));
+            Assert.False(child.HasExited);
+            if (ownsStandIn)
+            {
+                standIn = StartOwnedStandIn(childReady, out string waiting);
+                await changed.UntilAsync(() => File.Exists(waiting), "the fixture stand-in to start waiting", TestTiming.ParallelHangTimeout, cancellation);
+                Assert.False(standIn.WaitForExit(TimeSpan.Zero));
+            }
+
+            string? pipeLeaderIdentity = null;
+            if (watchPipeLeader)
+            {
+                pipeLeaderIdentity = File.ReadAllText(childReady + ProcessHarness.PipeLeaderIdentitySuffix);
+                string observed = childReady + ProcessHarness.StreamHolderOwnerObservedSuffix;
+                await changed.UntilAsync(() => File.Exists(observed), "the holder to observe the pipe leader exit", ownerExit, cancellation);
+                Assert.False(host.HasExited);
+                Assert.False(holderHost.HasExited);
+                Assert.False(child.HasExited);
+                Assert.NotEqual(expectedOwner, pipeLeaderIdentity);
+                Assert.Equal(pipeLeaderIdentity, File.ReadAllText(observed));
+                host.Kill(); // Leave the nested fixture and holder waiting, with no opportunity to dispose.
+            }
+            else
+            {
+                File.WriteAllText(ready + ".exit", "exit");
+            }
+
+            await host.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
+            if (fixture is not null)
+            {
+                await fixture.WaitForExitAsync(cancellation).WaitAsync(ownerExit, cancellation);
+            }
+            else
+            {
+                Assert.Equal(0, host.ExitCode);
+            }
+            await child.WaitForExitAsync(cancellation).WaitAsync(ownerExit, cancellation);
+            if (standIn is not null)
+            {
+                Assert.True(standIn.WaitForExit(ownerExit), "The stand-in remained alive after the outer test host exited.");
+                Assert.Equal(FakeHarness.OwnerGoneExitCode, standIn.ExitCode);
+            }
+            else if (watchPipeLeader)
+            {
+                Assert.Equal(pipeLeaderIdentity, File.ReadAllText(childReady + ProcessHarness.StreamHolderOwnerGoneSuffix));
+                Assert.False(ProcessHarness.StreamHolderObservedHost(childReady, expectedOwner),
+                    "The holder reported the earlier pipe leader exit, which is a different process from its host.");
+            }
+            else
+            {
+                Assert.True(ProcessHarness.StreamHolderObservedHost(childReady, expectedOwner),
+                    $"The stream holder exited without reporting the loss of the outer test host {expectedOwner}.");
+                Assert.False(ProcessHarness.StreamHolderObservedHost(childReady, FakeHarness.HostOwnerIdentity(holderHost.Id, hostStarted + 1)),
+                    "The holder report also needs to match the host's start time.");
+            }
+        }
+        finally
+        {
+            // Release a live child when the assertion fails or the ownership watcher is disabled.
+            File.WriteAllText(childReady + ".exit", "exit");
+            if (!host.HasExited)
+            {
+                host.Kill();
+                await host.WaitForExitAsync(CancellationToken.None).WaitAsync(ownerExit, CancellationToken.None);
+            }
+            if (standIn is not null)
+            {
+                if (!standIn.WaitForExit(TimeSpan.Zero)) standIn.Signal(force: true);
+                standIn.Close();
+            }
+            if (child is not null)
+            {
+                using (child) await child.WaitForExitAsync(CancellationToken.None).WaitAsync(ownerExit, CancellationToken.None);
+            }
+            if (fixture is not null)
+            {
+                using (fixture) await fixture.WaitForExitAsync(CancellationToken.None).WaitAsync(ownerExit, CancellationToken.None);
+            }
+            WorkspaceCleanup.Delete(directory);
+        }
+    }
+
+    private static Process StartFixtureHost(string scenario, string ready, bool watchPipeLeader = false)
+    {
+        string directory = Path.GetDirectoryName(ready)!;
+        ProcessStartInfo start = ProcessHarness.Command(scenario, ready);
+        if (watchPipeLeader) start.Environment[ProcessHarness.StreamHolderWatchPipeLeader] = "1";
+        start.Environment["TMPDIR"] = start.Environment["TEMP"] = start.Environment["TMP"] = directory;
+        start.Environment[VericairnHome.EnvironmentVariable] = Directory.CreateDirectory(Path.Combine(directory, "home")).FullName;
+        return Process.Start(start)!;
+    }
+
+    private static ContainedProcess StartOwnedStandIn(string ready, out string waiting)
+    {
+        ProcessHarness.OwnedStandIn launch = JsonSerializer.Deserialize<ProcessHarness.OwnedStandIn>(File.ReadAllText(ready))!;
+        waiting = launch.Waiting;
+        string[] command = launch.Command;
+        var info = new ProcessStartInfo(command[0]) { WorkingDirectory = Path.GetDirectoryName(ready)! };
+        foreach (string argument in command.Skip(1)) info.ArgumentList.Add(argument);
+        return ContainedProcess.Start(info);
+    }
+
+    [Theory]
+    [InlineData("hold-stdout")]
+    [InlineData("hold-stderr")]
+    public async Task TheStandInProbeDeadlineIncludesADescendantsOpenStream(string scenario)
+    {
+        string directory = Directory.CreateTempSubdirectory("vericairn-probe-").FullName;
+        string ready = Path.Combine(directory, "child");
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        using Process leader = Process.Start(ProcessHarness.Command(scenario, ready))!;
+        try
+        {
+            await leader.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
+            Assert.Equal(0, leader.ExitCode);
+            int id = int.Parse(File.ReadAllText(ready), CultureInfo.InvariantCulture);
+            using Process descendant = Process.GetProcessById(id);
+            try
+            {
+                Task probe = Task.Run(() => FakeHarness.WaitForProbe(leader, TimeSpan.FromMilliseconds(250), "probe regression", cancellation), cancellation);
+                IOException failure = await Assert.ThrowsAsync<IOException>(() => probe.WaitAsync(TimeSpan.FromSeconds(15), cancellation));
+                Assert.IsType<TimeoutException>(failure.InnerException);
+                Assert.False(descendant.HasExited);
+            }
+            finally
+            {
+                if (!descendant.HasExited) descendant.Kill();
+                await descendant.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
+            }
+        }
+        finally
+        {
+            if (!leader.HasExited) leader.Kill(entireProcessTree: true);
+            WorkspaceCleanup.Delete(directory);
+        }
     }
 
     private static bool Alive(int pid)

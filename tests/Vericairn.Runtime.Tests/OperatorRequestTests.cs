@@ -11,7 +11,6 @@ using RequestData = Vericairn.Records.Tests.OperatorRequestTests;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class OperatorRequestTests
 {
     public static RecordEnvelope Request(OperatorCloseFixture f, int number = 1, bool publication = false)

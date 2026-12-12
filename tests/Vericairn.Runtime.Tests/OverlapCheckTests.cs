@@ -23,7 +23,6 @@ namespace Vericairn.Runtime.Tests;
 /// is in flight, records the later of a held overlap after the earlier from goal step, shows overlaps in goal next and the view, reads
 /// witnesses and integration from the registered clone, and its scope audit counts an excluded change as outside.
 /// </summary>
-[Collection("home")]
 public class OverlapCheckTests
 {
     private const string DocsBrief = """{"outcome":"The guide.","sources":[],"permittedChanges":["path:docs/**"],"prohibitedEffects":["no publication"],"workspace":["widget repository, a work branch"],"limits":[],"expectedOutputs":["guide"],"reviewCriteria":["it reads"],"recovery":"Record a result."}""";

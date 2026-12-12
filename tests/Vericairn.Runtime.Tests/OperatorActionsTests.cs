@@ -11,7 +11,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class OperatorActionsTests
 {
     [Theory]

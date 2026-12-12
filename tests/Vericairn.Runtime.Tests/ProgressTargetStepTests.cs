@@ -13,7 +13,6 @@ namespace Vericairn.Runtime.Tests;
 /// From 0.9.4 (WATCH-06): a progress target's default comment trigger, a step that waits on the operator, read from a run's stops: a
 /// stop that reaches the operator after the target last looked adds one comment, and one that already waited adds none.
 /// </summary>
-[Collection("home")]
 public sealed class ProgressTargetStepTests
 {
     [Fact]

@@ -66,6 +66,62 @@ public sealed class LinkedWorkspaceRootsTests
         Assert.Throws<RegularFileHandle.LinkRefusedException>(() => provider.Prepare(run.Clone, "work/linked-catalogue", null, workspace));
     }
 
+    [Fact]
+    public async Task DelayedRunEstateDisposalRemovesTheKeyFromItsOriginalHome()
+    {
+        using var run = new RunEstate();
+        var originalKeys = new FileKeyStore(VericairnHome.Path());
+        Assert.True(originalKeys.Has(run.BuilderDevice));
+
+        string otherHome = Directory.CreateTempSubdirectory("cleanup-home-").FullName;
+        var otherKeys = new FileKeyStore(otherHome);
+        Func<string?>? originalScope = VericairnHome.Scope;
+        string? originalHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+        try
+        {
+            otherKeys.Create(run.BuilderDevice);
+            var clock = new ClientClock();
+            CancellationToken cancel = TestContext.Current.CancellationToken;
+            TaskCompletionSource holdingStore = TestTiming.Signal();
+            using var release = new ManualResetEventSlim();
+            Task holding = Task.Run(() => run.Service.Session.Live.UpdateMeta("test-disposal", previous =>
+            {
+                holdingStore.TrySetResult();
+                release.Wait(cancel);
+                return previous ?? "observed";
+            }), cancel);
+
+            try
+            {
+                await holdingStore.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+                Task disposing = run.DisposeAsync(clock);
+                clock.Elapse(TestTiming.HangTimeout);
+                Assert.True(disposing.IsCompleted, "Fixture disposal waited for the held store.");
+                await Assert.ThrowsAsync<TimeoutException>(() => disposing);
+
+                // Switch the process home while the store still prevents the background cleanup from proceeding.
+                VericairnHome.Scope = null;
+                Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, otherHome);
+            }
+            finally
+            {
+                release.Set();
+                try { await holding.WaitAsync(TestTiming.HangTimeout, cancel); }
+                finally { await run.DisposeAsync(); }
+            }
+
+            Assert.False(originalKeys.Has(run.BuilderDevice), "Delayed disposal left the fixture key in its original home.");
+            Assert.True(otherKeys.Has(run.BuilderDevice), "Delayed disposal removed a key from the other home.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, originalHome);
+            VericairnHome.Scope = originalScope;
+            originalKeys.Remove(run.BuilderDevice);
+            WorkspaceCleanup.Delete(otherHome);
+        }
+    }
+
     private sealed class LinkedRoot : IDisposable
     {
         private readonly string scratch;

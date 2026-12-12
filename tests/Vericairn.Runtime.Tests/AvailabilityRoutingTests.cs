@@ -14,7 +14,6 @@ namespace Vericairn.Runtime.Tests;
 /// GOAL-11's exit question (design/events-and-presence.md §§ 9 and 10): routing passes over an away person and a lapsed session, and a
 /// person can hand a lapsed step to another principal of its role. Lease time is a controlled clock moved by hand; nothing sleeps.
 /// </summary>
-[Collection("home")]
 public sealed class AvailabilityRoutingTests
 {
     [Fact]

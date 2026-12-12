@@ -13,7 +13,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class RecordPublicationTests
 {
     private const string Order = """{"key":"W-1","kind":"ordinary","title":"Task","intent":"Work.","scope":["work"],"exitQuestion":"Done?","inputs":[],"deliverables":["work"]}""";

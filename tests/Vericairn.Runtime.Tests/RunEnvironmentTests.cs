@@ -8,7 +8,6 @@ using Vericairn.Packs.Software;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class RunEnvironmentTests
 {
     private static readonly IReadOnlyDictionary<string, string> EmptyEnvironment = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -82,6 +81,19 @@ public class RunEnvironmentTests
         var policy = new RunEnvironmentPolicy("test", ReportedLauncher.Inventory);
         RunComponent extra = policy.Components[0] with { Id = "installed-hook", Kind = "hook" };
         Assert.Throws<ProviderRefusedException>(() => RunEnvironment.Admit(policy, new RunPreflight([.. policy.Components, extra], true, true), EmptyEnvironment));
+    }
+
+    [Fact]
+    public void SyntheticInventoryDoesNotStartAProcessInTheRunWorkspace()
+    {
+        // There is deliberately no directory in which a probe process could start.
+        string workspace = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Assert.False(Directory.Exists(workspace));
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("claude", "unused") };
+        var launch = new LaunchContext(workspace, "", "", "", [], EmptyEnvironment, settings, EmptyEnvironment);
+        var preflight = new ReportedLauncher(new ClaudeCodeLauncher()).Preflight(launch);
+
+        Assert.Equal(ReportedLauncher.Inventory, preflight.Components);
     }
 
     [Theory]

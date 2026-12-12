@@ -14,7 +14,6 @@ namespace Vericairn.Runtime.Tests;
 /// device keys its stores hold and the custody guard decide where each eligible step goes from here, and reading the view records and
 /// starts nothing.
 /// </summary>
-[Collection("home")]
 public class RoutingServiceTests
 {
     [Fact]

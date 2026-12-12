@@ -12,10 +12,29 @@ namespace Vericairn.Runtime.Tests;
 internal sealed class NativeRun : IDisposable
 {
     public NativeRun(string harness, Action<NativeProbe, LaunchContext>? beforeDispatch = null, string? budget = null, bool keepOperatorKey = false,
-        bool newer = false, bool qualify = false, Action? afterProbe = null, long recordFormat = 2, string? brief = null, bool retrieval = false, string? setupToken = null)
+        bool newer = false, bool qualify = false, Action? afterProbe = null, long recordFormat = 2, string? brief = null, bool retrieval = false, string? setupToken = null, Action<NativeProbe>? beforeInspection = null)
     {
         Probe = new(harness, setupToken);
-        Run = new(budget: budget ?? """{"wallMinutes":60,"attemptsPerStep":3}""", keepOperatorKey: keepOperatorKey || qualify, recordFormat: recordFormat, brief: brief);
+        RunEstate? run = null;
+        try
+        {
+            run = new(budget: budget ?? """{"wallMinutes":60,"attemptsPerStep":3}""", keepOperatorKey: keepOperatorKey || qualify, recordFormat: recordFormat, brief: brief);
+            Run = run;
+            beforeInspection?.Invoke(Probe);
+            Qualification = Configure(harness, beforeDispatch, keepOperatorKey, newer, qualify, afterProbe, retrieval);
+        }
+        catch
+        {
+            // A refused probe or qualification can leave test keys in the class home before callers own this fixture.
+            try { run?.Dispose(); }
+            finally { Probe.Dispose(); }
+            throw;
+        }
+    }
+
+    private RecordWritten? Configure(string harness, Action<NativeProbe, LaunchContext>? beforeDispatch, bool keepOperatorKey,
+        bool newer, bool qualify, Action? afterProbe, bool retrieval)
+    {
         if (newer) Probe.Behavior("version", harness == "codex" ? "codex-cli 0.160.0" : "2.1.297 (Claude Code)");
         var environment = new Dictionary<string, string>(Probe.Context.Environment, WorkerEnvironment.Names) { ["LANG"] = "C" };
         // Every run is given its own temporary directory, so the admitted inventory is inspected with one too.
@@ -32,9 +51,10 @@ internal sealed class NativeRun : IDisposable
         File.WriteAllText(inspection.McpConfiguration, JsonSerializer.Serialize(new { mcpServers = new { vericairn = new { command = server[0], args = server.Skip(1), env = serverEnvironment } } }));
         Run.Service.Providers.Register(Probe.Launcher);
         Run.Service.WorkerOptions = Run.Service.WorkerOptions with { Environment = environment, Vericairn = Probe.Context.McpServer };
+        RecordWritten? qualification = null;
         if (qualify)
         {
-            Qualification = RunEstate.Ok(Run.Service.QualifyHarness(new(Probe.Launcher.Launcher, Run.Estate.OperatorId, Probe.Context.Settings)));
+            qualification = RunEstate.Ok(Run.Service.QualifyHarness(new(Probe.Launcher.Launcher, Run.Estate.OperatorId, Probe.Context.Settings)));
             if (!keepOperatorKey) new FileKeyStore(VericairnHome.Path()).Remove(Run.OperatorDevice);
         }
         RunPreflight inventory;
@@ -48,11 +68,16 @@ internal sealed class NativeRun : IDisposable
         Run.Service.WorkerOptions = Run.Service.WorkerOptions with { Environment = environment, Vericairn = Probe.Context.McpServer,
             Configurations = new Dictionary<string, RunConfiguration>(StringComparer.Ordinal) { [Probe.Launcher.Launcher] = configuration } };
         Run.Service.Providers.Register(new HookedLauncher(Probe.Launcher, beforeCommand: c => beforeDispatch?.Invoke(Probe, c), probed: _ => afterProbe?.Invoke(), standInCannotSend: true));
+        return qualification;
     }
 
     public NativeProbe Probe { get; }
     public RunEstate Run { get; }
     public RecordWritten? Qualification { get; }
     public RunResponse Start() => Run.Start(Probe.Launcher.Launcher, Probe.Launcher.Launcher == "codex" ? "native-codex" : "native-claude", Probe.Report);
-    public void Dispose() { Run.Dispose(); Probe.Dispose(); }
+    public void Dispose()
+    {
+        try { Run.Dispose(); }
+        finally { Probe.Dispose(); }
+    }
 }

@@ -14,7 +14,6 @@ namespace Vericairn.Runtime.Tests;
 /// the sponsor; evaluate, where the runtime decides every record predicate and the evaluator every evidence statement; accept,
 /// once the current evaluation finds every condition met and every predicate holds now. Every refusal comes before any record.
 /// </summary>
-[Collection("home")]
 public class GoalServiceTests
 {
     [Fact]
