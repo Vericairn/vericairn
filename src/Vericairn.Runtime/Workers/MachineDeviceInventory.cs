@@ -39,11 +39,36 @@ internal sealed class MachineDeviceInventory
         string registry = RegisteredHomes(registryHome);
         try
         {
-            if (ReadableMetadata(Path.Combine(registry, name), 32768) && File.ReadAllBytes(Path.Combine(registry, name)).AsSpan().SequenceEqual(bytes)) return;
+            if (Registered(Path.Combine(registry, name), bytes)) return;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { }
         string directory = OwnerOnlyState.CreateDirectory(registry, registryHome);
-        ReplaceOwnerOnly(directory, name, bytes);
+        // Every process that opens an estate under this home registers it, so several can register the same home at once. Where
+        // a replacement is refused while another process holds the entry (Windows), the entry another process wrote is the same.
+        ReplaceOwnerOnly(directory, name, bytes, () => Registered(Path.Combine(registry, name), bytes));
+    }
+
+    private static bool Registered(string path, byte[] bytes)
+    {
+        try { return ReadableMetadata(path, 32768) && ReadShared(path).AsSpan().SequenceEqual(bytes); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // From 0.9.6 (FIX-212): read without denying another process the replacement of the entry, which Windows refuses to a move while
+    // any reader holds the file without delete sharing.
+    private static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        byte[] bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    // As File.ReadAllText reads it (UTF-8 by default, a byte order mark detected), with the same sharing.
+    private static string ReadSharedText(string path)
+    {
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     internal static void Remember(string device, bool person, bool presence, string kind)
@@ -61,13 +86,28 @@ internal sealed class MachineDeviceInventory
         }
     }
 
-    private static void ReplaceOwnerOnly(string directory, string name, byte[] content)
+    private static void ReplaceOwnerOnly(string directory, string name, byte[] content, Func<bool>? done = null)
     {
         string pending = Path.Combine(directory, Guid.NewGuid().ToString("N"));
         try
         {
             OwnerOnlyState.WriteAllBytes(pending, content);
-            File.Move(pending, Path.Combine(directory, name), overwrite: true);
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(pending, Path.Combine(directory, name), overwrite: true);
+                    return;
+                }
+                // From 0.9.6 (FIX-212): Windows refuses to replace a file another process has open, as when another process reads or
+                // replaces the same entry at that moment. The entry is retried briefly, and an entry another process already made
+                // as this one would be needs nothing more.
+                catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException) && OperatingSystem.IsWindows() && attempt < 20)
+                {
+                    if (done?.Invoke() == true) return;
+                    Thread.Sleep(10 * attempt);
+                }
+            }
         }
         finally
         {
@@ -219,7 +259,7 @@ internal sealed class MachineDeviceInventory
                     unavailable.Add($"registered key directory list at '{RegisteredHomes(registryHome)}'");
                     continue;
                 }
-                string home = File.ReadAllText(path);
+                string home = ReadSharedText(path);
                 if (Path.IsPathFullyQualified(home) && Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(home))) == name)
                     homes.Add(home);
                 else
@@ -279,7 +319,7 @@ internal sealed class MachineDeviceInventory
             {
                 string device = Path.GetFileName(path);
                 if (!Ulid.IsValid(device) || !ReadableMetadata(path, 64)) continue;
-                string[] fields = File.ReadAllText(path).Split(' ');
+                string[] fields = ReadSharedText(path).Split(' ');
                 if (fields.Length is 1 or 2 && fields[0] is "person" or "presence" or "other")
                 {
                     if (!remembered.TryGetValue(device, out var evidence))
@@ -302,7 +342,7 @@ internal sealed class MachineDeviceInventory
             unavailable.Add($"Windows CNG key alias '{path}'");
             return;
         }
-        string key = File.ReadAllText(path).Trim();
+        string key = ReadSharedText(path).Trim();
         if (!Ulid.IsValid(key))
         {
             unavailable.Add($"Windows CNG key alias '{path}'");

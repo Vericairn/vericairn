@@ -58,6 +58,42 @@ public sealed class MachineDeviceInventoryTests
     }
 
     [Fact]
+    public void ManyOpeningsRegisteringOneHomeAtOnceWhileItIsReadAllSucceed()
+    {
+        // From 0.9.6 (FIX-212): every process that opens an estate registers its home, so several replace the same entry at once
+        // while others read it. On Windows a replacement was refused while another process held the entry.
+        string scratch = Directory.CreateTempSubdirectory("vericairn-registry-").FullName;
+        var previous = MachineDeviceInventory.SourceOverride.Value;
+        try
+        {
+            string registry = Path.Combine(scratch, "platform-home");
+            string home = Path.Combine(scratch, "vericairn-home");
+            Exception?[] failures = new Exception?[16];
+            Parallel.For(0, failures.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i =>
+            {
+                MachineDeviceInventory.SourceOverride.Value = new(registry, null, () => new([], []));
+                try
+                {
+                    for (int round = 0; round < 25; round++)
+                    {
+                        MachineDeviceInventory.RegisterHome(home);
+                        _ = MachineDeviceInventory.Read(home);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failures[i] = error; }
+            });
+            Assert.All(failures, failure => Assert.Null(failure));
+            MachineDeviceInventory.SourceOverride.Value = new(registry, null, () => new([], []));
+            Assert.Single(Directory.GetFiles(Path.Combine(registry, "device-inventory", "homes")));
+        }
+        finally
+        {
+            MachineDeviceInventory.SourceOverride.Value = previous;
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
     public void AKeyInAHomeRegisteredOnTheFirstWriteRefusesLaunch()
     {
         using var run = new RunEstate(recordFormat: 3);

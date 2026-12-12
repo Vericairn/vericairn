@@ -32,6 +32,9 @@ internal sealed class GitPolicySource : IPolicyRepositorySource
         PolicyRepository Missing() => new(identity, commit ?? "unavailable", PolicyBasis.RepositoryContract, false, []);
         string? clone = Clone(model, repository);
         if (clone is null) return Missing();
+        // Within an operation each exact commit is resolved, listed and read once, through the operation's one view of the clone.
+        if (commit is not null && GitCommitReads.Current is { } reads)
+            return reads.Result(("policy-read", clone, identity, commit), () => Shared(reads, clone, identity, commit) ?? Missing(), read => read.Complete);
         try
         {
             using GitHardening hardening = GitHardening.Create();
@@ -40,9 +43,16 @@ internal sealed class GitPolicySource : IPolicyRepositorySource
             {
                 // The commit must resolve in this clone at every read, so a removed clone or pruned commit stays unavailable.
                 if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigit) ||
-                    GitFileSource.RunIsolated(hardening, clone, out byte[] resolved, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != 0 || Encoding.UTF8.GetString(resolved).Trim() != commit ||
-                    Exact(hardening, clone, commit) is not { } exact) return Missing();
-                files.AddRange(exact);
+                    GitFileSource.RunIsolated(hardening, clone, out byte[] resolved, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != 0 || Encoding.UTF8.GetString(resolved).Trim() != commit)
+                    return Missing();
+                GitBlobBatch? batch = null;
+                try
+                {
+                    if (Exact(clone, commit, () => GitFileSource.RunIsolated(hardening, clone, out byte[] tree, "ls-tree", "-r", "-z", "--full-tree", commit) == 0 ? tree : null,
+                        id => (batch ??= GitBlobBatch.Start(clone, hardening))?.Read(id)) is not { } exact) return Missing();
+                    files.AddRange(exact);
+                }
+                finally { batch?.Dispose(); }
             }
             else
             {
@@ -70,6 +80,14 @@ internal sealed class GitPolicySource : IPolicyRepositorySource
         PolicyTreeComparison missing = new(request.SourceCommit, selectedCommit, request.Paths, false);
         if (!Patterns.Commit.IsMatch(selectedCommit) || !Patterns.Commit.IsMatch(request.SourceCommit) || request.Paths.IsDefaultOrEmpty ||
             request.Paths.Any(p => !PolicyInputs.Path(p)) || Clone(model, repository) is not { } clone) return missing;
+        if (GitCommitReads.Current is { } reads)
+            return reads.Result(("policy-trees", clone, selectedCommit, request.SourceCommit, string.Join('\0', request.Paths)), () =>
+            {
+                byte[]? Listing(string commit) => reads.Resolves(clone, commit) && reads.View(clone, out _) is { } view &&
+                    GitFileSource.RunIsolated(view, clone, out byte[] tree, ["ls-tree", "-r", "-t", "-z", "--full-tree", commit, "--", .. request.Paths]) == 0 ? tree : null;
+                byte[]? source = Listing(request.SourceCommit), selected = Listing(selectedCommit);
+                return source is null || selected is null ? missing : new(request.SourceCommit, selectedCommit, request.Paths, true, ContentHash.Sha256(source), ContentHash.Sha256(selected));
+            }, comparison => comparison.Complete);
         try
         {
             using GitHardening hardening = GitHardening.Create();
@@ -90,12 +108,12 @@ internal sealed class GitPolicySource : IPolicyRepositorySource
     // Every regular file of an exact commit, in tree order, or null when an entry is refused or a blob cannot be read. A
     // complete read is retained: the commit names its tree and each blob is named by its content, so the files cannot differ
     // when the commit is read again in the same clone. Blobs are read through one batch process, never one process per file.
-    private ImmutableArray<PolicyFile>? Exact(GitHardening hardening, string clone, string commit)
+    private ImmutableArray<PolicyFile>? Exact(string clone, string commit, Func<byte[]?> listing, Func<string, byte[]?> blobs)
     {
         // Registered clones are recorded as full paths, so the path names the clone.
         string key = clone;
         if (retained.Files(key, commit) is { } known) return known;
-        if (GitFileSource.RunIsolated(hardening, clone, out byte[] tree, "ls-tree", "-r", "-z", "--full-tree", commit) != 0) return null;
+        if (listing() is not { } tree) return null;
         List<(string Path, string Id)> entries = [];
         foreach (string entry in Encoding.UTF8.GetString(tree).Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -109,28 +127,34 @@ internal sealed class GitPolicySource : IPolicyRepositorySource
         }
         var read = new Dictionary<string, ExactCommits.Blob>(StringComparer.Ordinal);
         var files = ImmutableArray.CreateBuilder<PolicyFile>(entries.Count);
-        GitBlobBatch? batch = null;
-        try
+        foreach ((string path, string id) in entries)
         {
-            foreach ((string path, string id) in entries)
+            if (!read.TryGetValue(id, out ExactCommits.Blob? blob))
             {
-                if (!read.TryGetValue(id, out ExactCommits.Blob? blob))
+                if ((blob = retained.Held(key, id)) is null)
                 {
-                    if ((blob = retained.Held(key, id)) is null)
-                    {
-                        batch ??= GitBlobBatch.Start(clone, hardening);
-                        if (batch?.Read(id) is not { } bytes) return null;
-                        blob = new(ContentHash.Sha256(bytes), ImmutableCollectionsMarshal.AsImmutableArray(bytes));
-                    }
-                    read[id] = blob;
+                    if (blobs(id) is not { } bytes) return null;
+                    blob = new(ContentHash.Sha256(bytes), ImmutableCollectionsMarshal.AsImmutableArray(bytes));
                 }
-                files.Add(new(path, blob.Hash, blob.Bytes));
+                read[id] = blob;
             }
+            files.Add(new(path, blob.Hash, blob.Bytes));
         }
-        finally { batch?.Dispose(); }
         ImmutableArray<PolicyFile> complete = files.MoveToImmutable();
         retained.Keep(key, commit, complete, read);
         return complete;
+    }
+
+    // The operation's read of an exact commit: resolved, listed and read through its shared view, its blobs through one batch.
+    private PolicyRepository? Shared(GitCommitReads reads, string clone, string identity, string commit)
+    {
+        try
+        {
+            if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigit) || !reads.Resolves(clone, commit) ||
+                Exact(clone, commit, () => reads.Tree(clone, commit), id => reads.Blob(clone, id)) is not { } exact) return null;
+            return new(identity, commit, PolicyBasis.RepositoryContract, true, exact);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { return null; }
     }
 
     private static string? Clone(EstateModel model, RecordEnvelope repository) => model.Manifest is { } manifest ? model.Chain(repository).Reverse()

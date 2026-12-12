@@ -48,14 +48,14 @@ public sealed partial class GitFileSource : IDocumentSource
     {
         if (select is null || clone(model, declaration) is not { } directory)
             return new(DocumentGenerationStatus.Unavailable, [], commit, "The exact commit or installed source selector is unavailable.");
-        using GitHardening? hardening = OpenView(directory, out string? problem);
-        if (hardening is null || Tree(hardening, directory, commit) is not { } tree)
-            return new(DocumentGenerationStatus.Unavailable, [], commit, problem ?? "The exact commit or installed source selector is unavailable.");
+        using ViewLease lease = Lease(directory);
+        if (lease.View is null || Tree(lease, directory, commit) is not { } tree)
+            return new(DocumentGenerationStatus.Unavailable, [], commit, lease.Problem ?? "The exact commit or installed source selector is unavailable.");
         long total = 0;
         return select(declaration, generator, commit, path =>
         {
-            if (!DocumentPatterns.IsSafeSourcePath(path) || !tree.TryGetValue(path, out string? mode) || mode is not ("100644" or "100755")
-                || RunIsolated(hardening, directory, out byte[] bytes, "cat-file", "blob", commit + ":" + path) != 0 || (total += bytes.Length) > 64L * 1024 * 1024) return null;
+            if (!DocumentPatterns.IsSafeSourcePath(path) || !tree.TryGetValue(path, out (string Mode, string Id) entry) || entry.Mode is not ("100644" or "100755")
+                || Blob(lease, directory, commit, path, entry.Id) is not { } bytes || (total += bytes.Length) > 64L * 1024 * 1024) return null;
             return DocumentSourceSnapshot.Content("file", path, EstateModel.BodyString(declaration, "repository") ?? "repository", path, ContentHash.Sha256(bytes), bytes);
         });
     }
@@ -65,26 +65,34 @@ public sealed partial class GitFileSource : IDocumentSource
     {
         if (clone(model, declaration) is not { } directory)
             return new(DocumentGenerationStatus.Unavailable, [], commit, "The complete candidate tree is unavailable.");
-        using GitHardening? hardening = OpenView(directory, out string? problem);
-        if (hardening is null || Tree(hardening, directory, commit) is not { } tree)
-            return new(DocumentGenerationStatus.Unavailable, [], commit, problem ?? "The complete candidate tree is unavailable.");
+        using ViewLease lease = Lease(directory);
+        if (lease.View is null || Tree(lease, directory, commit) is not { } tree)
+            return new(DocumentGenerationStatus.Unavailable, [], commit, lease.Problem ?? "The complete candidate tree is unavailable.");
         var files = ImmutableArray.CreateBuilder<DocumentFile>();
         long total = 0;
-        foreach ((string path, string mode) in tree.Where(p => GeneratedDocumentContract.Owns(declaration, p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal))
+        foreach ((string path, (string mode, string id)) in tree.Where(p => GeneratedDocumentContract.Owns(declaration, p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             if (mode is not ("100644" or "100755") || !DocumentPatterns.IsSafePath(path)
-                || RunIsolated(hardening, directory, out byte[] bytes, "cat-file", "blob", commit + ":" + path) != 0 || bytes.Length > 1048576 || (total += bytes.Length) > 64L * 1024 * 1024)
+                || Blob(lease, directory, commit, path, id) is not { } bytes || bytes.Length > 1048576 || (total += bytes.Length) > 64L * 1024 * 1024)
                 return new(DocumentGenerationStatus.Unavailable, [], commit, "A candidate member cannot be read as a bounded regular file.");
             files.Add(new(path, [.. bytes]));
         }
         return new(DocumentGenerationStatus.Success, files.ToImmutable(), commit, null);
     }
 
-    private static Dictionary<string, string>? Tree(GitHardening hardening, string directory, string commit)
+    // Each path's mode and object id at the exact commit, from its complete recursive listing; read once in an operation.
+    private static Dictionary<string, (string Mode, string Id)>? Tree(ViewLease lease, string directory, string commit)
     {
-        if (!Patterns.Commit.IsMatch(commit) || Text(hardening, directory, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != commit
-            || RunIsolated(hardening, directory, out byte[] bytes, "ls-tree", "-r", "-z", "--full-tree", commit) != 0) return null;
-        var tree = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!Patterns.Commit.IsMatch(commit) || lease.View is not { } hardening) return null;
+        byte[] bytes;
+        if (lease.Reads is { } reads)
+        {
+            if (reads.Tree(directory, commit) is not { } listed) return null;
+            bytes = listed;
+        }
+        else if (Text(hardening, directory, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != commit
+            || RunIsolated(hardening, directory, out bytes, "ls-tree", "-r", "-z", "--full-tree", commit) != 0) return null;
+        var tree = new Dictionary<string, (string Mode, string Id)>(StringComparer.Ordinal);
         var portable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string entry in new UTF8Encoding(false, true).GetString(bytes).Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -92,30 +100,47 @@ public sealed partial class GitFileSource : IDocumentSource
             if (tab < 0 || tree.Count >= 100000) return null;
             string[] metadata = entry[..tab].Split(' ');
             string path = entry[(tab + 1)..];
-            if (metadata.Length != 3 || !tree.TryAdd(path, metadata[0]) || !portable.Add(path)) return null;
+            if (metadata.Length != 3 || !tree.TryAdd(path, (metadata[0], metadata[2])) || !portable.Add(path)) return null;
         }
         return tree;
     }
 
+    // A regular member's bytes: within an operation by its object id, read once through the clone's batch; otherwise by path.
+    private static byte[]? Blob(ViewLease lease, string directory, string commit, string path, string id)
+    {
+        if (lease.Reads is { } reads) return GitBlobBatch.IsObjectId(id) ? reads.Blob(directory, id) : null;
+        return lease.View is { } hardening && RunIsolated(hardening, directory, out byte[] bytes, "cat-file", "blob", commit + ":" + path) == 0 ? bytes : null;
+    }
+
     /// <inheritdoc />
-    public string? Head(EstateModel model, RecordEnvelope declaration) => clone(model, declaration) is string directory ? Text(directory, "rev-parse", "--verify", "HEAD") : null;
+    public string? Head(EstateModel model, RecordEnvelope declaration) => clone(model, declaration) is string directory ? Shared(directory, "head", "", () => Text(directory, "rev-parse", "--verify", "HEAD"),
+        view => Text(view, directory, "rev-parse", "--verify", "HEAD")) : null;
 
     /// <inheritdoc />
     public string? Resolve(EstateModel model, RecordEnvelope declaration, string reference)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reference);
-        return clone(model, declaration) is string directory ? Text(directory, "rev-parse", "--verify", "--quiet", "--end-of-options", reference + "^{commit}") : null;
+        string[] arguments = ["rev-parse", "--verify", "--quiet", "--end-of-options", reference + "^{commit}"];
+        return clone(model, declaration) is string directory ? Shared(directory, "resolve", reference, () => Text(directory, arguments), view => Text(view, directory, arguments)) : null;
     }
 
     /// <inheritdoc />
     public bool IsAncestor(EstateModel model, RecordEnvelope declaration, string ancestor, string descendant) =>
-        this.clone(model, declaration) is string clone && RunIsolated(clone, out _, "merge-base", "--is-ancestor", ancestor, descendant) == 0;
+        this.clone(model, declaration) is string clone && Shared(clone, "ancestor", ancestor + "\0" + descendant,
+            () => Ancestry(RunIsolated(clone, out _, "merge-base", "--is-ancestor", ancestor, descendant)),
+            view => Ancestry(RunIsolated(view, clone, out _, "merge-base", "--is-ancestor", ancestor, descendant))) == "yes";
+
+    // git answers 0 for an ancestor and 1 for none; anything else is unknown, which is never kept and reads as not an ancestor.
+    private static string? Ancestry(int exit) => exit switch { 0 => "yes", 1 => "no", _ => null };
 
     /// <inheritdoc />
     public byte[]? Read(EstateModel model, RecordEnvelope declaration, string commit)
     {
         string? path = EstateModel.BodyString(declaration, "path");
-        return this.clone(model, declaration) is string clone && path is not null && RunIsolated(clone, out byte[] bytes, "cat-file", "blob", $"{commit}:{path}") == 0 ? bytes : null;
+        // A kept answer is copied for each caller, so no caller can change what the operation keeps.
+        return this.clone(model, declaration) is string clone && path is not null && Shared(clone, "read", commit + ":" + path,
+            () => RunIsolated(clone, out byte[] bytes, "cat-file", "blob", $"{commit}:{path}") == 0 ? bytes : null,
+            view => RunIsolated(view, clone, out byte[] bytes, "cat-file", "blob", $"{commit}:{path}") == 0 ? bytes : null) is { } read ? [.. read] : null;
     }
 
     /// <inheritdoc />
@@ -123,7 +148,14 @@ public sealed partial class GitFileSource : IDocumentSource
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (this.clone(model, declaration) is not string clone) return null;
-        using GitHardening? hardening = OpenView(clone, out _);
+        string key = commit + "\0" + string.Join('\0', paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        if (GitCommitReads.Current is { } reads) return Shared(reads, clone, "covered", key, view => Covered(view, clone, paths, commit));
+        using GitHardening? own = OpenView(clone, out _);
+        return Covered(own, clone, paths, commit);
+    }
+
+    private static string? Covered(GitHardening? hardening, string clone, IReadOnlyList<string> paths, string commit)
+    {
         if (hardening is null || Text(hardening, clone, "rev-parse", "--verify", "--quiet", commit + "^{commit}") is null)
         {
             return null;
@@ -141,7 +173,40 @@ public sealed partial class GitFileSource : IDocumentSource
 
     /// <inheritdoc />
     public bool Exists(EstateModel model, RecordEnvelope declaration, string commit, string path) =>
-        this.clone(model, declaration) is string clone && RunIsolated(clone, out _, "cat-file", "-e", $"{commit}:{path}") == 0;
+        this.clone(model, declaration) is string clone && Shared(clone, "exists", commit + ":" + path,
+            () => RunIsolated(clone, out _, "cat-file", "-e", $"{commit}:{path}") == 0 ? "yes" : null,
+            view => RunIsolated(view, clone, out _, "cat-file", "-e", $"{commit}:{path}") == 0 ? "yes" : null) is not null;
+
+    // A read outside an operation runs as before, in a view of its own. Within one it runs in the operation's view of the clone,
+    // and its answer is kept for that view: the view is replaced once the clone's references move, so a kept answer about a
+    // reference never outlives the references it read. An unavailable answer is never kept.
+    private static T? Shared<T>(string clone, string kind, string key, Func<T?> alone, Func<GitHardening, T?> shared) where T : class =>
+        GitCommitReads.Current is { } reads ? Shared(reads, clone, kind, key, shared) : alone();
+
+    // Under the operation's lock, so the view cannot be retired while the read runs in it.
+    private static T? Shared<T>(GitCommitReads reads, string clone, string kind, string key, Func<GitHardening, T?> shared) where T : class =>
+        reads.Locked(() => reads.View(clone, out _) is { } view ? reads.Result((kind, view, key), () => shared(view), value => value is not null) : null);
+
+    // The view a read runs in: the operation's, which it never disposes, or one of its own outside an operation.
+    private readonly struct ViewLease(GitHardening? view, GitCommitReads? reads, string? problem) : IDisposable
+    {
+        internal GitHardening? View { get; } = view;
+
+        internal GitCommitReads? Reads { get; } = reads;
+
+        internal string? Problem { get; } = problem;
+
+        public void Dispose()
+        {
+            if (Reads is null) View?.Dispose();
+        }
+    }
+
+    private static ViewLease Lease(string clone)
+    {
+        if (GitCommitReads.Current is { } reads) return new(reads.View(clone, out string? problem), reads, problem);
+        return new(OpenView(clone, out string? own), null, own);
+    }
 
     private static string? Clone(EstateModel model, RecordEnvelope declaration)
     {
@@ -225,7 +290,8 @@ public sealed partial class GitFileSource : IDocumentSource
             Task<string> error = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(30_000))
             {
-                process.Kill(entireProcessTree: true);
+                // Gone before the caller removes the view it read (FIX-212).
+                GitChildren.End(process, TimeSpan.FromSeconds(5));
                 output = [];
                 return -1;
             }
@@ -270,7 +336,10 @@ public sealed partial class GitFileSource : IDocumentSource
     internal static Process Start(ProcessStartInfo info)
     {
         Process process = ProgramPath.Start(info) ?? throw new InvalidOperationException("git did not start.");
+        // From 0.9.6 (FIX-212) no git process outlives this one.
+        GitChildren.Contain(process);
         if (StartedProcesses.Value is { } started) Interlocked.Increment(ref started.Value);
+        GitReadCounts.Started(info.ArgumentList, process);
         return process;
     }
 

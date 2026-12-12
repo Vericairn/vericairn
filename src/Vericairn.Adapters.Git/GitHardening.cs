@@ -64,6 +64,7 @@ internal sealed class GitHardening : IDisposable
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(control);
         else Directory.CreateDirectory(control, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var hardening = new GitHardening(control);
+        GitReadCounts.View();
         try
         {
             File.WriteAllText(hardening.GlobalConfiguration, string.Empty);
