@@ -81,7 +81,7 @@ public partial class GoalsTests(HeadlessFixture fixture)
             Assert.StartsWith("Next: nothing to dispatch", page.Next, StringComparison.Ordinal);
 
             // The workspace shows and never acts: it offers no button that activates, accepts, funds, answers or takes a step (a scroll bar's are no
-            // action, nor is its tab's close control, from 0.9.6, which closes the tab and touches no record).
+            // action, nor is its tab's close control, from 0.9.7, which closes the tab and touches no record).
             Assert.Empty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<Button>().Where(b => b.GetType() == typeof(Button) && ReferenceEquals(b.DataContext, page) && !b.Classes.Contains("close-tab")).ToList()));
             Assert.NotEmpty(await fixture.Ui(() => window.DocumentTabs.GetVisualDescendants().OfType<ListBox>().Where(l => ReferenceEquals(l.DataContext, page)).ToList()));
             IReadOnlyList<Target> targets = await fixture.Ui(() => Probe.Measure(window));

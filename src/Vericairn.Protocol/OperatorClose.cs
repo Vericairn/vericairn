@@ -24,14 +24,14 @@ public sealed record OperatorCloseCandidatesResponse(IReadOnlyList<OperatorClose
     public bool Ok => Problem is null;
 
     /// <summary>
-    /// From 0.9.6 (FIX-202): every step whose latest result is not accepted and not offered, apart from the candidates, each with the
+    /// From 0.9.7 (FIX-202): every step whose latest result is not accepted and not offered, apart from the candidates, each with the
     /// review or state that holds it and what clears it. A held step is never selected.
     /// </summary>
     public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];
 }
 
 /// <summary>
-/// From 0.9.6 (FIX-202): an item that is not offered for signing, with what holds it. <see cref="Id"/> is the id the act would list it
+/// From 0.9.7 (FIX-202): an item that is not offered for signing, with what holds it. <see cref="Id"/> is the id the act would list it
 /// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is the work-order key of a step, a milestone or a milestone result, and null for
 /// a release candidate. <see cref="Hold"/> is <c>outcome</c> (the result
 /// is not completed), <c>unreviewed</c> (no current review of the exact subject) or <c>review</c> (a current review of it does not

@@ -13,6 +13,34 @@ namespace Vericairn.Records.Tests;
 
 public sealed partial class CheckedChangeConversionRecordsTests
 {
+    // 0.9.6 is a patch release of 0.9.5 that does not read list-form checked changes (decision of December 12, 2026, which moved
+    // CODE-97's release to 0.9.7), so an estate pinned to it is converted on its upgrade to 0.9.7, and a pin of 0.9.6 refuses list form.
+    [Theory]
+    [InlineData("release 0.9.5", false)]
+    [InlineData("release 0.9.6", false)]
+    [InlineData("release 0.9.6 abc", false)]
+    [InlineData("release 0.9.7", true)]
+    [InlineData("release 0.9.7-rc.1", true)]
+    [InlineData("release 0.10.0", true)]
+    [InlineData("source 0.9.7", false)]
+    public void ListFormCheckedChangesAreReadFrom097NotFromThe096Patch(string pin, bool reads)
+    {
+        Assert.Equal(reads, CheckedChangeUpgrade.ReadsList(pin));
+        Assert.Equal("0.9.7", CheckedChangeUpgrade.Version);
+    }
+
+    // The upgrade from the 0.9.6 patch to 0.9.7 is the one that enables list form and records the conversion's inventory.
+    [Fact]
+    public void TheUpgradeFromThe096PatchTo097EnablesListForm()
+    {
+        static bool Enables(string from, string to) =>
+            CheckedChangeUpgrade.IsInventoryMigrationDraft(JsonSerializer.SerializeToElement(new { fromPin = from, toPin = to, changes = Array.Empty<string>() }));
+        Assert.True(Enables("release 0.9.6", "release 0.9.7"));
+        Assert.True(Enables("release 0.9.5", "release 0.9.7"));
+        Assert.False(Enables("release 0.9.5", "release 0.9.6"));
+        Assert.False(Enables("release 0.9.7", "release 0.9.8"));
+    }
+
     [Theory]
     [InlineData("builder-edit", false)]
     [InlineData("builder-edit", true)]
@@ -152,7 +180,7 @@ public sealed partial class CheckedChangeConversionRecordsTests
         JsonObject body = Copy(f.Migration.Body);
         if (withInventory)
         {
-            body["changes"] = new JsonArray([.. CheckedChangeUpgrade.MigrationProductPins(before, "release 0.9.5", "release 0.9.6")
+            body["changes"] = new JsonArray([.. CheckedChangeUpgrade.MigrationProductPins(before, "release 0.9.5", "release 0.9.7")
                 .Select(pin => (JsonNode)pin)]);
         }
 
@@ -460,15 +488,15 @@ public sealed partial class CheckedChangeConversionRecordsTests
             }
             AssertValid(Estate.Load());
             preUpgradeProducts = [.. Estate.Load().Current("product")];
-            Release = line.Publish("0.9.6");
+            Release = line.Publish("0.9.7");
             Estate.SetClock(Estate.Clock.AddSeconds(10));
-            string[] changes = inventory ? [.. CheckedChangeUpgrade.MigrationProductPins(Estate.Load(), "release 0.9.5", "release 0.9.6")] : [];
+            string[] changes = inventory ? [.. CheckedChangeUpgrade.MigrationProductPins(Estate.Load(), "release 0.9.5", "release 0.9.7")] : [];
             Migration = Estate.Add("migration", legacyEngineeringMigration ? Estate.BuilderId : Estate.OperatorId, JsonSerializer.Serialize(new
             {
-                fromPin = "release 0.9.5", toPin = "release 0.9.6", fromFormat = 3, toFormat = 3,
+                fromPin = "release 0.9.5", toPin = "release 0.9.7", fromFormat = 3, toFormat = 3,
                 migrations = Array.Empty<string>(), changes, release = Release.Id,
             }), signer: legacyEngineeringMigration ? BuilderSigner : OperatorSigner);
-            line.Follow(version: "0.9.6");
+            line.Follow(version: "0.9.7");
         }
 
         internal TestEstate Estate => line.Estate;

@@ -8,7 +8,7 @@ using Vericairn.Records.Model;
 namespace Vericairn.Records.Tests;
 
 /// <summary>
-/// From 0.9.6 (FIX-207): a run's step whose input changed after use is reassigned by superseding its assignment with the new input
+/// From 0.9.7 (FIX-207): a run's step whose input changed after use is reassigned by superseding its assignment with the new input
 /// pinned, while a Reviewer's assignment names the step's earlier result. The review assignment stays valid, its review standing for the
 /// result it names; the superseded assignment's attempts and results stay in the step's history and its authors; and the step reads its
 /// current assignment's newest result. The sequence is 0.9.5's on December 11, 2026: the documentation set prepared again after its
@@ -236,7 +236,7 @@ public class StaleStepReassignmentTests
     [Fact]
     public void AReviewOfAResultUnderAPlainPredecessorOfTheStepAssignmentStaysValid()
     {
-        // A step's assignment chain is every revision of its current assignment, whatever an earlier revision names, as before 0.9.6: a
+        // A step's assignment chain is every revision of its current assignment, whatever an earlier revision names, as before 0.9.7: a
         // plain assignment of the work order recorded before the run, then superseded by the step's assignment, carries the step's work.
         using var run = new FlowFixture(run: false);
         JsonObject plain = FlowFixture.AssignmentBody("draft", run.Estate.BuilderId);

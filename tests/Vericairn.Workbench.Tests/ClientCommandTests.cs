@@ -197,7 +197,7 @@ public class ClientCommandTests(HeadlessFixture fixture)
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-205): closing the tab of an editor whose effect the session could not confirm sends and cancels nothing, says so in
+    /// From 0.9.7 (FIX-205): closing the tab of an editor whose effect the session could not confirm sends and cancels nothing, says so in
     /// the activity log, and leaves the session's reconciliation notice in place.
     /// </summary>
     [Fact]

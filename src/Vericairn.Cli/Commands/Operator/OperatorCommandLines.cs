@@ -10,7 +10,7 @@ using Vericairn.Sdk;
 namespace Vericairn.Cli;
 
 /// <summary>
-/// From 0.9.6 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): the command lines operator act and operator close print, so that every
+/// From 0.9.7 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): the command lines operator act and operator close print, so that every
 /// refusal names the exact command that would work, and a listing says how to act on it and why each held item is held. A printed command
 /// is built only from what was asked and the runtime's own listing, never from a saved listing's text, and names the real operator.
 /// </summary>
@@ -43,7 +43,7 @@ internal static partial class OperatorCommandLines
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-202, the merge queue's Windows run): a word as PowerShell 5.1 and 7 read it back exactly in argument mode. As written
+    /// From 0.9.7 (FIX-202, the merge queue's Windows run): a word as PowerShell 5.1 and 7 read it back exactly in argument mode. As written
     /// when it holds only letters, digits, <c>-</c>, <c>_</c>, <c>.</c>, <c>/</c>, <c>\</c>, <c>:</c> and <c>=</c>, none of which PowerShell
     /// treats specially there, so a Windows path keeps its backslashes, and is not a number PowerShell would convert, such as <c>1e5</c>
     /// or <c>10MB</c>. Otherwise in single quotes, inside which nothing expands, not <c>$</c>, the backtick or a double quote, and the
@@ -154,7 +154,7 @@ internal static partial class OperatorCommandLines
     private static IEnumerable<string> Lines(string? text) => (text ?? string.Empty).ReplaceLineEndings("\n").Split('\n').Select(Plain);
 }
 
-/// <summary>From 0.9.6 (FIX-202): an operator act's command line, rendered exactly, so that a refusal prints the one that would work.</summary>
+/// <summary>From 0.9.7 (FIX-202): an operator act's command line, rendered exactly, so that a refusal prints the one that would work.</summary>
 internal sealed record OperatorActLine(string Prefix, string? By, bool All, IReadOnlyList<string> Select, IReadOnlyList<string> Skip,
     IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json)
 {
@@ -250,7 +250,7 @@ internal sealed record OperatorActLine(string Prefix, string? By, bool All, IRea
     }));
 }
 
-/// <summary>From 0.9.6 (FIX-202): an operator close command line, rendered exactly, so that a refusal prints the one that would work.</summary>
+/// <summary>From 0.9.7 (FIX-202): an operator close command line, rendered exactly, so that a refusal prints the one that would work.</summary>
 internal sealed record OperatorCloseLine(string Prefix, string? By, bool All, IReadOnlyList<string> Select, string? From, bool Json)
 {
     /// <summary>Whether the line selects anything, and so signs rather than lists.</summary>

@@ -21,10 +21,10 @@ public sealed class CheckedChangeUpgradeAuthorityTests
         using var f = new EstateLineFixture();
         f.Follow(version: "0.9.5");
         StoreSigner engineer = AuthorizeEngineer(f);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
 
         using EstateService service = EstateService.Open(f.Estate.Root);
-        var apply = new UpgradeRequest("0.9.6", f.Estate.BuilderId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.BuilderId, false);
         Assert.Equal(CheckedChangeUpgrade.RefusalCode, service.Upgrade(apply with { Check = true }).Problem?.Code);
         Assert.Equal(CheckedChangeUpgrade.RefusalCode, service.Upgrade(apply).Problem?.Code);
         EstateModel held = service.Session.Load();
@@ -58,15 +58,15 @@ public sealed class CheckedChangeUpgradeAuthorityTests
         using var f = new EstateLineFixture();
         f.Follow(version: "0.9.5");
         StoreSigner engineer = AuthorizeEngineer(f);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         EstateModel originalEstate = f.Estate.Load();
-        UpgradePlan prior = EstateUpgrade.Plan(originalEstate, "0.9.6");
+        UpgradePlan prior = EstateUpgrade.Plan(originalEstate, "0.9.7");
         RecordEnvelope original = f.Estate.Add("migration", f.Estate.BuilderId,
             EstateUpgrade.MigrationBody(prior, []).ToJsonString(), signer: engineer);
         File.WriteAllBytes(f.ManifestPath, EstateUpgrade.ManifestAfter(originalEstate.Manifest!, prior));
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         Assert.Null(CheckedChangeUpgrade.OriginalInventoryMigration(service.Session.Load()));
         var (preview, refusal) = service.Upgrade(apply with { Check = true });
         Assert.Null(refusal);

@@ -774,7 +774,7 @@ public static partial class Routing
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-207): one step's assignment chains: every revision of each current assignment of the step
+    /// From 0.9.7 (FIX-207): one step's assignment chains: every revision of each current assignment of the step
     /// (<see cref="Assignments(EstateModel, RecordEnvelope, FlowRuns.StepRef?)"/>), whatever an earlier revision names, each once, oldest
     /// first by the time each states. A step assignment superseded to repin its inputs keeps its attempts and results here, for the
     /// step's history, its authors and a review's subject. Everything else about the step, who holds it and whose newest result it reads
@@ -788,7 +788,7 @@ public static partial class Routing
         return Revisions(model, Assignments(model, order, step));
     }
 
-    /// <summary>From 0.9.6 (FIX-207): every revision of some assignments, each once, oldest first by the time each states.</summary>
+    /// <summary>From 0.9.7 (FIX-207): every revision of some assignments, each once, oldest first by the time each states.</summary>
     internal static IReadOnlyList<RecordEnvelope> Revisions(EstateModel model, IEnumerable<RecordEnvelope> assignments)
     {
         ArgumentNullException.ThrowIfNull(model);

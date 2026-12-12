@@ -64,7 +64,7 @@ internal sealed partial class ReleaseCoordinationService
         }
     }
 
-    // From 0.9.6 (FIX-208): every forty-digit commit id the release's documentation set names at the requested commit, in any of its
+    // From 0.9.7 (FIX-208): every forty-digit commit id the release's documentation set names at the requested commit, in any of its
     // files, must be reached by a remote-tracking branch or a tag of the release repository's registered clone, read without fetching:
     // the release workflow compares the set where only the pushed history exists. An id written in plain text that the release clone
     // does not hold passes when the estate's own repository or another registered clone, whose origin names a different hosted

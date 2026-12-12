@@ -14,7 +14,7 @@ The declaration and the repository's location decide where merges land, so only
 the operator or a principal with the `administer` scope declares, changes or removes
 the declaration or moves the location.
 
-From 0.9.6 (CODE-97), a product can declare up to 16 repositories. Each has a unique
+From 0.9.7 (CODE-97), a product can declare up to 16 repositories. Each has a unique
 key of at most 24 characters and a role of `code`, `estate`, `profile`, `site`,
 `tools`, `docs` or `other`. A repository has one declaration across current products.
 This applies to the resource and to the same provider destination registered under

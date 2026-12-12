@@ -841,7 +841,7 @@ resumes or cancels the original operation. See [run admission and outward effect
 The walkthrough records the candidate review as the release flow's review operation. It does not exercise
 either rendered approval path.
 
-Phone review in the Remote example is planned for E4's journey in 0.9.6. The web client follows `DESIGN-73`.
+Phone review in the Remote example is planned for E4's journey in 0.9.7. The web client follows `DESIGN-73`.
 
 ## The first standing roles (0.9.4)
 
@@ -860,7 +860,7 @@ roster names who fills the role, and its sponsor's activation grants its budget 
 Each role's brief states its fingerprint rule, so a repeat of an open or declined finding has its fingerprint, and its caps: at
 most five possibilities per occurrence, three with drafts, the rest in one summary possibility. Every output is a record another
 principal disposes of ([standing outputs](cli.md#standing-outputs-and-work-new---from-possibility-094)); a security finding carries
-`disclosure: held` for the Reviewer's review. The issue resolver and customer service follow conversation intake, in 0.9.6.
+`disclosure: held` for the Reviewer's review. The issue resolver and customer service follow conversation intake, in 0.9.7.
 
 ```sh
 vericairn goal propose --by <sponsor> --kind stewardship --standing vericairn.software/researcher@1.0.0 --work-order RES-1 \

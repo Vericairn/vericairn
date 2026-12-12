@@ -84,7 +84,7 @@ internal static partial class ReferenceSet
             if (taken is not null && hadOverview && !ReadBytes(set.Set, Overview).AsSpan().SequenceEqual(taken))
                 throw new InvalidOperationException("The set's overview, README.md, differs from --overview. An overview is never overwritten: revise README.md in the set, or remove it to take the file.");
 
-            // From 0.9.6 (FIX-208): the overview's build sentence names the build the references are generated from, or kept at, before
+            // From 0.9.7 (FIX-208): the overview's build sentence names the build the references are generated from, or kept at, before
             // anything is written; when the build commit changes, the overview that named the earlier one is refused, never rewritten.
             if ((keepReferences ? RetainedCommit(set.Set) : Commit) is string build && (hadOverview || taken is not null))
                 RefuseContradictedBuild(hadOverview ? File.ReadAllText(readme) : Encoding.UTF8.GetString(taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
@@ -302,7 +302,7 @@ internal static partial class ReferenceSet
             {
                 string? declared = declaration ?? (File.Exists(Path.Combine(set.Releases, "documents.json")) ? Path.Combine(set.Releases, "documents.json") : null);
                 var report = new StringWriter { NewLine = "\n" };
-                // From 0.9.6 (FIX-208): a set in the build's own repository has every commit id it names judged against that repository's
+                // From 0.9.7 (FIX-208): a set in the build's own repository has every commit id it names judged against that repository's
                 // history, read as the tooling reads it, so that a linked worktree judges them as its clone does; an id in plain text may
                 // be published by another repository named with --also, such as the estate whose records the notes render.
                 int check = Docs.Check(new CommandContext(report, report), set.Set, declared, json, InBuildRepository(set.Set) ? BuildPublications : null, also);
@@ -317,7 +317,7 @@ internal static partial class ReferenceSet
                 {
                     if (Str(manifest.RootElement, "version") != set.Version)
                         throw new InvalidOperationException($"The set's manifest documents {Str(manifest.RootElement, "version")}, not {set.Version}, the version its directory names.");
-                    // From 0.9.6 (FIX-208): the overview never names another build than the manifest records.
+                    // From 0.9.7 (FIX-208): the overview never names another build than the manifest records.
                     if (Str(manifest.RootElement, "commit") is string build && File.Exists(Path.Combine(set.Set, Overview)))
                         RefuseContradictedBuild(File.ReadAllText(Path.Combine(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
                 }
@@ -402,7 +402,7 @@ internal static partial class ReferenceSet
     public static int Prepare(string output, string declaration, bool json, string? estate = null, string? from = null, string? since = null, string? overview = null,
         string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false, IReadOnlyList<string>? also = null)
     {
-        // From 0.9.6 (FIX-208): the estate whose records the notes render may publish a commit they quote in plain text.
+        // From 0.9.7 (FIX-208): the estate whose records the notes render may publish a commit they quote in plain text.
         string[] others = [.. (estate is null ? [] : new[] { estate }).Concat(also ?? [])];
         SetPaths set;
         bool frozen;
@@ -416,7 +416,7 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        // From 0.9.6 (FIX-208): before any file is written, the set's build commit, this build's or the one a kept or frozen set retains,
+        // From 0.9.7 (FIX-208): before any file is written, the set's build commit, this build's or the one a kept or frozen set retains,
         // must be one a remote-tracking branch or tag reaches.
         string? build;
         try { build = frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }

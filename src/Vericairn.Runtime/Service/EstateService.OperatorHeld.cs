@@ -8,7 +8,7 @@ using Vericairn.Records.Model;
 namespace Vericairn.Runtime.Service;
 
 /// <summary>
-/// From 0.9.6 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): operator close and operator act --ready list apart each item they do not
+/// From 0.9.7 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): operator close and operator act --ready list apart each item they do not
 /// offer, with the review or state that holds it and what clears it, so that a result held by a current review with outcome findings no
 /// longer leaves the listing without a word. The rule is unchanged: an item is offered only when every current review of its exact subject
 /// passes, at least one, and a result is completed.

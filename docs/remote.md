@@ -405,7 +405,7 @@ remain in the retained list. A new revision still needs its own words and comple
 Draft and submission storage is separate from cached observations. Clearing observations does not delete drafts, change estate
 records or cancel any remote effect. Preserve uncertain originals for reconciliation, including when app storage needs recovery.
 
-## Left for 0.9.6
+## Left for 0.9.7
 
 See [Remote navigation and review limits](limitations-and-platforms.md#remote-navigation-and-review) for the behavior
 of notifications, Back, ask reading order, review outcomes, and sign-out in 0.9.5.

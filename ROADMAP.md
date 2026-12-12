@@ -27,11 +27,20 @@ runtime observed of its revocation. The framework-dependent command line can run
 point includes the on-disk live store, and Vericairn requires an absolute per-user state directory on every
 platform. The self-contained archives are built with .NET SDK 10.0.405 and embed the 10.0.16 runtimes from the
 December 8, 2026 .NET security release. Sending a saved prompt to a running agent in one step, and Remote's
-qualification on real phones, move to 0.9.6. Everything 0.9.4 brought remains, with Remote still a developer build
+qualification on real phones, move to 0.9.7. Everything 0.9.4 brought remains, with Remote still a developer build
 you make from source. Its [release notes](docs/releases/0.9.5/release-notes.md) and [documentation
 set](docs/releases/0.9.5/README.md) describe what shipped and its limits.
 
 ## 0.9.6 — planned
+
+0.9.6 is a patch release of 0.9.5, built from the 0.9.5 release branch, and carries three fixes. A checked change or
+an operator action past its deadline stops only at a safe point, waits for a slow presence prompt, which names the
+device it waits on, and a push from a clone that has not fetched its target is refused before anything is pushed
+(FIX-204). An estate check, a read or a signed record write reads each pinned commit once, so these fit their
+deadlines on an estate with many records (FIX-212). A fresh clone of an estate bootstraps on Windows without `unzip`
+(FIX-213). It adds nothing else; the work planned for 0.9.6 before this patch moves to 0.9.7.
+
+## 0.9.7 — planned
 
 An estate follows the GitHub conversations it subscribes to and answers only under recorded authority, and it
 follows each report it files with another project through to the release that carries the fix. A release's

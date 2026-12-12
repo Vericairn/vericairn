@@ -16,7 +16,7 @@ internal static class Keys
 {
     /// <summary>
     /// Focuses the control with an automation name (the platform's Tab traversal is not reproduced headless from a focused control). From
-    /// 0.9.6 (FIX-205) each center tab is named for its document's title, which can be a control's name inside it, such as "Readable
+    /// 0.9.7 (FIX-205) each center tab is named for its document's title, which can be a control's name inside it, such as "Readable
     /// collections"; the tab itself is never the control meant, so tabs are passed over.
     /// </summary>
     public static void Focus(Window window, string automationName)

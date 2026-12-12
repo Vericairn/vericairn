@@ -244,7 +244,7 @@ public static partial class FlowPosition
         public string Name => Ref.ToString();
 
         /// <summary>
-        /// Every attempt at its work, under each assignment that carried it, oldest first: no attempt or result is ever lost. From 0.9.6
+        /// Every attempt at its work, under each assignment that carried it, oldest first: no attempt or result is ever lost. From 0.9.7
         /// (FIX-207) that includes every superseded revision of the step's current assignments.
         /// </summary>
         public IReadOnlyList<AttemptState> Attempts { get; init; } = [];
@@ -634,7 +634,7 @@ public static partial class FlowPosition
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
             // From 0.9.4 (ID-11): who holds each step now is the holder rule's; held keeps every current assignment, for its history.
             held = stepped.Where(s => !s.Ref.Review).GroupBy(s => s.Ref).ToDictionary(g => g.Key, g => g.Select(s => s.Assignment).ToList());
-            // From 0.9.6 (FIX-207) history keeps every revision of each step's current assignments, so that one superseded to repin its
+            // From 0.9.7 (FIX-207) history keeps every revision of each step's current assignments, so that one superseded to repin its
             // inputs keeps its attempts and results readable and its authors among the step's authors. Everything else reads held: the
             // step's decisions, its review step's reviewers and judges, its failures, provenance and the versions of its items.
             history = held.ToDictionary(h => h.Key, h => Routing.Revisions(model, h.Value).ToList());
@@ -2404,7 +2404,7 @@ public static partial class FlowPosition
                 .OrderBy(t => t.Attempt.At, StringComparer.Ordinal).ThenBy(t => t.Attempt.Id, StringComparer.Ordinal).ToList();
 
         /// <summary>
-        /// The authors of a step instance's work (<see cref="FlowRuns.Authors"/>): from 0.9.6 (FIX-207) over every revision of its current
+        /// The authors of a step instance's work (<see cref="FlowRuns.Authors"/>): from 0.9.7 (FIX-207) over every revision of its current
         /// assignments, so that a principal whose assignment of the step was superseded stays an author, as the record rules judge a review
         /// assignment.
         /// </summary>

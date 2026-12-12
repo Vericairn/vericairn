@@ -182,7 +182,7 @@ internal static partial class Docs
 
     /// <summary>
     /// Refuses a set that lacks a document its manifest or the product's declaration requires, or a heading for a command, an
-    /// operation or a record type its manifest lists, naming every gap at once; from 0.9.6 (FIX-208) also a set that names, in any of
+    /// operation or a record type its manifest lists, naming every gap at once; from 0.9.7 (FIX-208) also a set that names, in any of
     /// its files, a commit no remote-tracking branch or tag of its repository, or of another repository named with --also, reaches; only
     /// a frozen set of an earlier release than this build's own is reported, not refused. Whether the manifest matches a build is the
     /// product's own build tooling's question, asked where that build is (the release workflow asks it before any draft).
@@ -307,7 +307,7 @@ internal static partial class Docs
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-208): every forty-digit commit id in any of the set's files, hand-kept ones such as README.md included, must be
+    /// From 0.9.7 (FIX-208): every forty-digit commit id in any of the set's files, hand-kept ones such as README.md included, must be
     /// reached by a remote-tracking branch or a tag of the repository holding the set, read without fetching, so that the set depends on
     /// no commit only one machine holds. An id inside a link to another repository on a forge host is that repository's. An id written in
     /// plain text that the set's repository does not hold, such as an estate commit the notes quote from a record, passes when a

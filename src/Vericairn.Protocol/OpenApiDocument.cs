@@ -699,7 +699,7 @@ public static class OpenApiDocument
             string schema = method == "GET" ? "OperatorActListResponse" : "OperatorActResponse";
             responses["200"] = new JsonObject
             {
-                ["description"] = schema + ": inspect ok and problem. A chosen item that changed or is no longer ready, a list that changed with all, a dismissal of an item that is not a request, an agent or anyone but the acting operator refuses the whole act with no record. Storage interruptions retain written receipts and require reconciliation." + (method == "GET" ? " From 0.9.6 (FIX-202), held lists each item not offered with the review or state that holds it and what clears it." : string.Empty),
+                ["description"] = schema + ": inspect ok and problem. A chosen item that changed or is no longer ready, a list that changed with all, a dismissal of an item that is not a request, an agent or anyone but the acting operator refuses the whole act with no record. Storage interruptions retain written receipts and require reconciliation." + (method == "GET" ? " From 0.9.7 (FIX-202), held lists each item not offered with the review or state that holds it and what clears it." : string.Empty),
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference(schema) } },
             };
         }
@@ -717,7 +717,7 @@ public static class OpenApiDocument
             string schema = method == "GET" ? "OperatorCloseCandidatesResponse" : "OperatorCloseResponse";
             responses["200"] = new JsonObject
             {
-                ["description"] = schema + ": inspect ok and problem. A changed selection, missing passing review or non-operator refuses the whole batch without acceptances. Storage interruptions retain written receipts and require reconciliation." + (method == "GET" ? " From 0.9.6 (FIX-202), held lists each step not offered with the review or state that holds it and what clears it." : string.Empty),
+                ["description"] = schema + ": inspect ok and problem. A changed selection, missing passing review or non-operator refuses the whole batch without acceptances. Storage interruptions retain written receipts and require reconciliation." + (method == "GET" ? " From 0.9.7 (FIX-202), held lists each step not offered with the review or state that holds it and what clears it." : string.Empty),
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/" + schema } } },
             };
         }
@@ -966,7 +966,7 @@ public static class OpenApiDocument
         JsonObject closeCandidates = Object(("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"));
         closeCandidates["properties"]!["items"]!["items"] = SchemaReference("OperatorCloseItem");
         closeCandidates["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
-        // From 0.9.6 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
+        // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
             ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"));
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");

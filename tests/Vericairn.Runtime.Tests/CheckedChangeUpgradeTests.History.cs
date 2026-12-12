@@ -25,7 +25,7 @@ public sealed partial class CheckedChangeUpgradeTests
         RecordEnvelope withdrawn = LegacyProductEdit(f, previous, signer, "Work on the branch later withdrawn.");
         RecordEnvelope[] operations = LegacyChangeOperationFixture.RecordOpening(f.Estate, withdrawn, repository, signer);
         RecordEnvelope kept = LegacyProductEdit(f, previous, signer, "Keep this product branch.");
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
 
         using EstateService service = EstateService.Open(f.Estate.Root);
         WriteOutcome reconciled = ReconcileStray(service, f, previous, kept, withdrawn);
@@ -35,9 +35,9 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.True(before.Counts(withdrawn));
         Assert.False(before.IsCurrent(withdrawn));
 
-        Assert.Null(service.Upgrade(new("0.9.6", null, true)).Problem);
+        Assert.Null(service.Upgrade(new("0.9.7", null, true)).Problem);
         Assert.Equal("0.9.5", service.Session.Load().Manifest!.Version);
-        (UpgradeResponse? applied, Problem? refusal) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+        (UpgradeResponse? applied, Problem? refusal) = service.Upgrade(new("0.9.7", f.Estate.OperatorId, false));
         Assert.True(refusal is null, refusal?.Message);
         Assert.True(applied!.Applied);
 
@@ -63,9 +63,9 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         StoreSigner signer = f.Estate.AdmitFileSigner();
         RecordEnvelope pinned = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         EstateModel initial = f.Estate.Load();
-        UpgradePlan plan = EstateUpgrade.Plan(initial, "0.9.6");
+        UpgradePlan plan = EstateUpgrade.Plan(initial, "0.9.7");
         string[] pins = [.. CheckedChangeUpgrade.MigrationProductPins(initial, plan.FromPin, plan.ToPin)];
         RecordEnvelope pending = f.Estate.Add("migration", f.Estate.OperatorId, EstateUpgrade.MigrationBody(plan, pins).ToJsonString(), signer: signer);
         RecordEnvelope edit = LegacyProductEdit(f, pinned, signer, "An edit arrived while the estate still held the old pin.");
@@ -75,7 +75,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.False(before.Findings.HasErrors, string.Join('\n', before.Findings));
         Assert.Contains(before.Findings, finding => finding.Code == "upgrade.incomplete" && finding.Location == pending.ExpectedPath);
 
-        (UpgradeResponse? response, Problem? refusal) = service.Upgrade(new("0.9.6", check ? null : f.Estate.OperatorId, check));
+        (UpgradeResponse? response, Problem? refusal) = service.Upgrade(new("0.9.7", check ? null : f.Estate.OperatorId, check));
         Assert.Null(response);
         Assert.NotNull(refusal);
         Assert.Equal("invalid", refusal.Code);

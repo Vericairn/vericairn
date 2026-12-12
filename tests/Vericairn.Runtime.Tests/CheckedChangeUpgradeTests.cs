@@ -40,12 +40,12 @@ public sealed partial class CheckedChangeUpgradeTests
             secondBody["changes"]!["repository"] = alias.Id;
         }
         RecordEnvelope second = f.Estate.Add("product", f.Estate.OperatorId, secondBody.ToJsonString());
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         using EstateService service = EstateService.Open(f.Estate.Root);
 
         EstateModel before = service.Session.Load();
         Assert.False(before.Findings.HasErrors, string.Join('\n', before.Findings));
-        (UpgradeResponse? preview, Problem? refusal) = service.Upgrade(new("0.9.6", null, true));
+        (UpgradeResponse? preview, Problem? refusal) = service.Upgrade(new("0.9.7", null, true));
         Assert.Null(preview);
         Assert.NotNull(refusal);
         Assert.Equal("product.changes-repository", refusal.Code);
@@ -55,7 +55,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.Contains("Another product", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("Example/widget", refusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("remove their changes declarations", refusal.Message, StringComparison.Ordinal);
-        Assert.Equal("product.changes-repository", service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem?.Code);
+        Assert.Equal("product.changes-repository", service.Upgrade(new("0.9.7", f.Estate.OperatorId, false)).Problem?.Code);
         Assert.Equal("0.9.5", service.Session.Load().Manifest!.Version);
         Assert.Empty(service.Session.Load().OfType("migration"));
         Assert.Empty(service.Session.Load().OfType("operator-request"));
@@ -63,7 +63,7 @@ public sealed partial class CheckedChangeUpgradeTests
         secondBody.Remove("changes");
         WriteOutcome repaired = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(secondBody), Supersedes: second.Id));
         Assert.True(repaired.Ok, repaired.Problem?.Message);
-        (UpgradeResponse? ready, Problem? problem) = service.Upgrade(new("0.9.6", null, true));
+        (UpgradeResponse? ready, Problem? problem) = service.Upgrade(new("0.9.7", null, true));
         Assert.Null(problem);
         Assert.False(ready!.Applied);
     }
@@ -75,7 +75,7 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         f.Estate.AdmitFileSigner();
         RecordEnvelope before = Declare(f, out RecordEnvelope repository);
-        RecordEnvelope release = f.Publish("0.9.6");
+        RecordEnvelope release = f.Publish("0.9.7");
         string clone = Directory.CreateDirectory(Path.Combine(f.Estate.Root, "checked-clone")).FullName;
         string remote = Path.Combine(f.Estate.Root, "checked-remote.git");
         Git(clone, "init", "--initial-branch=main");
@@ -98,7 +98,7 @@ public sealed partial class CheckedChangeUpgradeTests
         JsonObject converted = Converted(before);
         WriteOutcome early = service.NewRecord(Revision(f.Estate.OperatorId, converted, before.Id));
         Assert.Equal("product.changes-conversion", early.Problem?.Code);
-        (UpgradeResponse? preview, Problem? previewProblem) = service.Upgrade(new("0.9.6", null, true));
+        (UpgradeResponse? preview, Problem? previewProblem) = service.Upgrade(new("0.9.7", null, true));
         Assert.Null(previewProblem);
         Assert.False(preview!.Applied);
         Assert.Equal("0.9.5", service.Session.Load().Manifest!.Version);
@@ -111,9 +111,9 @@ public sealed partial class CheckedChangeUpgradeTests
         service.BeforeStoringTogether = authored =>
         {
             if (authored.Envelope.Type == "operator-request")
-                Assert.Equal("0.9.6", f.Estate.Load().Manifest!.Version);
+                Assert.Equal("0.9.7", f.Estate.Load().Manifest!.Version);
         };
-        (UpgradeResponse? upgraded, Problem? upgradeProblem) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+        (UpgradeResponse? upgraded, Problem? upgradeProblem) = service.Upgrade(new("0.9.7", f.Estate.OperatorId, false));
         Assert.True(upgradeProblem is null, upgradeProblem?.Message);
         Assert.True(upgraded!.Applied);
         Assert.Equal("readable", upgraded.Return?.Readability);
@@ -133,7 +133,7 @@ public sealed partial class CheckedChangeUpgradeTests
         JsonNode draft = JsonNode.Parse(request.Body.GetProperty("content")[2].GetProperty("text").GetString()!)!;
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(before.Body.GetProperty("changes").GetRawText()),
             LegacyFields(draft["repositories"]![0]!.AsObject())));
-        Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
+        Assert.Null(service.Upgrade(new("0.9.7", f.Estate.OperatorId, false)).Problem);
         Assert.Single(service.Session.Load().OfType("operator-request"));
 
         JsonObject builderEdit = JsonNode.Parse(before.Body.GetRawText())!.AsObject();
@@ -180,16 +180,16 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         f.Estate.AdmitFileSigner();
         RecordEnvelope product = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         using EstateService service = EstateService.Open(f.Estate.Root);
         service.BeforeStoringTogether = authored =>
         {
             if (authored.Envelope.Type == "operator-request") throw new IOException("Fixture interrupts the request write.");
         };
-        (UpgradeResponse? stopped, Problem? problem) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+        (UpgradeResponse? stopped, Problem? problem) = service.Upgrade(new("0.9.7", f.Estate.OperatorId, false));
         Assert.Null(stopped);
         Assert.NotNull(problem);
-        Assert.Equal("0.9.6", service.Session.Load().Manifest!.Version);
+        Assert.Equal("0.9.7", service.Session.Load().Manifest!.Version);
         Assert.Empty(service.Session.Load().OfType("operator-request"));
 
         WriteOutcome skipped = service.NewRecord(new("product", f.Estate.OperatorId,
@@ -197,7 +197,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.Equal("product.changes-conversion", skipped.Problem?.Code);
 
         service.BeforeStoringTogether = null;
-        (UpgradeResponse? retried, Problem? retryProblem) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false));
+        (UpgradeResponse? retried, Problem? retryProblem) = service.Upgrade(new("0.9.7", f.Estate.OperatorId, false));
         Assert.Null(retryProblem);
         Assert.False(retried!.Applied);
         Assert.Single(service.Session.Load().OfType("operator-request"));
@@ -225,7 +225,7 @@ public sealed partial class CheckedChangeUpgradeTests
         RecordEnvelope formerDeclaration = f.Estate.Add("product", f.Estate.OperatorId, retired.ToJsonString());
         retired.Remove("changes");
         RecordEnvelope retiredProduct = f.Estate.Add("product", f.Estate.OperatorId, retired.ToJsonString(), supersedes: formerDeclaration.Id);
-        RecordEnvelope release = f.Publish("0.9.6");
+        RecordEnvelope release = f.Publish("0.9.7");
 
         if (!dirty) CommitEstate(f, "Estate before moving from 0.9.5");
         string beforeCommit = Git(f.Estate.Root, "rev-parse", "HEAD");
@@ -236,7 +236,7 @@ public sealed partial class CheckedChangeUpgradeTests
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
         service.Providers.Register(new GitCommandAdapter());
         EstateModel waiting = service.Session.Load();
-        Assert.Equal("0.9.6", waiting.Manifest!.Version);
+        Assert.Equal("0.9.7", waiting.Manifest!.Version);
         Assert.True(SignatureChecks.IsAuthentic(waiting, migration));
         Assert.False(waiting.Findings.HasErrors, string.Join('\n', waiting.Findings));
         Assert.Empty(waiting.OfType("operator-request"));
@@ -269,7 +269,7 @@ public sealed partial class CheckedChangeUpgradeTests
             File.WriteAllBytes(export, modified);
         }
 
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         if (stray is not null)
         {
             var suggested = RecoveryPreview(service, apply).CheckedChangeRecovery!;
@@ -316,7 +316,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));
         Assert.True(SignatureChecks.IsAuthentic(after, after.ById[signed.Written.Id]));
         Assert.All(new[] { migration, formerDeclaration, retiredProduct }, record => Assert.True(after.Counts(record)));
-        Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
+        Assert.Null(service.Upgrade(new("0.9.7", f.Estate.OperatorId, false)).Problem);
         Assert.Single(service.Session.Load().OfType("operator-request"));
     }
 
@@ -335,11 +335,11 @@ public sealed partial class CheckedChangeUpgradeTests
             """, signer: signer);
         RecordEnvelope predecessor = Declare(f, out _);
         RecordEnvelope former = f.Releases.ReviseProduct(JsonNode.Parse(predecessor.Body.GetRawText())!.AsObject());
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         f.Estate.SetClock(f.Estate.Clock.AddMinutes(1));
         var (migration, _) = MovePinAs095(f, signer, commit: null, clean: false);
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         Assert.Equal(former.Id, Assert.Single(RecoveryPreview(service, apply).CheckedChangeRecovery!.Products).Revision);
 
         // These files arrive after the move, but claim to be an earlier revision and reconciliation.
@@ -379,7 +379,7 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         StoreSigner signer = f.Estate.AdmitFileSigner();
         RecordEnvelope legacy = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         Git(f.Estate.Root, "init", "--initial-branch=main");
         CommitEstate(f, "Version before adding a check");
         string commit = Git(f.Estate.Root, "rev-parse", "HEAD");
@@ -395,7 +395,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.Contains("live.db", restore.Files);
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         if (clockSkew)
         {
             var withLaterClaim = RecoveryPreview(service, apply).CheckedChangeRecovery!;
@@ -435,7 +435,7 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         StoreSigner signer = f.Estate.AdmitFileSigner();
         RecordEnvelope head = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         string path = Path.Combine(f.Estate.Root, head.ExpectedPath);
         byte[] held = File.ReadAllBytes(path);
         JsonObject basisBody = JsonNode.Parse(head.Body.GetRawText())!.AsObject();
@@ -451,7 +451,7 @@ public sealed partial class CheckedChangeUpgradeTests
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
         service.Providers.Register(new GitCommandAdapter());
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         var preview = RecoveryPreview(service, apply).CheckedChangeRecovery!;
         Assert.Contains(preview.BasisDifferences, difference => difference.Contains(head.Id, StringComparison.Ordinal)
             && difference.Contains(different.Envelope.ComputedHash, StringComparison.Ordinal)
@@ -474,7 +474,7 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5");
         StoreSigner signer = f.Estate.AdmitFileSigner();
         RecordEnvelope product = hasDeclaration ? Declare(f, out _) : f.Releases.Product;
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         Git(f.Estate.Root, "init", "--initial-branch=main");
         CommitEstate(f, "Before the old command line moves the pin");
         var (migration, _) = MovePinAs095(f, signer, Git(f.Estate.Root, "rev-parse", "HEAD"), clean: true);
@@ -491,7 +491,7 @@ public sealed partial class CheckedChangeUpgradeTests
             }
 
             using EstateService service = EstateService.OpenForUpgrade(copy);
-            var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+            var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
             var preview = RecoveryPreview(service, apply).CheckedChangeRecovery!;
             Assert.Contains(preview.BasisDifferences, difference => difference.Contains("unavailable", StringComparison.OrdinalIgnoreCase));
             Assert.Equal(product.Id, Assert.Single(preview.Products).Revision);
@@ -535,14 +535,14 @@ public sealed partial class CheckedChangeUpgradeTests
         secondBody["slug"] = "another-product";
         secondBody["changes"]!["repository"] = alias.Id;
         RecordEnvelope duplicate = f.Estate.Add("product", f.Estate.OperatorId, secondBody.ToJsonString());
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         Git(f.Estate.Root, "init", "--initial-branch=main");
         CommitEstate(f, "0.9.5 permits shared legacy declarations");
         var (migration, _) = MovePinAs095(f, signer, Git(f.Estate.Root, "rev-parse", "HEAD"), clean: true);
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
         service.Providers.Register(new GitCommandAdapter());
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         var conflict = RecoveryPreview(service, apply).CheckedChangeRecovery!;
         string shared = Assert.Single(conflict.Conflicts);
         Assert.Contains("Example/widget", shared, StringComparison.OrdinalIgnoreCase);
@@ -618,10 +618,10 @@ public sealed partial class CheckedChangeUpgradeTests
             {"grantee":"{{f.Estate.BuilderId}}","scope":["local-engineering"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}
             """, signer: signer);
         RecordEnvelope product = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         var (migration, _) = MovePinAs095(f, signer, commit: null, clean: false);
         using EstateService service = EstateService.Open(f.Estate.Root);
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         if (recoveredFirst)
         {
             string confirmation = RecoveryPreview(service, apply).CheckedChangeRecovery!.Confirmation;
@@ -650,11 +650,11 @@ public sealed partial class CheckedChangeUpgradeTests
         var operatorSigner = f.Estate.AdmitFileSigner();
         var builderSigner = f.Estate.AdmitFileSigner(f.Estate.BuilderId, operatorSigner);
         RecordEnvelope legacy = Declare(f, out _);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
         AuthoredRecord stray = StrayRevision(f, legacy, builderSigner, f.Estate.Clock.AddSeconds(1));
 
         using EstateService service = EstateService.Open(f.Estate.Root);
-        Assert.Null(service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem);
+        Assert.Null(service.Upgrade(new("0.9.7", f.Estate.OperatorId, false)).Problem);
         if (beforeConversion) RecordAuthor.Write(f.Estate.Root, stray);
         WriteOutcome signed = service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(Converted(legacy)),
             Supersedes: legacy.Id));
@@ -718,25 +718,25 @@ public sealed partial class CheckedChangeUpgradeTests
         f.Follow(version: "0.9.5", repository: VerifiedRelease.Repository);
         f.Estate.AdmitFileSigner();
         Declare(f, out _);
-        using var fixture = new PublishedReleaseFixture("0.9.6");
+        using var fixture = new PublishedReleaseFixture("0.9.7");
         using var client = new HttpClient(fixture);
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
         service.DependencyBuild = fixture.Build;
         service.DependencyPlatform = "linux-x64";
         service.Providers = new() { VericairnReleases = new GitHubReleaseSource(client) };
 
-        (UpgradeResponse? preview, Problem? problem) = service.Upgrade(new("0.9.6", null, true));
+        (UpgradeResponse? preview, Problem? problem) = service.Upgrade(new("0.9.7", null, true));
         Assert.Null(problem);
         Assert.True(preview!.Return!.OneWay);
         Assert.Contains(preview.Return.Reasons, reason => reason.Contains("checked-change conversion request", StringComparison.Ordinal));
-        Assert.Equal("one-way", service.Upgrade(new("0.9.6", f.Estate.OperatorId, false)).Problem?.Code);
+        Assert.Equal("one-way", service.Upgrade(new("0.9.7", f.Estate.OperatorId, false)).Problem?.Code);
         Assert.Equal("0.9.5", f.Estate.Load().Manifest!.Version);
-        (UpgradeResponse? applied, Problem? refusal) = service.Upgrade(new("0.9.6", f.Estate.OperatorId, false) { OneWay = true });
+        (UpgradeResponse? applied, Problem? refusal) = service.Upgrade(new("0.9.7", f.Estate.OperatorId, false) { OneWay = true });
         Assert.True(refusal is null, refusal?.Message);
         Assert.True(applied!.Applied);
         EstateModel moved = service.Session.Load();
         Assert.False(moved.Findings.HasErrors, string.Join('\n', moved.Findings));
-        Assert.Equal("0.9.6", moved.Manifest!.Version);
+        Assert.Equal("0.9.7", moved.Manifest!.Version);
         Assert.Equal(Assert.Single(moved.OfType("migration")).Reference, Assert.Single(moved.OfType("operator-request")).Subject);
     }
 
@@ -793,7 +793,7 @@ public sealed partial class CheckedChangeUpgradeTests
     {
         EstateModel original = f.Estate.Load();
         Assert.False(original.Findings.HasErrors, string.Join('\n', original.Findings));
-        UpgradePlan plan = EstateUpgrade.Plan(original, "0.9.6");
+        UpgradePlan plan = EstateUpgrade.Plan(original, "0.9.7");
         RestorePoint restore;
         using (EstateService older = EstateService.OpenForUpgrade(f.Estate.Root))
         {
