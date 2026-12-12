@@ -177,7 +177,7 @@ A triager assignment or a step pinning a conversation observation is narrowed to
 identify it. Its built launch gate requires a public workspace, a bound run device, read-only tools and no
 credentials, retrieval or sends. In people mode a person handles triage. Conversation and reporter-reply triage
 intake, its `triage_record` write and reply draft custody are **planned in CODE-25 to CODE-27**. Read-only tokens
-are **planned for 0.9.6 (ID-18)**. The provider will request a read-only installation token scoped to the item's
+are **planned for 0.9.7 (ID-18)**. The provider will request a read-only installation token scoped to the item's
 repository, hold it inside the provider call, and refuse provider writes.
 
 Use `vericairn worker qualify --launcher <launcher> --by <principal>` to run the reach and confinement probes

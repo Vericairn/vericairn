@@ -30,8 +30,8 @@ public sealed class ChangeDeadlineTests
         f.Service.OperationClock = clock;
         // Each whole-estate judgment, which every signed write makes, takes a minute on a contended disk, as on December 11: the push's
         // steps before its dispatch take past the old six-minute deadline, and its whole run past the command's own deadline, which passes
-        // after its dispatch, where no safe point remains. (0.9.5.1: a 0.9.5 push makes fewer signed writes than 0.9.6's, so each takes a
-        // minute here rather than 0.9.6's 45 seconds, for the whole run to pass the command's deadline.)
+        // after its dispatch, where no safe point remains. (0.9.6 from release/0.9.5: its push makes fewer signed writes than 0.9.7's, so
+        // each takes a minute here rather than 0.9.7's 45 seconds, for the whole run to pass the command's deadline.)
         f.Service.Session.Judged = _ => clock.Elapse(TimeSpan.FromMinutes(1));
 
         ChangeResponse pushed = await ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token).WaitAsync(TestTiming.HangTimeout, Token);

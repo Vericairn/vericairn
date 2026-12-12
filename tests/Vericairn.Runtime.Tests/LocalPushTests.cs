@@ -92,7 +92,7 @@ public sealed class LocalPushTests : IDisposable
         Assert.Equal(refs, Git(repository, "for-each-ref", "--format=%(refname) %(objectname)"));
         Assert.Equal(objects, Git(repository, "count-objects", "-v"));
 
-        // In 0.9.5.1 the refusal is the record's summary alone: it says to fetch the target into the registered clone and names no machine path.
+        // In 0.9.6, built from release/0.9.5, the refusal is the record's summary alone: it says to fetch the target into the registered clone and names no machine path.
         Assert.StartsWith("Fetch first: ", refused.Message, StringComparison.Ordinal);
         Assert.Contains("Nothing was pushed; fetch main into the registered clone, then push again.", refused.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(repository, refused.Message, StringComparison.Ordinal);
