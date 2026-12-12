@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -8,9 +10,10 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class RunWatchingTests
 {
+    private const string ReaderWarning = "The worker could not fully inspect a harness event; usage and command audit may be incomplete.";
+
     [Fact]
     public void InitialStateIsPublishedBeforeOutputReadersCanObserveACriticalStop()
     {
@@ -124,7 +127,54 @@ public class RunWatchingTests
     public void InvalidInvocationPathsProduceAnUnverifiedWarningWithoutStopping(string scenario)
     {
         using var run = new RunEstate(brief: RunEstate.Brief.Replace("path:widget/", "**", StringComparison.Ordinal));
-        AssertUnverifiedRunContinues(run, scenario);
+        string report = run.Report("unverified");
+        RunResponse started = run.Start("claude-code", scenario, report);
+        string fingerprint = InvocationFingerprint(scenario);
+        AssertUnverifiedRunContinues(run, started, report, signal => signal.Fingerprint == fingerprint);
+    }
+
+    [Fact]
+    public void AnUnreadableLocalObservationCannotReleaseTheHeldInvocation()
+    {
+        const string scenario = "watch-claude-unverified-path";
+        using var continueReading = new ManualResetEventSlim();
+        using var run = new RunEstate(brief: RunEstate.Brief.Replace("path:widget/", "**", StringComparison.Ordinal));
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        var launcher = new ClaudeCodeLauncher();
+        HookedLauncher.Install(run, readActions: line =>
+        {
+            IReadOnlyList<HarnessAction> actions = launcher.ReadActions(line);
+            if (actions.Count > 0 && !continueReading.Wait(TestTiming.ParallelHangTimeout, cancellation))
+                throw new TimeoutException("The test did not read the unreadable local observation.");
+            return actions;
+        });
+
+        string report = run.Report("unverified");
+        try
+        {
+            RunResponse started = run.Start("claude-code", scenario, report);
+            int unreadable = 1;
+            // The supervisor already has its directory. Fail only the test's first observation read, then let the actual invocation through.
+            run.Service.WorkerOptions = run.Service.WorkerOptions with
+            {
+                OpenRunDirectory = (estate, candidate) => new RunDirectory(estate, candidate)
+                {
+                    BeforeReadOpen = () =>
+                    {
+                        if (candidate != started.Run || Interlocked.Exchange(ref unreadable, 0) == 0) return;
+                        continueReading.Set();
+                        throw new JsonException("Synthetic unreadable local observation.");
+                    },
+                },
+            };
+            string fingerprint = InvocationFingerprint(scenario);
+            AssertUnverifiedRunContinues(run, started, report, signal => signal.Fingerprint == fingerprint);
+            Assert.Equal(0, unreadable);
+        }
+        finally
+        {
+            continueReading.Set();
+        }
     }
 
     [Theory]
@@ -174,39 +224,112 @@ public class RunWatchingTests
             "timeout" => new TimeoutException("Synthetic audit failure."),
             _ => new System.Text.RegularExpressions.RegexMatchTimeoutException(),
         };
-        using var run = new RunEstate();
-        HookedLauncher.Install(run, readActions: _ => throw exception);
-        AssertUnverifiedRunContinues(run, "watch-claude-unverified-check");
+        CheckAuditReaderFailure(exception, emitsTargetInvocation: true);
     }
 
-    private static void AssertUnverifiedRunContinues(RunEstate run, string scenario)
+    [Fact]
+    public void AnUnrelatedReaderFailureCannotReleaseTheHeldAuditInvocation() =>
+        CheckAuditReaderFailure(new IOException("Synthetic audit failure."), emitsTargetInvocation: false);
+
+    private static void CheckAuditReaderFailure(Exception exception, bool emitsTargetInvocation)
     {
+        using var run = new RunEstate();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var clock = new WorkerClock(now);
+        run.Service.WorkerOptions = run.Service.WorkerOptions with { Clock = clock };
+        TimeSpan advance = TimeSpan.FromSeconds(1);
+        string failureAt = RecordParser.FormatTimestamp(now + advance);
+        string fingerprint = InvocationFingerprint("watch-claude-unverified-check");
+        int targetedFailures = 0;
+        var launcher = new ClaudeCodeLauncher();
+        HookedLauncher.Install(run, readActions: line =>
+        {
+            IReadOnlyList<HarnessAction> actions = launcher.ReadActions(line);
+            if (actions.Any(action => action.Id == "p1" && CommandAudit.Fingerprint(action) == fingerprint))
+            {
+                // The stdout reader stamps its warning on this clock as it catches the exception.
+                // An earlier reader warning retains its timestamp when the worker deduplicates the warning.
+                Interlocked.Increment(ref targetedFailures);
+                clock.Advance(advance);
+                throw exception;
+            }
+
+            return actions;
+        });
         string report = run.Report("unverified");
+        string scenario = emitsTargetInvocation ? "watch-claude-unverified-check" : "watch-claude-unrelated-reader-failure";
         RunResponse started = run.Start("claude-code", scenario, report);
-        Assert.True(started.Ok, started.Message);
-        try
+        static bool IsReaderWarning(RunSignal signal) => signal.Summary.StartsWith(ReaderWarning, StringComparison.Ordinal);
+        bool FromTargetInvocation(RunSignal signal) => IsReaderWarning(signal) && signal.At == failureAt;
+        if (emitsTargetInvocation)
         {
-            run.WaitUntil(() => run.Row(started.Run).Signals is { Count: > 0 });
-            RunRow live = run.Row(started.Run);
-            RunSignal signal = Assert.Single(live.Signals!);
-            Assert.Equal("audit-unverified", signal.Code);
-            Assert.Equal("warning", signal.Severity);
-            Assert.Null(live.Stop);
-            Assert.Equal("dispatched", live.Status);
-            Assert.DoesNotContain("Synthetic audit failure", signal.Summary, StringComparison.Ordinal);
+            AssertUnverifiedRunContinues(run, started, report, FromTargetInvocation);
         }
-        finally
+        else
         {
-            File.WriteAllText(report + ".finish", "release");
+            RunRow snapshot = ObserveUnverifiedRun(run, started, IsReaderWarning);
+            Assert.Equal("dispatched", snapshot.Status);
+            Assert.False(TryReleaseUnverifiedInvocation(snapshot, report, FromTargetInvocation));
+            Assert.False(File.Exists(report + ".finish"));
         }
+
+        Assert.Equal(emitsTargetInvocation ? 1 : 0, Volatile.Read(ref targetedFailures));
+    }
+
+    private static string InvocationFingerprint(string scenario)
+    {
+        object input = scenario switch
+        {
+            "watch-claude-unverified-workdir" => new { cwd = "invalid\0directory", command = "cat outside.txt" },
+            "watch-claude-unverified-path" => new { file_path = "src/invalid\0.cs" },
+            "watch-claude-unverified-filesystem" => new { file_path = new string('a', 512) },
+            "watch-claude-unverified-check" => new { file_path = "src/a.cs" },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+        };
+        return CommandAudit.Fingerprint(new HarnessAction("p1", "Read", JsonSerializer.SerializeToElement(input)));
+    }
+
+    private static void AssertUnverifiedRunContinues(RunEstate run, RunResponse started, string report, Func<RunSignal, bool> fromInvocation)
+    {
+        RunRow snapshot = ObserveUnverifiedRun(run, started, fromInvocation);
+        Assert.True(TryReleaseUnverifiedInvocation(snapshot, report, fromInvocation));
 
         RunRow settled = run.Settled(started.Run);
         Assert.Equal("observed-success", settled.Status);
         Assert.Null(settled.Stop);
-        Assert.NotNull(Assert.Single(settled.Signals!, s => s.Code == "audit-unverified").Attention);
+        Assert.NotNull(Assert.Single(settled.Signals!, signal => IsAuditWarning(signal) && fromInvocation(signal)).Attention);
         Assert.Equal(2, run.Service.Records("ask").Count);
         Assert.Equal(0, run.Service.Check().Errors);
     }
+
+    private static RunRow ObserveUnverifiedRun(RunEstate run, RunResponse started, Func<RunSignal, bool> fromInvocation)
+    {
+        Assert.True(started.Ok, started.Message);
+
+        RunRow? observed = null;
+        run.WaitUntil(() =>
+        {
+            RunRow live = run.Row(started.Run);
+            if (live.Signals?.Any(signal => IsAuditWarning(signal) && fromInvocation(signal)) != true) return false;
+            observed = live;
+            return true;
+        }, "the worker to observe the invocation");
+        return Assert.IsType<RunRow>(observed);
+    }
+
+    private static bool TryReleaseUnverifiedInvocation(RunRow snapshot, string report, Func<RunSignal, bool> fromInvocation)
+    {
+        if (snapshot.Signals?.Any(signal => IsAuditWarning(signal) && fromInvocation(signal)) != true) return false;
+
+        RunSignal signal = Assert.Single(snapshot.Signals!);
+        Assert.Null(snapshot.Stop);
+        Assert.Equal("dispatched", snapshot.Status);
+        Assert.DoesNotContain("Synthetic audit failure", signal.Summary, StringComparison.Ordinal);
+        File.WriteAllText(report + ".finish", "release");
+        return true;
+    }
+
+    private static bool IsAuditWarning(RunSignal signal) => signal is { Code: "audit-unverified", Severity: "warning" };
 
     [Fact]
     public void AgentProgressClaimsDoNotResetWorkerObservedSilence()
@@ -313,20 +436,24 @@ public class RunWatchingTests
     public void TheWorkersOwnStopForACriticalSignalIsStampedOnItsClock()
     {
         using var run = new RunEstate(brief: RunEstate.Brief.Replace("path:widget/", "src/", StringComparison.Ordinal));
-        // The audit stamps a signal on the wall clock. The worker's clock stands still at the start of a second that has ended
-        // by the time the run starts, so a stop request stamped by the signal would follow the stop's own transmission.
+        // Admission dates the intent with the worker's clock, so sample it after the fixture's records exist.
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        run.Service.WorkerOptions = run.Service.WorkerOptions with { Clock = new WorkerClock(now) };
-        TimeSpan untilNextSecond = TimeSpan.FromTicks(TimeSpan.TicksPerSecond - now.Ticks % TimeSpan.TicksPerSecond) + TimeSpan.FromMilliseconds(50);
-        Thread.Sleep(untilNextSecond);
+        run.Service.WorkerOptions = run.Service.WorkerOptions with
+        {
+            Clock = new WorkerClock(now),
+            // Admission and launch usually cross the wall-clock second. If they finish sooner, hold the readers until the audit's stamp can differ.
+            BeforeReadersStart = _ => Assert.True(SpinWait.SpinUntil(
+                () => DateTimeOffset.UtcNow.ToUnixTimeSeconds() > now.ToUnixTimeSeconds(), TestTiming.ParallelHangTimeout)),
+        };
 
         RunResponse started = run.Start("codex", "watch-codex-audit", run.Report("audit"));
-        Assert.True(started.Ok, started.Message);
+        Assert.True(started.Ok, started.Message + "\n" + string.Join('\n', started.Problem?.Findings.Select(f => $"{f.Code}: {f.Message}") ?? []));
         RunRow settled = run.Settled(started.Run);
 
         Assert.Equal("known-failure", settled.Status);
         Assert.Equal("worker", settled.Stop!.RequestedBy);
         Assert.Equal(RecordParser.FormatTimestamp(now), settled.Stop.RequestedAt);
+        Assert.Contains(settled.Signals!, signal => signal.Severity == "critical" && string.CompareOrdinal(signal.At, settled.Stop.RequestedAt) > 0);
         Assert.True(string.CompareOrdinal(settled.Stop.TransmittedAt, settled.Stop.RequestedAt) >= 0);
         Assert.Equal(0, run.Service.Check().Errors);
     }

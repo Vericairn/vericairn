@@ -12,7 +12,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class McpProjectionTests
 {
     [Fact]

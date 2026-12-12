@@ -16,6 +16,26 @@ internal static class TestTiming
     /// slow journey rather than a hung one.</summary>
     internal static readonly TimeSpan JourneyHangTimeout = TimeSpan.FromMinutes(10);
 
+    // Parallel run journeys share the host with other signed writes, Git calls and native subprocesses.
+    internal static readonly TimeSpan ParallelHangTimeout = JourneyHangTimeout;
+
+    internal static Task WaitForParallelAsync(Task task, TimeProvider? clock = null, CancellationToken cancellationToken = default) =>
+        task.WaitAsync(ParallelHangTimeout, clock ?? TimeProvider.System, cancellationToken);
+
+    internal static async Task<T> WaitForParallelAsync<T>(Task<T> task, TimeProvider? clock = null, CancellationToken cancellationToken = default)
+    {
+        await WaitForParallelAsync((Task)task, clock, cancellationToken).ConfigureAwait(false);
+        return await task.ConfigureAwait(false);
+    }
+
+    internal static Task WaitForCleanupAsync(Task cleanup, TimeProvider? clock)
+    {
+        // A caller that has stopped waiting may never see an eventual cleanup failure.
+        _ = cleanup.ContinueWith(static failed => { _ = failed.Exception; }, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return cleanup.WaitAsync(HangTimeout, clock ?? TimeProvider.System);
+    }
+
     internal static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal static async Task<bool> CompletesAsync(Task task, CancellationToken token)
@@ -79,13 +99,29 @@ internal sealed class FileSignal : IDisposable
         else changes.Writer.TryComplete(error);
     }
 
-    internal async Task UntilAsync(Func<bool> condition, string because, CancellationToken cancellationToken = default)
+    internal Task UntilAsync(Func<bool> condition, string because, CancellationToken cancellationToken = default) =>
+        UntilAsync(condition, because, TestTiming.HangTimeout, cancellationToken);
+
+    internal Task UntilAsync(Func<bool> condition, string because, TimeSpan hangTimeout, CancellationToken cancellationToken = default) =>
+        UntilAsync(condition, because, hangTimeout, TimeProvider.System, cancellationToken);
+
+    internal async Task UntilAsync(Func<bool> condition, string because, TimeSpan hangTimeout, TimeProvider clock,
+        CancellationToken cancellationToken)
     {
-        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        guard.CancelAfter(TestTiming.HangTimeout);
+        long started = clock.GetTimestamp();
+        using var timeout = new CancellationTokenSource(hangTimeout, clock);
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        CancellationToken waiting = guard.Token;
         try
         {
-            while (!Holds()) await changes.Reader.ReadAsync(guard.Token).ConfigureAwait(false);
+            while (true)
+            {
+                // A synchronous state read can wait for a worker lock. The caller must be able to stop waiting for it.
+                bool holds = await Task.Run(Holds, waiting).WaitAsync(waiting).ConfigureAwait(false);
+                CheckDeadline();
+                if (holds) return;
+                await changes.Reader.ReadAsync(waiting).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -95,6 +131,7 @@ internal sealed class FileSignal : IDisposable
         // Windows refuses a read while another process replaces the file; that moment means not yet, so check again.
         bool Holds()
         {
+            CheckDeadline();
             try
             {
                 return condition();
@@ -105,10 +142,21 @@ internal sealed class FileSignal : IDisposable
                 return false;
             }
         }
+
+        void CheckDeadline()
+        {
+            // A timer callback may still be queued when a read finishes after the deadline.
+            waiting.ThrowIfCancellationRequested();
+            if (hangTimeout != Timeout.InfiniteTimeSpan && clock.GetElapsedTime(started) >= hangTimeout)
+                throw new OperationCanceledException(waiting);
+        }
     }
 
     internal void Until(Func<bool> condition, string because, CancellationToken cancellationToken = default) =>
         UntilAsync(condition, because, cancellationToken).GetAwaiter().GetResult();
+
+    internal void Until(Func<bool> condition, string because, TimeSpan hangTimeout, CancellationToken cancellationToken = default) =>
+        UntilAsync(condition, because, hangTimeout, cancellationToken).GetAwaiter().GetResult();
 
     public void Dispose()
     {

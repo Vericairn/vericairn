@@ -10,7 +10,6 @@ namespace Vericairn.Runtime.Tests;
 /// request, whatever the clock says between them. A standing agent's daily occurrence coming due between two requests to one runtime
 /// shows in the second exactly as a runtime opened afresh at that time shows it, and health answers while another call holds the gate.
 /// </summary>
-[Collection("home")]
 public sealed class StatusDerivationTests
 {
     [Fact]

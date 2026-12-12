@@ -20,7 +20,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RunExposureJourneyTests
 {
     [Trait("Journey", "J136")]

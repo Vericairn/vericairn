@@ -5,7 +5,6 @@ using Vericairn.Protocol;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class RunExecutionWatchTests
 {
     [Theory]

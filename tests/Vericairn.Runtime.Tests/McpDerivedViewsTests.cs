@@ -13,7 +13,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class McpDerivedViewsTests
 {
     private const string Outside = "Outside fixture text stays withheld.";
