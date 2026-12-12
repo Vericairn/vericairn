@@ -1,9 +1,12 @@
-# Limitations and platforms, Vericairn 0.9.5
+# Limitations and platforms, Vericairn 0.9.6
 
 The estate's release record, written when the candidate is observed and superseded when publication is observed, is the authority for its commit, workflow run, artifact hashes and publication. This set describes implementation and test boundaries. Platform and live-session qualifications require their own recorded observations; documentation and stand-in tests do not establish them.
 
-0.9.5 adds Remote interventions and Workbench handoffs, paired notifications and supervision reminders, optional
-relay connections and a self-hosted MCP gateway. Network MCP offers signed connections and a separate OAuth
+0.9.6 is a patch release; it follows 0.9.5. It keeps a checked change or an operator action going while it progresses
+and names the device a presence prompt asks on (FIX-204), reads each pinned commit of a registered clone once per command
+(FIX-212) and unpacks a release on Windows without `unzip` (FIX-213). From 0.9.5 Vericairn has Remote interventions and
+Workbench handoffs, paired notifications and supervision reminders, optional relay connections and a self-hosted MCP
+gateway. Network MCP offers signed connections and a separate OAuth
 listener, with stateless MCP alongside the session-based revision. Agent run admission checks the combination of
 private material, outside text and sending channels. Supported outward effects stop for review when they hold
 private material and read outside text, and a verified, locally observed signature binds a rendered approval to
@@ -11,12 +14,12 @@ the exact operation. The platform, route and review limits below describe this b
 
 ## Language and first use
 
-**English only.** The 0.9.5 interface and guides are available in English. If you need another language, arrange help
+**English only.** The 0.9.6 interface and guides are available in English. If you need another language, arrange help
 following the English guides before setting up an estate. There is no scheduled localization release.
 
-**First-time use.** No first-time user sessions have been held for 0.9.5. Follow the [installation guide](install.md)
+**First-time use.** No first-time user sessions have been held for 0.9.6. Follow the [installation guide](install.md)
 and try the core tasks in a practice estate before relying on them in your own. Observed sessions covering installation,
-first estate setup, work review, and Remote review and signing are planned for 0.9.6 (OPS-54).
+first estate setup, work review, and Remote review and signing are planned for 0.9.7 (OPS-54).
 
 ## Release history
 
@@ -62,9 +65,9 @@ commit the merge queue already tested (CI-07), with FIX-118 and FIX-133. It read
 0.5.0, 0.5.1, 0.6.0, 0.7.0 and 0.8.1, are recorded in their own frozen sets.
 ## Record format and earlier sets
 
-0.9.5 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate already
-at format 3 can upgrade from 0.9.4 without a format step. Existing records retain their bytes and signatures.
-When upgrading across 0.9.5, RUN-08 issues an operator request for the registered clones' instruction-file
+0.9.6 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate already
+at format 3 can upgrade from 0.9.4 or 0.9.5 without a format step. Existing records retain their bytes and signatures.
+When an estate upgrades from a release before 0.9.5 to 0.9.5 or later, RUN-08 issues an operator request for the registered clones' instruction-file
 inventory. See [Review later commits and instruction files](holds-reads-sends.md#review-later-commits-and-instruction-files).
 The format-3 upgrade from 0.7.3 preserves historical records and requires explicit adoption afterwards.
 Earlier sets stay frozen.
@@ -115,6 +118,70 @@ request timed out." (exit code 124). From 0.9.4 the diagnostic also names the li
 stopped, as far as the runtime reported it (a daemon serving the command reports nothing to it), and the lighter reads to use
 meanwhile: `vericairn operator list`, `vericairn goal` and `vericairn estate check`. The limit is not raised. On a copy of
 Vericairn's own estate (11,181 records) status, human and `--json`, answers in about 6 seconds, well within it.
+
+From 0.9.6 (FIX-204), an operation that may write, a checked change or a single
+signed write, no longer stops at a fixed six minutes. After its deadline (six
+minutes, or fifteen for a checked change, an operator action and the other
+multi-step effects) its client waits while it reports progress. Only after fifteen
+minutes without any is it asked to stop at its next safe point, and its client
+stops waiting itself only if it has written no record and has no effect in flight;
+otherwise the client waits for its answer, up to a ceiling of two hours from the
+command's start (`ClientOperation.WriteCeiling`), past which it stops waiting and
+says the records may be part-written. On a disk slowed by other work a command
+can therefore take much longer than its deadline: it completes, or, if a step stops
+progressing, records that its effect was not requested. A stall within a single
+step, such as one judgment of the estate, must stay under fifteen minutes to count
+as progress; the slowest judgment measured on the first-party estate took under
+nine minutes. A runtime in another process reports no progress to its client, which waits
+the deadline and fifteen minutes more, while that runtime applies the same rule
+itself. A read keeps its request limit.
+
+From 0.9.6 (FIX-212), one command, or one request a daemon serves, reads each repository at each pinned commit once. Before
+0.9.6 every read of a registered clone at a commit (each living document's head, content, ancestry and covered paths, each
+exact-commit policy inventory and each tree comparison) built its own temporary repository, a `vericairn-git-<id>` directory
+under the system temporary folder into which the clone's whole object store was copied, and read the same tree again. An
+estate check on Vericairn's own estate built about 60 of them for three clones, and every judgment a record write makes built
+them again. From 0.9.6 an operation opens one temporary repository per clone, resolves each exact commit and lists its tree
+once, reads each blob once through one batch process, and keeps each answer for the rest of the operation, keyed by the clone
+and the commit or object it names. The runtime notes the clone's references before it copies them: once they move during the
+operation (a commit, a checkout, a fetch), even while the copy is being made, the next read makes a fresh copy and removes the
+old one at once, so no answer about a branch or HEAD predates the change, a commit made during the operation is found, and an
+operation keeps at most one copy of each clone. Nothing is kept past the operation; the next command or request reads afresh.
+`mcp serve` keeps each call's reads its own, as before. A command that starts supervising a run in the foreground, as
+`worker run` and a goal step followed in the foreground do, ends its shared reads when the supervision starts: what it read
+before is removed, and the supervision and every later call read on their own, as before 0.9.6. Every git process an operation
+starts has ended before its copy is removed and when the operation ends, and none outlives the Vericairn process that started
+it: on Windows each joins a job object that ends its members with that process, and a reader still running at a normal exit
+is ended. This is hardening: in the one Windows test run that hung, the process that outlived the run was a Vericairn daemon,
+not git. On Windows, several processes that open estates under one Vericairn home at once, as a test run or a command beside a
+starting daemon does, no longer fail with "Access to the path is denied" while they register the home with the machine's
+device inventory. That refusal is the likely reason the daemon in that run never answered, but without the daemon's log it
+remains a hypothesis, to be confirmed by later Windows runs. Results are unchanged.
+
+Measured on December 11, 2026 on a copy of Vericairn's own estate (21,719 record files, product clone 133 MB of objects),
+with its scratch folders on a memory disk, before (the main line at 2e704cdd) and after this change, each run twice:
+
+| Operation | Before | After |
+|---|---|---|
+| `estate check` | 35 to 43 s, 150 git processes, 62 temporary repositories | 16 to 24 s, 61 git processes, 4 temporary repositories |
+| `goal` | 35 to 38 s, 129 git processes, 58 temporary repositories | 9 to 13 s, 42 git processes, 2 temporary repositories |
+| `docs living` | 36 s, 129 git processes, 58 temporary repositories, or stopped at its 30-second request limit | 9 to 17 s, 42 git processes, 2 temporary repositories |
+| `progress` | stopped at its 30-second request limit both times, after 56 temporary repositories | 18 to 34 s wall time, finishing within its limit, 55 git processes, 3 temporary repositories |
+| One estate judgment as a record write makes it | 48 s, 58 temporary repositories | 14 s, 2 temporary repositories |
+| Three such judgments in one write | 175 s, 174 temporary repositories | 24 s, 2 temporary repositories |
+
+In 0.9.5 itself the same check took 84 seconds on that copy. Other builds shared the machine (load average 8 to 12 on 12
+cores), so times varied between runs. `estate check` prints the same findings before and after, differing only in the policy
+basis digest, which names the installed policy implementation's build; `goal` and `docs living` print identical output. With
+the reads shared, `progress` spends its time outside git: starting the command and loading and validating the records (about
+6 seconds), the repository checks' working-tree walk and writing scan (about 4 seconds), the policy snapshot and evaluation
+(2 to 5 seconds) and required attention (about 1 second), measured within one warm process; the request limit is unchanged.
+
+A presence-signed write's preparation before its presence prompt (`operator done`, `records new`) takes about 7 seconds and
+starts no git process, before and after. Its judgments after the prompt are the reads in the table: the last two rows time the
+estate judgment a write makes (`estate check`'s repository checks on a freshly loaded estate) outside a signed write. A signed
+write itself was not measured, since it needs the operator's device and a release that contains this change. That such a write
+now leaves the person at least four of its six minutes is to be confirmed at the first signed write on 0.9.6.
 
 ## Machine-local worker configuration and qualification
 
@@ -226,7 +293,7 @@ so use a console or Remote Desktop logon, or a Linux host for the runtime. The
 
 ### Windows Smart App Control
 
-The 0.9.5 Windows archives are unsigned. With Smart App Control on, Windows 11 can block the unsigned `vericairn.exe`
+The 0.9.6 Windows archives are unsigned. With Smart App Control on, Windows 11 can block the unsigned `vericairn.exe`
 or the unsigned SQLite library it unpacks. If this blocks you, use a Windows PC where Smart App Control is already off
 or in evaluation mode, or use the archive for a Linux or macOS machine. Windows code signing is planned (DIST-21).
 
@@ -273,12 +340,12 @@ require the runtime's local network. Headless tests and mobile builds establish 
 
 **Android with TalkBack.** In the December 7 check on a Galaxy A16 (Android 16), swiping right from an Attention card's
 **Next action** sent TalkBack focus back to **Menu** and skipped **Open subject**. If you cannot reach the action, select
-the item on [Workbench Home](workbench.md#what-exists) and press Enter to open its subject. The 0.9.6 Remote redesign
+the item on [Workbench Home](workbench.md#what-exists) and press Enter to open its subject. The 0.9.7 Remote redesign
 plans to fix this focus order (DESIGN-100).
 
 **Larger text and reduced motion.** Remote has yet to be checked with larger text or reduced motion. If you rely on
 either setting, try your workflow with that setting before relying on Remote. You can also use Workbench on a desktop
-you have checked with your settings. Both checks are planned for the 0.9.6 redesign under DESIGN-100.
+you have checked with your settings. Both checks are planned for the 0.9.7 redesign under DESIGN-100.
 
 **iPhone signing.** The runtime treats the iPhone's presence key as declared. Remote on iPhone cannot sign decisions,
 acceptances, or reviewed pause and stop requests that require verified presence. Use Workbench or the desktop CLI with a
@@ -293,7 +360,7 @@ See [Remote device observations](remote.md#limits) for what was exercised on And
 
 ### Remote navigation and review
 
-These Remote changes are planned for 0.9.6 under REMOTE-17.
+These Remote changes are planned for 0.9.7 under REMOTE-17.
 
 - **Notifications.** A notification opens the top of **Attention**. Find the notice in the list. The follow-up will
   select the notice that triggered the notification and bring it into view.
@@ -383,7 +450,7 @@ nuget.org availability or account-holder qualification claim.
 
 ## Goals, routing and asks
 
-0.9.5 retains goal proposal and lifecycle, record predicates, independent evaluations, acceptance, roster routing, asks and one-step dispatch, and retains record-derived hand-over and resume. Record format 3 arrived in 0.8.0; 0.5.2 was the first published format-2 release. The upgrade preserves original bytes and supplies a refusal boundary for older readers. The progress, communication, execution and harness-qualification additions shipped in 0.7.1 remain; the scope-read and attempt-missing signal values need readers that understand 0.7.2. A shared format number does not establish that an older writer understands them.
+0.9.6 retains goal proposal and lifecycle, record predicates, independent evaluations, acceptance, roster routing, asks and one-step dispatch, and retains record-derived hand-over and resume. Record format 3 arrived in 0.8.0; 0.5.2 was the first published format-2 release. The upgrade preserves original bytes and supplies a refusal boundary for older readers. The progress, communication, execution and harness-qualification additions shipped in 0.7.1 remain; the scope-read and attempt-missing signal values need readers that understand 0.7.2. A shared format number does not establish that an older writer understands them.
 
 - The evaluator must have authored no step; the accepter must be neither a step's author nor the evaluator. Activation and spending need the accountable person's authority. Goal acceptance is not an automatic consequence of a passing predicate or an exited harness.
 - `goal next` depends on this machine's launchers, keys and custody. Predicates involving covered files or unavailable living-document contributions can also differ by machine. Record-only predicates and the eligibility relations derive from the records.
@@ -395,7 +462,7 @@ nuget.org availability or account-holder qualification claim.
 - Presence (0.9.4) is one runtime's observation: the daemon keeps leases in its live store, and only a running daemon notices a lapse, sweeping every five seconds. A session served by the embedded runtime, or whose transport cannot reach the daemon, is not tracked. A lease the daemon keeps survives a clean restart; a session whose lease the daemon dropped registers again at its next heartbeat. A live lease says the session's transport runs, not that work moves; the stall rule and requested progress judge that.
 - A session holds what its principal records while it is live; with several live sessions of one principal each holds it, and a holding lapses only when none is live. An attempt recorded on another runtime and found after a pull is not attributed to any session here.
 - The lapse ask is signed only by the principal that recorded the assignment, as the stall rule signs with the principal that started the run. When that write is refused, as when this machine holds no key of that principal, the attention says so and the sweep tries again after a minute, then twice as long each time, up to an hour. A key needing its owner's presence prompts for that write as for any other. The ask is withdrawn by the next sweep after the lapse ends, unless a decision answered it.
-- The displaced-holder refusal is applied by the runtime that receives the write. A record another runtime wrote before a hand-over reached it, or one written by hand, cannot be refused when it arrives by pull: its assignment reads `displaced` and no review is asked for its result, but nothing removes it. Who holds a step is decided by who recorded each assignment, never by stated times across kinds of writer: once a person has assigned a step, the person's latest assignment holds it, and a person may move it again; an agent's or a service's assignment never takes a step a person assigned and holds only a step no person has assigned (the first such holds; one to another principal holds nothing). A dispatching agent or service can therefore no longer move a held step to another principal, and a lapse basis does not let it; the carrier's lapse hand-over (0.9.6) has to reopen this. Existing records are read by the same rule. The runtime refuses a new assignment dated before the step's latest one; a record written by hand is not refused, and among the assignments of a step no person has assigned stated time decides, so a hand-written agent's or service's assignment dated before the others holds the step until a person assigns it. A step's history keeps every assignment: a displaced agent that was assigned the step or recorded work on it stays an author of that work and is never its independent reviewer. For a run of a flow, a decision dated before a hand-over keeps deciding the earlier round it decided; only decisions under the step's current holder count in the current round, judged by the holder rule over the step's assignments recorded before the decision, so a decision under an assignment that holds nothing never counts and never keeps the holder's own decision from counting. A standing agent's occurrence, its route and the operator's list of reserved work read their holder by the same rule.
+- The displaced-holder refusal is applied by the runtime that receives the write. A record another runtime wrote before a hand-over reached it, or one written by hand, cannot be refused when it arrives by pull: its assignment reads `displaced` and no review is asked for its result, but nothing removes it. Who holds a step is decided by who recorded each assignment, never by stated times across kinds of writer: once a person has assigned a step, the person's latest assignment holds it, and a person may move it again; an agent's or a service's assignment never takes a step a person assigned and holds only a step no person has assigned (the first such holds; one to another principal holds nothing). A dispatching agent or service can therefore no longer move a held step to another principal, and a lapse basis does not let it; the carrier's lapse hand-over (0.9.7) has to reopen this. Existing records are read by the same rule. The runtime refuses a new assignment dated before the step's latest one; a record written by hand is not refused, and among the assignments of a step no person has assigned stated time decides, so a hand-written agent's or service's assignment dated before the others holds the step until a person assigns it. A step's history keeps every assignment: a displaced agent that was assigned the step or recorded work on it stays an author of that work and is never its independent reviewer. For a run of a flow, a decision dated before a hand-over keeps deciding the earlier round it decided; only decisions under the step's current holder count in the current round, judged by the holder rule over the step's assignments recorded before the decision, so a decision under an assignment that holds nothing never counts and never keeps the holder's own decision from counting. A standing agent's occurrence, its route and the operator's list of reserved work read their holder by the same rule.
 - A hand-over's basis must be the sweep's standing lapse ask about the very assignment taken over, signed by that assignment's author, open, neither withdrawn nor answered; the record rule judges it wherever the hand-over is written. Whether the session is still lapsed is runtime state, which only `work takeover` on the runtime keeping presence checks; a hand-written hand-over is judged by the ask alone, so a recorded basis is evidence of a lapse only where the runtime recorded the hand-over. The assignment's author, often an agent, can word an ask as the sweep does; since a person's plain assignment moves a step without a basis, this gives no one a step they could not already move.
 - Quiet hours (0.9.4) are evaluated in the person's IANA zone with this machine's time-zone data.
   A zone this machine does not know holds nothing. From 0.9.5, quiet hours apply to
@@ -438,15 +505,15 @@ nuget.org availability or account-holder qualification claim.
 - A reserved step's command is bound from the records only when the step is next. A bound value with characters outside letters, digits and `. _ : / @ + = ,` and `-`, or one starting with a dash, is never put in: the step shows `blocked` until the value changes. A text subject field with a space blocks the command in the same way.
 - A request that is no longer due, `withdrawn` or `settled`, is derived when it is read and stays open. No record withdraws it, and only its operator closes it. Live reads derive a run's position when they are read: human status, `goal show`, `goal next`, the request queue, required attention and request events. A due time, backoff or watch limit can therefore change them between two reads of the same records. Canonical status JSON reads no clock: it derives a run, its stops and the delivery of its requests as of its newest record (`asOf`). Until a later record is written, it can show a step as blocked that a live read already shows as due. The progress report, which also fills generated documents, lists no runs or stops.
 - At most three stops of the estate's runs reach one person at a time; `goal step` queues the rest. The asks queue and the operator request queue still each deliver three per principal across every goal, so a person can see up to three asks and three requests at once. Canonical status, and Workbench's home and Remote, which read it, show a reserved stop without its command; a live read shows it. A stop carried outside `goal step`, such as an effect a person carries, a watch past its limit, a step no one is named for, or the goal's acceptance, is shown but nothing is recorded to reach its person.
-- From 0.9.4 (PROC-18) a step's timing is evaluated when the run is read: a due step is taken by `goal step` or a script that calls it, and nothing takes one unattended until the carrier (GOAL-10, 0.9.6). A step's due time is derived from the records and the clock and stored nowhere, so, like a backoff, it changes between two reads of the same records, and canonical status shows it as of its newest record. Time zones are the IANA names the Unicode CLDR maps to Windows zones: Linux and macOS read each zone's rules from their own time zone database, and Windows from the Windows zone the name maps to, so two platforms whose databases disagree, as for a past or newly changed rule, can give a local time a different instant. A reserved act armed ahead of its time is checked again from the principal record of its author as it stood at that time.
-- From 0.9.4 (PROC-19) a decision transition's rule reads the records made at or before the step's round began, a state its predicates name, such as a work order's, as status derives it when the rule is read; its decision counts once `goal step`, or a script that calls it, records it, and nothing takes a path unattended until the carrier (GOAL-10, 0.9.6). A recorded rule decision is evaluated again over the records it names; a state its predicates name, and whether it names every record its rules read, are checked only when it is written, and a rule naming an input an earlier step's output carries is not evaluated again. Both checks read the records as they stood when the decision was recorded; one written around the runtime that fails either is information in the estate check, and the run's position ignores it, saying why. When a round began, and whether a step's deadline had passed, are derived from the run's position, which validation does not derive: the position ignores a rule decision reading the records as of another time and a deadline's default dated before the deadline, while validation reports only what the records alone show. A person decides with `goal decide` from the command line, the API or the SDK, and an agent also with the MCP `goal_decide` tool, which is not offered over the network. Workbench and Remote show the decisions and record none in this build: Workbench's Goals workspace shows and never acts, and Remote's phone-held presence key signs each record itself, while a decision is two records the runtime prepares together. Whether a decision would turn off a protected step is judged, for a path that ends the run, by the steps the deciding step does not wait on when the record is validated, and by the run's position when `goal decide` plans it.
-- From 0.9.4 (CODE-73) the overlap check compares two active assignments exactly over the worker's pattern grammar, the selection's selectors and the valid paths, by a search bounded at 100,000 states (the patterns' own automata, their subset states and the product states) and at 5,000,000 steps of work; a pair it cannot decide within either bound counts as overlapping, labeled undetermined, and up to 20 tracked witnesses are sought within a bound of their own, so a very large clone may show fewer. Matching is ordinal: on a case-insensitive filesystem two paths that differ only in case name one file, which the comparison does not see, and the view says so for a clone there. Status and progress read the records alone, so they show neither tracked witnesses nor a change's integration seen only in a clone; `work overlap`, run admission and new attempts read this machine's registered clones, whose answers differ by machine and are labeled as observed here. A repository is compared by its identity: an estate that registers its own repository as a resource as well has two names for one repository, and assignments naming one are not compared with those naming the other, so name one. An assignment recorded before the check names no repository: it is compared under the one its agent runs named, or as possibly in any repository, labeled, and its completed result counts as released at completion, since nothing recorded its integration. Which results come before the check rests on the times the records state: the check begins at its first record (the first brief naming a repository, exclusions or `after`, or result naming a change), and the command line and the API take a record's time from the caller, bounded below only by the signing device's admission, so an attempt and a result dated before that first record count as completed before the check, without a change. A change's integration is observed from the main line of this machine's registered clone: the branch origin's `HEAD` names, else `main`, else `master`, which the clone's owner sets and moves, and which a run naming it as its branch moves at settlement, so a main line an agent run worked on shows no integration. A head a `change-merge` operation merged stands as the records show it where no clone shows its base is no ancestor of it or its range touches none of the assignment's paths, so status and progress, which read the records alone, can show released what `work overlap` on a machine with the clone shows mismatched and active. What ties a result's change to its assignment is a claim: its repository, its range and one of the paths that range changed must be the assignment's, but a result that names a range on the main line of its own repository touching one of the assignment's paths still releases it, though the work is no part of that range. That takes a false claim, deliberate or mistaken: a result naming its fork point and the main line's tip while its own work is still unmerged releases the assignment whenever another change in that range touched one of its paths, which is when an overlap was there to guard. A squash merge keeps a main-line range nameable, and reporting the paths a change takes outside its brief is CODE-74's, not this build's. Each reading that consults the clones asks about every open assignment whose completed result names a change, so its cost grows with the distinct changes such results name: about 300 ms and 9 git processes each on one machine, 12.7 s and 360 processes for `work overlap` with 40 of them, and `work assign` and `work attempt` pay it while holding the runtime's other operations. Acceptance ends that cost for each; caching it across readings is DESIGN-64's. The `concurrent-paths` kind's findings, assignment-start refusals and pair exceptions are in this build, as the next bullet describes (POLICY-08). The carrier's honoring of `after` unattended (GOAL-10, 0.9.6) is not: until then a held overlap is sequenced by `goal step`, the runs and attempts it holds wait, and the rest is reported.
+- From 0.9.4 (PROC-18) a step's timing is evaluated when the run is read: a due step is taken by `goal step` or a script that calls it, and nothing takes one unattended until the carrier (GOAL-10, 0.9.7). A step's due time is derived from the records and the clock and stored nowhere, so, like a backoff, it changes between two reads of the same records, and canonical status shows it as of its newest record. Time zones are the IANA names the Unicode CLDR maps to Windows zones: Linux and macOS read each zone's rules from their own time zone database, and Windows from the Windows zone the name maps to, so two platforms whose databases disagree, as for a past or newly changed rule, can give a local time a different instant. A reserved act armed ahead of its time is checked again from the principal record of its author as it stood at that time.
+- From 0.9.4 (PROC-19) a decision transition's rule reads the records made at or before the step's round began, a state its predicates name, such as a work order's, as status derives it when the rule is read; its decision counts once `goal step`, or a script that calls it, records it, and nothing takes a path unattended until the carrier (GOAL-10, 0.9.7). A recorded rule decision is evaluated again over the records it names; a state its predicates name, and whether it names every record its rules read, are checked only when it is written, and a rule naming an input an earlier step's output carries is not evaluated again. Both checks read the records as they stood when the decision was recorded; one written around the runtime that fails either is information in the estate check, and the run's position ignores it, saying why. When a round began, and whether a step's deadline had passed, are derived from the run's position, which validation does not derive: the position ignores a rule decision reading the records as of another time and a deadline's default dated before the deadline, while validation reports only what the records alone show. A person decides with `goal decide` from the command line, the API or the SDK, and an agent also with the MCP `goal_decide` tool, which is not offered over the network. Workbench and Remote show the decisions and record none in this build: Workbench's Goals workspace shows and never acts, and Remote's phone-held presence key signs each record itself, while a decision is two records the runtime prepares together. Whether a decision would turn off a protected step is judged, for a path that ends the run, by the steps the deciding step does not wait on when the record is validated, and by the run's position when `goal decide` plans it.
+- From 0.9.4 (CODE-73) the overlap check compares two active assignments exactly over the worker's pattern grammar, the selection's selectors and the valid paths, by a search bounded at 100,000 states (the patterns' own automata, their subset states and the product states) and at 5,000,000 steps of work; a pair it cannot decide within either bound counts as overlapping, labeled undetermined, and up to 20 tracked witnesses are sought within a bound of their own, so a very large clone may show fewer. Matching is ordinal: on a case-insensitive filesystem two paths that differ only in case name one file, which the comparison does not see, and the view says so for a clone there. Status and progress read the records alone, so they show neither tracked witnesses nor a change's integration seen only in a clone; `work overlap`, run admission and new attempts read this machine's registered clones, whose answers differ by machine and are labeled as observed here. A repository is compared by its identity: an estate that registers its own repository as a resource as well has two names for one repository, and assignments naming one are not compared with those naming the other, so name one. An assignment recorded before the check names no repository: it is compared under the one its agent runs named, or as possibly in any repository, labeled, and its completed result counts as released at completion, since nothing recorded its integration. Which results come before the check rests on the times the records state: the check begins at its first record (the first brief naming a repository, exclusions or `after`, or result naming a change), and the command line and the API take a record's time from the caller, bounded below only by the signing device's admission, so an attempt and a result dated before that first record count as completed before the check, without a change. A change's integration is observed from the main line of this machine's registered clone: the branch origin's `HEAD` names, else `main`, else `master`, which the clone's owner sets and moves, and which a run naming it as its branch moves at settlement, so a main line an agent run worked on shows no integration. A head a `change-merge` operation merged stands as the records show it where no clone shows its base is no ancestor of it or its range touches none of the assignment's paths, so status and progress, which read the records alone, can show released what `work overlap` on a machine with the clone shows mismatched and active. What ties a result's change to its assignment is a claim: its repository, its range and one of the paths that range changed must be the assignment's, but a result that names a range on the main line of its own repository touching one of the assignment's paths still releases it, though the work is no part of that range. That takes a false claim, deliberate or mistaken: a result naming its fork point and the main line's tip while its own work is still unmerged releases the assignment whenever another change in that range touched one of its paths, which is when an overlap was there to guard. A squash merge keeps a main-line range nameable, and reporting the paths a change takes outside its brief is CODE-74's, not this build's. Each reading that consults the clones asks about every open assignment whose completed result names a change, so its cost grows with the distinct changes such results name: about 300 ms and 9 git processes each on one machine, 12.7 s and 360 processes for `work overlap` with 40 of them, and `work assign` and `work attempt` pay it while holding the runtime's other operations. Acceptance ends that cost for each; caching it across readings is DESIGN-64's. The `concurrent-paths` kind's findings, assignment-start refusals and pair exceptions are in this build, as the next bullet describes (POLICY-08). The carrier's honoring of `after` unattended (GOAL-10, 0.9.7) is not: until then a held overlap is sequenced by `goal step`, the runs and attempts it holds wait, and the rest is reported.
 - From 0.9.4 (POLICY-08) a `concurrent-paths` policy's findings in the estate check and status read the records alone, while every assignment-start refusal, of a new assignment, a revision, a run admission or a new attempt, also reads this machine's registered clones for what they show of each assignment's release, as the overlap check's waits do; a pair the clone shows released on one machine can be a finding on another until a `change-merge` operation or an acceptance records it. Only writes through the runtime are refused: an assignment recorded before the policy, in another clone or by an older runtime is reported and held when work on it starts. An exception pins revisions that already exist, so a new assignment under a refuse-level policy is first recorded resolved, in sequence or with the shared paths excluded. Its findings never hold a release submission, so a release check passes while a pair is open. A format-3 reader from before 0.9.4 refuses a policy exception with a `pair` target (`body.enum`). For every kind, an exception whose delegated authority reference does not resolve exactly is not applied, failing closed.
-- From 0.9.4 (ID-07) the `dispatch` scope and the dispatcher are records and checks only: nothing in this release dispatches unattended. The carrier (`GOAL-10`, 0.9.6) signs as the dispatcher. A lapse that lets the carrier reassign a step is runtime state (presence leases, `ID-11`), which records do not show, so the check reads a dispatcher's reassignment against its grant's `reassign` and its target rules, not against the lapse itself; and "the roster's next available principal" is checked as a principal the roster names for the role other than the holder, since availability is this machine's. The expiry is bounded at 30 days; the operating mode's checkpoint cadence, which an `agents`-mode estate would also bound it by, is not recorded in this release (`ESTATE-02`), so it is not checked.
+- From 0.9.4 (ID-07) the `dispatch` scope and the dispatcher are records and checks only: nothing in this release dispatches unattended. The carrier (`GOAL-10`, 0.9.7) signs as the dispatcher. A lapse that lets the carrier reassign a step is runtime state (presence leases, `ID-11`), which records do not show, so the check reads a dispatcher's reassignment against its grant's `reassign` and its target rules, not against the lapse itself; and "the roster's next available principal" is checked as a principal the roster names for the role other than the holder, since availability is this machine's. The expiry is bounded at 30 days; the operating mode's checkpoint cadence, which an `agents`-mode estate would also bound it by, is not recorded in this release (`ESTATE-02`), so it is not checked.
 
 ### Standing agents and their outputs (0.9.4)
 
-- From 0.9.4 Community carries a standing agent's occurrences one per `goal step`, by hand or by the owner's script; nothing watches triggers or dispatches unattended until the carrier (GOAL-10, 0.9.6). `runsOn` is recorded, validated and shown; the carrier enforces it.
+- From 0.9.4 Community carries a standing agent's occurrences one per `goal step`, by hand or by the owner's script; nothing watches triggers or dispatches unattended until the carrier (GOAL-10, 0.9.7). `runsOn` is recorded, validated and shown; the carrier enforces it.
 - A standing flow carries each occurrence as one assignment: it declares exactly one routed step, of kind work. Multi-step standing flows wait for the carrier.
 - A duty trigger's occurrences are evaluated by the runtime's policy evaluation, in `goal due`, `goal next` and `goal step`; canonical status and progress, which read the records alone, list only the duty occurrences already carried.
 - A condition trigger fires once for each new set of records its predicate reads while it fails; a predicate that fails with the same set again, after it held in between, does not fire again. A condition's failing set and an event record's authorship are checked for a new assignment as the records stand, at the write boundary; a merged copy keeps the reading its records had.
@@ -512,7 +579,7 @@ unless whoever settles it names one, and so counts for nothing. A success is not
 The first standing roles (0.9.4) state the authority each effect needs in their role brief and never lines; the flow contract has
 no machine-read `needs` field yet, so a grant is still checked where the effect happens (the run's admission, the publication
 request), not when the agent is activated. In Community, `goal step` carries one occurrence per command, by hand or by the owner's
-script; the issue resolver and customer service arrive with conversation intake in 0.9.6.
+script; the issue resolver and customer service arrive with conversation intake in 0.9.7.
 
 ## Worker launchers, limits and custody
 
@@ -524,7 +591,7 @@ Every run requires explicit model, effort, provider, destination and data bounda
 
 The custody guard refuses every agent launch while any person's key available to the worker can sign without its owner's presence, or when the worker cannot establish safe custody. Revoked and unadmitted keys count because possession still permits signatures. A custody exception leaves the launch guard in force. This guard does not isolate the harness from the operating-system user's files or credentials. Use a separate user when that isolation is needed.
 
-The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK` accepts these discovery limits for 0.9.5.
+The custody inventory reads the active home, the platform and XDG default homes, the registered homes and native key stores. A key outside these known locations is neither refused by the custody guard nor listed by a reading run. Open each non-default home for writable runtime use once to register it. A deleted registry entry fails open when that entry was the only way the inventory knew the home. A key or registry directory with more than 4,096 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK` accepts these discovery limits, as recorded in 0.9.5's release; 0.9.6 keeps them unchanged.
 
 From 0.9.5 (FIX-206), when the operating system supplies no absolute profile state directory, the runtime can
 use an explicit `VERICAIRN_HOME` for local estate reads. It skips automatic home registration and refuses agent
@@ -582,7 +649,7 @@ Each channel checks one fixture; its controls must reach that fixture to show th
 The harness's report is trusted for that exact binary. An adapter relying on confinement stops on observed network,
 scope-read or credential activity and loses that qualification. An eligible adapter uses its brief's public-web
 allowance and treats nonpublic addresses as critical. The URL check does not resolve DNS or follow redirects. A
-bound run can recover the retained original by exact pin. The conversation triage record writer is outside 0.9.5.
+bound run can recover the retained original by exact pin. The conversation triage record writer is outside 0.9.6.
 
 The worker reserves a run's whole allowance before launch. Unknown or incomplete token/currency usage is charged at the reserved cap; a lost observer or uncontained run remains in flight and reserved. From 0.9.0, a run whose supervising worker died settles as exited without observation once that worker's process and the harness's boundary are gone and nothing was observed for longer than its stall limit, charged the usage observed up to its last heartbeat and its cap in each unit not observed. Tokens and currency leave ten percent headroom, and wall time leaves a grace period and heartbeat. These are soft operational thresholds: a single turn, usage in flight or a failed shutdown can exceed them and make the remaining budget negative. Claude's USD budget flag and Codex's rollout token tracking do not turn every unit into a hard spending cap. Generic is not an admitted alternative. An uncertain prior run blocks retry for that assignment until its original operation identity is reconciled.
 
@@ -762,7 +829,7 @@ the local network or relay (REMOTE-05). The phone's operating system can restric
 permission is withheld. On Android, moving Remote to the background or closing it stops the live watch. Remote has no
 Android foreground service, background scheduler, or push wake. Reopen Remote to resume from the saved checkpoint and
 open **Attention** for current state. Relay delivery of content-free wakes through the phone's push service is planned
-for 0.9.6 (REMOTE-08). Remote will read the event over the authenticated channel.
+for 0.9.7 (REMOTE-08). Remote will read the event over the authenticated channel.
 
 - Pairing codes contain 16 secret characters (80 bits), displayed in four groups, valid ten minutes for one device, with, from 0.9.0, that phone's presence device in the same exchange; five failed confirmations invalidate a code. Pairing is not a password-authenticated key exchange: a man-in-the-middle who obtains a hello can test guesses offline, which is why the code has that entropy. Whoever learns a code can consume its one admission. Inspect the device list and revoke an unwanted device.
 
@@ -874,7 +941,7 @@ On a desktop, only Secure Enclave custody enforces interactive presence, for a p
 [operator's guide](operator-guide.md#presence-sessions-094) states the guarantee). Sessions open only with a release build's helper
 signed with Vericairn's Developer ID and the hardened runtime, checked against its designated requirement before each session, on a
 macOS major version the release lists as qualified. Listing a version requires the signed candidate helper to pass
-[qualification](presence-session-qualification.md) on a real Mac. The 0.9.5 workflow builds unsigned archives and lists
+[qualification](presence-session-qualification.md) on a real Mac. The 0.9.6 workflow builds unsigned archives and lists
 no qualified versions for presence sessions. The archives, the `dotnet-vc` tool and builds from source carry no
 Developer ID team identifier in their build metadata. The `presence` line in `vericairn doctor` therefore calls even the published
 macOS archive a development build. Use `vericairn version` for the installed build's version and commit. The archive keeps one
@@ -975,7 +1042,7 @@ interactive-presence observations. Projects are not a record type. Record compar
 the flow ID, version and hash. Step rows omit the results or reviews that settled them. Use
 `vericairn --json goal show <goal>` for those pins. At the default window width,
 Cmd+G focuses a record box outside the visible window. Widen the window to enter the record ID. Center tabs
-lack a close control or shortcut. These limits also apply in 0.9.5. FIX-205 tracks them for 0.9.6.
+lack a close control or shortcut. These limits also apply in 0.9.5 and 0.9.6. FIX-205 tracks them for 0.9.7.
 
 **Stale flow approvals.** `status` and the stop lists in Workbench and Remote show no stop for a stale
 approval until `goal step` routes a fresh assignment. Use `goal show` or `goal next` to see the stale step.
@@ -1285,7 +1352,8 @@ assignments, the operator's answers and reviewed acts, automated observers and t
 `IRecordCommitAdapter`. The added members of existing interfaces have default implementations. The new interfaces are
 `IRecordContentSigner`, `IProgressTargetAdapter` and `ISplitObjectSource`. [API compatibility for 0.9.4](api-compatibility-0.9.4.md)
 lists the defaults and which operations require the new adapter implementations. The
-[0.9.5 compatibility notes](api-compatibility-0.9.5.md) describe this release's public contract changes.
+compatibility notes for [0.9.5](api-compatibility-0.9.5.md) and [0.9.6](api-compatibility-0.9.6.md) describe the public contract
+changes since 0.9.4.
 
 ## Reading repositories Vericairn did not create (0.9.4)
 
@@ -1512,8 +1580,8 @@ The generated CLI reference includes every visible option at its declaring comma
 
 The GitHub Releases provider runs through the runtime user's `gh` login. It identifies a dispatched run by listing recent runs and can report uncertainty when none appears within thirty seconds. It is the only shipped release provider. Verifications preserve a command's exit, duration and output; they do not parse test reports. Third-party notices and license texts remain hand-maintained beside the generated SBOM and checked against lock files. The 0.6.0 review found its SBOM named the component 0.0.0, included packages absent from archives and omitted the embedded .NET and ASP.NET Core runtimes. From 0.8.2 (CI-03) the SBOM is generated from the self-contained distributables' locked platform restores and checked to name every package they ship; from 0.8.4 the publish evidence adds the .NET and ASP.NET Core runtime and apphost packs each distributable embeds, which lock files do not hold, and the check requires every one of them; from 0.9.1 (FIX-90) its metadata component names Vericairn and the release's version, where earlier bills named 0.0.0, and the check refuses another name or version. This set establishes no complete inventory from it beyond those checks. Use the notices for bundled components and the release review's artifact observations. Live stores for clones no longer present are not listed or removed by a command.
 
-The notes command renders the estate's records with `--from 0.9.4 --to 0.9.5`.
-Its exclusive start follows 0.9.4's recorded end; `docs notes` writes the exact window to the manifest.
+The notes command renders the estate's records with `--from 0.9.5 --to 0.9.6`.
+Its exclusive start follows 0.9.5's recorded end; `docs notes` writes the exact window to the manifest.
 FIX-13 gives accepted work one entry per work order, naming the latest accepted current result in the
 window by recorded time and then identifier, with its acceptance. Earlier results and attempts remain
 available through `work observe`; later unaccepted results remain separate. Superseded results are omitted.
@@ -1590,17 +1658,17 @@ requests per minute. The token endpoint and the other OAuth paths each have a se
 across addresses. Several clients authorizing for the first time behind one address can exhaust the
 shared allowance during discovery, registration and the browser flow. Stagger first authorizations. If an OAuth request
 gets HTTP 429 with `Retry-After: 60`, wait 60 seconds before retrying. Room for several concurrent first authorizations
-behind one address is planned for 0.9.6 (MCP-09).
+behind one address is planned for 0.9.7 (MCP-09).
 
 The listener holds up to eight pending registrations and eight pending browser flows per peer, within shared caps of
 128 registrations and 256 flows. Unused registrations lapse after a day, browser flows after ten minutes, and approved
 registrations lapse when their last authorization expires.
 
 Reusing an authorization code is refused. The tokens issued by its first exchange stay valid under their existing
-expiry and revocation rules. Revoking those tokens on code reuse is planned for 0.9.6 (MCP-09).
+expiry and revocation rules. Revoking those tokens on code reuse is planned for 0.9.7 (MCP-09).
 
 The token endpoint refuses Digest client authentication. Its Digest challenge supplies a realm and omits the nonce and
-`qop` parameters. Handling the challenge parameters for this refusal is planned for 0.9.6 (MCP-09).
+`qop` parameters. Handling the challenge parameters for this refusal is planned for 0.9.7 (MCP-09).
 
 From 0.9.5 (REMOTE-10), a self-run MCP gateway reads the clear TLS server name and forwards the original bytes. The gateway sees the source IP address, server name, connection timing and volume. The runtime terminates TLS and keeps its certificate key.
 
@@ -1610,7 +1678,7 @@ across names. Up to eight connections per source can await a complete ClientHell
 and 272 starts per window, with up to 50 concurrent streams and 100 starts from one source. Names registered from the
 same owner address share up to 144 concurrent streams. Each IPv4 address or IPv6 `/64` counts as one source or owner
 address. Multiple source addresses can still exhaust shared limits. The relay closes a public connection after 30 minutes
-of forwarding, which can end a stream before its own deadline. Handling this connection lifetime is planned for 0.9.6
+of forwarding, which can end a stream before its own deadline. Handling this connection lifetime is planned for 0.9.7
 (MCP-09).
 
 The runtime receives the address from its registered relay over the authenticated control channel and applies the same
@@ -1627,7 +1695,7 @@ a self-hosted public gateway can carry the latter.
 ### MCP client and route qualification
 
 The [MCP client matrix](mcp.md#live-compatibility-observations-mcp-04) records the December 9, 2026 observations on the
-0.9.5 release fixes as merged. Each result covers the named client, its listed version where available, and the route used.
+release fixes merged in 0.9.5. Each result covers the named client, its listed version where available, and the route used.
 Only ChatGPT's connector and Claude Code are recorded as refused before FIX-197. The first Codex runs used builds that
 already carried FIX-197. Before relying on a client, check its version and route against the matrix and verify your setup
 on the release build. The matrix is due to be rechecked on the exact release candidate.
@@ -1691,16 +1759,16 @@ The workflow is configured to produce:
 
 | Artifact | Contents |
 |---|---|
-| `vericairn-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained CLI, LICENSE, NOTICE, notices and `licenses/`; macOS includes `bin/vericairn-enclave` |
-| `vericairn-workbench-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Workbench with the CLI, macOS helper where applicable, and license material |
-| `vericairn-relay-0.9.5-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained relay and MCP gateway with license material |
-| `vericairn-0.9.5-sbom.cdx.json` | CycloneDX bill of materials of the packages and of every platform graph of the self-contained distributables |
-| `vericairn-0.9.5-THIRD-PARTY-NOTICES.md` | Third-party notices |
-| `vericairn-0.9.5-docs.zip` | This documentation set, including the estate-derived release notes and their recorded window |
-| `vericairn-0.9.5-companions.zip` | The serialized build's companion archive, also retained by CI, attached from 0.9.4 (FIX-140) |
-| `dotnet-vc.0.9.5.nupkg` | Portable .NET tool, invoked as `dotnet vc`; no Workbench or macOS helper |
-| `Vericairn.0.9.5.nupkg` | Dependency-only SDK front door |
-| `Vericairn.*.0.9.5.nupkg` and corresponding `.snupkg` where produced | Community libraries and portable symbols, published from these exact verified files after release publication |
+| `vericairn-0.9.6-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained CLI, LICENSE, NOTICE, notices and `licenses/`; macOS includes `bin/vericairn-enclave` |
+| `vericairn-workbench-0.9.6-<platform>.tar.gz` (`.zip` on Windows), six platforms | Workbench with the CLI, macOS helper where applicable, and license material |
+| `vericairn-relay-0.9.6-<platform>.tar.gz` (`.zip` on Windows), six platforms | Self-contained relay and MCP gateway with license material |
+| `vericairn-0.9.6-sbom.cdx.json` | CycloneDX bill of materials of the packages and of every platform graph of the self-contained distributables |
+| `vericairn-0.9.6-THIRD-PARTY-NOTICES.md` | Third-party notices |
+| `vericairn-0.9.6-docs.zip` | This documentation set, including the estate-derived release notes and their recorded window |
+| `vericairn-0.9.6-companions.zip` | The serialized build's companion archive, also retained by CI, attached from 0.9.4 (FIX-140) |
+| `dotnet-vc.0.9.6.nupkg` | Portable .NET tool, invoked as `dotnet vc`; no Workbench or macOS helper |
+| `Vericairn.0.9.6.nupkg` | Dependency-only SDK front door |
+| `Vericairn.*.0.9.6.nupkg` and corresponding `.snupkg` where produced | Community libraries and portable symbols, published from these exact verified files after release publication |
 | `SHA256SUMS` | Artifact SHA-256 values |
 
 Hashes, sizes, observations and acceptance belong to the release record and its evidence. The structural documentation check verifies the set's completeness; release review and acceptance remain separate steps.

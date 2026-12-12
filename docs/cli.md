@@ -1255,7 +1255,7 @@ The diagnostics and refusal omit the helper's path. For a daemon with a saved Se
 [Recovering a runtime identity](#recovering-a-runtime-identity-095).
 
 ```text
-helper    vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn 0.9.5+<commit> expects vericairn-enclave 0.9.5: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it
+helper    vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn 0.9.6+<commit> expects vericairn-enclave 0.9.5: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it
 ```
 
 ```sh
@@ -1848,8 +1848,8 @@ Keeps the estate's progress at a target, such as a pinned GitHub discussion, thr
 machine chooses (`WATCH-06`): `set`, `list` and `remove` configure targets and send nothing; `refresh <name>` brings one equal to
 the estate's progress now, creating its place once and replacing its text only when it differs, and `--dry-run` shows the text
 and sends nothing; `follow <name>` follows the daemon's event journal and refreshes and comments only on the events the target's
-triggers name, until interrupted or after `--count` outcomes; a second `follow` of the same target refuses while one follows. From
-0.9.5 (FIX-177) a comment whose outcome is uncertain is never sent again; `list` shows it, and `resolve <name> <key>` removes its
+triggers name, until interrupted or after `--count` outcomes; a second `follow` of the same target refuses while one follows.
+From 0.9.5 (FIX-177) a comment whose outcome is uncertain is never sent again; `list` shows it, and `resolve <name> <key>` removes its
 entry once you have checked its destination, sending nothing. A destination anyone may read always takes the public form, which
 carries nothing a disclosure rule holds. `refresh` exits 0 when the target is equal, 2 when it refused and sent nothing, and 1
 when an effect was stopped or not confirmed; `--json` writes `vericairn.progress-target-outcome/1`, naming every record the text
