@@ -31,7 +31,15 @@ public static partial class EstateChecks
     public static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel) => Run(model, ignoredTopLevel, null);
 
     // Tests can change a selected file after classification and before VisitFiles opens it.
-    internal static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen)
+    internal static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen) =>
+        Run(model, ignoredTopLevel, beforeContentOpen, null);
+
+    // Views can reuse only the record text findings. The walker still opens and reads the files it selects.
+    internal static FindingList RunView(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string, byte[], FindingList> recordContent) =>
+        Run(model, ignoredTopLevel, null, recordContent);
+
+    private static FindingList Run(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, Action<string>? beforeContentOpen,
+        Action<string, byte[], FindingList>? recordContent)
     {
         ArgumentNullException.ThrowIfNull(model);
         var findings = new FindingList();
@@ -106,7 +114,8 @@ public static partial class EstateChecks
             }
 
             byte[] bytes = EstateFiles.ReadAllBytes(file);
-            if (IsTextFile(relative)) ScanText(bytes, relative, findings, model);
+            if (recordContent is not null && IsRecordText(relative)) recordContent(relative, bytes, findings);
+            else if (IsTextFile(relative)) ScanText(bytes, relative, findings, model);
             // From 0.9.4 (FIX-139), scan the owner's root instruction files for hooks, approvals and secret-like values.
             if (EstateLayout.OwnerInstructionFiles.Contains(relative))
                 ScanInstructions(bytes, relative, findings, InstructionFileChecks.Scan);
@@ -142,6 +151,12 @@ public static partial class EstateChecks
     }
 
     private static bool IsObject(string relative) => relative.StartsWith(EstateLayout.ObjectsDirectory + "/", StringComparison.Ordinal);
+
+    private static bool IsRecordText(string relative) =>
+        relative.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal) && relative.EndsWith(".json", StringComparison.Ordinal);
+
+    internal static bool IsLineSuffix(ReadOnlySpan<char> suffix) =>
+        suffix.Length > 1 && suffix[0] == ':' && suffix[1..].IndexOfAnyExceptInRange('0', '9') < 0;
 
     private static void CheckObject(string root, FileStream file, string relative, FindingList findings)
     {
@@ -220,7 +235,8 @@ public static partial class EstateChecks
         }
     }
 
-    private static void ScanText(byte[] bytes, string relative, FindingList findings, EstateModel? model = null)
+    private static void ScanText(byte[] bytes, string relative, FindingList findings, EstateModel? model = null,
+        Action<int, Finding>? cacheFinding = null)
     {
         if (Array.IndexOf(bytes, (byte)0) >= 0)
         {
@@ -244,7 +260,7 @@ public static partial class EstateChecks
             findings.Warning("layout.line-endings", relative, "Use LF line endings so files are byte-identical on every platform.");
         }
 
-        bool record = relative.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal) && relative.EndsWith(".json", StringComparison.Ordinal);
+        bool record = IsRecordText(relative);
         string[] credentialLines = (record ? WithoutSigningValues(bytes, text) : text).Split('\n');
         int lineNumber = 0;
         foreach (string line in text.Split('\n'))
@@ -266,8 +282,8 @@ public static partial class EstateChecks
 
         if (record)
         {
-            ScanRecordKeys(bytes, relative, findings);
-            ScanRecordProse(bytes, relative, findings);
+            ScanRecordKeys(bytes, relative, findings, cacheFinding);
+            ScanRecordProse(bytes, relative, findings, cacheFinding);
         }
         else if (relative.EndsWith(".md", StringComparison.Ordinal) && (relative.StartsWith(EstateLayout.DocsDirectory + "/", StringComparison.Ordinal) || relative.StartsWith(EstateLayout.DesignDirectory + "/", StringComparison.Ordinal)))
         {
@@ -347,7 +363,9 @@ public static partial class EstateChecks
         foreach (SpacingOccurrence occurrence in WritingScanner.Scan(text, location)) findings.Add(occurrence.Diagnostic);
     }
 
-    private static void ScanRecordProse(byte[] bytes, string relative, FindingList findings)
+    private static readonly string[] RecordProseFields = ["title", "summary", "synthesis", "note", "intent", "exitQuestion", "rationale", "nextStep"];
+
+    private static void ScanRecordProse(byte[] bytes, string relative, FindingList findings, Action<int, Finding>? cacheFinding)
     {
         try
         {
@@ -357,11 +375,18 @@ public static partial class EstateChecks
                 return;
             }
 
-            foreach (string field in new[] { "title", "summary", "synthesis", "note", "intent", "exitQuestion", "rationale", "nextStep" })
+            foreach (string field in RecordProseFields)
             {
                 if (body.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String)
                 {
-                    ScanProse(value.GetString() ?? string.Empty, $"{relative}#body.{field}", findings);
+                    foreach (SpacingOccurrence occurrence in WritingScanner.Scan(value.GetString() ?? string.Empty, $"{relative}#body.{field}"))
+                    {
+                        cacheFinding?.Invoke(findings.Count, occurrence.Diagnostic with
+                        {
+                            Message = string.Create(CultureInfo.InvariantCulture, $"{occurrence.ByteOffset}:{occurrence.ByteLength}"),
+                        });
+                        findings.Add(occurrence.Diagnostic);
+                    }
                 }
             }
         }
@@ -371,7 +396,9 @@ public static partial class EstateChecks
         }
     }
 
-    private static void ScanRecordKeys(byte[] bytes, string relative, FindingList findings)
+    private const string SecretKeyMessage = "Records never hold secret values; reference a credential by id and purpose.";
+
+    private static void ScanRecordKeys(byte[] bytes, string relative, FindingList findings, Action<int, Finding>? cacheFinding)
     {
         try
         {
@@ -382,7 +409,15 @@ public static partial class EstateChecks
                 record.TryGetProperty("body", out JsonElement body) && body.ValueKind == JsonValueKind.Object &&
                 body.TryGetProperty("code", out JsonElement code) && code.ValueKind == JsonValueKind.String && code.GetString() == "writing.spacing" &&
                 body.TryGetProperty("token", out JsonElement token) && token.ValueKind == JsonValueKind.String && Types.WritingExceptionType.IsToken(token.GetString()!);
-            ScanKeys(record, relative, "$", findings, writingToken);
+            int ordinal = 0;
+            VisitKeyPaths(record, "$", (property, parent, path) =>
+            {
+                int propertyOrdinal = ordinal++;
+                if (!SecretShapes.SecretKeyName().IsMatch(property.Name) || writingToken && parent == "$.body" && property.Name == "token") return;
+                var finding = new Finding(Severity.Error, "secrets.key", $"{relative}#{path}", SecretKeyMessage);
+                cacheFinding?.Invoke(findings.Count, finding with { Location = string.Create(CultureInfo.InvariantCulture, $"#{propertyOrdinal}") });
+                findings.Add(finding);
+            });
         }
         catch (JsonException)
         {
@@ -390,19 +425,16 @@ public static partial class EstateChecks
         }
     }
 
-    private static void ScanKeys(JsonElement element, string relative, string path, FindingList findings, bool writingToken)
+    private static void VisitKeyPaths(JsonElement element, string path, Action<JsonProperty, string, string> visit)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 foreach (JsonProperty property in element.EnumerateObject())
                 {
-                    if (SecretShapes.SecretKeyName().IsMatch(property.Name) && !(writingToken && path == "$.body" && property.Name == "token"))
-                    {
-                        findings.Error("secrets.key", $"{relative}#{path}.{property.Name}", "Records never hold secret values; reference a credential by id and purpose.");
-                    }
-
-                    ScanKeys(property.Value, relative, path + "." + property.Name, findings, writingToken);
+                    string child = path + "." + property.Name;
+                    visit(property, path, child);
+                    VisitKeyPaths(property.Value, child, visit);
                 }
 
                 break;
@@ -410,7 +442,7 @@ public static partial class EstateChecks
                 int index = 0;
                 foreach (JsonElement item in element.EnumerateArray())
                 {
-                    ScanKeys(item, relative, $"{path}[{index++}]", findings, writingToken);
+                    VisitKeyPaths(item, $"{path}[{index++}]", visit);
                 }
 
                 break;

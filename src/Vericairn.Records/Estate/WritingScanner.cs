@@ -48,11 +48,14 @@ internal static partial class WritingScanner
                 occurrences.Add(new(match.Value, lineNumber, byteOffset + Encoding.UTF8.GetByteCount(rawLine.AsSpan(0, match.Index)),
                     Encoding.UTF8.GetByteCount(rawLine.AsSpan(match.Index, match.Length)),
                     new(Severity.Warning, "writing.spacing", location + ":" + lineNumber.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        "'" + match.Value + "': put a space between the word and the number, or write an identifier as code.")));
+                        SpacingMessage(match.Value))));
             }
         }
         return occurrences;
     }
+
+    internal static string SpacingMessage(string token) =>
+        "'" + token + "': put a space between the word and the number, or write an identifier as code.";
 
     internal static IEnumerable<(string Text, int Line, int ByteOffset)> LinesOutsideFences(string text) => LinesOutsideFences(text, []);
 
