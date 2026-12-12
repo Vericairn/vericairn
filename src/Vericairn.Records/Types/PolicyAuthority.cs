@@ -11,6 +11,7 @@ namespace Vericairn.Records.Types;
 internal static class PolicyAuthority
 {
     internal static readonly string[] ScopesWithBounds = [Scopes.ManageEstatePolicies, Scopes.GrantPolicyExceptions, Scopes.ManageWritingExceptions];
+    private static readonly string[] WritingActions = ["add", "remove", "reconcile"];
 
     internal static bool RequiresSignature(EstateModel model, RecordEnvelope record) => record.Type switch
     {
@@ -172,7 +173,7 @@ internal static class PolicyAuthority
             {
                 Scopes.ManageEstatePolicies => ["declare", "revise", "transfer", "retire", "reconcile"],
                 Scopes.GrantPolicyExceptions => ["grant", "revoke", "reconcile"],
-                _ => ["add", "remove", "reconcile"],
+                _ => WritingActions,
             };
             IReadOnlyList<string> allowed = bound.StringArray("actions", true, false, 30) ?? [];
             PolicyRecords.Unique(bound, allowed, "actions");
@@ -217,6 +218,19 @@ internal static class PolicyAuthority
             if (!body.Has("expires")) body.Error("body.missing", "expires", "Policy grants have an explicit expiry.");
         }
         if (!context.CheckingBody && lifecycle && !OperatorAt(context.Model, context.Record)) context.Error("authority.author", "Only the operator grants or revokes bounded policy authority.");
+    }
+
+    // A needs entry names a scope without a machine-readable writing action, token or subject.
+    // Only a bound that covers every writing action without a token or coverage restriction suffices.
+    internal static bool CoversWritingNeeds(EstateModel model, RecordEnvelope grant)
+    {
+        JsonElement bound = PolicyRecords.Items(PolicyRecords.Property(grant.Body, "bounds"))
+            .FirstOrDefault(b => PolicyRecords.Text(b, "scope") == Scopes.ManageWritingExceptions);
+        return grant.Format >= 3 && EstateModel.BodyString(grant, "expires") is not null
+            && OperatorAt(model, grant) && SignatureChecks.IsAuthentic(model, grant)
+            && WritingActions.All(action => PolicyRecords.Contains(PolicyRecords.Property(bound, "actions"), action))
+            && PolicyRecords.Property(bound, "allTokens").ValueKind == JsonValueKind.True
+            && PolicyRecords.Property(bound, "coverage").ValueKind == JsonValueKind.Undefined;
     }
 
     internal static RecordEnvelope? Grant(ValidationContext context, BodyReader? reference, string scope, string action, RecordEnvelope subject)

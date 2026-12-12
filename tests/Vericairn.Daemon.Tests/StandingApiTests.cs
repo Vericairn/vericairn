@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Mcp;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Model;
@@ -59,11 +62,53 @@ public class StandingApiTests
         string key = Assert.Single(due.Json.GetProperty("occurrences").EnumerateArray()).GetProperty("key").GetString()!;
         Assert.Equal("active", (await api.GoalDueAsync(goal, cancellationToken: TestContext.Current.CancellationToken))!.Json.GetProperty("state").GetString());
         Assert.Null(api.GoalDue("01M7ASMJ43WMQ5VDASDYVZ7BGV"));
+        Assert.Null(api.GoalDue("01M7ASMJ43WMQ5VDASDYVZ7BGV", "yesterday"));
 
         GoalStepResponse step = api.GoalStep(goal, new GoalStepRequest(op) { Occurrence = key });
         Assert.True(step.Ok, step.Message);
         Assert.Equal(("ask", key, "person"), (step.Outcome, step.Step, step.Route));
         Assert.Equal(key, estate.Load().ById[step.Assignment!.Id].Body.GetProperty("occurrence").GetProperty("key").GetString());
+    }
+
+    [Theory]
+    [InlineData("yaml", false)]
+    [InlineData("json", true)]
+    [Trait("Journey", "D07-A")]
+    public async Task McpGoalDueValidatesFormBeforeReadingAndPreservesJsonProblems(string form, bool reads)
+    {
+        const string goal = "01M7ASMJ43WMQ5VDASDYVZ7BGV";
+        var reply = new GoalDueResponse("The goal is not a standing agent.", JsonSerializer.SerializeToElement(new
+        {
+            format = "vericairn.due/1",
+            goal = new { id = goal },
+            standing = false,
+            problem = "The goal is not a standing agent.",
+        }));
+        using var transport = new DueTransport(reply);
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("http://fixture.invalid/") };
+        using var api = new VericairnClient(http);
+        var tools = new ToolRegistry(api, null);
+
+        ToolCallResult result = await tools.CallAsync("goal_due", new JsonObject { ["goal"] = goal, ["form"] = form },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsError);
+        Assert.Equal(reads ? 1 : 0, transport.Calls);
+        Assert.Equal(reads ? reply.Json.GetRawText() : "form is text or json, not 'yaml'.", result.Text);
+    }
+
+    private sealed class DueTransport(GoalDueResponse reply) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(reply, options: ProtocolJson.Options),
+            });
+        }
     }
 
     private static RecordWritten Ok(WriteOutcome outcome)

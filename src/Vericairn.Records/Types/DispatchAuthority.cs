@@ -149,24 +149,67 @@ internal static class DispatchAuthority
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(record);
+        return FindGrant(model, principal, record.At, record.AtTime, grant => model.Trust.GrantClosedFor(grant, record, anchorsCount: true));
+    }
+
+    private static RecordEnvelope? FindGrant(EstateModel model, string principal, string at, DateTimeOffset atTime, Predicate<RecordEnvelope> closed)
+    {
         foreach (string line in model.Authority.GrantLines.Order(StringComparer.Ordinal))
         {
-            if (model.Authority.At(line, record.At) is not { } grant || EstateModel.BodyString(grant, "grantee") != principal) continue;
-            if (PolicyRecords.Contains(PolicyRecords.Property(grant.Body, "scope"), Scopes.Dispatch) && !EstateModel.Expired(grant, record.AtTime) &&
-                EstateModel.BodyString(grant, "expires") is not null && !model.Trust.GrantClosedFor(grant, record, anchorsCount: true) &&
-                Judge(model).Valid.Any(g => g.Id == grant.Id))
+            if (model.Authority.At(line, at) is not { } grant || EstateModel.BodyString(grant, "grantee") != principal) continue;
+            if (PolicyRecords.Contains(PolicyRecords.Property(grant.Body, "scope"), Scopes.Dispatch) && !EstateModel.Expired(grant, atTime) &&
+                EstateModel.BodyString(grant, "expires") is not null && !closed(grant) && Judge(model).Valid.Any(g => g.Id == grant.Id))
                 return grant;
         }
 
         return null;
     }
 
+    /// <summary>The grant an unwritten dispatch could cite within its exact goal, action and daily bounds.</summary>
+    internal static RecordEnvelope? ProposalGrant(EstateModel model, string principal, RecordEnvelope goal, string at, DateTimeOffset atTime,
+        IReadOnlySet<string> closed, bool reassign)
+    {
+        RecordEnvelope? chosen = FindGrant(model, principal, at, atTime, grant => closed.Contains(grant.Id));
+        if (chosen is null) return null;
+        JsonElement bound = DispatchBound(chosen);
+        if (reassign && !AllowsReassignment(bound) ||
+            !CoversGoal(model, principal, goal, at, atTime, grant => grant.Id == chosen.Id))
+            return null;
+
+        DateTime day = atTime.UtcDateTime.Date;
+        int used = Signed(model, "assignment").Count(a => a.By == principal && a.AtTime <= atTime && a.AtTime.UtcDateTime.Date == day);
+        return used < DailyCap(bound) ? chosen : null;
+    }
+
+    /// <summary>Whether the selected roster offers an agent to dispatch and, for reassignment, names no person for the role.</summary>
+    internal static bool ProposalRosterAllows(EstateModel model, EstateModel view, RecordEnvelope goal, string role, string at, bool reassign)
+    {
+        IReadOnlyList<string> roster = RosterAt(model, goal, role, at);
+        // A filtered view cannot lift a roster's bar on reassignment.
+        if (reassign && roster.Any(principal => PersonAt(model, principal, at))) return false;
+
+        IReadOnlyList<string> visible = ReferenceEquals(model, view) ? roster : RosterAt(view, goal, role, at);
+        return roster.Any(principal => visible.Contains(principal, StringComparer.Ordinal)
+            && PrincipalAt(model, principal, at) is { } member && EstateModel.BodyString(member, "kind") == "agent"
+            && view.ById.ContainsKey(member.Id));
+    }
+
+    private static JsonElement DispatchBound(RecordEnvelope grant) =>
+        PolicyRecords.Items(PolicyRecords.Property(grant.Body, "bounds")).FirstOrDefault(b => PolicyRecords.Text(b, "scope") == Scopes.Dispatch);
+
+    private static long DailyCap(JsonElement bound) =>
+        PolicyRecords.Property(bound, "maxAssignmentsPerDay").TryGetInt64Safe(out long limit) ? limit : 0;
+
+    private static bool AllowsReassignment(JsonElement bound) =>
+        PolicyRecords.Property(bound, "reassign").ValueKind == JsonValueKind.True;
+
     /// <summary>
     /// Whether a dispatch grant in force for a principal at a time names a goal, the principal being a service principal whose only role is
     /// service and holding no other grant then: what lets a dispatcher take the goal's steps, each assignment then judged on its own
     /// (<see cref="Refusal"/>).
     /// </summary>
-    internal static bool CoversGoal(EstateModel model, string principal, RecordEnvelope goal, string at, DateTimeOffset atTime)
+    internal static bool CoversGoal(EstateModel model, string principal, RecordEnvelope goal, string at, DateTimeOffset atTime,
+        Predicate<RecordEnvelope>? applicable = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -178,7 +221,7 @@ internal static class DispatchAuthority
             if (model.Authority.At(line, at) is not { } grant || EstateModel.BodyString(grant, "grantee") != principal || EstateModel.Expired(grant, atTime)) continue;
             List<string> given = [.. PolicyRecords.Items(PolicyRecords.Property(grant.Body, "scope")).Where(s => s.ValueKind == JsonValueKind.String).Select(s => s.GetString()!)];
             if (given.Any(s => s != Scopes.Dispatch)) return false;
-            covered |= EstateModel.BodyString(grant, "expires") is not null && Judge(model).Valid.Any(g => g.Id == grant.Id) && PolicyRecords.Items(PolicyRecords.Property(grant.Body, "bounds"))
+            covered |= (applicable is null || applicable(grant)) && EstateModel.BodyString(grant, "expires") is not null && Judge(model).Valid.Any(g => g.Id == grant.Id) && PolicyRecords.Items(PolicyRecords.Property(grant.Body, "bounds"))
                 .Any(b => PolicyRecords.Text(b, "scope") == Scopes.Dispatch && PolicyRecords.Contains(PolicyRecords.Property(b, "goals"), identity));
         }
 
@@ -211,12 +254,12 @@ internal static class DispatchAuthority
     /// The principals a goal's roster named for a role at an assignment's time: the goal's own roles at its revision then when they name the
     /// role; otherwise the roster the goal names, or the estate's, at its latest revision dated at or before the assignment.
     /// </summary>
-    private static IReadOnlyList<string> RosterAt(EstateModel model, RecordEnvelope goal, string role, RecordEnvelope assignment)
+    private static IReadOnlyList<string> RosterAt(EstateModel model, RecordEnvelope goal, string role, string at)
     {
         (IReadOnlyList<string> principals, Routing.Source source) = Routing.Principals(model, goal, role);
         if (source.Roster is not { } current) return principals;
         string line = model.Chain(current)[0];
-        RecordEnvelope? then = model.OfType("roster").Where(r => model.Chain(r)[0] == line && string.CompareOrdinal(r.At, assignment.At) <= 0)
+        RecordEnvelope? then = model.OfType("roster").Where(r => model.Chain(r)[0] == line && string.CompareOrdinal(r.At, at) <= 0)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
         if (then is null) return [];
         return [.. PolicyRecords.Items(PolicyRecords.Property(then.Body, "roles")).Where(r => PolicyRecords.Text(r, "role") == role)
@@ -363,7 +406,7 @@ internal static class DispatchAuthority
             return "a dispatcher is a service principal whose only role is service, and this one's record says otherwise at the assignment's time";
         if (OtherGrant(model, by, assignment, dispatch: false) is { } other)
             return $"a dispatcher holds no other authority, and grant {other.Id} gives it another scope at the assignment's time";
-        JsonElement bound = PolicyRecords.Items(PolicyRecords.Property(grant.Body, "bounds")).FirstOrDefault(b => PolicyRecords.Text(b, "scope") == Scopes.Dispatch);
+        JsonElement bound = DispatchBound(grant);
         if (bound.ValueKind != JsonValueKind.Object) return $"grant {grant.Id} has no dispatch bound";
         if (order is null) return "it assigns no work order";
         List<string> named = [.. PolicyRecords.Items(PolicyRecords.Property(bound, "goals")).Where(g => g.ValueKind == JsonValueKind.String).Select(g => g.GetString()!)];
@@ -376,7 +419,7 @@ internal static class DispatchAuthority
         string? role = FlowRuns.StepOf(assignment) is null ? Routing.RoleOf(order) : Routing.RoleOf(model, assignment);
         if (role is null || Routing.ReservedAction(role) is not null)
             return $"the step's role, {role ?? "unresolved"}, is a reserved action, which dispatch never assigns; it waits on a person";
-        long cap = PolicyRecords.Property(bound, "maxAssignmentsPerDay").TryGetInt64Safe(out long limit) ? limit : 0;
+        long cap = DailyCap(bound);
         string day = assignment.At.Length >= 10 ? assignment.At[..10] : assignment.At;
         int count = Signed(model, "assignment").Count(a => a.By == by && a.At.StartsWith(day, StringComparison.Ordinal) && (a.Id == assignment.Id || GoalRules.Before(a, assignment)));
         if (count > cap)
@@ -400,13 +443,13 @@ internal static class DispatchAuthority
                 GoalRules.Before(a, assignment) && !Routing.Stranded(model, a, assignment))
             .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
         string? contributor = EstateModel.BodyString(assignment, "contributor");
-        List<string> roster = [.. goals.SelectMany(g => RosterAt(model, g, role, assignment)).Distinct(StringComparer.Ordinal)];
+        List<string> roster = [.. goals.SelectMany(g => RosterAt(model, g, role, assignment.At)).Distinct(StringComparer.Ordinal)];
         if (held is not null && !Settled(model, held))
         {
             string? holder = EstateModel.BodyString(held, "contributor");
             if (PersonAt(model, holder, assignment.At))
                 return $"assignment {held.Id} is a person's, and a step a person holds is never reassigned by dispatch";
-            if (PolicyRecords.Property(bound, "reassign").ValueKind != JsonValueKind.True)
+            if (!AllowsReassignment(bound))
                 return $"assignment {held.Id} still holds the step, and the grant's bound does not cover reassignment after a lapse";
             if (contributor == holder) return "a reassignment after a lapse goes to the roster's next principal, not the holder it replaces";
             if (roster.Any(p => PersonAt(model, p, assignment.At))) return $"the roster gives role {role} to a person, and a person's step is never reassigned by dispatch";

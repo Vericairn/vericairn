@@ -904,6 +904,26 @@ effect needs, and what no grant covers becomes an operator request. A standing
 agent pins one with `goal propose --standing`; the roles, their triggers and
 outputs are in [software.md](software.md#the-first-standing-roles-094).
 
+From 0.9.7 (CODE-114), a standing flow can declare a top-level `needs` array.
+Each entry gives an `effect` and a `grant` scope, an `operatorRequest` or
+both. The request appears when the entry names no grant or its grant is
+missing. Entries stay in declaration order.
+The preview normally checks grants for the role's routed holder. Unchecked
+scopes, unproven conditions, and exclusions that may apply keep the request
+visible. A writing-exception grant covers a prose effect when its bound
+includes every writing-exception action and token and has no coverage limit.
+For `spending`, the grant must belong to a principal who can activate the goal.
+A need for `dispatch` may set `dispatchAction` to `assign` for an initial
+assignment or `reassign` for a reassignment. The dispatcher service principal's
+grant must cover the recorded goal. A need that says `reassign` or leaves the
+action unspecified requires a grant that also covers reassignments.
+Previewing creates no grant or request.
+
+A flow pin whose template includes `needs` requires a 0.9.7 or later template
+reader. Older runtimes cannot resolve that exact pin and refuse standing dispatch
+for it. In a mixed-version estate, upgrade the runtimes that read or dispatch
+the standing agent before pinning such a flow.
+
 ### The starter flow (0.9.4)
 
 From 0.9.4 (TPL-13) every installation also lists a starter flow that belongs

@@ -613,7 +613,8 @@
     "grant-policy-exceptions",
     "manage-writing-exceptions",
     "manage-prompts",
-    "dispatch"
+    "dispatch",
+    "publication"
   ],
   "Vericairn.Records.Types.SecurityReportRules.Dispositions": [
     "security",

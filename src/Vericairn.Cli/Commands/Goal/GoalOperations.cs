@@ -81,7 +81,7 @@ internal sealed class GoalOperations(CommandContext context)
 
         context.Output.Write(json ? CanonicalJson.SerializePretty(due.Json) : due.Text);
         return due.Json.TryGetProperty("problem", out _) ? HasErrors : Clean;
-    });
+    }, readOnly: true);
 
     /// <summary>Proposes a goal from its options: the conditions as JSON, the caps as unit=value, the inputs as type:id.</summary>
     public int GoalPropose(string root, GoalProposal proposal, bool json)
@@ -216,6 +216,12 @@ internal sealed class GoalOperations(CommandContext context)
                 else
                 {
                     CommandContext.WriteRuntime(context.Output, check.Message);
+                    if (check.Needs is { Count: > 0 } needs)
+                    {
+                        context.Output.WriteLine("Needs");
+                        foreach (StandingProposalNeed need in needs)
+                            context.Output.WriteLine("  " + need.RenderText());
+                    }
                     if (check.Exposure is JsonElement exposure)
                         context.Output.WriteLine("  Exposure " + JsonSerializer.Serialize(exposure, ProtocolJson.Options));
                     foreach (GoalStepResponse step in check.Steps ?? [])
@@ -234,7 +240,7 @@ internal sealed class GoalOperations(CommandContext context)
                 FromRun = RunEnvironment.IsRunProcess,
             });
             int code = ReportGoalWrite(outcome, json);
-            // A standing agent's preview: its triggers, what would be due and its caps, before its sponsor activates it.
+            // Show the standing proposal's triggers, what would be due, caps and needs before activation.
             if (standing && outcome.Ok && !json && outcome.Written is RecordWritten written && api.GoalDue(written.Id) is GoalDueResponse due)
             {
                 context.Output.Write(due.Text);

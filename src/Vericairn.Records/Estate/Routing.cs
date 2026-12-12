@@ -31,7 +31,7 @@ public static partial class Routing
     /// </summary>
     public static IReadOnlyDictionary<string, string> ReservedRoles { get; } = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["publisher"] = "publication",
+        ["publisher"] = Scopes.Publication,
         ["decider"] = "decision",
     });
 

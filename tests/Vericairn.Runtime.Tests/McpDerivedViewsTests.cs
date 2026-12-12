@@ -124,6 +124,24 @@ public sealed class McpDerivedViewsTests
         Assert.Throws<McpExposureRefusal>(() => service.GoalDue(fixture.Goal.Id));
     }
 
+    [Fact]
+    [Trait("Journey", "D07-A")]
+    public void AnInvalidDueTimeReturnsAProblemBeforeReadingTheGoal()
+    {
+        using var fixture = new FlowFixture();
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(fixture.Goal), "fixture");
+        using IDisposable mcp = service.ForMcpRequest();
+
+        GoalDueResponse due = Assert.IsType<GoalDueResponse>(service.GoalDue(fixture.Goal.Id, "yesterday"));
+
+        Assert.Equal("vericairn.due/1", due.Json.GetProperty("format").GetString());
+        Assert.Contains("not a UTC timestamp", due.Json.GetProperty("problem").GetString(), StringComparison.Ordinal);
+        JsonElement goal = due.Json.GetProperty("goal");
+        Assert.Equal(fixture.Goal.Id, goal.GetProperty("id").GetString());
+        Assert.False(goal.TryGetProperty("title", out _));
+    }
+
     private static RecordEnvelope Ask(FlowFixture fixture, string question, bool builder) =>
         fixture.Add("ask", new JsonObject
         {

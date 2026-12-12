@@ -60,7 +60,7 @@ public static partial class NextEligible
         List<AgentRuns.Run> runs = AgentRuns.All(model).Where(r => r.InFlight).ToList();
         IReadOnlyList<string> goals = model.Chain(current);
         IReadOnlyList<string> orders = model.Chain(model.Latest(order));
-        bool person = flow.Role(step.Role)?.Holder == "person";
+        string? holder = flow.Role(step.Role)?.Holder;
         IEnumerable<StandingAgents.OccurrenceState> due = proposal
             ? agent.Occurrences.Where(occurrence => occurrence.State is "due" or "deferred") : agent.Due;
         foreach (StandingAgents.OccurrenceState occurrence in due)
@@ -77,14 +77,33 @@ public static partial class NextEligible
                 .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).ToList();
             // A due occurrence whose latest result is blocked or abandoned goes on with the assignment that holds it.
             bool goesOn = occurrence.Result is RecordEnvelope latest && EstateModel.BodyString(latest, "outcome") is "blocked" or "abandoned";
-            Route route = RouteOf(model, current, status, ledger, step.Role, step.Reserved ?? Routing.ReservedAction(step.Role), assignments, asks, runs, machine, candidate => person && candidate.IsAgent
-                ? candidate with { Available = false, Reasons = [.. candidate.Reasons, $"the flow marks the {step.Role} role a person's, and an agent never holds it"] }
-                : candidate, resultGoesOn: goesOn);
+            Route route = RouteOf(model, current, status, ledger, step.Role, step.Reserved ?? Routing.ReservedAction(step.Role), assignments, asks, runs, machine, candidate => AdmitStandingRole(step.Role, holder, candidate), resultGoesOn: goesOn);
             routes.Add(new OccurrenceRoute(occurrence, route));
         }
 
         return new StandingRoutes(agent, ledger, routes, failure);
     }
+
+    /// <summary>The work holder that routing would reach for a proposal's next fresh occurrence.</summary>
+    internal static string? StandingProposalHolder(EstateModel model, StandingAgents.Agent agent, Routing.Machine machine)
+    {
+        if (agent.Flow is not { } flow || agent.Step is not { } step) return null;
+        string? holder = flow.Role(step.Role)?.Holder;
+        Route route = RouteOf(model, agent.Goal, agent.Status, AgentRuns.Of(model, agent.Goal),
+            step.Role, step.Reserved ?? Routing.ReservedAction(step.Role), [], [], [], machine,
+            candidate => AdmitStandingRole(step.Role, holder, candidate));
+        return route.State switch
+        {
+            "agent" when holder != "person" => route.Principal,
+            "person" or "reserved" when holder != "agent" => route.Principal,
+            _ => null,
+        };
+    }
+
+    private static Routing.Candidate AdmitStandingRole(string role, string? holder, Routing.Candidate candidate) =>
+        holder == "person" && candidate.IsAgent
+            ? candidate with { Available = false, Reasons = [.. candidate.Reasons, $"the flow marks the {role} role a person's, and an agent never holds it"] }
+            : candidate;
 
     /// <summary>A standing agent's occurrences routed from this machine, as text: its state, its period, each occurrence with its route.</summary>
     internal static string RenderText(EstateModel model, StandingRoutes routes)

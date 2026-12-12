@@ -27,6 +27,53 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    [Trait("Journey", "D07-A")]
+    public void StandingProposalPreviewBelongsToTheFeatureRelease()
+    {
+        string root = RepositoryRoot();
+        Assert.False(File.Exists(Path.Combine(root, "docs", "changes", "0.9.6", "CODE-114.md")),
+            "The 0.9.6 patch does not ship the standing proposal preview.");
+        if (Frozen(root).Contains("0.9.7")) return;
+
+        string fragment = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.7", "CODE-114.md"));
+        Assert.Contains("## docs/api-compatibility-0.9.7.md", fragment, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7 (CODE-114), use `goal propose --check`", fragment, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7 (CODE-114), `POST /v1/goals/check`", fragment, StringComparison.Ordinal);
+        Assert.Contains("requires a 0.9.7 or later template reader", fragment, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Journey", "D07-A")]
+    public void StandingProposalCompatibilityNotesNameThePublicApiAndKnownScope()
+    {
+        string root = RepositoryRoot();
+        string[] fragments = Directory.GetFiles(Path.Combine(root, "docs", "changes"), "CODE-114.md", SearchOption.AllDirectories);
+        string notes = fragments.Length == 0
+            ? File.ReadAllText(Path.Combine(root, "docs", "api-compatibility-0.9.7.md"))
+            : Assert.Single(File.ReadAllText(Assert.Single(fragments)).ReplaceLineEndings("\n").Split("\n## "),
+                section => section.StartsWith("docs/api-compatibility-", StringComparison.Ordinal));
+        foreach (string entry in new[] { "GoalProposeCheckResponse.Needs", "Vericairn.Protocol.StandingProposalNeed",
+            "StandingProposalNeed.RenderText()", "Scopes.Publication", "Scopes.Known", "publication" })
+        {
+            Assert.Contains($"`{entry}`", notes, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("authority record reference", notes, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [Trait("Journey", "D07-A")]
+    [InlineData("software.md", "From 0.9.7 (CODE-114), the researcher and duty-carrier previews")]
+    [InlineData("templates.md", "From 0.9.7 (CODE-114), a standing flow can declare a top-level `needs` array.")]
+    [InlineData("templates.md", "requires a 0.9.7 or later template reader")]
+    [InlineData("workbench.md", "## Standing proposals in Goals (0.9.7)")]
+    public void StandingProposalGuidesNameTheFeatureRelease(string guide, string expected)
+    {
+        string text = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", guide)).ReplaceLineEndings(" ");
+        Assert.Contains(expected, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
