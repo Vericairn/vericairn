@@ -17,6 +17,7 @@ This guide covers what is built and labels what is planned:
 | Routing past an away person, the session route, the widened hand-over | Built in 0.9.4 (`GOAL-11`) |
 | Remote's local-network notifications | Built in 0.9.5 (`REMOTE-05`) |
 | Supervised-window reminders and missed-window alerts | Built in 0.9.5 (`WATCH-04`) |
+| Hand-over of a flow's review step by reviewer role | Built in 0.9.6 (`FIX-176`) |
 | The carrier's reassignment after a lapse | Planned for 0.9.6 (`GOAL-10`) |
 | Signed, filtered webhooks | Planned (`CODE-50`, the `future-work` backlog) |
 
@@ -294,8 +295,8 @@ never by the times records state across kinds of writer:
 
 - Once a person has assigned a step (a hand-over a person records, or an operator's or a sponsor's
   `work assign`, which needs no basis), the person's assignments hold it, the latest of them, whoever held
-  it before. A person with the authority to assign moves a step again whenever they choose, to anyone,
-  themselves included: take a step over, give it to another agent, take it over again.
+  it before. A person with the authority to assign can move a step again, including taking it over
+  themselves when eligible.
 - An agent's or a service's assignment never takes a step a person assigned, whatever time it states. It
   holds only a step no person has assigned, or goes on holding for the principal a person's latest
   assignment gave the step to, when it is recorded after that assignment.
@@ -451,6 +452,10 @@ citing the lapse ask:
 ```sh
 vericairn work takeover <assignment> --by <person> --contributor <principal of its role> --basis <lapse ask>
 ```
+
+From 0.9.6 (`FIX-176`), hand-over of a flow's review step uses the reviewer role. The recipient can
+be a person or an agent and must be named by the roster for that role and meet the review's
+requirements. The roster check also applies when a person takes over the review without a lapse ask.
 
 The hand-over is a new assignment of the same step, carrying the agent's brief, naming its assignment
 among its sources and recording `basis`, the ask it answers. Handing a step to anyone but a person

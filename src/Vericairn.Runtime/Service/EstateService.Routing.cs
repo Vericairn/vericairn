@@ -350,15 +350,15 @@ public sealed partial class EstateService
     public TakeoverResponse WorkTakeover(TakeoverRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        string person = request.Contributor ?? request.By;
-        if (!Ulid.IsValid(request.Assignment) || !Ulid.IsValid(request.By) || !Ulid.IsValid(person))
+        string recipient = request.Contributor ?? request.By;
+        if (!Ulid.IsValid(request.Assignment) || !Ulid.IsValid(request.By) || !Ulid.IsValid(recipient))
         {
-            return TakeoverProblem("refused", "The assignment, the recording principal and the person taking the step over are named by ULIDs; nothing was recorded.");
+            return TakeoverProblem("refused", "The assignment, the recording principal and the recipient taking the step over are named by ULIDs; nothing was recorded.");
         }
 
         RecordWritten written;
         AgentRuns.Run[] flying;
-        string personName;
+        string recipientName;
         lock (gate)
         {
             EstateModel model = session.Load();
@@ -376,35 +376,36 @@ public sealed partial class EstateService
             // From 0.9.4 (GOAL-07) a standing agent's assignments hold its occurrences one by one: a hand-over takes over one occurrence.
             string? occurrence = StandingAgents.KeyOf(held);
             // From 0.9.4 (ID-11) the assignment that holds the step now is the holder rule's.
-            List<RecordEnvelope> assignments = order is null ? [] : Routing.Holding(model, order, step).Where(a => StandingAgents.KeyOf(a) == occurrence).ToList();
+            RecordEnvelope? holder = Routing.HolderOf(model, held);
             string orderStatus = order is null ? "?" : EstateStatus.WorkItems(model).FirstOrDefault(i => i.Id == order.Id)?.Status ?? "planned";
-            personName = PrincipalName(model, person);
-            bool toPerson = GoalRules.IsPerson(model, person);
+            recipientName = PrincipalName(model, recipient);
+            bool toPerson = GoalRules.IsPerson(model, recipient);
             // From 0.9.4 (GOAL-11) a person may hand the step to any principal the roster names for its role, citing the lapse ask.
-            string? role = order is null ? null : Routing.RoleOf(model, held);
+            (string? role, bool review) = order is null ? (null, false)
+                : step is null ? (Routing.RoleOf(model, held), false)
+                : FlowRuns.AssignmentRole(model, order, held.Body);
             RecordEnvelope? basis = request.Basis is null ? null : Latest(model, request.Basis, "ask");
             string? refusal = agentKind is not ("agent" or "service") ? $"Assignment {held.Id} is {PrincipalName(model, agent)}'s, not an agent's: a hand-over takes a step over from an agent."
                 : order is null ? $"Assignment {held.Id} delegates no work order of this estate."
                 : orderStatus is "accepted" or "retired" ? $"Work order {EstateModel.BodyString(order, "key")} is {orderStatus}: no step of it is left to take over."
-                : assignments.Count == 0 || assignments[^1].Id != held.Id ? $"Assignment {held.Id} no longer holds {(step is null ? string.Empty : $"step {step} of ")}work order {EstateModel.BodyString(order, "key")}: assignment {(assignments.Count == 0 ? "none" : assignments[^1].Id)} does."
+                : holder?.Id != held.Id ? $"Assignment {held.Id} no longer holds {(step is null ? string.Empty : $"step {step} of ")}work order {EstateModel.BodyString(order, "key")}: assignment {holder?.Id ?? "none"} does."
                 : request.Basis is not null && (basis is null || !Routing.LapseAsk(model, basis, held))
                     ? $"Ask {request.Basis} is no standing lapse ask about assignment {held.Id}: a hand-over's basis is the ask the presence sweep recorded when the session holding it lapsed, still open, neither withdrawn nor answered."
                 : request.Basis is not null && !LapseStands(model, held, basis!)
                     ? $"Ask {request.Basis} no longer stands for a lapse: the session holding assignment {held.Id} is live again, or this runtime keeps no presence that shows it lapsed, so the step stays with its holder."
                 : request.Basis is not null && session.Manifest.RecordFormat < 3 ? "A hand-over citing a lapse ask records its basis, which needs record format 3; this estate writes an earlier format."
-                : !toPerson && model.CurrentPrincipal(person) is null ? $"{person} is no principal of this estate."
-                : !toPerson && request.Basis is null ? $"{personName} ({person}) is not a person: a step an agent holds goes to anyone but a person only by a hand-over citing the lapse ask about it (--basis <ask>)."
-                : !toPerson && model.Chain(model.CurrentPrincipal(person)!)[0] == model.Chain(model.CurrentPrincipal(agent)!)[0] ? $"Assignment {held.Id} is already {personName}'s: a hand-over gives the step to another principal of its role."
-                : !toPerson && !Routing.GoalsOf(model, order).Any(g => Routing.Principals(model, g, role ?? Routing.DefaultRole).Principals.Any(p => model.CurrentPrincipal(p) is { } named && model.Chain(named)[0] == model.Chain(model.CurrentPrincipal(person)!)[0]))
-                    ? $"{personName} ({person}) is not a principal the roster names for the step's role, {role}: a hand-over gives the step to a person, or to a principal of its role."
-                : !Routing.MayHandOver(model, request.By, person, order) ? $"{PrincipalName(model, request.By)} ({request.By}) does not record this hand-over: a hand-over is recorded by a person, the one taking the step over, the sponsor of its goal or an operator, and never by an agent."
+                : !toPerson && model.CurrentPrincipal(recipient) is null ? $"{recipient} is no principal of this estate."
+                : !toPerson && request.Basis is null ? $"{recipientName} ({recipient}) is not a person: a step an agent holds goes to anyone but a person only by a hand-over citing the lapse ask about it (--basis <ask>)."
+                : !toPerson && Routing.Identity(model, recipient) == Routing.Identity(model, agent) ? $"Assignment {held.Id} is already {recipientName}'s: a hand-over gives the step to another principal of its role."
+                : (review || !toPerson) && TakeoverRosterRefusal(model, order, recipient, role, review) is string rosterRefusal ? rosterRefusal
+                : !Routing.MayHandOver(model, request.By, recipient, order) ? $"{PrincipalName(model, request.By)} ({request.By}) does not record this hand-over: a hand-over is recorded by a person, the one taking the step over, the sponsor of its goal or an operator, and never by an agent."
                 : null;
             if (refusal is not null)
             {
                 return TakeoverProblem("refused", refusal + " Nothing was recorded.");
             }
 
-            // The hand-over is the person's assignment: the agent's brief, with the agent's assignment among its sources.
+            // The hand-over is the recipient's assignment: the agent's brief, with the agent's assignment among its sources.
             JsonObject brief = JsonNode.Parse(held.Body.GetProperty("brief").GetRawText())!.AsObject();
             JsonArray sources = brief["sources"] as JsonArray ?? [];
             sources.Add(new JsonObject { ["type"] = "assignment", ["id"] = held.Id, ["hash"] = held.ComputedHash });
@@ -416,22 +417,22 @@ public sealed partial class EstateService
             }
 
             string note = string.IsNullOrWhiteSpace(request.Note)
-                ? $"Takes the step over from {PrincipalName(model, agent)}'s assignment {held.Id}: the hand-over to {personName}{(basis is null ? string.Empty : $", citing the lapse ask {basis.Id}")}."
+                ? $"Takes the step over from {PrincipalName(model, agent)}'s assignment {held.Id}: the hand-over to {recipientName}{(basis is null ? string.Empty : $", citing the lapse ask {basis.Id}")}."
                 : request.Note.Trim();
-            var body = new JsonObject { ["contributor"] = person, ["brief"] = brief, ["note"] = note.Length > 4000 ? note[..3999] + "…" : note };
+            var body = new JsonObject { ["contributor"] = recipient, ["brief"] = brief, ["note"] = note.Length > 4000 ? note[..3999] + "…" : note };
             if (basis is not null)
             {
                 body["basis"] = basis.Id;
             }
             if (step is not null)
             {
-                // The person carries the same step from the same inputs the agent's brief pinned.
+                // The recipient carries the same step from the same inputs the agent's brief pinned.
                 body["step"] = JsonNode.Parse(held.Body.GetProperty("step").GetRawText());
             }
 
             if (occurrence is not null)
             {
-                // The person carries the same occurrence, under the same key.
+                // The recipient carries the same occurrence, under the same key.
                 body["occurrence"] = JsonNode.Parse(held.Body.GetProperty("occurrence").GetRawText());
             }
 
@@ -447,9 +448,9 @@ public sealed partial class EstateService
         }
 
         // Every run of the agent's assignment still in flight is asked to stop; each stop's facts are reported as observed.
-        List<RunStopResponse> stops = flying.Select(r => RunStop(r.Id, new RunStopRequest(request.By, $"the step was taken over by {personName}"))).ToList();
+        List<RunStopResponse> stops = flying.Select(r => RunStop(r.Id, new RunStopRequest(request.By, $"the step was taken over by {recipientName}"))).ToList();
         string stopped = stops.Count == 0 ? "No run of the agent's assignment was in flight." : string.Join(" ", stops.Select(s => s.Message));
-        return new TakeoverResponse($"{personName} takes the step over by assignment {written.Id}, which carries the agent's brief and names its assignment {request.Assignment}. {stopped}", true, written, stops);
+        return new TakeoverResponse($"{recipientName} takes the step over by assignment {written.Id}, which carries the agent's brief and names its assignment {request.Assignment}. {stopped}", true, written, stops);
     }
 
     /// <summary>

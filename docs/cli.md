@@ -1835,6 +1835,10 @@ session` and reports the outcome `session`. `work takeover <assignment> --by <pe
 --basis <ask>` hands a step an agent holds to any principal the roster names for its role, citing the lapse ask;
 handing it to anyone but a person requires `--basis`. See [events and presence](events-and-presence.md#routing-and-reassignment-094).
 
+From 0.9.6 (`FIX-176`), for a flow's review step, `work takeover` checks the reviewer role. The roster
+must name the recipient for that role whether the recipient is a person or an agent. This also applies
+to a person taking over without `--basis`.
+
 ## `vericairn worker drill` (0.9.4)
 
 From 0.9.4 (OPS-21), `vericairn worker drill --by <principal> [--grace <seconds>] [--limit <seconds>]` measures how long stopping

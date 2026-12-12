@@ -819,15 +819,21 @@ public sealed partial class EstateService
     /// From 0.9.4 (ID-11; design/events-and-presence.md § 10): a new assignment that states a time before the step's latest assignment is
     /// refused, whoever writes it; and one an agent or a service would record of a step another principal's assignment holds is refused,
     /// since it would take nothing from the holder and hold nothing itself: only a person hands a held step to another principal, so a
-    /// displaced holder never takes its step back, and no agent displaces a person's holding. A revision of an assignment keeps its place
-    /// and is not judged here. Null when it may be written.
+    /// displaced holder never takes its step back, and no agent displaces a person's holding. A new review holder must belong to the
+    /// reviewer roster. Other assignment revisions keep their place and are not judged here. Null when it may be written.
     /// </summary>
     private static string? AssignmentTakesNothingRefusal(RecordDraft draft, EstateModel model)
     {
-        if (draft.Type != "assignment" || draft.Supersedes is not null || draft.Subject is null || draft.Body.ValueKind != JsonValueKind.Object
+        if (draft.Type != "assignment" || draft.Subject is null || draft.Body.ValueKind != JsonValueKind.Object
             || !model.ById.TryGetValue(draft.Subject.Id, out RecordEnvelope? order) || order.Type != "work-order")
         {
             return null;
+        }
+
+        string? reviewRefusal = ReviewAssignmentRefusal(draft, model, order);
+        if (reviewRefusal is not null || draft.Supersedes is not null)
+        {
+            return reviewRefusal;
         }
 
         string key = EstateModel.BodyString(model.Latest(order), "key") ?? order.Id;

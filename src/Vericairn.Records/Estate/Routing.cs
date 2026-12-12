@@ -106,8 +106,8 @@ public static partial class Routing
     }
 
     /// <summary>
-    /// The role an assignment is carried in: for a run's step, the role its flow gives the step; otherwise its work order's role. Null
-    /// for a run's step whose flow does not resolve here, which nothing runs.
+    /// The role an assignment is carried in: for a run's step or review, the role its flow gives that work or review; otherwise its
+    /// work order's role. Null for an unresolved flow role.
     /// </summary>
     public static string? RoleOf(EstateModel model, RecordEnvelope assignment)
     {
@@ -118,7 +118,7 @@ public static partial class Routing
             return DefaultRole;
         }
 
-        if (FlowRuns.StepOf(assignment) is not FlowRuns.StepRef step)
+        if (FlowRuns.StepOf(assignment) is null)
         {
             // From 0.9.4 (GOAL-07) an occurrence of a standing agent is carried in the role of its flow's work step; null when that flow
             // does not resolve here, which nothing runs.
@@ -130,7 +130,7 @@ public static partial class Routing
             return RoleOf(model.Latest(order));
         }
 
-        return FlowRuns.RunOf(model, order) is RecordEnvelope run && FlowRuns.Resolve(model, run).Flow?.Step(step.Key) is Templates.FlowStep declared ? declared.Role : null;
+        return FlowRuns.AssignmentRole(model, order, assignment.Body).Role;
     }
 
     /// <summary>The reserved action a role holds, or null for a role whose steps are not reserved actions.</summary>
@@ -164,6 +164,13 @@ public static partial class Routing
 
         var source = new Source(roster, EstateModel.BodyString(goal, "roster") is null ? "the estate's roster" : "the roster the goal names");
         return (Named(roster.Body, role) ?? [], source);
+    }
+
+    /// <summary>Whether a goal names the principal for the role, using the effective roster and principal identity.</summary>
+    internal static bool NamesForRole(EstateModel model, IEnumerable<RecordEnvelope> goals, string role, string principal)
+    {
+        string? identity = Identity(model, principal);
+        return goals.Any(goal => Principals(model, goal, role).Principals.Any(named => Identity(model, named) == identity));
     }
 
     /// <summary>
@@ -236,8 +243,7 @@ public static partial class Routing
 
     /// <summary>
     /// When an assignment is a hand-over (design/goals.md § 6, step 4), the assignment it takes the step over from: the latest assignment
-    /// of the same work order, by any revision, and of the same flow step for a run's, or from 0.9.4 of the same occurrence for a standing
-    /// agent's, recorded before it, when that one's contributor is
+    /// of the same work order, by any revision, and of the same step, review or occurrence, recorded before it, when that one's contributor is
     /// an agent or a service and this one's is a person. Null for any other assignment.
     /// </summary>
     public static RecordEnvelope? TakesOverFrom(EstateModel model, RecordEnvelope assignment)
@@ -250,8 +256,9 @@ public static partial class Routing
         }
 
         IReadOnlyList<string> orders = model.Chain(model.Latest(order));
+        string key = HoldingKey(assignment.Body);
         RecordEnvelope? previous = model.OfType("assignment")
-            .Where(a => a.Id != assignment.Id && a.Subject is not null && orders.Contains(a.Subject.Id) && FlowRuns.StepOf(a) == FlowRuns.StepOf(assignment) && StandingAgents.KeyOf(a) == StandingAgents.KeyOf(assignment) && GoalRules.Before(a, assignment) && !Stranded(model, a, assignment))
+            .Where(a => a.Id != assignment.Id && a.Subject is not null && orders.Contains(a.Subject.Id) && HoldingKey(a.Body) == key && GoalRules.Before(a, assignment) && !Stranded(model, a, assignment))
             .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal)
             .LastOrDefault();
         string kind = previous is not null && model.CurrentPrincipal(EstateModel.BodyString(previous, "contributor")) is RecordEnvelope holder ? EstateModel.BodyString(holder, "kind") ?? "?" : "?";
@@ -732,8 +739,7 @@ public static partial class Routing
     /// </summary>
     internal static RecordEnvelope? WouldHoldNothing(EstateModel model, RecordEnvelope order, string by, JsonElement body)
     {
-        string key = HoldingKey(body);
-        RecordEnvelope? holder = Holding(model, order).LastOrDefault(a => HoldingKey(a.Body) == key);
+        RecordEnvelope? holder = HolderFor(model, order, body);
         string? contributor = TJson.Text(body, "contributor");
         return holder is not null && Identity(model, EstateModel.BodyString(holder, "contributor")) != Identity(model, contributor) && !GoalRules.IsPerson(model, Identity(model, by))
             ? holder : null;
@@ -758,7 +764,7 @@ public static partial class Routing
             || AgentsHolding(model, [.. step.Where(a => !GoalRules.IsPerson(model, Identity(model, a.By)) && (person is null || GoalRules.Before(a, person)))]).Any(a => chain.Contains(a.Id));
     }
 
-    private static string? Identity(EstateModel model, string? principal) =>
+    internal static string? Identity(EstateModel model, string? principal) =>
         model.CurrentPrincipal(principal) is RecordEnvelope record ? model.Chain(record)[0] : principal;
 
     /// <summary>
@@ -814,15 +820,14 @@ public static partial class Routing
             return null;
         }
 
-        RecordEnvelope latest = model.Latest(assignment);
-        FlowRuns.StepRef? step = FlowRuns.StepOf(latest);
-        string? occurrence = StandingAgents.KeyOf(latest);
-        FlowRuns.ReviewRef? review = FlowRuns.ReviewOf(latest);
-        return Holding(model, order, step).LastOrDefault(a => StandingAgents.KeyOf(a) == occurrence && SameReview(FlowRuns.ReviewOf(a), review));
+        return HolderFor(model, order, model.Latest(assignment).Body);
+    }
 
-        static bool SameReview(FlowRuns.ReviewRef? one, FlowRuns.ReviewRef? other) =>
-            one is null ? other is null
-            : other is not null && one.Subject.Id == other.Subject.Id && one.Items.Order(StringComparer.Ordinal).SequenceEqual(other.Items.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+    /// <summary>The current holder of the exact step an assignment body carries.</summary>
+    internal static RecordEnvelope? HolderFor(EstateModel model, RecordEnvelope order, JsonElement body)
+    {
+        string key = HoldingKey(body);
+        return Holding(model, order).LastOrDefault(assignment => HoldingKey(assignment.Body) == key);
     }
 
     /// <summary>
