@@ -340,19 +340,17 @@ public sealed partial class ToolRegistry
                 Arguments(("goal", "Goal record id (ULID), any revision."), ("asOf", "The UTC time its triggers are evaluated at, for example 2026-12-01T00:00:00Z; the runtime's clock when omitted."), ("form", "text (the default) or json.")), "goal",
                 async (api, a, token) =>
                 {
-                    GoalDueResponse? due = await api.GoalDueAsync(Arg(a, "goal"), OptionalArg(a, "asOf"), token).ConfigureAwait(false);
+                    string goal = Arg(a, "goal");
+                    string? form = OptionalArg(a, "form");
+                    if (form is not (null or "text" or "json"))
+                        return new ToolCallResult($"form is text or json, not '{form}'.", true);
+
+                    GoalDueResponse? due = await api.GoalDueAsync(goal, OptionalArg(a, "asOf"), token).ConfigureAwait(false);
                     if (due is null)
-                    {
-                        return NotFound("goal", Arg(a, "goal"));
-                    }
+                        return NotFound("goal", goal);
 
                     bool problem = due.Json.ValueKind == JsonValueKind.Object && due.Json.TryGetProperty("problem", out _);
-                    return OptionalArg(a, "form") switch
-                    {
-                        null or "text" => new ToolCallResult(due.Text, problem),
-                        "json" => new ToolCallResult(due.Json.GetRawText(), problem),
-                        string other => new ToolCallResult($"form is text or json, not '{other}'.", true),
-                    };
+                    return new ToolCallResult(form == "json" ? due.Json.GetRawText() : due.Text, problem);
                 }),
             .. GoalControlTools(by),
             Write("goal_decide", "From 0.9.4: records the decision of a run's decision step by the acting principal, which holds the step's current assignment: the path or paths its transition takes, the reasons and the evidence by hash, as the result of that assignment, signed by its own device. The first decision of a round is final. Choosing a path performs nothing reserved and dispatches nothing; goal step takes the steps it makes eligible. A decision the flow requires of a person is refused for an agent, and a rule's decision is recorded by goal step, never here.",

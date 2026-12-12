@@ -35,6 +35,19 @@ public class DocsTests
             StringComparison.Ordinal);
     }
 
+    [Fact]
+    [Trait("Journey", "D07-A")]
+    public void GoalDueHelpDistinguishesOccurrenceTimeFromCurrentGrantAvailability()
+    {
+        string help = CliHarness.Ok("goal", "due", "--help").Out;
+        string text = string.Join(' ', help.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("--as-of to set the occurrence time", text, StringComparison.Ordinal);
+        Assert.Contains("declared needs", text, StringComparison.Ordinal);
+        Assert.Contains("the runtime's current time and local routing", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("same on every machine", text, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData("operator-guide.md", "A custody exception leaves the launch guard in force.")]
     [InlineData("install.md", "A custody exception leaves the launch guard in force.")]

@@ -8,7 +8,7 @@ namespace Vericairn.Cli;
 internal sealed class GoalDueCommand : Command
 {
     public GoalDueCommand(CommandContext context)
-        : base("due", "From 0.9.4: show a standing agent's occurrences as of an explicit UTC time: its state, each trigger and when it is next due, its period's caps and spend, its concurrency and failure pause, and each occurrence with its key and state (due, deferred with its reason, running, assigned, settled, disposed or held). The same on every machine for the same records and time; it records and starts nothing, and vericairn goal step carries one occurrence per call.")
+        : base("due", "From 0.9.4, show a standing agent's state, triggers and next due times, period caps and spend, concurrency and failure pause, and each occurrence with its key and state (due, deferred with its reason, running, assigned, settled, disposed or held). Use --as-of to set the occurrence time. It defaults to the runtime's current time. From 0.9.6, proposed standing agents also show their declared needs. Grant availability uses the runtime's current time and local routing. This command records and starts nothing. Use vericairn goal step to carry an occurrence.")
     {
         var operations = new GoalOperations(context);
         var shownArgument = new Argument<string?>("goal") { Description = "Goal record id (any revision); omit for the current goal.", Arity = ArgumentArity.ZeroOrOne };

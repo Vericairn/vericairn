@@ -65,7 +65,9 @@ public sealed class GoalsWorkspace : Document
     /// <summary>The pending selection read, for callers that need to wait for it.</summary>
     public Task SelectionTask { get; private set; } = Task.CompletedTask;
     private GoalListRow? selected;
+    private long selectionVersion;
     private string heading = string.Empty, objective = string.Empty, acceptance = string.Empty, next = string.Empty, note = Unavailable, flow = string.Empty;
+    private string? standingProposalPreview;
 
     /// <summary>The workspace over the API the shell holds now.</summary>
     public GoalsWorkspace(Func<IEstateApi?> api, Func<Func<CancellationToken, Task>, Task>? execute = null) : base("Goals", "goals")
@@ -83,10 +85,15 @@ public sealed class GoalsWorkspace : Document
         get => selected;
         set
         {
-            if (Set(ref selected, value))
+            if (!Set(ref selected, value)) return;
+            selectionVersion++;
+            if (!SelectionTask.IsCompleted)
             {
-                SelectionTask = execute is null ? ShowSafelyAsync() : execute(ShowAsync);
+                ClearDetails();
+                return;
             }
+
+            SelectionTask = execute is null ? ShowSafelyAsync() : execute(ShowAsync);
         }
     }
 
@@ -144,6 +151,16 @@ public sealed class GoalsWorkspace : Document
     /// <summary>True while the goal shown is a standing agent.</summary>
     public bool HasStanding => Standing.Count > 0;
 
+    /// <summary>The runtime's standing proposal preview, also read by the command line.</summary>
+    public string? StandingProposalPreview
+    {
+        get => standingProposalPreview;
+        private set { if (Set(ref standingProposalPreview, value)) Raise(nameof(HasStandingProposalPreview)); }
+    }
+
+    /// <summary>Whether there is a standing proposal preview to show.</summary>
+    public bool HasStandingProposalPreview => StandingProposalPreview is not null;
+
     /// <summary>From 0.9.4 (PROC-18), for a run, each step whose timing gates its start with its due time, before it runs.</summary>
     public ObservableCollection<DueRow> Due { get; } = [];
 
@@ -189,8 +206,10 @@ public sealed class GoalsWorkspace : Document
             : "Each goal from the runtime's records; the steps are routed from the runtime's machine. Activation, acceptance, funding, answers and steps are the sponsor's or an operator's, through vericairn goal and vericairn ask; this page shows them.";
         GoalListRow? chosen = Goals.FirstOrDefault(g => g.Id == keep) ?? Goals.FirstOrDefault(g => g.Status is not ("achieved" or "impossible" or "abandoned")) ?? Goals.FirstOrDefault();
         selected = chosen;
+        selectionVersion++;
         Raise(nameof(Selected));
-        await ShowAsync(cancellationToken).ConfigureAwait(true);
+        SelectionTask = ShowAsync(cancellationToken);
+        await SelectionTask.ConfigureAwait(true);
     }
 
     private async Task ShowSafelyAsync()
@@ -202,8 +221,9 @@ public sealed class GoalsWorkspace : Document
         }
     }
 
-    private async Task ShowAsync(CancellationToken cancellationToken)
+    private void ClearDetails()
     {
+        Heading = Objective = Acceptance = Next = Flow = string.Empty;
         Conditions.Clear();
         Steps.Clear();
         RunCards.Clear();
@@ -213,6 +233,7 @@ public sealed class GoalsWorkspace : Document
         Evaluations.Clear();
         Stops.Clear();
         Standing.Clear();
+        StandingProposalPreview = null;
         Due.Clear();
         Decisions.Clear();
         Proposed.Clear();
@@ -221,29 +242,57 @@ public sealed class GoalsWorkspace : Document
         Raise(nameof(HasDue));
         Raise(nameof(HasDecisions));
         Raise(nameof(HasProposed));
-        IEstateApi? estate = api();
-        if (selected is null || estate is null)
+    }
+
+    private async Task ShowAsync(CancellationToken cancellationToken)
+    {
+        ClearDetails();
+        // The shell runs one command at a time. Keep reading until the selected row is the one this command has read.
+        long version;
+        do
         {
-            Heading = Objective = Acceptance = Next = Flow = string.Empty;
-            return;
+            cancellationToken.ThrowIfCancellationRequested();
+            version = selectionVersion;
+            try
+            {
+                await ShowSelectionAsync(selected, version, cancellationToken).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (version != selectionVersion && !cancellationToken.IsCancellationRequested
+                && ClientFailure.FromException(exception) is not null)
+            {
+                // A newer selection also supersedes an earlier goal's read failure.
+            }
         }
+        while (version != selectionVersion);
+    }
+
+    private async Task ShowSelectionAsync(GoalListRow? selection, long version, CancellationToken cancellationToken)
+    {
+        IEstateApi? estate = api();
+        if (selection is null || estate is null) return;
 
         GoalPresentation view;
+        bool proposed;
         try
         {
-            string selectedId = selected.Id;
-            GoalResponse? goal = await estate.GoalAsync(selectedId, cancellationToken).ConfigureAwait(true);
-            NextResponse? routed = await estate.GoalNextAsync(selectedId, cancellationToken).ConfigureAwait(true);
-            if (selected?.Id != selectedId) return;
+            GoalResponse? goal = await estate.GoalAsync(selection.Id, cancellationToken).ConfigureAwait(true);
+            if (version != selectionVersion) return;
+            NextResponse? routed = await estate.GoalNextAsync(selection.Id, cancellationToken).ConfigureAwait(true);
+            if (version != selectionVersion) return;
             view = GoalPresentation.From(goal?.Json ?? default, routed?.Json ?? default);
+            proposed = goal?.Json is { ValueKind: JsonValueKind.Object } details
+                && details.TryGetProperty("status", out JsonElement lifecycle) && lifecycle.ValueKind == JsonValueKind.String
+                && lifecycle.ValueEquals("proposed");
             foreach (RunCardRow card in RunCardRow.From(routed?.Json ?? default)) RunCards.Add(card);
             Raise(nameof(HasRunCards));
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
-            Heading = selected.Title;
-            Objective = "The runtime did not answer: " + exception.Message;
-            Flow = string.Empty;
+            if (version == selectionVersion)
+            {
+                Heading = selection.Title;
+                Objective = "The runtime did not answer: " + exception.Message;
+            }
             return;
         }
 
@@ -307,6 +356,31 @@ public sealed class GoalsWorkspace : Document
         Raise(nameof(HasDue));
         Raise(nameof(HasDecisions));
         Raise(nameof(HasProposed));
+
+        if (proposed && view.Standing.Count > 0)
+        {
+            string preview;
+            try
+            {
+                GoalDueResponse? due = await estate.GoalDueAsync(selection.Id, cancellationToken: cancellationToken).ConfigureAwait(true);
+                preview = due?.Text ?? "The runtime did not give the standing proposal preview.";
+                if (due?.Json is { ValueKind: JsonValueKind.Object } report
+                    && report.TryGetProperty("goal", out JsonElement reportedGoal) && reportedGoal.ValueKind == JsonValueKind.Object)
+                {
+                    if (reportedGoal.TryGetProperty("status", out JsonElement status) && status.ValueKind == JsonValueKind.String
+                        && !status.ValueEquals("proposed")) return;
+                    if (reportedGoal.TryGetProperty("id", out JsonElement id) && id.ValueKind == JsonValueKind.String
+                        && !id.ValueEquals(view.Id))
+                        preview = "The goal changed while reading its standing proposal preview. Refresh to see the current proposal.";
+                }
+            }
+            catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException or NotSupportedException) && ClientFailure.FromException(exception) is null)
+            {
+                preview = "The standing proposal preview is unavailable. " + exception.Message;
+            }
+
+            if (version == selectionVersion) StandingProposalPreview = preview;
+        }
     }
 }
 
