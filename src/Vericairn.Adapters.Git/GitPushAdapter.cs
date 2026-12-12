@@ -87,6 +87,10 @@ public sealed class GitPushAdapter : IPushAdapter
             throw new ProviderRefusedException("The local branch or checked-out head moved.");
         string? remoteHead = Observe(directory, remote, branch);
         string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
+        // From 0.9.6 (FIX-204): the range is computed from the target's head as the remote holds it now, never from the clone's
+        // remote-tracking ref. A clone that lacks that commit has a stale ref, as after a merge it has not fetched: the push refuses here,
+        // before any range is computed, and names the fetch that brings the target's head into the clone.
+        if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
         if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
             throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
         // The newest complete recorded push of the branch that the remote branch still holds, else the merge base with the target: the
@@ -96,6 +100,62 @@ public sealed class GitPushAdapter : IPushAdapter
         basis ??= Read(directory, "merge-base", targetHead, head).Trim();
         if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
         return new(branch, target, head, basis, remoteHead, targetHead);
+    }
+
+    // Whether the clone holds the commit, by the real objects.
+    private bool HasCommit(string directory, string commit) =>
+        Invoke(directory, ["cat-file", "-e", commit + "^{commit}"]) is { Outcome: ProcessOutcome.Exited, ExitCode: 0 };
+
+    // From 0.9.6 (FIX-204): the refusal of a push whose clone lacks the target's remote head: "fetch first", with the exact command for
+    // this machine, through the clone's own remote for the declared address when it has one, or else from the address itself.
+    private ProviderRefusedException FetchFirst(string directory, string remote, string target)
+    {
+        // A remote's name is checked to be letters, digits and . _ - / alone; an address is quoted.
+        string source = RemoteName(directory, remote) ?? Quoted(remote);
+        string summary = $"Fetch first: the remote's head of the target branch {target} is a commit the registered clone does not hold, so the clone's "
+            + $"remote-tracking ref of {target} is behind and the exact push range cannot be computed. Nothing was pushed; fetch {target} into the registered clone, then push again.";
+        return ProviderRefusedException.FetchFirst(summary + $" Run: git -C {Quoted(directory)} fetch {source} {target}", summary);
+    }
+
+    // A path or address in double quotes, so that the command pastes as given in this platform's shell (Quoted(string, bool)).
+    private static string Quoted(string value) => Quoted(value, OperatingSystem.IsWindows());
+
+    /// <summary>
+    /// From 0.9.6 (FIX-204): a path or address in double quotes as the platform's shell reads it back exactly. A POSIX shell takes backslash,
+    /// double quote, dollar and backquote escaped; on Windows, where a backslash is the path separator and cmd and PowerShell take it as it
+    /// is, the value is quoted as it is (a Windows path cannot hold a double quote), and a double quote, were there one, is doubled.
+    /// </summary>
+    internal static string Quoted(string value, bool windows) => windows
+        ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+        : "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("$", "\\$", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal) + "\"";
+
+    // The name of the clone's remote whose address is the declared one, read from the clone's own configuration alone; null when none is.
+    private string? RemoteName(string directory, string remote)
+    {
+        ProcessResult result = Invoke(directory, ["config", "--get-regexp", @"^remote\..*\.url$"]);
+        if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) return null;
+        string wanted = Address(remote);
+        foreach (string line in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int split = line.IndexOf(' ', StringComparison.Ordinal);
+            if (split < 0) continue;
+            string key = line[..split];
+            string name = key["remote.".Length..^".url".Length];
+            if (name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/')
+                && string.Equals(Address(line[(split + 1)..].Trim()), wanted, StringComparison.OrdinalIgnoreCase))
+                return name;
+        }
+        return null;
+    }
+
+    // An address as two spellings of it compare: a local repository by its full path, either without a trailing separator or .git.
+    private static string Address(string address)
+    {
+        string trimmed = address.Trim();
+        if (Path.IsPathFullyQualified(trimmed) && !trimmed.Contains("://", StringComparison.Ordinal)) trimmed = Path.GetFullPath(trimmed);
+        trimmed = trimmed.TrimEnd('/', '\\');
+        return trimmed.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? trimmed[..^4] : trimmed;
     }
 
     // Whether the commit descends from the ancestor, by the real objects; a missing object or an unreadable answer is not ancestry.

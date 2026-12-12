@@ -266,6 +266,7 @@ internal sealed class PresenceNoticeReader
     private const int Kept = 32;
     private readonly Dictionary<string, Held> sessions = new(StringComparer.Ordinal);
     private readonly Queue<string> order = new();
+    private string? waitingOn;
 
     /// <summary>Whether a line shown, with or without a log's time before it, is the runtime's.</summary>
     internal static bool IsRuntimeLine(string? line)
@@ -418,11 +419,29 @@ internal sealed class PresenceNoticeReader
                 return null;
             case "prompt":
                 string hash = notice.ShortHash is null ? string.Empty : " (" + Sanitize(notice.ShortHash) + ")";
-                return new PresenceLine(notice.Kind, Runtime(notice.Text) + hash, true);
+                return new PresenceLine(notice.Kind, Runtime(notice.Text) + hash + Waiting(notice), true);
             default:
                 return new PresenceLine(notice.Kind, Runtime(notice.Text), false);
         }
     }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-204): after a prompt that names its device, the first on that device in this display, the device as the runtime names
+    /// it, marked as its words, and the client's own line that it waits for the person's presence there, and how long; nothing for a prompt
+    /// on the device already named, or from a runtime that names none.
+    /// </summary>
+    private string Waiting(PresenceNotice notice)
+    {
+        if (notice.Device is not { Length: > 0 } device || string.Equals(device, waitingOn, StringComparison.Ordinal)) return string.Empty;
+        waitingOn = device;
+        string named = notice.DeviceName is { Length: > 0 } name ? Sanitize(name) + " (" + Sanitize(device) + ")" : Sanitize(device);
+        return "\n" + RuntimeMarker + "asks on device " + named
+            + "\n" + WaitingLine;
+    }
+
+    /// <summary>From 0.9.6 (FIX-204): what a client says while a signature waits for the person's presence on the device named above it.</summary>
+    internal static readonly string WaitingLine = string.Create(CultureInfo.InvariantCulture,
+        $"Waiting for the person's presence on that device: a prompt can be slow to appear. This command keeps waiting while the prompt is open, up to {(int)ClientOperation.PresenceWait.TotalMinutes} minutes for each signature, and while the action progresses; if it stops waiting, it says how the action resumes.");
 
     // A notice of a session's kind whose shape the reader cannot check: a warning of the client's, then the runtime's text, marked.
     private static PresenceLine Unchecked(PresenceNotice notice, string why, bool status) =>

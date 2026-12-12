@@ -57,6 +57,66 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
+    public void AStaleRemoteTrackingRefOfTheTargetRefusesWithFetchFirstAndTheExactCommand()
+    {
+        // FIX-204 (decision 01M9GCJGEW16P1KNNQYDB22HMY): the clone's origin/main was behind the remote after a merge, and the push failed
+        // with "git could not establish the exact push range or remote head". It now refuses before any range is computed, says to fetch
+        // first and gives the exact command, which refreshes the remote-tracking ref; the range then starts from the remote's target head.
+        string upstream = Path.Combine(directory, "upstream");
+        Directory.CreateDirectory(upstream);
+        Git(upstream, "init", "--initial-branch=main");
+        File.WriteAllText(Path.Combine(upstream, "readme.txt"), "Initial content.\n");
+        Git(upstream, "add", "readme.txt");
+        Git(upstream, "commit", "-m", "Initial content");
+        string basis = Git(upstream, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--", upstream, remote);
+        Git(directory, "clone", "--", remote, repository);
+        // Another clone merges into main at the remote; this clone does not fetch it.
+        File.WriteAllText(Path.Combine(upstream, "merged.txt"), "Merged elsewhere.\n");
+        Git(upstream, "add", "merged.txt");
+        Git(upstream, "commit", "-m", "Merged elsewhere");
+        string merged = Git(upstream, "rev-parse", "HEAD");
+        Git(upstream, "push", "--", remote, "main");
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "addition.txt"), "Checked addition.\n");
+        Git(repository, "add", "addition.txt");
+        Git(repository, "commit", "-m", "Add checked content");
+        string head = Git(repository, "rev-parse", "HEAD");
+        Assert.Equal(basis, Git(repository, "rev-parse", "refs/remotes/origin/main"));
+        var adapter = Adapter();
+        string refs = Git(repository, "for-each-ref", "--format=%(refname) %(objectname)");
+        string objects = Git(repository, "count-objects", "-v");
+
+        ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() => adapter.Prepare(repository, remote, "work/change", "main", head, []));
+
+        // The refusal only reads: the clone's refs and objects are as they were, and its tracking ref still names the old head.
+        Assert.Equal(refs, Git(repository, "for-each-ref", "--format=%(refname) %(objectname)"));
+        Assert.Equal(objects, Git(repository, "count-objects", "-v"));
+
+        Assert.StartsWith("Fetch first: ", refused.SharedSummary, StringComparison.Ordinal);
+        Assert.Contains("Nothing was pushed", refused.SharedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain(repository, refused.SharedSummary, StringComparison.Ordinal);
+        Assert.EndsWith($" Run: git -C \"{repository}\" fetch origin main", refused.Message, StringComparison.Ordinal);
+
+        Git(repository, "-C", repository, "fetch", "origin", "main");
+        Assert.Equal(merged, Git(repository, "rev-parse", "refs/remotes/origin/main"));
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head, []);
+        Assert.Equal(merged, plan.TargetHead);
+        Assert.Equal(basis + ".." + head, plan.Range);
+    }
+
+    [Theory]
+    [InlineData(false, "/home/a b/clone \"x\" $HOME `id`", "\"/home/a b/clone \\\"x\\\" \\$HOME \\`id\\`\"")]
+    [InlineData(true, @"C:\Users\a b\clone", "\"C:\\Users\\a b\\clone\"")]
+    [InlineData(true, @"\\server\share\clone", "\"\\\\server\\share\\clone\"")]
+    public void TheFetchFirstCommandQuotesThePathForThePlatformsShell(bool windows, string path, string quoted)
+    {
+        // FIX-204 and lesson L-044: a Windows path keeps its backslashes, as cmd and PowerShell read them; a POSIX shell gets its escapes.
+        // Both are checked on every platform.
+        Assert.Equal(quoted, GitPushAdapter.Quoted(path, windows));
+    }
+
+    [Fact]
     public void AWorktreePushScansFromTheRegisteredCloneAndLeavesItOnMain()
     {
         (string worktree, string basis, string head) = StartWorktree();

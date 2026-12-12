@@ -590,6 +590,10 @@ public sealed class EstateSession : IDisposable
         WorkingTreeLock held = writeLock ?? throw new InvalidOperationException("This session is read-only.");
         // A writer's judgment reads the tree afresh, and whatever it writes leaves no kept model behind (FIX-148): the drop once the lock is
         // held raises the generation after the lock shows as entered, so a load on another thread that found it free keeps nothing.
+        // From 0.9.6 (FIX-204) an operation that takes the lock to write has begun writing, and its client waits for its answer; one whose
+        // client already stopped waiting, having said that nothing was written, writes nothing.
+        if (!ClientOperationActivity.Commit())
+            throw new WorkingTreeLockException("The command stopped waiting before this write, so nothing is written; run the same command again.");
         Drop();
         WorkingTreeLock.Hold hold = held.Enter();
         Drop();

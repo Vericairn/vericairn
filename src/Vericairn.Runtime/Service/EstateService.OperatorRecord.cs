@@ -56,9 +56,17 @@ public sealed partial class EstateService
     public OperatorRecordResponse OperatorRecord(OperatorRecordRequest request) => OperatorRecord(request, CancellationToken.None);
 
     /// <inheritdoc />
-    /// <remarks>The token also reaches the action itself, which stops at its next recorded step, before any merge; the same input resumes it.</remarks>
+    /// <remarks>
+    /// The token also reaches the action itself, which stops at its next recorded step, before any merge; the same input resumes it. From
+    /// 0.9.6 (FIX-204) so does the command's deadline: once it passes, the action stops at its next recorded step and says so, and a change
+    /// it carries stops at its next safe point before dispatch, never during a dispatched effect.
+    /// </remarks>
     public Task<OperatorRecordResponse> OperatorRecordAsync(OperatorRecordRequest request, CancellationToken cancellationToken = default) =>
-        ClientOperation.RunSynchronousAsync(nameof(OperatorRecord), () => OperatorRecord(request, cancellationToken), true, this, cancellationToken);
+        ClientOperation.RunSynchronousAsync(nameof(OperatorRecord), () =>
+        {
+            using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(cancellationToken);
+            return OperatorRecord(request, cooperating.Token);
+        }, true, this, cancellationToken);
 
     /// <summary>Records and carries the operator's record; cancellation stops it at its next recorded step, before any merge, and the same input resumes it.</summary>
     public OperatorRecordResponse OperatorRecord(OperatorRecordRequest request, CancellationToken cancellationToken)
@@ -66,6 +74,8 @@ public sealed partial class EstateService
         ArgumentNullException.ThrowIfNull(request);
         string identity = "operator-record";
         string resume = OperatorResume(request);
+        // From 0.9.6 (FIX-204): if its client stops waiting all the same, it says the action resumes with the same command.
+        ClientOperationActivity.Then(OperatorResumes + resume);
         OperatorCheckpoint? checkpoint = null;
         RecordDraft? ownDraft = null;
         RecordWritten? written = null;
@@ -418,6 +428,9 @@ public sealed partial class EstateService
         }
         catch (OperationCanceledException)
         {
+            // From 0.9.6 (FIX-204) the command's deadline stops the action as a person's interruption does, at its next recorded step.
+            if (ClientOperationActivity.StopRequested)
+                return Answer("stopped", DeadlineStopped, false, OperatorResumes + resume, change);
             return Answer("stopped", "The request was interrupted after its current step; no further effect was requested.", false,
                 "Wait for the current operation to settle, then " + resume, change);
         }
@@ -436,6 +449,11 @@ public sealed partial class EstateService
 
         OperatorRecordResponse Stopped(ChangeResponse latest)
         {
+            // From 0.9.6 (FIX-204) a change stopped at the command's deadline requested no effect: the action resumes with the same command,
+            // whose change retry names its reconciliation when the change recorded its intent.
+            if (latest.Problem?.Code == DeadlineStopCode)
+                return Answer("stopped", latest.Message, false, OperatorResumes + resume
+                    + (latest.Operation is null ? string.Empty : $" --reconciliation \"{DeadlineReconciliation}\""), latest);
             string next = latest.Operation is null ? "Resolve the refusal and " + resume
                 : latest.Status is "known-failure" or "canceled" && QueuedMergeOperation(latest.Operation)
                     ? $"Observe the queued merge with vericairn changes observe --operation {latest.Operation.Id} --by {request.By}, which records it if the queue merged it since; otherwise resolve the known failure, then {resume} --reconciliation <explanation>"
@@ -548,7 +566,11 @@ public sealed partial class EstateService
     /// <inheritdoc />
     /// <remarks>The token also reaches the observation, which stops at its next recorded step; the same request resumes it.</remarks>
     public Task<OperatorRecordResponse> OperatorFinishAsync(OperatorFinishRequest request, CancellationToken cancellationToken = default) =>
-        ClientOperation.RunSynchronousAsync(nameof(OperatorFinish), () => OperatorFinish(request, cancellationToken), true, this, cancellationToken);
+        ClientOperation.RunSynchronousAsync(nameof(OperatorFinish), () =>
+        {
+            using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(cancellationToken);
+            return OperatorFinish(request, cooperating.Token);
+        }, true, this, cancellationToken);
 
     /// <summary>Finishes this clone's unfinished operator action from its own records once its recorded merge's target checks pass.</summary>
     public OperatorRecordResponse OperatorFinish(OperatorFinishRequest request, CancellationToken cancellationToken)
@@ -576,6 +598,8 @@ public sealed partial class EstateService
         }
         catch (OperationCanceledException)
         {
+            if (ClientOperationActivity.StopRequested)
+                return new(identity, "stopped", DeadlineStopped, false, "The action resumes with the same command: finish again.");
             return new(identity, "stopped", "The request was interrupted after its current step; no further effect was requested.", false,
                 "Wait for the current observation to settle, then finish again.");
         }
@@ -877,6 +901,10 @@ public sealed partial class EstateService
             return checks.Any(c => c.Head != head || c.Status == "unknown" || c.Status == "completed" && c.Conclusion != "success") ? "failed" : "pending";
         }
     }
+
+    // From 0.9.6 (FIX-204): what an operator action stopped at its command's deadline says, and how its next step begins.
+    private const string DeadlineStopped = "The command's deadline passed, so the action stopped at its next recorded step; no further effect was requested.";
+    private const string OperatorResumes = "The action resumes with the same command: ";
 
     private static string OperatorResume(OperatorRecordRequest request)
     {

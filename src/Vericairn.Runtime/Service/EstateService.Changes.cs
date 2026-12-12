@@ -48,6 +48,14 @@ public sealed partial class EstateService
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
         internal string? StopBaseIdentity { get; init; }
+        // From 0.9.6 (FIX-204): the dispatched effect or observation its client waits for, from its dispatch until the command answers.
+        internal IDisposable? InFlight { get; set; }
+    }
+
+    // From 0.9.6 (FIX-204): the command's deadline passed at a safe point before dispatch, while the change was at this stage.
+    private sealed class ChangeDeadlineException(string stage) : Exception("The command's deadline passed before dispatch.")
+    {
+        internal string Stage { get; } = stage;
     }
 
     private sealed class ChangeWriteException(Problem problem) : Exception("The operation record could not be stored.")
@@ -75,6 +83,7 @@ public sealed partial class EstateService
         {
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             ISecretScanner scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
+            BeforeDispatch(claim, "observing the remote heads and computing the push range");
             string directory = ChangeClone(claim.Configuration);
             string remote = claim.Configuration.Provider.PushRemote(claim.Configuration.Destination);
             // FIX-154: the scan covers every commit the target does not hold: it begins at the head of the newest complete recorded push
@@ -97,9 +106,11 @@ public sealed partial class EstateService
             target["base"] = plan.Base;
             target["remoteHead"] = plan.RemoteHead ?? string.Empty;
             target["targetHead"] = plan.TargetHead;
+            BeforeDispatch(claim, "scanning exactly the push's commits");
             SecretScan scan = scanner.Scan(directory, plan);
             claim.Body["scan"] = JsonSerializer.SerializeToNode(scan, ChangeJson);
             if (!scan.Passed(plan)) throw new ProviderRefusedException("The scan of exactly the push's commits did not pass.");
+            BeforeDispatch(claim, "checking the push's commit messages and disclosures");
             string? warned = CheckPushedMessages(claim, adapter, directory, plan);
             RefuseHeldDisclosure(claim, adapter, directory, plan);
             RefusePublicOutsideRecords(claim, adapter, directory, plan);
@@ -113,6 +124,7 @@ public sealed partial class EstateService
                 throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
+            ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
             adapter.Push(directory, remote, plan, scan, recorded, request.Worktree);
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
@@ -325,6 +337,7 @@ public sealed partial class EstateService
         byte[] openingPayload = JsonSerializer.SerializeToUtf8Bytes(new { request.Title, request.Body });
         return ChangeEffect(request.Product, request.Repository, request.By, "change-open", request.Branch, request.Head, request.Reconciliation, claim =>
         {
+            BeforeDispatch(claim, "finding the scanned push of the head to open");
             lock (gate)
             {
                 RecordEnvelope? push = ScannedPush(claim, request.Branch, request.Head);
@@ -336,6 +349,7 @@ public sealed partial class EstateService
             PresenceEffectAhead();
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
+            ClientOperationActivity.Report("opening the pull request, within the host's own bound");
             ChangeReceipt receipt = claim.Configuration.Provider.Open(claim.Configuration.Destination, request.Branch,
                 claim.Configuration.Target, request.Head, request.Title, request.Body);
             if (receipt.PullRequest is null) throw new ProviderUncertainException("The opening has no confirmed pull-request identity.");
@@ -356,6 +370,7 @@ public sealed partial class EstateService
         return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
         {
             if (claim.Configuration.Required.Count == 0) throw new ProviderRefusedException("No required checks are declared on the product.");
+            BeforeDispatch(claim, "observing the pull request and its checks before the merge");
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
             bool pinnedToQueue = QueuedMerge(claim.Body);
             MergeQueueObservation? queue = null;
@@ -382,6 +397,7 @@ public sealed partial class EstateService
                     ? "The pull request is already merged; observe the original merge with vericairn changes observe --operation " + claim.Written.Id + ", which records the queue's outcome."
                     : "The pull request is absent, closed, targets another branch or its head moved.");
             if (refused.Count > 0) throw new ProviderRefusedException(string.Join(" ", refused));
+            BeforeDispatch(claim, "checking the merge's scanned push and message");
             if (!WholeQueue(queue))
                 throw new ProviderRefusedException("Whether the target branch requires a merge queue could not be observed completely; nothing was merged.");
             if (queue.Required && claim.Body["target"]!["mergeQueue"]?.GetValue<string>() == "none")
@@ -422,6 +438,7 @@ public sealed partial class EstateService
             PresenceEffectAhead();
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
+            ClientOperationActivity.Report("merging the pinned head, within the host's own bound");
             // Where the estate checks commit messages, the merge commit is created with exactly the message checked (CODE-81).
             ChangeReceipt receipt = message is null ? claim.Configuration.Provider.Merge(claim.Configuration.Destination, pull.Number, request.Head)
                 : claim.Configuration.Provider.Merge(claim.Configuration.Destination, pull.Number, request.Head, message);
@@ -478,6 +495,7 @@ public sealed partial class EstateService
         PresenceEffectAhead();
         DispatchChange(claim);
         claim.EffectMayHaveStarted = true;
+        ClientOperationActivity.Report("enqueuing the pinned head, within the host's own bound");
         ChangeReceipt receipt = claim.Configuration.Provider.Enqueue(claim.Configuration.Destination, number, claim.Head);
         if (receipt.PullRequest != number) throw new ProviderUncertainException("The enqueue was requested but its pull request was not confirmed.");
         return ObserveQueuedMerge(claim);
@@ -782,10 +800,16 @@ public sealed partial class EstateService
                 changeEffects.Add(claim.Identity);
             }
 
+            // From 0.9.6 (FIX-204) an observation stopped by its deadline stops only before it observes the host, saying what it recorded;
+            // the same command observes it again.
+            ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
+            if (ClientOperationActivity.StopRequested && request.Cancel is null) return ObservationDeadlineStop(claim, bridged: false);
+
             // A queued merge whose place in the merge queue was confirmed waits there as dispatched; the queue's outcome settles it (CODE-71).
             bool waiting = claim.Status == "dispatched" && claim.Action == "change-merge" && QueuedMerge(claim.Body) && request.Cancel is null;
             if (waiting) lock (gate) waiting = QueuedConfirmed(session.Load(), claim);
-            if (claim.Status is "not-started" or "dispatched" && !waiting)
+            bool bridged = claim.Status is "not-started" or "dispatched" && !waiting;
+            if (bridged)
             {
                 ExpectPresence(request.By, [OperationSignature(claim.Action, "uncertain", OperationKey(EstateServiceValues.Element(claim.Body)))], "the original intent has no confirmed outcome, so it is recorded as uncertain first");
                 FinishChange(claim, "uncertain", "The original intent has no confirmed outcome; reconcile it by observation before any retry.");
@@ -804,6 +828,7 @@ public sealed partial class EstateService
             if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
             bool confirmed;
             RecordWritten observation;
+            if (ClientOperationActivity.StopRequested) return ObservationDeadlineStop(claim, bridged);
             if (action == "change-push")
             {
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
@@ -862,7 +887,14 @@ public sealed partial class EstateService
             return claim is null ? ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.")
                 : ChangeAnswer(claim, false, "The observation is incomplete; the original outcome has not been changed.") with { CheckStatus = "uncertain" };
         }
-        finally { if (claim is not null) lock (gate) changeEffects.Remove(claim.Identity); }
+        finally
+        {
+            if (claim is not null)
+            {
+                claim.InFlight?.Dispose();
+                lock (gate) changeEffects.Remove(claim.Identity);
+            }
+        }
     }
 
     private ChangeResponse ChangeEffect(string product, string? repository, string by, string action, string name, string head, string? reconciliation,
@@ -871,6 +903,10 @@ public sealed partial class EstateService
         ChangeClaim? claim = null;
         try
         {
+            // From 0.9.6 (FIX-204): once the command's deadline has passed, as when an operator action reaches its next step late, no new
+            // intent is recorded.
+            if (ClientOperationActivity.StopRequested)
+                return ChangeProblem(DeadlineStopCode, "The command's deadline passed before this change recorded its intent; nothing was recorded or dispatched. Run the same command again.");
             lock (gate)
             {
                 RequireChangeAuthority(by);
@@ -953,9 +989,11 @@ public sealed partial class EstateService
                 }
                 changeEffects.Add(claim.Identity);
             }
+            ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
             return effect(claim);
         }
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
+        catch (ChangeDeadlineException stop) { return DeadlineStop(claim!, stop.Stage); }
         catch (ProviderRefusedException exception)
         {
             // The detailed checkout refusal belongs to this machine. The operation receipt can be read by a remote caller too.
@@ -983,8 +1021,65 @@ public sealed partial class EstateService
                     claim.EffectMayHaveStarted ? "The outcome could not be recorded completely; observe the original identity before any retry."
                         : "The prerequisites could not be completed; no repository effect was requested.");
         }
-        finally { if (claim is not null) lock (gate) changeEffects.Remove(claim.Identity); }
+        finally
+        {
+            if (claim is not null)
+            {
+                claim.InFlight?.Dispose();
+                lock (gate) changeEffects.Remove(claim.Identity);
+            }
+        }
     }
+
+    /// <summary>The problem code of a change that stopped at a safe point before dispatch, its command's deadline having passed (FIX-204).</summary>
+    internal const string DeadlineStopCode = "operation.deadline";
+
+    /// <summary>The reconciliation a retry of a change stopped at its deadline before dispatch gives, which its answer names (FIX-204).</summary>
+    internal const string DeadlineReconciliation = "The earlier attempt stopped at its command's deadline before dispatch; no repository effect was requested.";
+
+    // From 0.9.6 (FIX-204): a safe point before dispatch. The client is told the stage; once the command's deadline has passed, the change
+    // stops here, where nothing has been dispatched, and records that no repository effect was requested (DeadlineStop).
+    private static void BeforeDispatch(ChangeClaim claim, string stage)
+    {
+        ClientOperationActivity.Report(stage);
+        if (!claim.EffectMayHaveStarted && ClientOperationActivity.StopRequested) throw new ChangeDeadlineException(stage);
+    }
+
+    // From 0.9.6 (FIX-204): the intent stopped at its deadline before dispatch is settled as a known failure that requested no effect, and
+    // the answer carries its operation and how the same command runs again.
+    private ChangeResponse DeadlineStop(ChangeClaim claim, string stage)
+    {
+        string summary = $"Stopped before dispatch: the command's deadline passed while {stage}; no repository effect was requested.";
+        ChangeResponse stopped = TryFinishChange(claim, "known-failure", summary);
+        if (stopped.Status != "known-failure") return stopped;
+        string message = summary + $" Nothing was dispatched, so the same command can run again with --reconciliation \"{DeadlineReconciliation}\", as every retry of a known failure gives one.";
+        return stopped with { Message = message, Problem = new(DeadlineStopCode, message, []) };
+    }
+
+    // From 0.9.6 (FIX-204): an observation that stopped at its deadline before it observed the host, saying exactly what it recorded: nothing,
+    // or, for an intent with no confirmed outcome, the uncertain revision every observation records first, with its dispatch time.
+    private static ChangeResponse ObservationDeadlineStop(ChangeClaim claim, bool bridged)
+    {
+        string recorded = bridged
+            ? $"after it recorded the original operation as uncertain (revision {claim.Written.Id}), as observation records first for an intent with no confirmed outcome, and before it observed the host"
+            : "before it recorded or observed anything; the original operation is unchanged";
+        string message = $"The command's deadline passed {recorded}. Observe it again with the same command: {ObserveStep(claim)}.";
+        return ChangeAnswer(claim, false, message) with { CheckStatus = "uncertain", Problem = new(DeadlineStopCode, message, []) };
+    }
+
+    // From 0.9.6 (FIX-204): what a change's latest record needs if its client stops waiting all the same, by the status it records.
+    private static string ChangeStopStep(ChangeClaim claim) => claim.Status switch
+    {
+        "not-started" => $"Operation {claim.Written.Id} is recorded not-started. Its rerun is refused until it is settled: observe it with {ObserveStep(claim)}, "
+            + $"and if the host shows no effect, the operator cancels it with vericairn changes observe --operation {claim.Written.Id} --by <operator-id> --cancel \"No effect: the command stopped before dispatch.\"; "
+            + "the same command then runs again with --reconciliation",
+        "dispatched" or "uncertain" => $"Operation {claim.Written.Id} is recorded {claim.Status}; observe it with {ObserveStep(claim)}",
+        "known-failure" or "canceled" => $"Operation {claim.Written.Id} is recorded {claim.Status}; the same command runs again with --reconciliation",
+        _ => $"Operation {claim.Written.Id} is recorded {claim.Status}",
+    };
+
+    // The command that observes a recorded change, named to the client in case it stops waiting (FIX-204).
+    private static string ObserveStep(ChangeClaim claim) => $"vericairn changes observe --operation {claim.Written.Id} --by {claim.By}";
 
     private ChangeConfiguration ChangeConfigurationFor(EstateModel model, string product, string? key, bool currentDeclaration)
     {
@@ -1062,6 +1157,9 @@ public sealed partial class EstateService
 
     private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true)
     {
+        // From 0.9.6 (FIX-204) the last safe point of an effect: after its dispatch record the effect and its observation run to their own
+        // bounds, and the client waits for them however long the command has run.
+        if (claim.Action != "change-observe") BeforeDispatch(claim, "recording the dispatch");
         lock (gate)
         {
             RequireChangeAuthority(claim.By);
@@ -1072,6 +1170,7 @@ public sealed partial class EstateService
             }
             claim.Body["dispatchedAt"] = Now();
             SaveChange(claim, "dispatched");
+            claim.InFlight ??= ClientOperationActivity.Dispatched();
         }
     }
 
@@ -1256,6 +1355,7 @@ public sealed partial class EstateService
         }
         try
         {
+            ClientOperationActivity.Report("observing the host (" + kind + "), within its own bound");
             T result = observe(observation);
             FinishChange(observation, result is null || observation.Body["target"]!["complete"]?.GetValue<string>() == "false" ? "uncertain" : "observed-success",
                 "The host observation was recorded; missing facts and incomplete inventories remain uncertain.");
@@ -1267,6 +1367,7 @@ public sealed partial class EstateService
             TryFinishChange(observation, "uncertain", "The host could not be observed completely; no successful checks are inferred.");
             throw new ProviderUncertainException("The observation is incomplete.");
         }
+        finally { observation.InFlight?.Dispose(); }
     }
 
     private ChangeResponse ObserveChangeTarget(ChangeClaim claim, string commit)
@@ -1340,6 +1441,7 @@ public sealed partial class EstateService
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;
         claim.Written = saved.Written!;
+        if (claim.Action != "change-observe") ClientOperationActivity.Wrote(claim.Written.Id, ChangeStopStep(claim));
     }
 
     private void FinishChange(ChangeClaim claim, string status, string summary)

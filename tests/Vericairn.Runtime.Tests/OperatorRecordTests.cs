@@ -241,6 +241,40 @@ public sealed class OperatorRecordTests
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
+    // FIX-204 (decision 01M9JRWET1HRMXKNP3FBAGZBDE): an operator action past its deadline stops its push at the next safe point before
+    // dispatch, recording that no effect was requested, and says the action resumes with the same command, which then pushes.
+    [Fact]
+    public async Task AnOperatorRecordPastItsDeadlineStopsBeforeDispatchAndResumesWithTheSameCommand()
+    {
+        using var f = new Fixture();
+        var clock = new ClientClock();
+        f.Service.OperationClock = clock;
+        f.OnStep = step =>
+        {
+            if (step != "scan") return;
+            clock.Elapse(ClientOperation.Deadline(nameof(EstateService.OperatorRecord), mayHaveEffect: true) + ClientOperation.StallLimit + TimeSpan.FromMinutes(1));
+            Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout));
+        };
+
+        OperatorRecordResponse stopped = await f.Service.OperatorRecordAsync(f.Request, TestContext.Current.CancellationToken)
+            .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("stopped", stopped.Status);
+        Assert.Equal(EstateService.DeadlineStopCode, stopped.Change?.Problem?.Code);
+        Assert.Equal("known-failure", stopped.Change?.Status);
+        Assert.StartsWith("The action resumes with the same command: vericairn operator record acceptance --by " + f.Estate.OperatorId, stopped.NextStep, StringComparison.Ordinal);
+        Assert.EndsWith(" --reconciliation \"" + EstateService.DeadlineReconciliation + "\"", stopped.NextStep, StringComparison.Ordinal);
+        Assert.Equal(0, f.Remote.Pushes);
+
+        f.OnStep = null;
+        f.Reopen();
+        OperatorRecordResponse resumed = f.Run(EstateService.DeadlineReconciliation);
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
+        Assert.Equal(1, f.Remote.Pushes);
+        Assert.Single(f.Service.Session.Load().OfType("acceptance"));
+    }
+
     // FIX-154: operator record pushes through the same step as changes push, first and when resumed: the base chosen from the records
     // is passed to the adapter and recorded as the push's basis, a retry finds it again, and the merge takes only that complete push.
     [Fact]
@@ -1387,9 +1421,12 @@ public sealed class OperatorRecordTests
             service.Providers.Register(Remote);
             return service;
         }
+        // From 0.9.6 (FIX-204): told each step as it begins, as a slow step is.
+        internal Action<string>? OnStep { get; set; }
         internal void Step(string step)
         {
             Events.Add(step);
+            OnStep?.Invoke(step);
             if (Fail == step) throw new ProviderRefusedException("The controlled " + step + " step refused.");
         }
         public void Dispose() { Service.Dispose(); Estate.Dispose(); }

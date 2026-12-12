@@ -57,6 +57,15 @@ public sealed record PresenceNotice(long Sequence, string Kind, string Action, i
     /// approving.
     /// </summary>
     public string? ShortHash { get; init; }
+
+    /// <summary>
+    /// From 0.9.6 (FIX-204): for a <c>prompt</c>, the id of the admitted device whose owner's presence it waits for, so that a client can
+    /// say where the person is asked; null for every other notice and from a runtime that predates it.
+    /// </summary>
+    public string? Device { get; init; }
+
+    /// <summary>From 0.9.6 (FIX-204): for a <c>prompt</c>, that device's recorded name, when it has one; null otherwise.</summary>
+    public string? DeviceName { get; init; }
 }
 
 /// <summary>
