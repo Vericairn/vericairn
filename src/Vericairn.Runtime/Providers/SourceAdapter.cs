@@ -84,7 +84,7 @@ public sealed record RecordOrigins(bool Shallow, IReadOnlyDictionary<string, str
 /// <param name="Change">added, modified or removed.</param>
 public sealed record SourceChange(string Path, string Change);
 
-/// <summary>From 0.9.6 (FIX-208): how a clone's history holds a forty-digit commit id that a document names.</summary>
+/// <summary>From 0.9.7 (FIX-208): how a clone's history holds a forty-digit commit id that a document names.</summary>
 public enum CommitPublication
 {
     /// <summary>A remote-tracking branch or a tag of the clone reaches the commit.</summary>
@@ -100,7 +100,7 @@ public enum CommitPublication
     Unknown,
 }
 
-/// <summary>From 0.9.6 (FIX-208): what a clone shows of the commit ids a document names, read without fetching or changing it.</summary>
+/// <summary>From 0.9.7 (FIX-208): what a clone shows of the commit ids a document names, read without fetching or changing it.</summary>
 /// <param name="Origin">The clone's origin URL as its configuration names it, or null when it names none the adapter reads.</param>
 /// <param name="Commits">Each id asked about, with how the clone's history holds it.</param>
 public sealed record CommitPublications(string? Origin, IReadOnlyDictionary<string, CommitPublication> Commits);
@@ -163,7 +163,7 @@ public interface ISourceAdapter
 
     /// <summary>
     /// The regular files under the given directories at an exact commit of this repository's local history, read without checkout,
-    /// fetch or change: top-level directories, and from 0.9.6 (FIX-208) relative paths of directories below them, such as a release's
+    /// fetch or change: top-level directories, and from 0.9.7 (FIX-208) relative paths of directories below them, such as a release's
     /// documentation set. Null when unsupported, when the commit is absent, or when the history is shallow or unreadable.
     /// </summary>
     IReadOnlyList<SourceFile>? ReadTreeAtCommit(string root, string commit, IReadOnlyList<string> directories) => null;
@@ -228,7 +228,7 @@ public interface ISourceAdapter
     IReadOnlyList<SourceChange>? ChangedPaths(string root, string baseCommit, string head) => null;
 
     /// <summary>
-    /// From 0.9.6 (FIX-208): whether a remote-tracking branch or a tag of the repository holding the path reaches each commit id, with
+    /// From 0.9.7 (FIX-208): whether a remote-tracking branch or a tag of the repository holding the path reaches each commit id, with
     /// the clone's origin URL, read without fetching or changing the repository: the local stand-in for "pushed", so that a document
     /// names no commit only one machine holds. Null when unsupported or when an id is not forty lower-case hexadecimal digits; throws
     /// <see cref="ProviderRefusedException"/>, saying why, when the path is in no repository or its history cannot be read safely, such

@@ -1921,7 +1921,7 @@ func signRecord(_ blobPath: String, _ reason: String?) -> Never {
 // MARK: - Commands
 
 /// The helper's version (see the header): the release whose helper this is.
-let helperVersion = "0.9.6"
+let helperVersion = "0.9.7"
 
 /// The commands a release build of the helper serves, in the canonical order `version` lists them; a test build's hooks are not among them.
 let helperCommands = ["available", "create", "public", "session", "sign", "sign-record", "version"]

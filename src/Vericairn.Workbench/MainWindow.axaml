@@ -55,7 +55,7 @@
       </MenuItem>
     </Menu>
 
-    <!-- From 0.9.6 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
+    <!-- From 0.9.7 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
          (MainWindow.OnTargetBarSized), so Cmd+G (Ctrl+G) always lands in a box in view; the context beside it takes two short rows: the
          estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. At the default width the usual
          context shows in full; where a part does not fit it shortens with an ellipsis, the last in its row first, and its tooltip gives it
@@ -155,7 +155,7 @@
           <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
         </StackPanel>
 
-        <!-- From 0.9.6 (FIX-205) Home's summary scrolls, and while a tab is open beside it, it takes the top third and the documents the
+        <!-- From 0.9.7 (FIX-205) Home's summary scrolls, and while a tab is open beside it, it takes the top third and the documents the
              rest (MainWindow.ApplyCenter), so a document opened from Home is never drawn below the window's edge. -->
         <Grid Grid.Row="1" Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
           <Border Grid.Row="0" Name="HomePanel" IsVisible="{Binding HomeSelected}" Padding="8" AutomationProperties.Name="Home">
@@ -253,14 +253,14 @@
             </ScrollViewer>
           </Border>
           <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" AutomationProperties.Name="Documents">
-            <!-- From 0.9.6 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
+            <!-- From 0.9.7 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
             <TabControl.ItemContainerTheme>
               <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
                 <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
               </ControlTheme>
             </TabControl.ItemContainerTheme>
             <TabControl.ItemTemplate>
-              <!-- From 0.9.6 (FIX-205) every center tab closes by its own control, docked inside the header with the title shortened before it,
+              <!-- From 0.9.7 (FIX-205) every center tab closes by its own control, docked inside the header with the title shortened before it,
                    and the open one by Cmd+W (Ctrl+W). -->
               <DataTemplate x:DataType="local:Document">
                 <DockPanel LastChildFill="True">

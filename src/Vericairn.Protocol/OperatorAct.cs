@@ -20,7 +20,7 @@ public sealed record OperatorActItem(string Id, string Kind, string By, string T
     public OperatorActChoice Choose(string choice = "sign", string? reason = null) => new(Id, choice, Subject, Basis, RecommendationHash, reason);
 
     /// <summary>
-    /// From 0.9.6 (FIX-202): the work-order key the item is about, for a step's close, a milestone's acceptance or a milestone result's
+    /// From 0.9.7 (FIX-202): the work-order key the item is about, for a step's close, a milestone's acceptance or a milestone result's
     /// acceptance; null for any other item. A key names an item only when it names exactly one, ready or held.
     /// </summary>
     public string? Key { get; init; }
@@ -36,7 +36,7 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
     public bool Ok => Problem is null;
 
     /// <summary>
-    /// From 0.9.6 (FIX-202): the operator's items that are not offered, apart from the ready ones: each step operator close holds, and
+    /// From 0.9.7 (FIX-202): the operator's items that are not offered, apart from the ready ones: each step operator close holds, and
     /// each release candidate, milestone or milestone result whose reviews or outcome hold it, with what holds it and what clears it.
     /// A held item is never chosen.
     /// </summary>

@@ -27,10 +27,14 @@ internal sealed class RunEstate : IDisposable
     public const string Brief = """{"outcome":"A widget.","sources":[],"permittedChanges":["path:widget/"],"prohibitedEffects":["no publication"],"workspace":["widget repository, a work branch"],"limits":[],"expectedOutputs":["widget"],"reviewCriteria":["the tests pass"],"recovery":"Record a result."}""";
 
     private static readonly string[] GitIdentity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
+    private readonly FileKeyStore keys;
+    private readonly FileStream standInOwner;
+    private Task? cleanup;
 
     public RunEstate(string budget = """{"wallMinutes":60,"attemptsPerStep":3}""", bool keepOperatorKey = false, WorkerOptions? options = null, string? brief = null, long recordFormat = 2, string workspaceVisibility = "private")
     {
         TestPrerequisites.RequireGit();
+        keys = new FileKeyStore(VericairnHome.Path());
         Estate = new TestEstate(recordFormat);
         Scratch = Path.Combine(Path.GetTempPath(), "vericairn-run-" + Ulid.NewUlid().Value);
         Directory.CreateDirectory(Scratch);
@@ -59,7 +63,7 @@ internal sealed class RunEstate : IDisposable
         Ok(Service.DeviceAdmit(new AdmitRequest(BuilderDevice, Estate.OperatorId, "The builder signs its attempts and results.")));
         if (!keepOperatorKey)
         {
-            new FileKeyStore(VericairnHome.Path()).Remove(OperatorDevice);
+            keys.Remove(OperatorDevice);
         }
 
         Goal = Ok(Service.GoalPropose(new GoalProposeRequest(Estate.OperatorId, Json($$$"""{"title":"Build the widget","objective":"Ship the widget.","completion":[{"record":{"type":"work-order","fields":{"key":"W-1"},"state":"accepted"}}],"constraints":["no change outside the widget"],"kind":"finite","sponsor":"{{{Estate.OperatorId}}}","budget":{{{budget}}},"plan":{"policy":"proposed-by-planner","approval":"sponsor-approves"},"inputs":[]}""")))).Id;
@@ -77,6 +81,7 @@ internal sealed class RunEstate : IDisposable
         RepositoryClones.Register(Service.Session.Manifest.Estate, Resource, Clone);
         // From 0.9.4 (CODE-73) a format-3 brief with a path pattern names the repository its runs work in.
         Assignment = Ok(Service.Assign(new AssignRequest("W-1", Estate.BuilderId, Estate.OperatorId, Json(brief ?? Brief)) { Repository = Resource })).Id;
+        standInOwner = FakeHarness.OwnStandIns(Scratch);
     }
 
     public TestEstate Estate { get; }
@@ -135,17 +140,18 @@ internal sealed class RunEstate : IDisposable
     /// <summary>Waits until a run is no longer in flight, and returns its row.</summary>
     public RunRow Settled(string run)
     {
-        WaitUntil(() => Row(run).Status is "observed-success" or "known-failure" or "canceled", $"run {run} to settle");
-        return Row(run);
+        RunRow? row = null;
+        WaitUntil(() => (row = Row(run)).Status is "observed-success" or "known-failure" or "canceled", $"run {run} to settle");
+        return row!;
     }
 
-    public void WaitUntil(Func<bool> condition, string because = "the worker's expected state")
+    public void WaitUntil(Func<bool> condition, string because = "the worker's expected state", TimeProvider? clock = null)
     {
-        string[] directories = [Estate.Root, Scratch, .. Service.Runs().Runs
-            .Select(row => new RunDirectory(Service.Session.Manifest.Estate, row.Run).Path).Where(Directory.Exists)];
-        using var changed = new FileSignal(directories);
-        changed.Until(condition, because, TestContext.Current.CancellationToken);
-        Assert.True(condition(), because);
+        // The run directory is fixture-owned and watched recursively. Discovering children from a run listing
+        // would acquire the service lock before the bounded wait and miss runs created during it.
+        string runs = Directory.CreateDirectory(RunDirectory.RunsDirectory(Service.Session.Manifest.Estate)).FullName;
+        using var changed = new FileSignal(Estate.Root, Scratch, runs);
+        changed.UntilAsync(condition, because, TestTiming.ParallelHangTimeout, clock ?? TimeProvider.System, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
     }
 
     public RunRow Row(string run) => Assert.Single(Service.Runs().Runs, r => r.Run == run);
@@ -192,19 +198,35 @@ internal sealed class RunEstate : IDisposable
         }
 
         using Process process = Process.Start(info)!;
-        string output = process.StandardOutput.ReadToEnd();
-        string error = process.StandardError.ReadToEnd();
-        Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The fixture process did not exit.");
-        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', arguments)}: {error}");
-        return output.Trim();
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        Task<string> output = process.StandardOutput.ReadToEndAsync(cancellation);
+        Task<string> error = process.StandardError.ReadToEndAsync(cancellation);
+        try
+        {
+            Task.WhenAll(process.WaitForExitAsync(cancellation), output, error)
+                .WaitAsync(TestTiming.ParallelHangTimeout, cancellation).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', arguments)}: {error.GetAwaiter().GetResult()}");
+        return output.GetAwaiter().GetResult().Trim();
     }
 
-    public void Dispose()
+    public void Dispose() => DisposeAsync().GetAwaiter().GetResult();
+
+    internal Task DisposeAsync(TimeProvider? clock = null) =>
+        TestTiming.WaitForCleanupAsync(cleanup ??= Task.Run(DisposeResources), clock);
+
+    private void DisposeResources()
     {
+        standInOwner.Dispose();
+        // A status read abandoned at its deadline may still hold the live store's connection monitor.
+        // Keep the estate and its original key store until the service closes, even if the ambient home changes.
         Service.Dispose();
         try
         {
-            var keys = new FileKeyStore(VericairnHome.Path());
             EstateModel model = Estate.Load();
             foreach (RecordEnvelope device in model.Current("device"))
                 keys.Remove(model.Chain(device)[0]);

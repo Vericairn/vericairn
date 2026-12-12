@@ -9,7 +9,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.DocsTool;
 
 /// <summary>
-/// From 0.9.6 (FIX-208): a set's build commit is one of the repository's pushed history. 0.9.5's set retained a build commit that a
+/// From 0.9.7 (FIX-208): a set's build commit is one of the repository's pushed history. 0.9.5's set retained a build commit that a
 /// rebase had left on one machine: the comparison passed there, where the commit was a local object, and failed in the release
 /// workflow, whose clone holds only what a branch or tag reaches. <c>prepare</c> and <c>compare</c> now refuse a build commit that no
 /// remote-tracking branch or tag of the build's repository reaches, naming it and the remedy, before any file is written; and the

@@ -17,7 +17,6 @@ namespace Vericairn.Runtime.Tests;
 /// assignment whoever records it and whatever callers race, the period's caps deferring with one ask, three failed runs pausing the agent
 /// with an ask, and a lapsed, paused or future-dated agent dispatching nothing. Every harness is the stand-in.
 /// </summary>
-[Collection("home")]
 public partial class StandingAgentRoutingTests
 {
     [Theory]

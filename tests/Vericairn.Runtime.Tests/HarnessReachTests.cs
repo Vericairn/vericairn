@@ -13,7 +13,6 @@ namespace Vericairn.Runtime.Tests;
 /// What a worker run can reach (CODE-82): a planted marker outside the workspace and a loopback test host, read by a probe in the
 /// harness's place; the secret-bearing paths the user can read, by path in the run's custody and by count and kind in its record.
 /// </summary>
-[Collection("home")]
 public class HarnessReachTests
 {
     [Fact]

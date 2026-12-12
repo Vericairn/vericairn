@@ -95,7 +95,7 @@ root.Subcommands.Add(pointRoot);
 var prepare = new Command("prepare", "Prepare a version's set in one command: assemble, render the notes when the set has none, insert the approved section, write its llms files, compare with this build, freeze, point the root llms.txt at it and index.");
 var prepareOut = new Option<string>("--out") { Description = "Directory of the documentation set, named for this build's version.", Required = true };
 var prepareDocuments = new Option<string>("--documents") { Description = "The product's declaration of the documents every set holds.", Required = true };
-var estateOption = new Option<string?>("--estate") { Description = "The estate whose records the notes render; needed while the set has no notes. From 0.9.6 its clone may also publish a commit the set names in plain text." };
+var estateOption = new Option<string?>("--estate") { Description = "The estate whose records the notes render; needed while the set has no notes. From 0.9.7 its clone may also publish a commit the set names in plain text." };
 var fromOption = new Option<string?>("--from") { Description = "The earlier published release the notes follow, as vericairn docs notes takes it; needed while the set has no notes." };
 var sinceOption = new Option<string?>("--since") { Description = "An earlier start for the notes, as vericairn docs notes takes it." };
 var securityOption = new Option<string?>("--security") { Description = "The approved section the notes open with, inserted byte for byte before their contents." };

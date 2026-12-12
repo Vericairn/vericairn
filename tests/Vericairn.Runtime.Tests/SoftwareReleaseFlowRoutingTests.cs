@@ -16,7 +16,6 @@ namespace Vericairn.Runtime.Tests;
 /// 10): goal step puts acceptance, then publication, then a withdrawn candidate's draft deletion to the operator as requests carrying
 /// each step's exact command only when it is next; the operator's own acts complete them, and an agent's close of a request never does.
 /// </summary>
-[Collection("home")]
 public class SoftwareReleaseFlowRoutingTests
 {
     private const string Version = "1.2.0";

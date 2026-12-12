@@ -9,7 +9,6 @@ using Vericairn.Records.Signing;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class CommunicationWatchInvariantTests
 {
     public static TheoryData<string, string> Profiles

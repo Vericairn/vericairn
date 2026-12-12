@@ -13,7 +13,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class InstructionAdmissionGuardTests
 {
     private const string Instructions = "Route publication requests to the operator.\n";

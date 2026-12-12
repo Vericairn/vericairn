@@ -178,7 +178,7 @@ after, before the estate's first acceptance of a result by an operator, counts a
 not listed, so `--all` never signs that work again; a result recorded after such an acceptance is
 listed ([details](operator-actions.md#close-finished-steps-in-one-action)). From 0.9.4 (OPS-24), a result is listed only when
 every current review of it passes; one with a failed review or findings beside a passing review is not. From 0.9.4 (FIX-159), an
-estate that reports an error refuses the closing, naming the finding. From 0.9.6 (FIX-202), the listing then shows apart, under
+estate that reports an error refuses the closing, naming the finding. From 0.9.7 (FIX-202), the listing then shows apart, under
 **Held** (`held` in the JSON), each current work order whose latest result is not accepted and not offered, with what holds it: a
 result that is not completed (`outcome`), no current review of its exact result (`unreviewed`), or a current review that does not
 pass (`review`), each such review shown with who reviewed and its outcome; why; and what clears it, a line that gives the exact
@@ -195,7 +195,7 @@ command ending with it. The listing ends with the command that closes its first 
 
 Each acceptance names its exact result and all displayed passing reviews. A changed selected
 work order, result or review, a missing passing review, an existing acceptance or a non-operator
-refuses the whole action without acceptances. `--all` also pins complete eligible membership. From 0.9.6 (FIX-202), every
+refuses the whole action without acceptances. `--all` also pins complete eligible membership. From 0.9.7 (FIX-202), every
 refusal prints after `Run:` the exact command that would work, and after `or:` the other one where the request could mean two
 things. A selected key that names no ready step refuses the whole selection: the refusal says what holds it, lists the keys that
 are ready, names it and prints only the listing, never a command that closes.
@@ -240,7 +240,7 @@ From 0.9.4 (OPS-24), the operator signs every ready item in one reviewed act. Wi
 operator item whose command is ready for `--by`, or the root operator: acceptances of reviewed results, answers with their
 recommendations, a goal's acceptance, a release candidate's, a milestone's and a milestone result's acceptance whose exact revision
 has only passing reviews, and action requests' closes, each with what its signature records, its exact subject and basis, and an
-acceptance's reviews. It writes nothing. From 0.9.6 (FIX-202), the listing then shows apart, under **Held** (`held` in the JSON),
+acceptance's reviews. It writes nothing. From 0.9.7 (FIX-202), the listing then shows apart, under **Held** (`held` in the JSON),
 each item it does not offer: a step `operator close` holds, and a release candidate, milestone or milestone result whose acceptance
 `operator list` offers but whose reviews or result hold it, each with what holds it, why and what clears it, a line that gives the
 exact command ending with it. The listing ends with the exact commands that sign its first item, from a saved listing or confirmed
@@ -266,7 +266,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 
 A chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
-without a record. From 0.9.6 (FIX-202), every refusal prints after `Run:` the exact command that would carry out what was asked,
+without a record. From 0.9.7 (FIX-202), every refusal prints after `Run:` the exact command that would carry out what was asked,
 with the operator, items and listing named, and after `or:` the other one where the request could mean two things: an act without
 `--ready` gets the same act with it; a name in `--select`, `--skip` or `--dismiss` that names no ready item, or a `--skip` or
 `--dismiss` that names more than one, refuses the whole act, and the refusal says what holds it, lists the exact ids of the ready
@@ -955,7 +955,7 @@ the sets, the repository's root `llms.txt`.
 `--json` prints one JSON object per step. Exit 0 means the step is done or was already done, 1 that the set is incomplete
 (`freeze`) or differs from the build (`compare` within `prepare`), and 2 a refusal. See the [operator's guide](operator-guide.md#preparing-a-set-with-the-build-tooling-092).
 
-From 0.9.6 (FIX-208) a set names only commits of the repository's pushed history. `vericairn docs check` refuses a
+From 0.9.7 (FIX-208) a set names only commits of the repository's pushed history. `vericairn docs check` refuses a
 forty-digit commit id, in any of the set's files, `README.md` included, that no remote-tracking branch or tag of the
 repository holding the set reaches (`docs.commit`), read without fetching; it repeats an id only when a repository holds it
 as a commit. Only an id in a link on a forge host (GitHub, GitLab, Bitbucket, Codeberg) or the origin's own host whose path

@@ -12,7 +12,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class SignedInterventionTests
 {
     [Fact]

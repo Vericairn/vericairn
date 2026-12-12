@@ -19,7 +19,6 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>
 /// Retrieval admission under the exposure rule, and custody of originals observed from web tools.
 /// </summary>
-[Collection("home")]
 public class RetrievalRunTests
 {
     private static readonly string PermittingBrief = RunEstate.Brief.Replace("\"recovery\":\"Record a result.\"}", "\"recovery\":\"Record a result.\",\"retrieval\":\"public\"}", StringComparison.Ordinal);

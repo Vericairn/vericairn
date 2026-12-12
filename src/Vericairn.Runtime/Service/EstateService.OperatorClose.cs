@@ -126,7 +126,7 @@ public sealed partial class EstateService
         ? new("rejected", "Resolve the estate's record errors before closing work.", ToFindings(model.Findings, "rejected").Findings) : null;
 
     /// <summary>
-    /// The steps operator close offers. From 0.9.6 (FIX-202), when <paramref name="held"/> is given, each step whose latest result is
+    /// The steps operator close offers. From 0.9.7 (FIX-202), when <paramref name="held"/> is given, each step whose latest result is
     /// not accepted and not offered joins it with what holds it: a result that is not completed, no current review of it, or a current
     /// review of it that does not pass.
     /// </summary>
@@ -151,7 +151,7 @@ public sealed partial class EstateService
 
             // From 0.9.4 (OPS-24, the Reviewer's re-check): a step is offered only when every current review of its exact result passes, at
             // least one; a passing review beside a failed one, or one with findings, such as a passing self-review beside a failed
-            // independent review, leaves the step out, for operator close and operator act alike. From 0.9.6 (FIX-202) it is listed as held.
+            // independent review, leaves the step out, for operator close and operator act alike. From 0.9.7 (FIX-202) it is listed as held.
             RecordEnvelope[] current = [.. model.About(result.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == result.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
             if (current.Length == 0 || current.Any(r => EstateModel.BodyString(r, "outcome") != "pass"))
             {

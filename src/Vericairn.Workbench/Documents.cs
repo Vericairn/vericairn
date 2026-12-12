@@ -102,7 +102,7 @@ public sealed class GoalsWorkspace : Document
     /// <summary>What comes next.</summary>
     public string Next { get => next; private set => Set(ref next, value); }
 
-    /// <summary>From 0.9.6 (FIX-205), for a run of a flow, the flow revision it runs: its id, version and hash; empty for any other goal.</summary>
+    /// <summary>From 0.9.7 (FIX-205), for a run of a flow, the flow revision it runs: its id, version and hash; empty for any other goal.</summary>
     public string Flow { get => flow; private set { if (Set(ref flow, value)) Raise(nameof(HasFlow)); } }
 
     /// <summary>True while the goal shown is a run of a flow.</summary>

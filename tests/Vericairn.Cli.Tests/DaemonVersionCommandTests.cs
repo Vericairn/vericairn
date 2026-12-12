@@ -105,7 +105,7 @@ public sealed class DaemonVersionCommandTests
             if (path == "/v1/presence/prompts") return Json(new PresencePromptsResponse([], 0));
             Assert.Equal("/v1/estate/upgrade", path);
             received.Add(request.Content!.ReadFromJsonAsync<UpgradeRequest>(ProtocolJson.Options).GetAwaiter().GetResult()!);
-            return Json(new UpgradeResponse("release 0.9.6", "release 0.9.6", 3, 3, [], "release", new Dictionary<string, string>(), false, null)
+            return Json(new UpgradeResponse("release 0.9.7", "release 0.9.7", 3, 3, [], "release", new Dictionary<string, string>(), false, null)
             {
                 CheckedChangeRecovery = new(digest, [new("Example product", removed[0], productHash, declaration.RootElement, "remove-declaration")],
                     ["The retained export lacks this held revision."], [])
@@ -114,7 +114,7 @@ public sealed class DaemonVersionCommandTests
                 },
             });
         });
-        string[] arguments = ["--estate", estate.Root, "estate", "upgrade", "--to", "0.9.6",
+        string[] arguments = ["--estate", estate.Root, "estate", "upgrade", "--to", "0.9.7",
             "--exclude-checked-change-head", excluded[0], "--exclude-checked-change-head", excluded[1],
             "--include-checked-change-head", included[0], "--include-checked-change-head", included[1],
             "--remove-checked-change-declaration", removed[0]];

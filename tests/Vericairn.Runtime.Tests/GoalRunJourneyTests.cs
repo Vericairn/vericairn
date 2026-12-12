@@ -14,7 +14,6 @@ namespace Vericairn.Runtime.Tests;
 /// what its records say: a run nobody observes is neither stopped nor done, a crossed cap fences the goal until its sponsor raises it,
 /// and a stopped goal takes no further step while its run is contained.
 /// </summary>
-[Collection("home")]
 public class GoalRunJourneyTests
 {
     [Fact]

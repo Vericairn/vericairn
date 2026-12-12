@@ -24,7 +24,7 @@ public sealed class UpgradeRuntimeJourneyTests
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
     private const string Product = """{"name":"Example","slug":"example","summary":"A product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""";
     private const string Pinned = "50.0.0";
-    private const string FirstListRelease = "0.9.6";
+    private const string FirstListRelease = "0.9.7";
 
     internal static string ClientIdentity => typeof(VericairnClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
@@ -376,7 +376,7 @@ public sealed class UpgradeRuntimeJourneyTests
     [Fact]
     public void ABuilderCanUpgradeBetweenReleasesThatBothReadCheckedChangeLists()
     {
-        const string laterRelease = "0.9.7";
+        const string laterRelease = "0.9.8";
         string root = CliHarness.TempDirectory("upgrade-list-to-list");
         string scratch = CliHarness.TempDirectory("upgrade-list-to-list-scratch");
         try

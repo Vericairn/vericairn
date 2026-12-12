@@ -7,7 +7,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>
-/// From 0.9.6 (FIX-208): whether a remote-tracking branch or a tag reaches each commit id a document names, read from one hardened
+/// From 0.9.7 (FIX-208): whether a remote-tracking branch or a tag reaches each commit id a document names, read from one hardened
 /// acquisition of the repository holding the path (<see cref="GitHardening"/>), without fetching or changing it. A commit only one
 /// machine holds, such as one a rebase left behind, is held but reached by none; an id the clone lacks is absent when its history
 /// is complete and unknown when the clone is shallow, since a branch may reach it past the clone's boundary. A repository the hardened

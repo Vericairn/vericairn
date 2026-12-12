@@ -14,7 +14,7 @@ namespace Vericairn.Records.Estate;
 /// <summary>The forward conversion of a product's single checked-change declaration after its estate upgrades.</summary>
 internal static partial class CheckedChangeUpgrade
 {
-    internal const string Version = "0.9.6";
+    internal const string Version = "0.9.7";
     internal const string Destination = "product checked-change declaration";
     internal const string RefusalCode = "product.changes-conversion";
     internal const string InventoryRequired = "The checked-change product inventory is missing. Rerun estate upgrade for the installed release as the root operator before writing product revisions or running checked changes.";
@@ -23,7 +23,7 @@ internal static partial class CheckedChangeUpgrade
     private const string InventoryForPrefix = "Checked-change inventory for: ";
 
     internal static bool ReadsList(string? pin) => pin?.StartsWith("release ", StringComparison.Ordinal) == true
-        && System.Version.TryParse(pin[8..].Split([' ', '-', '+'], 2)[0], out System.Version? release) && release >= new System.Version(0, 9, 6);
+        && System.Version.TryParse(pin[8..].Split([' ', '-', '+'], 2)[0], out System.Version? release) && release >= new System.Version(0, 9, 7);
 
     internal static bool IsLegacy(JsonElement body) => ProductChanges.Read(body) is [{ IsLegacy: true }];
 

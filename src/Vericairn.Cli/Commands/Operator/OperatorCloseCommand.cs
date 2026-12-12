@@ -22,7 +22,7 @@ internal sealed class OperatorCloseCommand : Command
         Options.Add(from);
         SetAction(parse =>
         {
-            // From 0.9.6 (FIX-202): operator act's close:<key> names the same step, and a key may be written in any case.
+            // From 0.9.7 (FIX-202): operator act's close:<key> names the same step, and a key may be written in any case.
             string[] typed = parse.GetValue(select) ?? [];
             string[] keys = [.. typed.Select(OperatorCommandLines.StepKey)];
             bool every = parse.GetValue(all);
@@ -38,7 +38,7 @@ internal sealed class OperatorCloseCommand : Command
                 : null;
             if (refusal is not null)
             {
-                // From 0.9.6 (FIX-202): the refusal with the commands that would work, read from the estate so that they name the real operator
+                // From 0.9.7 (FIX-202): the refusal with the commands that would work, read from the estate so that they name the real operator
                 // and only keys that are ready; where the estate cannot be read, the refusal alone.
                 // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
                 if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
@@ -62,7 +62,7 @@ internal sealed class OperatorCloseCommand : Command
                         else
                         {
                             Show(context.Output, candidates.Items);
-                            // From 0.9.6 (FIX-202): the steps not offered, each with what holds it, and the exact command that closes a listed one,
+                            // From 0.9.7 (FIX-202): the steps not offered, each with what holds it, and the exact command that closes a listed one,
                             // as the root operator, whose listing operator act shows without --by.
                             OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
                             if (candidates.Ok && candidates.Items is { Count: > 0 } && Operator(api) is string root)
@@ -78,7 +78,7 @@ internal sealed class OperatorCloseCommand : Command
                         return context.Fail("Supply an intact operator close --json listing." + Rebind(api));
                     if (keys.Where(key => !candidates.Items.Any(i => i.Key == key)).ToArray() is { Length: > 0 } unknown)
                     {
-                        // From 0.9.6 (FIX-202): each selected key that is not offered, held with what holds it, the keys that are, and the
+                        // From 0.9.7 (FIX-202): each selected key that is not offered, held with what holds it, the keys that are, and the
                         // command with the keys that are ready, all from the runtime's own listing, never a saved file.
                         OperatorCloseCandidatesResponse live = parse.GetValue(from) is null ? candidates : api.OperatorCloseCandidates();
                         IReadOnlyList<OperatorCloseItem> ready = live.Ok ? live.Items : [];
@@ -123,7 +123,7 @@ internal sealed class OperatorCloseCommand : Command
                         // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
                         if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
                     }
-                    // From 0.9.6 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
+                    // From 0.9.7 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Problem?.Code == "conflict" && response.Written.Count == 0)
                         context.Error.WriteLine(Rebind(api).TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
@@ -140,7 +140,7 @@ internal sealed class OperatorCloseCommand : Command
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
             }, readOnly: !closing);
 
-            // From 0.9.6 (FIX-202): the operator a printed command names: --by's, or the root operator's when none is named.
+            // From 0.9.7 (FIX-202): the operator a printed command names: --by's, or the root operator's when none is named.
             string? Operator(IEstateApi api) => actor ?? (api.OperatorActItems() is { Ok: true, By: string root } ? root : null);
 
             // The commands that would carry out the selection, built only from the runtime's own candidates and naming a real operator.
@@ -168,7 +168,7 @@ internal sealed class OperatorCloseCommand : Command
 
     private static void Show(TextWriter output, IReadOnlyList<OperatorCloseItem> items)
     {
-        // From 0.9.6 (FIX-202): every word that comes from records, or from a saved listing, is shown with its control characters escaped.
+        // From 0.9.7 (FIX-202): every word that comes from records, or from a saved listing, is shown with its control characters escaped.
         static string P(string? text) => OperatorCommandLines.Plain(text);
         if (items.Count == 0) output.WriteLine("No finished, reviewed and unaccepted steps.");
         foreach (OperatorCloseItem item in items)

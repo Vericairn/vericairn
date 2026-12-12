@@ -36,7 +36,7 @@ public partial class MainWindow : Window
         this.shell = shell;
         DataContext = shell;
         InitializeComponent();
-        // From 0.9.6 (FIX-205) the menus name the key the shortcuts take on this platform: Cmd on macOS, Ctrl elsewhere.
+        // From 0.9.7 (FIX-205) the menus name the key the shortcuts take on this platform: Cmd on macOS, Ctrl elsewhere.
         ShowCommandKey(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
         // Enter on a list or a box acts before the control's own key handling can swallow it.
         RecordIdBox.AddHandler(KeyDownEvent, OnRecordIdKeyDown, RoutingStrategies.Tunnel);
@@ -51,7 +51,7 @@ public partial class MainWindow : Window
         TargetBar.SizeChanged += OnTargetBarSized;
         ApplyLayout();
         ApplyCenter();
-        // Home's lists sit in a scroll viewer from 0.9.6 (FIX-205); its content joins the visual tree when its template is applied, so apply it
+        // Home's lists sit in a scroll viewer from 0.9.7 (FIX-205); its content joins the visual tree when its template is applied, so apply it
         // now, and Home's lists can take the keyboard as soon as an estate opens, before the first layout pass reaches them.
         HomeScroll.ApplyTemplate();
         (HomeScroll.Presenter as ContentPresenter)?.UpdateChild();
@@ -120,7 +120,7 @@ public partial class MainWindow : Window
         }
         else if (command && e.Key == Key.D2)
         {
-            // From 0.9.6 (FIX-205) a tab open beside Home's summary is what Focus documents reaches; Home's attention list otherwise.
+            // From 0.9.7 (FIX-205) a tab open beside Home's summary is what Focus documents reaches; Home's attention list otherwise.
             FocusRegion(shell.HomeSelected && shell.HasEstate && shell.Documents.Count == 0 ? AttentionList : DocumentTabs);
         }
         else if (command && e.Key == Key.D3)
@@ -384,7 +384,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-205), the center's share between Home's summary and the documents: Home alone fills it; a tab open beside Home
+    /// From 0.9.7 (FIX-205), the center's share between Home's summary and the documents: Home alone fills it; a tab open beside Home
     /// takes two thirds, with Home's summary scrolling in the top third, rather than whatever Home's summary left, which was nothing in a
     /// busy estate; without Home the documents fill it.
     /// </summary>
@@ -864,7 +864,7 @@ public partial class MainWindow : Window
         FocusRegion(shell.Documents.Count == 0 ? Navigation : DocumentTabs);
     }
 
-    /// <summary>From 0.9.6 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>
+    /// <summary>From 0.9.7 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>
     private void OnTargetBarSized(object? sender, SizeChangedEventArgs e) => RecordIdBox.Width = e.NewSize.Width < 1000 ? 200 : 300;
 
     /// <summary>The acting line is a Tab stop: focused, it shows its whole text in the inspector, where a shortened line keeps nothing back.</summary>

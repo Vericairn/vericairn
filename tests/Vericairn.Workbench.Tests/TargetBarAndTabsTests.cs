@@ -15,7 +15,7 @@ using Avalonia.VisualTree;
 namespace Vericairn.Workbench.Tests;
 
 /// <summary>
-/// From 0.9.6 (FIX-205), what the operator's own Workbench run on macOS found: Cmd+G focused the record box but the target bar drew
+/// From 0.9.7 (FIX-205), what the operator's own Workbench run on macOS found: Cmd+G focused the record box but the target bar drew
 /// it outside the window at the default width, and a center tab, once opened, could not be closed. The record box now keeps its width
 /// at the right of the target bar, with the context in two rows beside it, in view at the default and the smallest window; every center
 /// tab closes by its own control and by Cmd+W (Ctrl+W on Windows and Linux); and a tab opened from Home shares the center with it. The

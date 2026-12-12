@@ -9,7 +9,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Runtime.Release;
 
 /// <summary>
-/// From 0.9.6 (FIX-208): the forty-digit commit ids a release's documentation set names in any of its files, hand-kept ones such as
+/// From 0.9.7 (FIX-208): the forty-digit commit ids a release's documentation set names in any of its files, hand-kept ones such as
 /// README.md included, judged against the published history of the repository that holds the set. A remote-tracking branch or a tag
 /// must reach each, so that a set never depends on a commit only one machine holds, as 0.9.5's set did when it retained a build commit
 /// a rebase had left behind. An id inside a link that names another repository on a forge host is that repository's and is left to it;

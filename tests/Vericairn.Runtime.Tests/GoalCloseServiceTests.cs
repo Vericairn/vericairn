@@ -14,7 +14,6 @@ namespace Vericairn.Runtime.Tests;
 /// the run and accepts the goal in one batch; an agent's close is refused before anything is written; and closing stays distinct from
 /// stop, which abandons the goal.
 /// </summary>
-[Collection("home")]
 public class GoalCloseServiceTests
 {
     [Fact]

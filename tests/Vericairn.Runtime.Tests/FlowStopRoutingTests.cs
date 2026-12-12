@@ -18,7 +18,6 @@ namespace Vericairn.Runtime.Tests;
 /// next goal step; the operator's own act completes the step while neither an agent's close nor its record of the act does; at most three
 /// stops reach one person at a time; and status, goal show and goal next show the same stops.
 /// </summary>
-[Collection("home")]
 public class FlowStopRoutingTests
 {
     [Fact]

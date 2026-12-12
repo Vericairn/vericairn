@@ -49,13 +49,15 @@ internal static partial class FakeHarness
         }
 
         command.AddRange([scenario.StartsWith("native-", StringComparison.Ordinal) ? NativeMarker : Marker, scenario, report]);
+        AddOwner(command, report);
         return command;
     }
 
     internal static List<string> ScopeCommand()
     {
         List<string> command = Command("unused", "unused");
-        command.RemoveRange(command.Count - 3, 3);
+        int marker = command.IndexOf(Marker);
+        command.RemoveRange(marker, command.Count - marker);
         return command;
     }
 
@@ -70,6 +72,7 @@ internal static partial class FakeHarness
     internal static void Intercept()
     {
         string[] arguments = Environment.GetCommandLineArgs();
+        using var ownership = WatchOwner(ref arguments);
         // The worker's reach probe (CODE-82) is the vericairn executable with a private argument; the test executable stands in for it
         // wherever a test names it as the vericairn command, and runs the product's own probe.
         int reach = Array.IndexOf(arguments, Vericairn.Runtime.Workers.HarnessReach.Marker);
@@ -137,11 +140,37 @@ internal static partial class FakeHarness
 
     private static int RunReachChild(string executable, IEnumerable<string> arguments, out string result)
     {
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true };
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         using Process child = Process.Start(start)!;
-        result = child.StandardOutput.ReadToEnd();
-        return child.WaitForExit(TestTiming.HangTimeoutMilliseconds) ? child.ExitCode : 70;
+        (int code, string output, string error) = WaitForProbe(child, StandInHangTimeout, "reach probe");
+        Console.Error.Write(error);
+        result = output;
+        return code;
+    }
+
+    internal static (int Code, string Output, string Error) WaitForProbe(Process process, TimeSpan timeout, string description,
+        CancellationToken cancellationToken = default)
+    {
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<string> output = process.StandardOutput.ReadToEndAsync(pending.Token);
+        Task<string> error = process.StandardError.ReadToEndAsync(pending.Token);
+        try
+        {
+            Task.WhenAll(process.WaitForExitAsync(pending.Token), output, error)
+                .WaitAsync(timeout, cancellationToken).GetAwaiter().GetResult();
+            return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        }
+        catch (TimeoutException exception)
+        {
+            throw new IOException($"The stand-in {description} did not exit and close its output before the deadline.", exception);
+        }
+        finally
+        {
+            pending.Cancel();
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { } // The child exited during cleanup.
+        }
     }
 
     private static int? RunNative(string scenario, string report, string[] arguments)
@@ -165,7 +194,7 @@ internal static partial class FakeHarness
         {
             File.WriteAllText(report + ".confinement", JsonSerializer.Serialize(arguments));
             if (behavior["confinement"]?.GetValue<string>() == "malformed") { Console.WriteLine("{}"); return 0; }
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var client = new HttpClient { Timeout = inheritedOwner is null ? TimeSpan.FromSeconds(10) : StandInHangTimeout };
             using var request = new HttpRequestMessage(HttpMethod.Post, Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL") + "/v1/messages");
             request.Content = new StringContent("{}");
             using HttpResponseMessage response = client.Send(request);
@@ -384,7 +413,7 @@ internal static partial class FakeHarness
         if (behavior["stdin"]?.GetValue<string>() == "eof")
         {
             Task<int> input = Task.Run(Console.In.Read);
-            bool eof = input.Wait(TestTiming.HangTimeout) && input.Result == -1;
+            bool eof = input.Wait(StandInHangTimeout) && input.Result == -1;
             File.WriteAllText(report + ".stdin", eof ? "eof" : "open");
             return eof ? 0 : 2;
         }
@@ -540,14 +569,14 @@ internal static partial class FakeHarness
         info.Environment.Clear();
         foreach ((string name, string value) in environment) info.Environment[name] = value;
         using Process process = Process.Start(info)!;
-        Task<string> output = process.StandardOutput.ReadToEndAsync();
-        Task<string> error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds))
+        try
         {
-            process.Kill(entireProcessTree: true);
-            throw new ProviderRefusedException("The stand-in probe did not finish.");
+            return WaitForProbe(process, TestTiming.ParallelHangTimeout, "configuration probe", TestContext.Current.CancellationToken);
         }
-        return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        catch (IOException exception)
+        {
+            throw new ProviderRefusedException(exception.Message);
+        }
     }
 
     private static int Run(string scenario, string report, string[] arguments)
@@ -556,24 +585,6 @@ internal static partial class FakeHarness
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {
             environment[(string)entry.Key] = entry.Value as string;
-        }
-
-        if (arguments.Contains("--vericairn-execution-preflight", StringComparer.Ordinal))
-        {
-            IReadOnlyList<Vericairn.Runtime.Workers.RunComponent> inventory = ReportedLauncher.Inventory;
-            if (scenario == "inventory-unexpected") inventory = [.. inventory, inventory[0] with { Id = "unexpected-hook", Kind = "hook" }];
-            if (scenario == "inventory-tool") inventory = [.. inventory, inventory[0] with { Id = "unexpected-tool", Kind = "tool" }];
-            if (scenario == "inventory-environment") inventory = [.. inventory, inventory[0] with { Id = "requesting-tool", Kind = "tool", Environment = ["UNADMITTED_TOOL_SETTING"] }];
-            if (scenario == "inventory-route") inventory = [inventory[0] with { Destinations = ["undeclared-route"] }, .. inventory.Skip(1)];
-            string revision = "revision-1";
-            if (scenario == "inventory-changes")
-            {
-                string counter = report + ".preflights";
-                revision = File.Exists(counter) ? "revision-2" : "revision-1";
-                File.WriteAllText(counter, "observed");
-            }
-            Emit(JsonSerializer.Serialize(new Vericairn.Runtime.Workers.RunPreflight(inventory, scenario != "inventory-incomplete", scenario != "inventory-wider-environment", "1", revision), Vericairn.Protocol.ProtocolJson.Options));
-            return 0;
         }
 
         var line = new JsonObject
@@ -595,6 +606,7 @@ internal static partial class FakeHarness
             }
         }
         using PosixSignalRegistration? terminate = scenario.StartsWith("watch-", StringComparison.Ordinal) || scenario is "codex-spender" or "codex-headroom" or "ignore-stop" or "ack-stop" or "silent-ignore" or "child-survives-root" ? HoldTerminate() : null;
+        if (scenario == "ignore-stop") line["selfExitAfterMilliseconds"] = (long)IgnoredStandInTimeout.TotalMilliseconds;
         // Publish the complete report atomically, after installing the stop handler. Existence is a readiness barrier.
         if (scenario != "child-survives-root")
         {
@@ -696,6 +708,10 @@ internal static partial class FakeHarness
                         _ => "src/a.cs",
                     } };
                 Emit(JsonSerializer.Serialize(new { type = "assistant", message = new { content = new[] { new { type = "tool_use", id = "p1", name = "Read", input } } } }));
+                WaitForFile(report + ".finish");
+                return 0;
+            case "watch-claude-unrelated-reader-failure":
+                Emit("""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"unrelated","name":"Read"}]}}""");
                 WaitForFile(report + ".finish");
                 return 0;
             case "watch-codex-loop":
@@ -934,7 +950,7 @@ internal static partial class FakeHarness
         {
             string exchange = McpExchange(report, sequence);
             string request = exchange + ".request";
-            changed.Until(() => File.Exists(request), "the stand-in MCP request", TestContext.Current.CancellationToken);
+            changed.Until(() => File.Exists(request), "the stand-in MCP request", TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
             using var input = new StringReader(File.ReadAllText(request));
             using var output = new StringWriter(CultureInfo.InvariantCulture);
             server.Run(input, output);
@@ -998,12 +1014,7 @@ internal static partial class FakeHarness
         {
             toolCall["arguments"]!["assignment"] = assignment;
             JsonObject reply = Call("tools/call", toolCall);
-            mcp.StandardInput.Close();
-            if (!mcp.WaitForExit(TestTiming.HangTimeoutMilliseconds))
-            {
-                mcp.Kill(entireProcessTree: true);
-                throw new IOException("The MCP server did not exit after its input closed.");
-            }
+            CloseMcp();
 
             if (reply["result"]?["isError"]?.GetValue<bool>() != false)
             {
@@ -1027,8 +1038,7 @@ internal static partial class FakeHarness
                 ["body"] = new JsonObject { ["outcome"] = "completed", ["summary"] = "The widget builds and its tests pass. Done.", ["outputs"] = new JsonArray(), ["evidence"] = new JsonArray(), ["checks"] = new JsonArray(), ["limitations"] = new JsonArray(), ["unresolvedEffects"] = new JsonArray(), ["nextStep"] = "Review the result." },
             },
         });
-        mcp.StandardInput.Close();
-        mcp.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds);
+        CloseMcp();
         if (result["result"]?["isError"]?.GetValue<bool>() != false)
         {
             Console.Error.WriteLine("stand-in harness: the result was not recorded: " + Text(result));
@@ -1037,6 +1047,14 @@ internal static partial class FakeHarness
 
         Emit("""{"type":"result","subtype":"success","is_error":false,"num_turns":3,"result":"Done.","usage":{"input_tokens":500,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":100}}""");
         return 0;
+
+        void CloseMcp()
+        {
+            mcp.StandardInput.Close();
+            if (mcp.WaitForExit((int)StandInHangTimeout.TotalMilliseconds)) return;
+            mcp.Kill(entireProcessTree: true);
+            throw new IOException("The MCP server did not exit after its input closed.");
+        }
     }
 
     internal static void WriteLargeIgnoredOutput(string workspace)
@@ -1055,24 +1073,17 @@ internal static partial class FakeHarness
         }
 
         using Process git = Process.Start(info) ?? throw new IOException("The stand-in could not start git.");
-        Task<string> output = git.StandardOutput.ReadToEndAsync();
-        Task<string> error = git.StandardError.ReadToEndAsync();
-        if (!git.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds))
+        (int code, string output, string error) = WaitForProbe(git, StandInHangTimeout, "git command");
+        if (code != 0)
         {
-            git.Kill(entireProcessTree: true);
-            throw new IOException("The stand-in git command timed out.");
-        }
-
-        if (git.ExitCode != 0)
-        {
-            throw new IOException("The stand-in git command failed: " + error.Result + output.Result);
+            throw new IOException("The stand-in git command failed: " + error + output);
         }
     }
 
     private static void WaitForFile(string path)
     {
         using var changed = new FileSignal(Path.GetDirectoryName(path)!);
-        changed.Until(() => File.Exists(path), "the stand-in readiness barrier");
+        changed.Until(() => File.Exists(path), "the stand-in readiness barrier", hangTimeout: StandInHangTimeout);
     }
 
     private static string Text(JsonObject reply) => reply["result"]?["content"]?[0]?["text"]?.GetValue<string>() ?? reply.ToJsonString();
@@ -1104,20 +1115,21 @@ internal static partial class FakeHarness
         if (!acknowledge)
         {
             using var held = new ManualResetEventSlim();
-            Assert.True(held.Wait(TestTiming.HangTimeout), "The test did not contain its deliberately uncooperative stand-in.");
+            // This last-resort ceiling outlasts settlement. The fixture also checks native force termination.
+            Assert.True(held.Wait(IgnoredStandInTimeout), "The test did not contain its deliberately uncooperative stand-in.");
             return 2;
         }
 
         if (stopFile is null)
         {
-            Assert.True(Terminated.Wait(TestTiming.HangTimeout), "The test did not signal its stand-in.");
+            Assert.True(Terminated.Wait(StandInHangTimeout), "The test did not signal its stand-in.");
         }
         else
         {
             using var changed = new FileSignal(Path.GetDirectoryName(stopFile)!);
             RegisteredWaitHandle terminated = ThreadPool.RegisterWaitForSingleObject(Terminated.WaitHandle,
                 (_, _) => changed.Notify(), null, Timeout.InfiniteTimeSpan, executeOnlyOnce: true);
-            try { changed.Until(() => Terminated.IsSet || File.Exists(stopFile), "the stand-in stop request"); }
+            try { changed.Until(() => Terminated.IsSet || File.Exists(stopFile), "the stand-in stop request", hangTimeout: StandInHangTimeout); }
             finally { terminated.Unregister(null); }
         }
 
@@ -1191,18 +1203,25 @@ internal sealed class ReportedLauncher(Vericairn.Runtime.Workers.IAgentLauncher 
         {
             throw new Vericairn.Runtime.Providers.ProviderRefusedException("Only the synthetic harness has this inventory qualification.");
         }
-        var info = new ProcessStartInfo(command[0]) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = context.Workspace };
-        foreach (string argument in command.Skip(1).Append("--vericairn-execution-preflight")) info.ArgumentList.Add(argument);
-        info.Environment.Clear();
-        foreach ((string name, string value) in context.Environment) info.Environment[name] = value;
-        using Process process = Process.Start(info)!;
-        if (!process.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds))
+        // This inventory comes entirely from the fixture scenario. Admission can ask for it twice per run.
+        // The process and native-protocol tests still launch their stand-ins at the boundaries they exercise.
+        string scenario = command[prefix + 1];
+        IReadOnlyList<RunComponent> inventory = scenario switch
         {
-            process.Kill(entireProcessTree: true);
-            throw new Vericairn.Runtime.Providers.ProviderRefusedException("The stand-in inventory probe did not finish.");
+            "inventory-unexpected" => [.. Inventory, Inventory[0] with { Id = "unexpected-hook", Kind = "hook" }],
+            "inventory-tool" => [.. Inventory, Inventory[0] with { Id = "unexpected-tool", Kind = "tool" }],
+            "inventory-environment" => [.. Inventory, Inventory[0] with { Id = "requesting-tool", Kind = "tool", Environment = ["UNADMITTED_TOOL_SETTING"] }],
+            "inventory-route" => [Inventory[0] with { Destinations = ["undeclared-route"] }, .. Inventory.Skip(1)],
+            _ => Inventory,
+        };
+        string revision = "revision-1";
+        if (scenario == "inventory-changes")
+        {
+            string counter = Path.GetFullPath(command[prefix + 2] + ".preflights", context.Workspace);
+            revision = File.Exists(counter) ? "revision-2" : "revision-1";
+            File.WriteAllText(counter, "observed");
         }
-        if (process.ExitCode != 0) throw new Vericairn.Runtime.Providers.ProviderRefusedException("The stand-in inventory probe failed.");
-        return JsonSerializer.Deserialize<Vericairn.Runtime.Workers.RunPreflight>(process.StandardOutput.ReadToEnd(), Vericairn.Protocol.ProtocolJson.Options)!;
+        return new RunPreflight(inventory, scenario != "inventory-incomplete", scenario != "inventory-wider-environment", "1", revision);
     }
 
     public Vericairn.Runtime.Workers.HarnessExecution? ReadExecution(string line)

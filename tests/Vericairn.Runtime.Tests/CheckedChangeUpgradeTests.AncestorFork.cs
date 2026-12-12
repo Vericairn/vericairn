@@ -29,9 +29,9 @@ public sealed partial class CheckedChangeUpgradeTests
         JsonObject edited = JsonNode.Parse(predecessor.Body.GetRawText())!.AsObject();
         edited["changes"]!["requiredChecks"] = new JsonArray("check", "security");
         RecordEnvelope legacy = f.Releases.ReviseProduct(edited);
-        f.Publish("0.9.6");
+        f.Publish("0.9.7");
 
-        var apply = new UpgradeRequest("0.9.6", f.Estate.OperatorId, false);
+        var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         RecordEnvelope migration;
         if (waitingForRecovery)
         {

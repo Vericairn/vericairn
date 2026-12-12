@@ -27,7 +27,7 @@ public sealed record ConditionRow(int Index, string Description, string Verdict,
 }
 
 /// <summary>
-/// A step of a goal's plan with its state and, when it is eligible, the principal it reaches from the runtime's machine; from 0.9.6
+/// A step of a goal's plan with its state and, when it is eligible, the principal it reaches from the runtime's machine; from 0.9.7
 /// (FIX-205), for a done step of a run, <paramref name="Settled"/> names the result or review that settled it, by id and hash, as the
 /// run's position gives them.
 /// </summary>
@@ -207,7 +207,7 @@ public sealed class GoalPresentation
     public string Acceptance { get; private set; } = string.Empty;
 
     /// <summary>
-    /// For a run of a flow, from 0.9.6 (FIX-205), the flow revision it runs by id, version and hash, as the goal view pins it; empty for a
+    /// For a run of a flow, from 0.9.7 (FIX-205), the flow revision it runs by id, version and hash, as the goal view pins it; empty for a
     /// goal that is not a run.
     /// </summary>
     public string Flow { get; private set; } = string.Empty;

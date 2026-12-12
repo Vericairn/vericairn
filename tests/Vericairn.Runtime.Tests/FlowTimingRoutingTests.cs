@@ -16,7 +16,6 @@ namespace Vericairn.Runtime.Tests;
 /// not yet due, whose due time the goal view shows; and a step that missed its deadline is asked of the sponsor once, then runs once, late.
 /// The clock is the runtime's own, so the times are years before and after it.
 /// </summary>
-[Collection("home")]
 public class FlowTimingRoutingTests
 {
     [Fact]

@@ -17,7 +17,7 @@ using Vericairn.Runtime.Service;
 namespace Vericairn.Workbench.Tests;
 
 /// <summary>
-/// From 0.9.6 (FIX-205), what the operator's own Workbench run on macOS could not read there: which flow revision a run of the starter
+/// From 0.9.7 (FIX-205), what the operator's own Workbench run on macOS could not read there: which flow revision a run of the starter
 /// flow ran, and what settled each of its steps. The Goals workspace now names the flow's id, version and hash, and each done step the
 /// result or review that settled it by id and hash, as the run's position gives them; a revised draft leaves the approval unsettled.
 /// </summary>
