@@ -4,7 +4,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -15,12 +14,41 @@ internal static partial class FakeHarness
     private const string HostArgument = "vericairn-stand-in-host=";
     internal const int OwnerGoneExitCode = 71;
 
-    private static readonly Lazy<string?> HostOwner = new(() => RunProcesses.StartedUtcTicks(Environment.ProcessId) is long started
+    private static readonly Lazy<string?> HostOwner = new(() => ProcessStart(Environment.ProcessId) is long started
         ? HostOwnerIdentity(Environment.ProcessId, started) : null);
     internal static string? CurrentHostOwner => HostOwner.Value;
 
-    internal static string HostOwnerIdentity(int pid, long startedUtcTicks) =>
-        FormattableString.Invariant($"{HostArgument}{pid}/{startedUtcTicks}");
+    internal static string HostOwnerIdentity(int pid, long started) =>
+        FormattableString.Invariant($"{HostArgument}{pid}/{started}");
+
+    /// <summary>
+    /// A process's start as every process on this machine reads it, or null when it cannot be read. On Linux, .NET derives
+    /// Process.StartTime from a boot time each reading process computes from its own clocks, so two processes disagree in the
+    /// last digits; the kernel's start in clock ticks since boot, from /proc, is the same for every reader. macOS and Windows
+    /// report the start the kernel recorded.
+    /// </summary>
+    internal static long? ProcessStart(int pid)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+            {
+                // The command name in parentheses can hold spaces and parentheses; the fields after the last ')' cannot.
+                string stat = File.ReadAllText(FormattableString.Invariant($"/proc/{pid}/stat"));
+                string[] fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                // proc(5): the state is field 3 and starttime field 22.
+                return long.Parse(fields[22 - 3], NumberStyles.None, CultureInfo.InvariantCulture);
+            }
+
+            using Process process = Process.GetProcessById(pid);
+            return process.StartTime.ToUniversalTime().Ticks;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or FormatException
+            or IndexOutOfRangeException or ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     // A stand-in's descendants belong to the same fixture or test host, even if their immediate parent exits first.
     private static string? inheritedOwner;
@@ -81,9 +109,9 @@ internal static partial class FakeHarness
         if (owner is not null && owner.StartsWith(HostArgument, StringComparison.Ordinal)
             && owner[HostArgument.Length..].Split('/') is [string processId, string started]
             && int.TryParse(processId, NumberStyles.None, CultureInfo.InvariantCulture, out int pid)
-            && long.TryParse(started, NumberStyles.None, CultureInfo.InvariantCulture, out long ticks))
+            && long.TryParse(started, NumberStyles.None, CultureInfo.InvariantCulture, out long start))
         {
-            return () => CheckHost(pid, ticks, onOwnerGone);
+            return () => CheckHost(pid, start, onOwnerGone);
         }
 
         return null;
@@ -117,12 +145,12 @@ internal static partial class FakeHarness
         ExitForLostOwner();
     }
 
-    private static void CheckHost(int pid, long ticks, Action<int, long>? onOwnerGone)
+    private static void CheckHost(int pid, long started, Action<int, long>? onOwnerGone)
     {
         try
         {
             using Process process = Process.GetProcessById(pid);
-            if (!process.HasExited && process.StartTime.ToUniversalTime().Ticks == ticks) return;
+            if (!process.HasExited && ProcessStart(pid) == started) return;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or Win32Exception)
         {
@@ -130,7 +158,7 @@ internal static partial class FakeHarness
         }
 
         if (onOwnerGone is null) ExitForLostOwner();
-        else onOwnerGone(pid, ticks);
+        else onOwnerGone(pid, started);
     }
 
     private static void ExitForLostOwner() => Environment.Exit(OwnerGoneExitCode);

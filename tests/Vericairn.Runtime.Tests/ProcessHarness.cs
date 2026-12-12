@@ -43,7 +43,7 @@ internal static class ProcessHarness
         info.ArgumentList.Add(scenario);
         if (ready is not null) info.ArgumentList.Add(ready);
         if (scenario.StartsWith(StandInOwnerPrefix, StringComparison.Ordinal)
-            || scenario.StartsWith(FixtureHostPrefix, StringComparison.Ordinal) || scenario is "hold-stdout" or "hold-stderr")
+            || scenario.StartsWith(FixtureHostPrefix, StringComparison.Ordinal) || scenario is "hold-stdout" or "hold-stderr" or "host-identity")
         {
             info.Environment[OwnerVariable] = FakeHarness.CurrentHostOwner
                 ?? throw new InvalidOperationException("The test host process could not be identified.");
@@ -141,14 +141,14 @@ internal static class ProcessHarness
         string? exitedHost = null;
         string? exitedLeader = null;
         using var changed = new FileSignal(Path.GetDirectoryName(ready)!);
-        using var ownership = FakeHarness.WatchHostOwner(owner, (pid, startedUtcTicks) =>
+        using var ownership = FakeHarness.WatchHostOwner(owner, (pid, started) =>
         {
-            Volatile.Write(ref exitedHost, FakeHarness.HostOwnerIdentity(pid, startedUtcTicks));
+            Volatile.Write(ref exitedHost, FakeHarness.HostOwnerIdentity(pid, started));
             changed.Notify();
         });
-        using var observation = FakeHarness.WatchHostOwner(pipeLeader, (pid, startedUtcTicks) =>
+        using var observation = FakeHarness.WatchHostOwner(pipeLeader, (pid, started) =>
         {
-            Volatile.Write(ref exitedLeader, FakeHarness.HostOwnerIdentity(pid, startedUtcTicks));
+            Volatile.Write(ref exitedLeader, FakeHarness.HostOwnerIdentity(pid, started));
             changed.Notify();
         });
 
@@ -201,7 +201,8 @@ internal static class ProcessHarness
             {
                 // Read the live leader's identity from the process this fixture started, independently of the holder.
                 PublishReady(childReady + PipeLeaderIdentitySuffix,
-                    FakeHarness.HostOwnerIdentity(child.Id, child.StartTime.ToUniversalTime().Ticks));
+                    FakeHarness.HostOwnerIdentity(child.Id, FakeHarness.ProcessStart(child.Id)
+                        ?? throw new InvalidOperationException("The pipe leader process could not be identified.")));
             }
             Assert.True(child.WaitForExit(TestTiming.HangTimeoutMilliseconds));
             Assert.Equal(0, child.ExitCode);
@@ -295,6 +296,13 @@ internal static class ProcessHarness
                     Console.Out.Write($"{result.Outcome} {result.ExitCode} {process.ExitCode}");
                 }
 
+                return 0;
+            case "host-identity":
+                // The child has passed its owner check; it also writes the identity it reads for the test host.
+                string hostOwner = Environment.GetEnvironmentVariable(OwnerVariable)!;
+                int hostId = int.Parse(hostOwner[(hostOwner.IndexOf('=', StringComparison.Ordinal) + 1)..hostOwner.IndexOf('/', StringComparison.Ordinal)],
+                    CultureInfo.InvariantCulture);
+                Console.Out.Write(FakeHarness.ProcessStart(hostId) is long hostStarted ? FakeHarness.HostOwnerIdentity(hostId, hostStarted) : "unread");
                 return 0;
             default:
                 return 99;

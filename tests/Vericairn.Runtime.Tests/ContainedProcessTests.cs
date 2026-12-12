@@ -299,7 +299,7 @@ public class ContainedProcessTests
                 fixture = Process.GetProcessById(int.Parse(File.ReadAllText(ready), CultureInfo.InvariantCulture));
             }
             Process holderHost = fixture ?? host;
-            long hostStarted = holderHost.StartTime.ToUniversalTime().Ticks;
+            long hostStarted = FakeHarness.ProcessStart(holderHost.Id) ?? throw new InvalidOperationException("The fixture host could not be identified.");
             string expectedOwner = FakeHarness.HostOwnerIdentity(holderHost.Id, hostStarted);
             string identity = File.ReadAllText(ownsStandIn ? ready : childReady);
             child = Process.GetProcessById(int.Parse(identity, CultureInfo.InvariantCulture));
@@ -402,6 +402,19 @@ public class ContainedProcessTests
         var info = new ProcessStartInfo(command[0]) { WorkingDirectory = Path.GetDirectoryName(ready)! };
         foreach (string argument in command.Skip(1)) info.ArgumentList.Add(argument);
         return ContainedProcess.Start(info);
+    }
+
+    [Fact]
+    public async Task AChildProcessReadsItsTestHostsIdentityAsTheHostDoes()
+    {
+        // Every stand-in and fixture host compares this identity with its owner's; a mismatch ends it as if its owner had exited.
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        using Process child = Process.Start(ProcessHarness.Command("host-identity"))!;
+        Task<string> output = child.StandardOutput.ReadToEndAsync(cancellation);
+        Task<string> error = child.StandardError.ReadToEndAsync(cancellation);
+        await child.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
+        Assert.True(child.ExitCode == 0, $"The child exited {child.ExitCode}: {await error}");
+        Assert.Equal(FakeHarness.CurrentHostOwner, await output);
     }
 
     [Theory]
