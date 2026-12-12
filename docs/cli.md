@@ -1255,8 +1255,11 @@ The diagnostics and refusal omit the helper's path. For a daemon with a saved Se
 [Recovering a runtime identity](#recovering-a-runtime-identity-095).
 
 ```text
-helper    vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn 0.9.6+<commit> expects vericairn-enclave 0.9.5: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it
+helper    vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn <version>+<commit> expects vericairn-enclave <helper version>: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it
 ```
+
+`<version>` is the command line's own release and `<helper version>` the release whose helper it was built with. They can
+differ: a release that does not change the helper keeps the earlier helper version.
 
 ```sh
 vericairn --json doctor

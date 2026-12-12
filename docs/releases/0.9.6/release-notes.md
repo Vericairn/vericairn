@@ -1,6 +1,10 @@
 # Release notes, Vericairn 0.9.6
 
-Prepared by `vericairn docs notes` before the release build, from the estate's records since the end of the notes of 0.9.5 (2026-12-08 03:26 UTC) up to 2026-12-12 20:43 UTC; the records are the source and this page is a rendering. The publication of 0.9.6 is not yet recorded: its commit, workflow run, artifacts by hash and qualified platforms are in the release record the estate writes when the draft is observed and, once published, in the published revision; `limitations-and-platforms.md` of this set states what was known before the build.
+Prepared by `vericairn docs notes` before the release build, from the estate's records since the end of the notes of 0.9.5 (2026-12-08 03:26 UTC) up to 2026-12-12 22:33 UTC; the records are the source and this page is a rendering. The publication of 0.9.6 is not yet recorded: its commit, workflow run, artifacts by hash and qualified platforms are in the release record the estate writes when the draft is observed and, once published, in the published revision; `limitations-and-platforms.md` of this set states what was known before the build.
+
+## What 0.9.6 changes
+
+0.9.6 is a patch release of 0.9.5 and changes three things: FIX-204, FIX-212 and FIX-213, described below. Eleven other items listed under "Work accepted" (FIX-162, FIX-197, FIX-198, MCP-04, FIX-199, DOCS-18, DOCS-79, OPS-52, OPS-53, TPL-13 and FIX-206) shipped in 0.9.5; they appear here because they were accepted after 0.9.5's notes were written, and the notes list records by time.
 
 ## What the release contains
 
@@ -127,6 +131,45 @@ Limitations recorded:
 Acceptance 01M9H5R6NWRBCM2XDWG85YZWQ5 pins this result.
 Earlier results and attempts: `vericairn work observe FIX-206` (work order 01M9GR39DKGWMYGGCASA38D25F).
 
+### FIX-204: A checked push survives a stale remote-tracking ref and a slow presence prompt
+
+Result 01M9NZDHBQBDEZWX4A8J0S4M4K (completed), recorded 2026-12-12 20:34 UTC. Merged to main by pull request 537 (merge commit `85823899cf33ec7324fd56e18651bad445696547`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `36a4d280a108c5757efdc8c0a4ef8dd5a1fefd68`). Checked changes (push, open, merge, observe) and the operator actions that carry them check their deadline only at safe points before an effect is dispatched; a change that keeps reporting progress is never stopped, and one stopped before dispatch records its intent as a known failure that requested no effect and answers, in JSON too, with its operation and next step. Once an effect is dispatched, the provider call and its observation run to their own bounds and their outcome is recorded. An operation that may write no longer stops at a fixed six minutes: its client waits while it progresses; before its first write it stops waiting only after its deadline and then fifteen minutes without progress, saying that nothing was written and that the same command resumes; once it has written it waits up to a two-hour ceiling. The first presence prompt on a device names that device. A push whose registered clone lacks the remote's head of the target is refused with "Fetch first" before the push range is computed, so nothing is pushed on a stale range.
+
+Limitations recorded:
+- On 0.9.6 the fetch-first refusal names the target to fetch but not the exact `git -C <clone> fetch <remote> <target>` command, which main gives through CODE-97, for 0.9.7.
+- In a long-lived process (Workbench, MCP), an operation abandoned before its first record write can still sign a draft, raising a presence prompt nobody waits for, and write the operator checkpoint outside the write lock (review round 3).
+- No test delivers a real Windows console interrupt, and on main the printed fetch command is not exact for a path containing $ or a backtick in PowerShell or % in cmd (review round 3).
+- An operation that keeps reporting progress but never commits is bounded neither by the stall limit nor by the ceiling; the review found no such operation in this family.
+- A WritePresenceCommandTests fixture failure seen once was not reproduced, and its cause is not established.
+
+Acceptance 01M9P4M9R2KAQF6ZQ8V16GJA49 pins this result.
+Earlier results and attempts: `vericairn work observe FIX-204` (work order 01M9NJR95B2CSSAWYD00C0B4A8).
+
+### FIX-212: Read each pinned commit's tree once: an estate check and a record write fit their deadlines
+
+Result 01M9NZJ8VR643VDE1NKEH0YE8V (completed), recorded 2026-12-12 20:36 UTC. Merged to main by pull request 541 (merge commit `1fc34d59185f658a47a4fbd5d2ede9e1438cb7c7`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `79f37407336ed3db26f8747d5c6f2ea7bc21a2b4`). One command, or one request a daemon serves, opens one temporary repository per registered clone, resolves each exact commit and lists its tree once, reads each blob once through one batch process, and keeps each answer for the rest of the operation, keyed by the clone and the commit or object; once the clone's references move during the operation, the next read makes a fresh copy, and nothing is kept past the operation. Every git process an operation starts has ended before its copy is removed; on Windows each joins a job object that ends it with the Vericairn process, and registering a home in the machine's device inventory no longer fails with "Access to the path is denied" when several processes open estates at once.
+
+Limitations recorded:
+- A presence-signed write was not measured: that it now leaves the person at least four of its six minutes is to be confirmed at the first signed write on 0.9.6.
+- The Windows-only tests have not been shown to fail without the change on Windows, the only platform where they can (review round 4).
+- That the home-registry refusal caused the one hung Windows test run is a hypothesis without the daemon's log; the job object is hardening, since the process that outlived that run was a Vericairn daemon, not git.
+
+Acceptance 01M9P4QNGD9QA4ZX7ZMSMBEH1C pins this result.
+Earlier results and attempts: `vericairn work observe FIX-212` (work order 01M9NJRQ4HYPXQ8K73PDSQ0HT0).
+
+### FIX-213: bootstrap unpacks a release archive on Windows without unzip
+
+Result 01M9NZMAED5P08P6KXBJCGFVDC (completed), recorded 2026-12-12 20:38 UTC. Merged to main by pull request 540 (merge commit `9d531fc389593464e8d4e77c22d98321133c2d97`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `358bf9fa87daa2264d779e98a1dfe053a8a4d128`). In release mode on Windows, after the same hash check, bootstrap unpacks the release archive with unzip where it is present, otherwise with Windows' System32 tar.exe or Windows PowerShell's Expand-Archive, each resolved by absolute path and given the paths converted with cygpath -w; with no extractor it refuses with exit 2 and leaves no stamp.
+
+Limitations recorded:
+- The scope line "the estate's cold-start workflow passes on windows-latest" is not yet shown: it needs a release containing this script and the estate's committed bootstrap refreshed with `vericairn estate bootstrap --force`.
+- The real Windows PowerShell Expand-Archive branch runs only as a stand-in in the tests.
+- Under MSYS_NO_PATHCONV=1 the final exec still passes a POSIX --estate path; this predates FIX-213 and is outside its scope.
+- An existing estate gets the fallback only after it upgrades and refreshes its committed bootstrap.
+
+Acceptance 01M9P4WZXG07PDEF61MT1MNEQB pins this result.
+Earlier results and attempts: `vericairn work observe FIX-213` (work order 01M9NJS4VBHHW6DSC5CEFJ30AX).
+
 ## Work recorded, not yet accepted
 
 Current results of this period with neither an acceptance of their exact revision nor of their work order's current revision: claims to inspect, not part of what the release is known to contain.
@@ -189,36 +232,6 @@ Result 01M9JGC2SKY808C5VE3PNN1KFK (completed), recorded 2026-12-11 12:13 UTC. DE
 
 Result 01M9JGDJTG1QN5MQSPTMRSDQ5G (completed), recorded 2026-12-11 12:14 UTC. DESIGN-100's design is design/screen-reader-behavior.md in the estate, accepted by the operator's decision 01M9B2N6JCE57JDT56PQXWN314 with its proposed questions decided there; it passed its independent review (r3: pass, 5 note) before the decision.
 
-### FIX-204: A checked push survives a stale remote-tracking ref and a slow presence prompt
-
-Result 01M9NZDHBQBDEZWX4A8J0S4M4K (completed), recorded 2026-12-12 20:34 UTC. Merged to main by pull request 537 (merge commit `85823899cf33ec7324fd56e18651bad445696547`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `36a4d280a108c5757efdc8c0a4ef8dd5a1fefd68`). Checked changes (push, open, merge, observe) and the operator actions that carry them check their deadline only at safe points before an effect is dispatched; a change that keeps reporting progress is never stopped, and one stopped before dispatch records its intent as a known failure that requested no effect and answers, in JSON too, with its operation and next step. Once an effect is dispatched, the provider call and its observation run to their own bounds and their outcome is recorded. An operation that may write no longer stops at a fixed six minutes: its client waits while it progresses; before its first write it stops waiting only after its deadline and then fifteen minutes without progress, saying that nothing was written and that the same command resumes; once it has written it waits up to a two-hour ceiling. The first presence prompt on a device names that device. A push whose registered clone lacks the remote's head of the target is refused with "Fetch first" before the push range is computed, so nothing is pushed on a stale range.
-
-Limitations recorded:
-- On 0.9.6 the fetch-first refusal names the target to fetch but not the exact `git -C <clone> fetch <remote> <target>` command, which main gives through CODE-97, for 0.9.7.
-- In a long-lived process (Workbench, MCP), an operation abandoned before its first record write can still sign a draft, raising a presence prompt nobody waits for, and write the operator checkpoint outside the write lock (review round 3).
-- No test delivers a real Windows console interrupt, and on main the printed fetch command is not exact for a path containing $ or a backtick in PowerShell or % in cmd (review round 3).
-- An operation that keeps reporting progress but never commits is bounded neither by the stall limit nor by the ceiling; the review found no such operation in this family.
-- A WritePresenceCommandTests fixture failure seen once was not reproduced, and its cause is not established.
-
-### FIX-212: Read each pinned commit's tree once: an estate check and a record write fit their deadlines
-
-Result 01M9NZJ8VR643VDE1NKEH0YE8V (completed), recorded 2026-12-12 20:36 UTC. Merged to main by pull request 541 (merge commit `1fc34d59185f658a47a4fbd5d2ede9e1438cb7c7`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `79f37407336ed3db26f8747d5c6f2ea7bc21a2b4`). One command, or one request a daemon serves, opens one temporary repository per registered clone, resolves each exact commit and lists its tree once, reads each blob once through one batch process, and keeps each answer for the rest of the operation, keyed by the clone and the commit or object; once the clone's references move during the operation, the next read makes a fresh copy, and nothing is kept past the operation. Every git process an operation starts has ended before its copy is removed; on Windows each joins a job object that ends it with the Vericairn process, and registering a home in the machine's device inventory no longer fails with "Access to the path is denied" when several processes open estates at once.
-
-Limitations recorded:
-- A presence-signed write was not measured: that it now leaves the person at least four of its six minutes is to be confirmed at the first signed write on 0.9.6.
-- The Windows-only tests have not been shown to fail without the change on Windows, the only platform where they can (review round 4).
-- That the home-registry refusal caused the one hung Windows test run is a hypothesis without the daemon's log; the job object is hardening, since the process that outlived that run was a Vericairn daemon, not git.
-
-### FIX-213: bootstrap unpacks a release archive on Windows without unzip
-
-Result 01M9NZMAED5P08P6KXBJCGFVDC (completed), recorded 2026-12-12 20:38 UTC. Merged to main by pull request 540 (merge commit `9d531fc389593464e8d4e77c22d98321133c2d97`) and backported to release/0.9.5 for the 0.9.6 patch by pull request 543 (commit `358bf9fa87daa2264d779e98a1dfe053a8a4d128`). In release mode on Windows, after the same hash check, bootstrap unpacks the release archive with unzip where it is present, otherwise with Windows' System32 tar.exe or Windows PowerShell's Expand-Archive, each resolved by absolute path and given the paths converted with cygpath -w; with no extractor it refuses with exit 2 and leaves no stamp.
-
-Limitations recorded:
-- The scope line "the estate's cold-start workflow passes on windows-latest" is not yet shown: it needs a release containing this script and the estate's committed bootstrap refreshed with `vericairn estate bootstrap --force`.
-- The real Windows PowerShell Expand-Archive branch runs only as a stand-in in the tests.
-- Under MSYS_NO_PATHCONV=1 the final exec still passes a POSIX --estate path; this predates FIX-213 and is outside its scope.
-- An existing estate gets the fallback only after it upgrades and refreshes its committed bootstrap.
-
 ## Decisions
 
 - **REMOTE-13's TalkBack checks move to 0.9.6 with the new design; DESIGN-100 specifies screen-reader behavior** (2026-12-08 04:22 UTC, decision 01M99Y71QNM38R255KQJ2DQ8K2): The operator took both recommendations: REMOTE-13 moves from REL-095 to REL-096, keeping its 0.9.5 evidence (Android presence signing on November 30, the iPhone pass on December 5, the December 7 pairing and drawer pass) and its remaining real-device and TalkBack checks for the new Remote design; 0.9.5's notes state the Attention-card TalkBack focus defect as a known limitation and claim no TalkBack support beyond the evidence; and DESIGN-100 is recorded in 0.9.6 to specify VoiceOver and TalkBack behavior screen by screen for DESIGN-94's design.
@@ -279,6 +292,7 @@ Limitations recorded:
 - **Land records/close-095 outside the checked flow; FIX-212, caching the runtime's tree reads, is 0.9.6's top priority** (2026-12-11 19:21 UTC, decision 01M9K8V4JBH0Z1NEAJE6VV89NT): Because a presence-signed write cannot finish inside 0.9.5's six-minute effect deadline on this estate, the operator reviews and pushes the batch records/close-095 outside the checked flow, past the exposure stop, with the estate's CI passing before it merges; the stopped push intent 01M9K5C1NT8QQCD4K33SR153RK and its request stay recorded and are canceled with a reason once a fixed build signs reliably. FIX-212 starts now, ahead of the queued builds: the runtime reads each pinned commit's tree once and caches it, so a check and a write on an estate of this size finish well inside their deadlines.
 - **Every mistake becomes a lesson in its strongest form; DESIGN-117 designs lessons surfaced at the moment of action and the path to an operated, unmanned estate** (2026-12-11 22:04 UTC, decision 01M9KJ6P7DH2BZP13X6Z2A13B2): Every mistake the estate makes is entered in the lessons register (data/vericairn/working/0.9.6/build/lessons-register.md until DESIGN-117's builds) with its trigger, rule, current form and target form, in the strongest form it can take: a guard in the product, a guard in the builder's tools, a lesson record surfaced at the moment of action, or prose. The goal is never the same mistake twice. builder-tools gains a wait helper and an intent-order check (pull request 29). DESIGN-117 designs lessons as records surfaced at the moment of action, and the builder's path to operating the estate under delegated grants and running unmanned.
 - **The patch ships as 0.9.6 from release/0.9.5 with FIX-204, FIX-212 and FIX-213; the feature release becomes 0.9.7** (2026-12-12 16:35 UTC, decision 01M9NHQC17GF4SXEE0AD4YERQV): Vericairn 0.9.6 is a patch release cut from release/0.9.5 carrying FIX-204, FIX-212 and FIX-213, through a small release flow and the estate's upgrade; the feature release planned as 0.9.6 becomes 0.9.7.
+- **Land the operator's rendered reviews and acceptances of FIX-204, FIX-212 and FIX-213 outside the checked flow** (2026-12-12 22:11 UTC, decision 01M9P4ZYRRCMHWX5ASCPKGE7W0): The operator's three rendered reviews and three acceptances of the 0.9.6 patch's fixes land on main by the operator's own push outside the checked flow, as the grant did under decision 01M9K8V4JBH0Z1NEAJE6VV89NT.
 
 ## Work orders opened or revised
 
@@ -506,10 +520,14 @@ Limitations recorded:
 - 01M9G4K2QXB530J2J56WPM868W: "Accepted with operator act after inspecting the exact result and its passing reviews." (acceptance 01M9G70QCMABE7KG4H93FNP9AF, 2026-12-10 14:51 UTC, signed)
 - 01M9H4MS6N8X7QZ1FAJSJWRBV4: "Accepted with operator act after inspecting the exact result and its passing reviews." (acceptance 01M9H5R6NWRBCM2XDWG85YZWQ5, 2026-12-10 23:48 UTC, signed)
 - release 0.9.5: "I accept release 0.9.5, candidate 01M9HT9W00D5RQFBRN748GXR2J at commit b86e18b82d3ef0945f188fefdd9bafddf9c042d7, on the basis of the Reviewer's candidate review. I confirm that it was submitted with the published 0.9.4 command line rather than its own, a departure from authority 01M9G91QBEQM3HX584Z8MT809X's wording that decision 01M9H72EKY3829FZBKAR5YBMXK records, and that the review's warnings (the limitations guide's iPhone signing text, the relative VERICAIRN_HOME case, the upgrade step after publication) are carried into 0.9.6." (acceptance 01M9JKVVWHNHR7YMX8XTJ4ZC86, 2026-12-11 13:14 UTC, signed)
+- 01M9NZDHBQBDEZWX4A8J0S4M4K: "I accept FIX-204's result for the 0.9.6 patch, on the basis of my own rendered review 01M9P2KX44AXZQTF71SXKX4SY9 of this exact result." (acceptance 01M9P4M9R2KAQF6ZQ8V16GJA49, 2026-12-12 22:05 UTC, signed)
+- 01M9NZJ8VR643VDE1NKEH0YE8V: "I accept FIX-212's result for the 0.9.6 patch, on the basis of my own rendered review 01M9P2PZJ5EJWVCGD49TCK71FK of this exact result." (acceptance 01M9P4QNGD9QA4ZX7ZMSMBEH1C, 2026-12-12 22:07 UTC, signed)
+- 01M9NZMAED5P08P6KXBJCGFVDC: "I accept FIX-213's result for the 0.9.6 patch, on the basis of my own rendered review 01M9P2SV8N7651PWV373WK4DGX of this exact result." (acceptance 01M9P4WZXG07PDEF61MT1MNEQB, 2026-12-12 22:10 UTC, signed)
 
 ## Identity and policy
 
-None in this window.
+- Device "Run reconciliation" recorded (01M9P11SE6ZAJQC92RKE5CPJE2).
+- Device admitted to author records (01M9P14H312AV225ZWY16EJ24C).
 
 ## Design documents revised
 
