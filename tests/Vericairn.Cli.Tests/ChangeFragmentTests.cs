@@ -27,6 +27,49 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void RuntimeInstallFragmentShipsIn097()
+    {
+        string root = RepositoryRoot();
+        string changes = Path.Combine(root, "docs", "changes");
+        Assert.False(File.Exists(Path.Combine(changes, "0.9.6", "FIX-196.md")));
+
+        string fragment = Path.Combine(changes, "0.9.7", "FIX-196.md");
+        if (!File.Exists(fragment) && Frozen(root).Contains("0.9.7"))
+        {
+            string frozenCompatibility = File.ReadAllText(
+                Path.Combine(root, "docs", "releases", "0.9.7", "api-compatibility-0.9.7.md"));
+            Assert.Contains("From 0.9.7 (FIX-196)", frozenCompatibility, StringComparison.Ordinal);
+            return;
+        }
+
+        string text = File.ReadAllText(fragment);
+        Assert.Equal(3, text.Split("From 0.9.7 (FIX-196)", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", text, StringComparison.Ordinal);
+        Assert.Contains("## docs/api-compatibility-0.9.7.md", text, StringComparison.Ordinal);
+        Assert.Contains("### Under the 0.9.7 changes", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuntimeInstallGuidesUseThe097HeadingAndLinks()
+    {
+        string docs = Path.Combine(RepositoryRoot(), "docs");
+        string cli = File.ReadAllText(Path.Combine(docs, "cli.md"));
+        Assert.Contains("## `vericairn runtime install` (0.9.7)", cli, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7 (FIX-196)", cli, StringComparison.Ordinal);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", cli, StringComparison.Ordinal);
+
+        string install = File.ReadAllText(Path.Combine(docs, "install.md"));
+        Assert.Contains("From 0.9.7 (FIX-196)", install, StringComparison.Ordinal);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", install, StringComparison.Ordinal);
+        Assert.Contains("(cli.md#vericairn-runtime-install-097)", install, StringComparison.Ordinal);
+        Assert.DoesNotContain("(cli.md#vericairn-runtime-install-096)", install, StringComparison.Ordinal);
+
+        string software = File.ReadAllText(Path.Combine(docs, "software.md"));
+        Assert.Contains("(cli.md#vericairn-runtime-install-097)", software, StringComparison.Ordinal);
+        Assert.DoesNotContain("(cli.md#vericairn-runtime-install-096)", software, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");

@@ -35,6 +35,10 @@ public sealed record ServicePlan(
     public string? VericairnHome { get; init; }
 
     internal IReadOnlyList<string> Lookup { get; init; } = [];
+    internal IReadOnlyList<string> StartupStatus { get; init; } = [];
+    internal string? ServiceInvocation { get; init; }
+    internal (string Command, string Arguments)? WindowsAction { get; init; }
+    internal string? EstateId { get; init; }
 }
 
 /// <summary>
@@ -45,24 +49,27 @@ public sealed record ServicePlan(
 public static class ServiceInstaller
 {
     internal const string ServiceHomeOption = "--service-home";
+    internal const string ServiceInvocationOption = "--service-invocation";
+    internal const string ServiceInvocationProperty = "serviceInvocation";
 
     /// <summary>The plan for an estate on this machine, with the running executable.</summary>
     public static ServicePlan PlanHere(string root) => PlanHere(root, legacy: false);
 
-    internal static ServicePlan PlanHereForInstall(string root) => PlanHere(root, legacy: false, createHome: true);
+    internal static ServicePlan PlanHereForInstall(string root, string? estateId = null) =>
+        PlanHere(root, legacy: false, createHome: true, estateId: estateId);
 
     // A previous installation had one label per estate and ran on the platform default home.
-    internal static ServicePlan? LegacyPlanHere(string root) =>
+    internal static ServicePlan? LegacyPlanHere(string root, string? estateId = null) =>
         VericairnHome.DefaultPath() is string defaultHome && VericairnHome.SamePath(VericairnHome.Path(), defaultHome)
-            ? PlanHere(root, legacy: true)
+            ? PlanHere(root, legacy: true, estateId: estateId)
             : null;
 
-    private static ServicePlan PlanHere(string root, bool legacy, bool createHome = false)
+    private static ServicePlan PlanHere(string root, bool legacy, bool createHome = false, string? estateId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
         var findings = new FindingList();
-        EstateManifest manifest = EstateManifest.Load(root, findings) ?? throw new InvalidOperationException(string.Join("; ", findings.Select(f => f.Message)));
+        estateId ??= (EstateManifest.Load(root, findings) ?? throw new InvalidOperationException(string.Join("; ", findings.Select(f => f.Message)))).Estate;
         string platform = VericairnHome.Platform();
         string userHome = VericairnHome.GetProfilePath(Environment.SpecialFolder.UserProfile);
         if (!VericairnHome.IsAbsolutePath(userHome))
@@ -77,9 +84,16 @@ public static class ServiceInstaller
             OwnerOnlyState.CreateDirectory(home, home);
         }
 
-        return Plan(platform, root, manifest.Estate, CurrentLauncher(), userHome, home, user,
-            PresenceSessionBuild.Current.RuntimeEnvironment, legacy);
+        IReadOnlyList<string> launcher = CurrentLauncher();
+        return createHome
+            ? PlanForInstall(platform, root, estateId, launcher, userHome, home, user, PresenceSessionBuild.Current.RuntimeEnvironment)
+            : Plan(platform, root, estateId, launcher, userHome, home, user, PresenceSessionBuild.Current.RuntimeEnvironment, legacy);
     }
+
+    internal static ServicePlan PlanForInstall(string platform, string root, string estateId, IReadOnlyList<string> launcher,
+        string userHome, string home, uint? userId, IReadOnlyDictionary<string, string>? environment = null) =>
+        Plan(platform, root, estateId, launcher, userHome, home, userId, environment ?? PresenceSessionBuild.Current.RuntimeEnvironment,
+            legacy: false, invocation: Guid.NewGuid().ToString("N"));
 
     /// <summary>The plan for a platform. On this platform it resolves the home's identity. No files are written and no commands run.</summary>
     public static ServicePlan Plan(string platform, string root, string estateId, IReadOnlyList<string> launcher, string userHome, string vericairnHome, uint? userId) =>
@@ -94,7 +108,7 @@ public static class ServiceInstaller
         IReadOnlyDictionary<string, string> environment) => Plan(platform, root, estateId, launcher, userHome, vericairnHome, userId, environment, legacy: false);
 
     private static ServicePlan Plan(string platform, string root, string estateId, IReadOnlyList<string> launcher, string userHome, string vericairnHome, uint? userId,
-        IReadOnlyDictionary<string, string> environment, bool legacy)
+        IReadOnlyDictionary<string, string> environment, bool legacy, string? invocation = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentException.ThrowIfNullOrWhiteSpace(platform);
@@ -125,6 +139,9 @@ public static class ServiceInstaller
             settings[VericairnHome.EnvironmentVariable] = vericairnHome;
 
         string[] arguments = [.. launcher, "--estate", root, "runtime", "serve"];
+        if (invocation is not null)
+            arguments = [.. arguments, ServiceInvocationOption, invocation];
+
         switch (platform)
         {
             case "macos":
@@ -169,6 +186,9 @@ public static class ServiceInstaller
                 {
                     VericairnHome = vericairnHome,
                     Lookup = ["launchctl", "print", domain + "/" + label],
+                    StartupStatus = ["launchctl", "print", domain + "/" + label],
+                    ServiceInvocation = invocation,
+                    EstateId = estateId,
                 };
             }
 
@@ -187,12 +207,17 @@ public static class ServiceInstaller
                     label,
                     unitPath,
                     unit,
-                    [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", label + ".service"]],
+                    [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", label + ".service"],
+                        ["systemctl", "--user", "start", label + ".service"]],
                     [["systemctl", "--user", "disable", "--now", label + ".service"]],
                     [["systemctl", "--user", "daemon-reload"]])
                 {
                     VericairnHome = vericairnHome,
                     Lookup = ["systemctl", "--user", "show", "--property=LoadState", "--property=ActiveState", label + ".service"],
+                    StartupStatus = ["systemctl", "--user", "show", "--property=LoadState", "--property=ActiveState", "--property=SubState",
+                        "--property=MainPID", "--property=Result", "--property=ExecMainCode", "--property=ExecMainStatus", label + ".service"],
+                    ServiceInvocation = invocation,
+                    EstateId = estateId,
                 };
             }
 
@@ -227,6 +252,10 @@ public static class ServiceInstaller
                 {
                     VericairnHome = vericairnHome,
                     Lookup = ["schtasks", "/Query", "/TN", label, "/HRESULT"],
+                    StartupStatus = ["schtasks", "/Query", "/TN", label, "/V", "/FO", "LIST", "/HRESULT"],
+                    ServiceInvocation = invocation,
+                    WindowsAction = (command, argumentText),
+                    EstateId = estateId,
                 };
             }
 
@@ -257,12 +286,60 @@ public static class ServiceInstaller
         Directory.CreateDirectory(Path.GetDirectoryName(plan.UnitPath)!);
         File.WriteAllText(plan.UnitPath, plan.UnitContent, plan.Platform == "windows" ? Encoding.Unicode : new UTF8Encoding(false));
         var log = new List<string> { $"wrote {plan.UnitPath}" };
-        foreach (IReadOnlyList<string> command in plan.Install)
+        for (int i = 0; i < plan.Install.Count; i++)
         {
-            log.Add(Run(command, execute));
+            try
+            {
+                log.Add(Run(plan.Install[i], execute));
+            }
+            catch (Exception exception) when (i == plan.Install.Count - 1 && exception is
+                (IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception))
+            {
+                throw new ServiceStartException(exception);
+            }
         }
 
         return log;
+    }
+
+    /// <summary>The manager's state and exit diagnostics after a start request that did not produce a serving daemon.</summary>
+    internal static string StartupDiagnostics(ServicePlan plan, Func<IReadOnlyList<string>, ServiceCommandResult>? execute,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        string details;
+        try
+        {
+            ServiceCommandResult result = ExecuteQuery(plan.StartupStatus, execute, deadline.Token);
+            string output = result.Output.Trim();
+            if (plan.Platform == "macos" && result.ExitCode == 0)
+            {
+                // launchctl also prints the job's environment. Only report its state and exit information.
+                output = string.Join('\n', output.Split('\n', StringSplitOptions.TrimEntries).Where(line =>
+                    line.StartsWith("state = ", StringComparison.Ordinal) || line.StartsWith("pid = ", StringComparison.Ordinal)
+                    || line.StartsWith("runs = ", StringComparison.Ordinal) || line.StartsWith("last exit code = ", StringComparison.Ordinal)
+                    || line.StartsWith("last terminating signal = ", StringComparison.Ordinal)));
+            }
+
+            details = string.Join(Environment.NewLine, new[] { output, result.Error.Trim() }.Where(line => line.Length > 0));
+            if (result.ExitCode != 0)
+                details = $"{string.Join(' ', plan.StartupStatus)} exited {result.ExitCode}.\n{details}".TrimEnd();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            details = "Timed out reading the service manager's status.";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            details = $"Could not read the service manager's status: {exception.Message}";
+        }
+
+        if (details.Length == 0)
+            details = "The service manager returned no startup details.";
+        if (plan.Platform == "macos" && plan.VericairnHome is string home)
+            details += $"\nService log: {Path.Combine(home, "logs", plan.Label + ".log")}";
+        return details;
     }
 
     /// <summary>Unregisters the service and removes the unit; a missing service is not an error.</summary>
@@ -381,8 +458,16 @@ public static class ServiceInstaller
         return result.ExitCode == 0 ? $"ran {string.Join(' ', command)}" : throw new InvalidOperationException(result.Failure(command));
     }
 
-    private static ServiceCommandResult Execute(IReadOnlyList<string> command)
+    internal static ServiceCommandResult ExecuteQuery(IReadOnlyList<string> command,
+        Func<IReadOnlyList<string>, ServiceCommandResult>? execute, CancellationToken cancellationToken) =>
+        execute is null ? Execute(command, cancellationToken)
+            : Task.Run(() => execute(command), cancellationToken).WaitAsync(cancellationToken).GetAwaiter().GetResult();
+
+    internal static ServiceCommandResult Execute(IReadOnlyList<string> command) => Execute(command, CancellationToken.None);
+
+    internal static ServiceCommandResult Execute(IReadOnlyList<string> command, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(command[0]) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in command.Skip(1))
         {
@@ -390,10 +475,26 @@ public static class ServiceInstaller
         }
 
         using Process process = ProgramPath.Start(info) ?? throw new InvalidOperationException($"{command[0]} did not start.");
-        Task<string> output = process.StandardOutput.ReadToEndAsync();
-        Task<string> error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-        return new ServiceCommandResult(process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        Task<string> error = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            Task.WhenAll(process.WaitForExitAsync(cancellationToken), output, error).WaitAsync(cancellationToken).GetAwaiter().GetResult();
+            return new ServiceCommandResult(process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // The manager query may have exited as the deadline fired.
+            }
+            throw;
+        }
     }
 
     private static string SystemdQuote(string argument) => "\"" + argument.Replace("%", "%%", StringComparison.Ordinal).Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
@@ -448,3 +549,6 @@ internal readonly record struct ServiceCommandResult(int ExitCode, string Output
 {
     internal string Failure(IReadOnlyList<string> command) => $"{string.Join(' ', command)} exited {ExitCode}: {(Error + Output).Trim()}";
 }
+
+/// <summary>The definition was written, but the manager's start command failed.</summary>
+internal sealed class ServiceStartException(Exception cause) : InvalidOperationException(cause.Message, cause);

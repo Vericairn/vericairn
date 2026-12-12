@@ -235,6 +235,11 @@ On Windows, the reported CNG default describes the selected custody kind. A publ
 
 Nothing runs in the background until you ask: commands run the embedded runtime unless a daemon serves the estate (`vericairn runtime status` says which). A daemon started by `vericairn runtime start` (or by Workbench, through that command) writes its output to `daemon.log` beside the estate's live store, never to the terminal or the program that started it. When the daemon stops before it serves, `runtime start` exits with an error that quotes what the daemon wrote to its log and says where the log is. And `vericairn runtime install --plan` shows what installing the daemon as a per-user service would do before `runtime install` does it; Workbench's runtime workspace shows the same plan before it installs or uninstalls. The operator guide covers both.
 
+From 0.9.7 (FIX-196), `runtime install` waits for the login service to serve the selected estate root and Vericairn
+home. If a daemon already serves there, use the serving root and home to stop a detached daemon with
+`runtime stop` or remove a login-managed daemon with `runtime uninstall`, then retry installation. See
+[the runtime install command](cli.md#vericairn-runtime-install-097).
+
 ## 6. Pinning and upgrading a published release
 
 From 0.8.3, the published-dependency commands below let an estate other than Vericairn's own pin a

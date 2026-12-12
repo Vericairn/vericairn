@@ -233,7 +233,7 @@ public sealed class RuntimeServiceHomeTests
         "--operator-name", "Operator", "--organization", "Example",
         "--commit", "0123456789abcdef0123456789abcdef01234567").Json.GetProperty("estate").GetString()!;
 
-    private static ProcessStartInfo ReadService(ServicePlan plan, string inheritedHome)
+    internal static ProcessStartInfo ReadService(ServicePlan plan, string inheritedHome)
     {
         var info = new ProcessStartInfo { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         info.Environment[VericairnHome.EnvironmentVariable] = inheritedHome;
@@ -261,9 +261,9 @@ public sealed class RuntimeServiceHomeTests
         else
         {
             string exec = plan.UnitContent.Split('\n').Single(line => line.StartsWith("ExecStart=", StringComparison.Ordinal));
-            arguments = Regex.Matches(exec, "\"([^\"]*)\"").Select(match => match.Groups[1].Value);
+            arguments = Regex.Matches(exec, "\"((?:[^\"\\\\]|\\\\.)*)\"").Select(match => DecodeSystemd(match.Groups[1].Value));
             string setting = plan.UnitContent.Split('\n').Single(line => line.StartsWith("Environment=\"VERICAIRN_HOME=", StringComparison.Ordinal));
-            info.Environment[VericairnHome.EnvironmentVariable] = setting["Environment=\"VERICAIRN_HOME=".Length..^1];
+            info.Environment[VericairnHome.EnvironmentVariable] = DecodeSystemd(setting["Environment=\"VERICAIRN_HOME=".Length..^1]);
         }
 
         string[] command = arguments.ToArray();
@@ -272,4 +272,7 @@ public sealed class RuntimeServiceHomeTests
             info.ArgumentList.Add(argument);
         return info;
     }
+
+    private static string DecodeSystemd(string argument) => argument.Replace("%%", "%", StringComparison.Ordinal)
+        .Replace("\\\"", "\"", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal);
 }

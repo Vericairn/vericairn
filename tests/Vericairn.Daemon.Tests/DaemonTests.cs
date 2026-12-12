@@ -433,7 +433,8 @@ public class DaemonTests
         Assert.Contains(Path.Combine("systemd", "user", linux.Label + ".service"), linux.UnitPath, StringComparison.Ordinal);
         Assert.Contains($"ExecStart=\"{launcher[0].Replace("\\", "\\\\", StringComparison.Ordinal)}\" \"--estate\" \"{root.Replace("\\", "\\\\", StringComparison.Ordinal)}\" \"runtime\" \"serve\"", linux.UnitContent, StringComparison.Ordinal);
         Assert.Contains("Restart=on-failure", linux.UnitContent, StringComparison.Ordinal);
-        Assert.Equal(["systemctl", "--user", "enable", "--now", linux.Label + ".service"], linux.Install[1]);
+        Assert.Equal(["systemctl", "--user", "enable", linux.Label + ".service"], linux.Install[1]);
+        Assert.Equal(["systemctl", "--user", "start", linux.Label + ".service"], linux.Install[2]);
         Assert.Equal(["systemctl", "--user", "daemon-reload"], linux.AfterUninstall.Single());
 
         ServicePlan windows = ServiceInstaller.Plan("windows", root, "01ESTATE", launcher, @"C:\Users\someone", @"C:\Users\someone\AppData\Local\Vericairn", null);
