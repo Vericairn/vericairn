@@ -36,8 +36,9 @@ set](docs/releases/0.9.5/README.md) describe what shipped and its limits.
 0.9.6 is a patch release of 0.9.5, built from the 0.9.5 release branch, and carries three fixes. A checked change or
 an operator action past its deadline stops only at a safe point, waits for a slow presence prompt, which names the
 device it waits on, and a push from a clone that has not fetched its target is refused before anything is pushed.
-An estate check, a read or a signed record write reads each pinned commit once, so these fit their
-deadlines on an estate with many records. A fresh clone of an estate bootstraps on Windows without `unzip`.
+An estate check, a read or a signed record write reads each pinned commit once: on a copy of an estate with many records,
+checks and reads finish well within their limits, and signed writes are expected to fit their deadlines, to be confirmed
+on the first signed write. An estate's bootstrap, once refreshed for the patch, unpacks on Windows without `unzip`.
 It adds nothing else; the work planned for 0.9.6 before this patch moves to 0.9.7.
 
 ## 0.9.7 — planned
