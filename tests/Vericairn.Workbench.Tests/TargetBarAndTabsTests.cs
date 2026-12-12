@@ -34,12 +34,19 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         string op = Seed.Init(root, "Example Services");
         // A principal named with --as whose device this machine does not hold: the target bar's longest acting line.
         string approver = Seed.Admit(root, op, scratch, "Sample Approver", "human", "contributor");
-        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-target-bar-prefs"))) { ActingOverride = approver };
+        // The view is dated at the time of day whose "current as of" line is widest in proportional figures, so the result never depends
+        // on when the test runs.
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-target-bar-prefs")))
+        {
+            ActingOverride = approver,
+            Clock = new FixedClock(WidestTime),
+        };
         MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell) { Width = width, Height = height }; w.Show(); return w; });
         try
         {
             await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
             Assert.Contains("named with --as", shell.ActingPrincipal, StringComparison.Ordinal);
+            Assert.Equal("current as of 2044-04-04T04:04:04Z", shell.Freshness);
 
             // Cmd+G, as on macOS, puts the keyboard in the record box, and the box and everything else in the target bar are in view.
             await fixture.Ui(() => { window.Focus(); window.KeyPress(Key.G, RawInputModifiers.Meta, PhysicalKey.G, null); });
@@ -59,11 +66,20 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                     Assert.Equal(text.Text, ToolTip.GetTip(text));
                     if (width >= 1200 && !ReferenceEquals(text, window.ActingText))
                     {
-                        var whole = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight };
+                        var whole = new TextBlock { Text = text.Text, FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight, FontFeatures = text.FontFeatures };
                         whole.Measure(Size.Infinity);
                         Assert.True(text.Bounds.Width >= whole.DesiredSize.Width - 0.5, $"{text.Name} is shortened at the default width: {text.Bounds.Width} of {whole.DesiredSize.Width}");
                     }
                 }
+
+                // The freshness takes the same width at every time of day, so the widest time pinned here stands for all of them.
+                double Freshness(string at)
+                {
+                    var line = new TextBlock { Text = "current as of " + at, FontFamily = window.FreshnessText.FontFamily, FontSize = window.FreshnessText.FontSize, FontFeatures = window.FreshnessText.FontFeatures };
+                    line.Measure(Size.Infinity);
+                    return line.DesiredSize.Width;
+                }
+                Assert.Equal(Freshness("2044-04-04T04:04:04Z"), Freshness("2011-11-11T11:11:11Z"), 0.5);
 
                 // The acting line leads with what happens to writes, and keeps room for that part whole, at the default and the smallest width.
                 string acting = window.ActingText.Text!;
@@ -99,6 +115,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         {
             await fixture.Ui(window.Close);
         }
+    }
+
+    // In proportional figures 4 is the widest digit and 0 the next, so this is the widest time each field can show.
+    private static readonly DateTimeOffset WidestTime = new(2044, 4, 4, 4, 4, 4, TimeSpan.Zero);
+
+    private sealed class FixedClock(DateTimeOffset at) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => at;
     }
 
     [Fact]
