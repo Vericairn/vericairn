@@ -45,7 +45,9 @@ public sealed class OperatorCloseCommandTests
         Assert.Contains("completed", human.Out, StringComparison.Ordinal);
         Assert.Contains("operator", human.Out, StringComparison.Ordinal);
         Assert.Contains("Inspected the exact result.", human.Out, StringComparison.Ordinal);
-        Assert.DoesNotContain("UNREVIEWED", human.Out, StringComparison.Ordinal);
+        // From 0.9.6 (FIX-202) a step held by its failed review is listed apart, as held, never as a candidate.
+        Assert.DoesNotContain("UNREVIEWED  work order", human.Out, StringComparison.Ordinal);
+        Assert.Contains("close:UNREVIEWED  [close] UNREVIEWED result  held: review", human.Out, StringComparison.Ordinal);
         CliHarness.Outcome json = Run(f, "--json");
         Assert.Equal(0, json.Code);
         Assert.Equal("STEP-1", Assert.Single(json.Json.GetProperty("items").EnumerateArray()).GetProperty("key").GetString());

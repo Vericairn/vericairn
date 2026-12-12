@@ -208,6 +208,47 @@ exact result must pass: a step whose result has a current review with findings o
 passing self-review beside a failed independent review, is no longer listed, and a selection of it is refused; before 0.9.4 one
 passing review was enough and the others were not shown. Each listed step shows every current review of its result.
 
+From 0.9.6 (FIX-202), the listing shows apart, under **Held** (`held` in the JSON), each current work order whose latest result is
+not accepted and not offered, so that no step leaves it without a word. Each held step shows the id `operator act` would give it
+(`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
+exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
+what clears it, one way to a line, a line that gives the exact command ending with it. The rule is unchanged: a held step is never
+offered, and a further passing review beside one with findings does not clear it. Every word that comes from the records, such as a
+title, is shown with its control characters escaped. The listing ends with the command that closes its first step, as the root
+operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does, and every refusal prints the exact command
+that would work, naming `--by`'s operator, or the root operator when `--by` is missing, whichever rule refuses first. A selected key
+that names no ready step refuses the whole selection: the refusal says what holds it, lists the keys that are ready, names it, and
+prints only the listing, never a command that closes, so that nothing is closed that was not meant. Run in the estate's folder:
+
+```text
+$ vericairn operator close --select W-9 --select W-1 --by <operator-id>
+W-9 is held, not offered (close:W-9). Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
+A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body <review.json>
+A corrected result that supersedes this one clears it too, once every current review of it passes.
+Ready to close: W-1. Nothing was written.
+No ready step is named by W-9, so only the listing is printed and nothing is closed.
+Run: vericairn operator close
+```
+
+### Record a correction as a passing review or by superseding (0.9.6)
+
+A review is a judgment of an exact result, and `operator close` and `operator act --ready` offer a result only when every current
+review of it passes. Record a review whose remarks need nothing more before acceptance as `pass`, with the remarks as `info`
+findings; `findings` and `fail` hold the result. To correct a review already recorded, its reviewer supersedes it with a passing
+revision, remarks kept as `info` findings, which the held entry's command fills in. A revision's `--expected` is the hash of the
+review it supersedes, not the result's; the result is pinned by `--subject`:
+
+```sh
+vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body review.json
+```
+
+```json
+{"independence": "operator", "outcome": "pass", "summary": "Re-read the exact result; the remarks need no change.", "findings": [{"severity": "info", "summary": "A remark kept for the record."}]}
+```
+
+A further passing review recorded beside the one with findings does not clear the hold, since every current review must pass. To
+correct the work instead, supersede the result with a corrected one and review that; reviews of the earlier result no longer count.
+
 `--select` is repeatable. `--all` selects the complete eligible list across the estate; inspect it
 before using it when several releases have finished work. The selected evidence is displayed
 before signing. Each acceptance names the exact result as its subject and every displayed passing
@@ -343,6 +384,45 @@ vericairn operator act --ready --by <operator-id> --from listing.json --all --sk
 vericairn operator act --ready --by <operator-id> --from listing.json --select <item> --select <item>
 ```
 
+From 0.9.6 (FIX-202), each item is named as the listing shows it, kind and all, and `--ready` is required to act as well as to list.
+A real act, with a step `FIX-12` whose result is reviewed and an ask waiting on you:
+
+```sh
+vericairn operator act --ready --by <operator-id>                       # read-only: the ready items, then the held ones and why
+vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12 --select answer:<ask-id>
+```
+
+A work-order key, in any case, names the one item about that work order: `--select FIX-12` is `--select close:FIX-12` when the
+step's close is the only such item, ready or held. A milestone's key can also name the milestone's own acceptance
+(`milestone-acceptance:<id>`) or its result's (`milestone-result-acceptance:<id>`); then the name is refused with each exact id, and
+`close:<key>`, in any case, names the close item alone. Every refusal prints, after `Run:`, the exact command that would carry out
+what you asked, with the operator, items and listing you named, and after `or:` the other command where you could have meant two
+things:
+
+```text
+$ vericairn operator act --select FIX-12 --by <operator-id> --from listing.json
+error: operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.
+Run: vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
+```
+
+An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
+Each printed command is quoted for the shell the [install guide](install.md) names for the platform: on Windows, PowerShell 5.1 or 7,
+in single quotes with a single quote written twice, so a path keeps its backslashes; elsewhere, a POSIX shell, in single quotes with a
+single quote written `'\''`.
+Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
+root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
+first. The one placeholder left is a dismissal's missing reason. A name in `--select`, `--skip` or `--dismiss` that names no ready
+item, or a `--skip` or `--dismiss` that names more than one, refuses the whole act: the refusal says what holds the item when it is
+held, lists the exact ids of the ready items, names the name ("No ready item is named by STEP-9", or "MS-1 names more than one ready
+item, and a skip or a dismissal must name exactly one") and prints only the listing, never a command that signs, skips or dismisses,
+so that a typo in a `--skip` under `--all` cannot become a command that signs the item meant to wait. A `--select` key that names
+more than one ready item is refused with each exact id and one command for each, each signing one item the key names. A ready item's
+id without its kind, such as an ask's id, is refused too, and the printed command names the id it means. A dismissal of an item that is not a request gets the command that leaves
+it waiting instead, and an act whose saved listing changed gets the command that saves it again, then the act from it. Every word
+that comes from the records or from a saved listing, such as a title or a held item's reason, is shown with its control characters
+escaped.
+
 Without a choice the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
 revision, the exact basis it rests on and, for an acceptance, every review it rests on: who reviewed, the outcome, the independence
 and the exact hash reviewed:
@@ -356,7 +436,11 @@ and the exact hash reviewed:
 | `request` | An open action request put to you; a run's reserved step and a publication's close are not listed, since their own commands complete them | A close of the request as done, recording that you did what it asks; dismissed, your reason |
 
 A candidate, milestone or result with a failed review, a review with findings, no review, or a result that is not completed is not
-listed and is never signed by the act: accept it, if you do, with its own acceptance command from `operator list`.
+listed and is never signed by the act: accept it, if you do, with its own acceptance command from `operator list`. From 0.9.6
+(FIX-202), the listing shows each such item apart, under **Held** (`held` in the JSON), after the steps `operator close` holds
+([above](#close-finished-steps-in-one-action)), with what holds it, why and what clears it, its own acceptance command from
+`operator list` among them; [a correction](#record-a-correction-as-a-passing-review-or-by-superseding-096) is recorded as a passing
+review or by superseding.
 
 `--from` names the listing you read, saved by `--ready --json`; the act signs only the pins it holds. Without `--from` the act
 shows the listing it read and asks you to type `yes` in a terminal, and is refused, signing nothing, when there is no terminal.
@@ -381,7 +465,9 @@ performs it. The local-network ledger keeps a refused act as failed and names th
 it does for `operator close`.
 
 `GET /v1/operator/act` (optional `by`) and `POST /v1/operator/act` carry the list and the act; SDK clients use
-`OperatorActItems(principal)` and `OperatorAct(OperatorActRequest)`, or their `Async` counterparts. Each item provides
+`OperatorActItems(principal)` and `OperatorAct(OperatorActRequest)`, or their `Async` counterparts. From 0.9.6 the listing's `Held`
+(`held`), like `operator close`'s, carries each `OperatorHeldItem`: `id`, `kind`, `key`, `title`, `subjectType`, `subject`, `hold`,
+`reason`, `clears` and the `reviews` that hold it. Each item provides
 `Choose(choice, reason)` to copy its pins with your choice (`sign`, `wait` or `dismiss`) and carries its `reviews`. The request
 carries `by`, `choices`, optional `all` (default `false`) and `stake`; the response carries the act's `act` id, each stored record
 in `written` (`item`, `choice`, `record`), `ok` and `problem`. Workbench (Work → Operator act: ready items) and Remote (Attention →

@@ -30,6 +30,8 @@ public sealed class OperatorActApiTests
     {
         using var f = new OperatorCloseFixture();
         f.Add("STEP-1");
+        // From 0.9.6 (FIX-202) a held step travels with the listing, apart from the ready items.
+        f.Add("HELD", reviewOutcome: "findings");
         OperatorAnswerTests.Ask(f, "Ship it?", "Ship it now.");
         await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
         var routes = new MemoryRoutes(services);
@@ -39,6 +41,10 @@ public sealed class OperatorActApiTests
             ? await client.OperatorActItemsAsync(f.Estate.OperatorId, TestContext.Current.CancellationToken) : client.OperatorActItems(f.Estate.OperatorId);
         Assert.True(listed.Ok, listed.Problem?.Message);
         Assert.Equal(JsonSerializer.Serialize(f.Api.OperatorActItems(f.Estate.OperatorId), ProtocolJson.Options), JsonSerializer.Serialize(listed, ProtocolJson.Options));
+        Assert.Equal(("close:HELD", "review"), (Assert.Single(listed.Held).Id, listed.Held[0].Hold));
+        OperatorCloseCandidatesResponse closing = asynchronous ? await client.OperatorCloseCandidatesAsync(TestContext.Current.CancellationToken) : client.OperatorCloseCandidates();
+        Assert.Equal(JsonSerializer.Serialize(f.Api.OperatorCloseCandidates(), ProtocolJson.Options), JsonSerializer.Serialize(closing, ProtocolJson.Options));
+        Assert.Equal("HELD", Assert.Single(closing.Held).Key);
         Assert.Equal("denied", client.OperatorActItems(f.Estate.BuilderId).Problem?.Code);
         var request = new OperatorActRequest(f.Estate.OperatorId, [listed.Items[0].Choose(), listed.Items[1].Choose("wait")], All: true);
         OperatorActResponse acted = asynchronous ? await client.OperatorActAsync(request, TestContext.Current.CancellationToken) : client.OperatorAct(request);
@@ -128,6 +134,12 @@ public sealed class OperatorActApiTests
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal(["sign", "wait", "dismiss"], schemas.GetProperty("OperatorActChoice").GetProperty("properties").GetProperty("choice").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        // From 0.9.6 (FIX-202): both listings carry the held items, each with its hold, reason, what clears it and its reviews.
+        foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
+            Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());
+        JsonElement held = schemas.GetProperty("OperatorHeldItem");
+        Assert.Equal(["outcome", "unreviewed", "review"], held.GetProperty("properties").GetProperty("hold").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal(["id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews"], held.GetProperty("required").EnumerateArray().Select(v => v.GetString()));
     }
 
     private sealed class MemoryRoutes(IServiceProvider services) : IEndpointRouteBuilder
