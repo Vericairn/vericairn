@@ -27,6 +27,36 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Fix192ScopesTheOrderingFindingToPinsThatWriteGeneratedRevisionHistories()
+    {
+        string root = RepositoryRoot();
+        const string release = "0.9.7";
+        string fragment = Path.Combine(root, "docs", "changes", release, "FIX-192.md");
+        Assert.False(File.Exists(Path.Combine(root, "docs", "changes", "0.9.6", "FIX-192.md")), "FIX-192 ships in 0.9.7.");
+
+        string path = Path.Combine(root, "docs", "operator-guide.md");
+        if (Frozen(root).Contains(release))
+            path = Path.Combine(root, "docs", "releases", release, "operator-guide.md");
+        else if (File.Exists(fragment))
+            path = fragment;
+
+        string text = File.ReadAllText(path).ReplaceLineEndings("\n");
+        string guidance = Assert.Single(text.Split("\n\n").Select(Unquote),
+            paragraph => paragraph.StartsWith($"From {release} (FIX-192),", StringComparison.Ordinal));
+        Assert.Contains("`record.id-order` finding when the pin would write a generated revision history", guidance, StringComparison.Ordinal);
+        Assert.Contains("`--convert-revisions`", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fix192DatesTheOrderingFindingInTheLivingDocumentsGuideToTheFeatureRelease()
+    {
+        string text = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "living-documents.md")).ReplaceLineEndings("\n");
+        string guidance = Assert.Single(text.Split("\n\n"),
+            paragraph => paragraph.Contains("`record.id-order` finding", StringComparison.Ordinal));
+        Assert.StartsWith("From 0.9.7, when a pin would write a generated revision history", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");
