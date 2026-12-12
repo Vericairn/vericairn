@@ -6,12 +6,15 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
 
 internal sealed class EstateViews(CommandContext context)
 {
+    private bool ThroughDaemon => context.UsingDaemon || context.BorrowedApi is VericairnClient;
+
     public int Status(string root, bool json, bool observe = false, string? by = null, CommunicationSelection? presentation = null, bool includeRunHistory = false) =>
         context.WithPinnedRoot(root, () => ReadStatus(root, json, observe, by, presentation, includeRunHistory));
 
@@ -32,11 +35,8 @@ internal sealed class EstateViews(CommandContext context)
                     return context.ReportOutcome(written, json);
                 }
 
-                StatusResponse observed = includeRunHistory ? api.Status(true) : api.Status();
-                context.ReleaseNoticePin = observed.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default(JsonElement);
-                WriteStatus(api, observed, json, presentation);
-                return observed.HasErrors ? HasErrors : Clean;
-            });
+                return ShowStatus(api, json, presentation, includeRunHistory);
+            }, deferViewCache: true, presentsStatusAttention: !json);
         }
 
         if (!IsEstate(root))
@@ -49,30 +49,39 @@ internal sealed class EstateViews(CommandContext context)
             });
         }
 
-        return context.WithApi(root, api =>
-        {
-            StatusResponse status = includeRunHistory ? api.Status(true) : api.Status();
-            context.ReleaseNoticePin = status.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default(JsonElement);
-            WriteStatus(api, status, json, presentation);
-            return status.HasErrors ? HasErrors : Clean;
-        });
+        return context.WithApi(root, api => ShowStatus(api, json, presentation, includeRunHistory), deferViewCache: true, presentsStatusAttention: !json);
+    }
+
+    private int ShowStatus(IEstateApi api, bool json, CommunicationSelection? presentation, bool includeRunHistory)
+    {
+        // With a daemon these are separate requests. Finish presentation reads before status can publish advisory findings.
+        bool throughDaemon = !json && ThroughDaemon;
+        IReadOnlyList<ObserverRow>? observers = throughDaemon ? Observers(api) : null;
+        CommunicationProfile? profile = throughDaemon ? CommandPresentation.Profile(api, "status", presentation) : null;
+        string? attention = throughDaemon ? CommandPresentation.Attention(api, presentation?.Recipient) : null;
+        StatusResponse status = includeRunHistory ? api.Status(true) : api.Status();
+        if (!json) profile ??= CommandPresentation.Profile(api, "status", presentation);
+        attention ??= json ? string.Empty : CommandPresentation.Attention(api, presentation?.Recipient);
+        context.ReleaseNoticePin = status.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default(JsonElement);
+        WriteStatus(status, profile, attention, () => throughDaemon ? observers : Observers(api));
+        return status.HasErrors ? HasErrors : Clean;
     }
 
     /// <summary>
     /// Status as the runtime derived it. When a daemon served it, human status ends with that daemon's release against the estate's
     /// pin and any mismatch (OPS-05), labelled as this machine's; JSON prints the status document, with a release mismatch on stderr.
     /// </summary>
-    private void WriteStatus(IEstateApi api, StatusResponse status, bool json, CommunicationSelection? presentation)
+    private void WriteStatus(StatusResponse status, CommunicationProfile? profile, string attention, Func<IReadOnlyList<ObserverRow>?> observers)
     {
         ServingRuntime? serving = context.Serving();
-        if (json)
+        if (profile is null)
         {
             context.Output.Write(CanonicalJson.SerializePretty(status.Json));
             if (serving?.Mismatch() is { } mismatch) context.Error.WriteLine("warning: " + mismatch);
             return;
         }
 
-        string text = CommandPresentation.Status(api, status, presentation);
+        string text = CommunicationPresentation.Status(status, profile) + attention;
         context.Output.Write(text);
         if (status.ExposureRefusals is { Count: > 0 } refusals)
         {
@@ -82,11 +91,11 @@ internal sealed class EstateViews(CommandContext context)
         }
 
         // From 0.9.4 (OPS-20): the observers declared on this machine, each with its latest report, labelled as this machine's.
-        if (Observers(api) is { Count: > 0 } observers)
+        if (observers() is { Count: > 0 } rows)
         {
             context.Output.Write(text.Length == 0 || text.EndsWith('\n') ? "\n" : "\n\n");
             context.Output.WriteLine("Observers (this machine):");
-            foreach (ObserverRow row in observers) context.Output.WriteLine("  " + ObserversCommand.Line(row));
+            foreach (ObserverRow row in rows) context.Output.WriteLine("  " + ObserversCommand.Line(row));
             text = "\n";
         }
 
@@ -114,10 +123,17 @@ internal sealed class EstateViews(CommandContext context)
     /// <summary>Recorded progress with labelled local claims and worker observations, through the API; exit 1 when the check it shows found errors, as status does.</summary>
     public int Progress(string root, bool json, CommunicationSelection? presentation = null) => context.WithApi(root, api =>
     {
+        // A separate request can refuse before progress, which can populate the machine-local findings cache.
+        CommunicationProfile? profile = !json && ThroughDaemon ? CommandPresentation.Profile(api, "status", presentation) : null;
+        string? recipient = presentation?.Recipient;
+        IReadOnlyList<CommunicationAttention>? recipientAttention = profile is not null && recipient is not null
+            ? CommunicationPresentation.RecipientAttention(api, recipient) : null;
         ProgressResponse progress = api.Progress();
-        context.Output.Write(json ? CanonicalJson.SerializePretty(progress.Json) : CommandPresentation.Protected(api, "status", "estate progress", progress.Text, presentation) + CommunicationPresentation.RenderAttention(CommunicationPresentation.Attention(api, presentation?.Recipient, () => progress)));
+        context.Output.Write(json ? CanonicalJson.SerializePretty(progress.Json)
+            : CommandPresentation.Protected(profile ?? CommandPresentation.Profile(api, "status", presentation), "status", "estate progress", progress.Text)
+                + CommunicationPresentation.RenderAttention(CommunicationPresentation.Attention(api, recipient, () => progress, recipientAttention)));
         return progress.HasErrors ? HasErrors : Clean;
-    });
+    }, deferViewCache: true);
 
     /// <summary>What waits on a principal, or on every principal, through the API: at most three asks in one delivery to each, the recommendation first.</summary>
     public int Ask(string root, string? to, bool json) => context.WithApi(root, api =>
