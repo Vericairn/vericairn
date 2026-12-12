@@ -16,7 +16,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RecordContentCacheTests
 {
     private const string CredentialFinding = "secrets.pattern";

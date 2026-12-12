@@ -14,7 +14,6 @@ using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RecordContentStoreTests
 {
     [Fact]

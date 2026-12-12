@@ -14,7 +14,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class AttentionContentCacheTests
 {
     private const string CredentialFinding = "secrets.pattern";

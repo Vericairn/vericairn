@@ -7,7 +7,6 @@ using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class ReadOnlyRecordContentCacheTests
 {
     [Fact]
