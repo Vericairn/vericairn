@@ -68,16 +68,22 @@ internal static class GitChildren
         get { lock (Gate) return Live.Count(p => !Exited(p)); }
     }
 
-    /// <summary>Ends every tracked reader and its process tree and waits briefly for each to go.</summary>
-    internal static void EndAll()
+    /// <summary>Ends every tracked reader and its process tree and waits briefly for each to go: what the process-exit hook runs.</summary>
+    internal static void EndAll() => EndAll(static _ => true);
+
+    /// <summary>
+    /// Ends the tracked readers <paramref name="which"/> selects, as <see cref="EndAll()"/> ends them all; a test ends only its own,
+    /// since other tests in the same host may be reading through theirs.
+    /// </summary>
+    internal static void EndAll(Func<Process, bool> which)
     {
-        Process[] live;
+        Process[] ending;
         lock (Gate)
         {
-            live = [.. Live];
-            Live.Clear();
+            ending = [.. Live.Where(which)];
+            foreach (Process process in ending) Live.Remove(process);
         }
-        foreach (Process process in live) End(process, TimeSpan.FromSeconds(2));
+        foreach (Process process in ending) End(process, TimeSpan.FromSeconds(2));
     }
 
     /// <summary>Ends a process and its tree, then waits up to <paramref name="wait"/> for it to exit; true when it has.</summary>

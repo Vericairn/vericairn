@@ -291,8 +291,8 @@ public sealed class OperationReadTests
         // On Windows the reader is in this process's kill-on-close job, so it ends with this process however this process ends.
         using (Process reader = Process.GetProcessById(pid))
             Assert.Equal(OperatingSystem.IsWindows() ? true : null, GitChildren.Contained(reader));
-        // What the process-exit hook runs: every tracked reader and its tree is ended.
-        GitChildren.EndAll();
+        // What the process-exit hook runs, limited to this test's reader: other tests in this host may be reading through theirs.
+        GitChildren.EndAll(process => process.Id == pid);
         Assert.True(Gone(pid));
         batch!.Dispose();
     }
