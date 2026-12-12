@@ -851,6 +851,11 @@ From 0.9.4 (PROC-08) three standing roles ship as built-in flows with triggers, 
 records, and never lines carried into every brief. A role grants nothing: a standing agent pins one in `goal propose --standing`, its
 roster names who fills the role, and its sponsor's activation grants its budget ([CLI](cli.md#standing-agents-goal-due-and-goal-step---occurrence-094)).
 
+From 0.9.7 (CODE-114), the researcher and duty-carrier previews name their
+operator requests. The researcher previews publication approval, and the
+duty carrier previews the handoff for reserved actions. Retrieval permission
+comes from the researcher's brief.
+
 | Role | Triggers | Outputs | The authority each effect needs |
 | --- | --- | --- | --- |
 | `vericairn.estate/duty-carrier` | `duty`, `request` | A result naming the duty occurrences it discharges, with their evidence; operator requests | The duty's own scope; a reserved action is never carried through a duty and becomes an operator request |

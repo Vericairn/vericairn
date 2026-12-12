@@ -60,6 +60,13 @@ The setting is reread at Workbench's next hourly check or when it is reopened. S
 - Theme: the brand's token contract is bound in one resource (`Theme.axaml`): eight color roles in light and dark variants, four type roles, three scale roles and two motion roles. The first values were adopted on October 14, 2026 (design/brand.md revision 2): Inter for title, heading and body and JetBrains Mono for identifiers, both bundled under the SIL Open Font License, one accent blue, one attention amber used only for the attention kinds, neutral surfaces and outlines. The probe measures the contrast ratio of every pair the roles form in both variants (text and muted text on the surfaces at 4.5 or better, outlines at 3 or better) and reports it beside the target sizes. The mark and the wordmark (`brand/`) appear on the arrival page; the shell binds roles, never values.
 - Records: open any record by id, typed in the target bar's record box (Ctrl+G, Cmd+G on macOS) and Enter.
 
+## Standing proposals in Goals (0.9.7)
+
+Select a proposed standing goal in Goals (Ctrl+Shift+G, Cmd+Shift+G on macOS). The **Standing proposal preview** shows its
+triggers, occurrences, caps, and each effect with its required grant or operator request. Grant
+availability and any request come from the same preview as `vericairn goal due`. The preview stays
+visible when the standing agent is held and the goal is still proposed.
+
 ## Run exposure in Goals (0.9.5)
 
 The Goals workspace shows previews for steps with a current route to act and the latest recorded run

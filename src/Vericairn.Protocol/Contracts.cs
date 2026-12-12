@@ -444,10 +444,10 @@ public sealed record GoalResponse(string Text, JsonElement Json)
 public sealed record NextResponse(string Text, JsonElement Json);
 
 /// <summary>
-/// From 0.9.4: a standing agent's occurrences as of an explicit UTC time (goal due): its state, its triggers and when each is next due,
-/// its period's caps and spend, its concurrency and failure pause, and each occurrence with its key and state (due, deferred with its
-/// reason, running, assigned, settled, disposed or held). The same on every machine for the same records and time; reading it records
-/// nothing.
+/// From 0.9.4, a standing agent's state, triggers and next due times, period caps and spend, concurrency and failure pause, and each
+/// occurrence with its key and state (due, deferred with its reason, running, assigned, settled, disposed or held). The asOf parameter
+/// sets the UTC time for occurrence evaluation and defaults to the runtime's current time. From 0.9.7, a proposed standing agent also
+/// shows its declared needs. Grant availability uses the runtime's current time and local routing. Reading writes no estate records.
 /// </summary>
 /// <param name="Text">Human form.</param>
 /// <param name="Json">Machine form, canonical: format vericairn.due/1.</param>
@@ -638,9 +638,14 @@ public sealed record GoalProposeRequest(string By, JsonElement Body, string? Sup
 public sealed record GoalProposeCheckRequest(string By, JsonElement Body, string? Supersedes = null, bool FromRun = false,
     string? Repository = null, string? Branch = null, string? Base = null, string? Configuration = null);
 
-/// <summary>Exposure of the proposal's inputs and each currently reachable step. The steps have no dispatch basis.</summary>
+/// <summary>Exposure of the proposal's inputs, each reachable step and a standing proposal's needs. The steps have no dispatch basis.</summary>
 public sealed record GoalProposeCheckResponse(string Message, bool Ok, JsonElement? Exposure = null,
-    IReadOnlyList<GoalStepResponse>? Steps = null, Problem? Problem = null);
+    IReadOnlyList<GoalStepResponse>? Steps = null, Problem? Problem = null)
+{
+    /// <summary>A standing proposal's needs in their declared order, even when no occurrence is due.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<StandingProposalNeed>? Needs { get; init; }
+}
 
 /// <summary>Activate, pause, resume or stop a goal.</summary>
 /// <param name="By">The principal acting: the goal's sponsor, or an operator for a goal an agent sponsors.</param>

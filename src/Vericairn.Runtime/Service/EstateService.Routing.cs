@@ -833,12 +833,12 @@ public sealed partial class EstateService
     /// What this machine offers routing now: the launchers its registry holds with the harness each starts, the device keys its stores
     /// hold, and the custody guard for an unattended run of a goal by an agent as the operating-system user this runtime runs as.
     /// </summary>
-    private Routing.Machine Machine(EstateModel model, Lazy<MachineDeviceInventory>? custody = null)
+    private Routing.Machine Machine(EstateModel model, Lazy<MachineDeviceInventory>? custody = null, bool attributePresenceWrites = true)
     {
         IReadOnlyList<IDeviceKeyStore> stores = DeviceKeyStores.All();
         var held = new Dictionary<string, bool>(StringComparer.Ordinal);
         custody ??= new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
-        IReadOnlyList<Routing.LiveSession> live = LiveSessions(model);
+        IReadOnlyList<Routing.LiveSession> live = LiveSessions(model, attributePresenceWrites);
         ExposureOrigins? origins = live.Count == 0 ? null : runAdmission.Origins(model);
         return new Routing.Machine(
             Providers.Launchers.Select(l => (l.Launcher, l.Harness)).ToList(),

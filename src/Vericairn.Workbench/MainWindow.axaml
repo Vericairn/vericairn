@@ -792,6 +792,8 @@
                         </DataTemplate>
                       </ListBox.ItemTemplate>
                     </ListBox>
+                    <TextBlock Text="Standing proposal preview" FontWeight="SemiBold" IsVisible="{Binding HasStandingProposalPreview}" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding StandingProposalPreview}" TextWrapping="Wrap" Focusable="True" IsVisible="{Binding HasStandingProposalPreview}" AutomationProperties.Name="Standing proposal preview" />
                     <TextBlock Text="Due times: when each timed step is due, before it runs" FontWeight="SemiBold" IsVisible="{Binding HasDue}" />
                     <ListBox ItemsSource="{Binding Due}" Focusable="True" MaxHeight="240" IsVisible="{Binding HasDue}" AutomationProperties.Name="Due times">
                       <ListBox.ItemTemplate>

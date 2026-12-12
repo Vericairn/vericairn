@@ -29,8 +29,22 @@ public static class StandingRoleFlows
     /// <summary>The version the three ship at.</summary>
     public const string Version = "1.0.0";
 
+    private static readonly TemplateDefinition DutyCarrierDefinition = Parse(DutyCarrierContent);
+    private static readonly TemplateDefinition ResearcherDefinition = Parse(ResearcherContent);
+
     /// <summary>The three flows: the duty carrier, the researcher and the bug hunter.</summary>
-    public static IReadOnlyList<TemplateDefinition> Definitions { get; } = [Parse(DutyCarrierContent), Parse(ResearcherContent), Parse(BugHunterContent)];
+    public static IReadOnlyList<TemplateDefinition> Definitions { get; } = [DutyCarrierDefinition, ResearcherDefinition, Parse(BugHunterContent)];
+
+    // These shipped contracts already describe operator requests in their briefs. Keep the pins intact and project that
+    // declaration only for the exact built-in content. Other versions declare their own needs in their template.
+    internal static IReadOnlyList<FlowNeed> LegacyNeeds(TemplatePin pin) => pin.Id switch
+    {
+        Researcher when pin.Version == Version && pin.Hash == ResearcherDefinition.Hash =>
+            [new("Publish words outside the estate", null, "Ask the operator to approve the exact words as a publication request.")],
+        DutyCarrier when pin.Version == Version && pin.Hash == DutyCarrierDefinition.Hash =>
+            [new("Carry out a reserved duty action", null, "Ask the operator to carry the reserved action.")],
+        _ => [],
+    };
 
     private static TemplateDefinition Parse(string text)
     {
