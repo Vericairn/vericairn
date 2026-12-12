@@ -803,6 +803,25 @@ vericairn estate upgrade --to <published-version> --by <principal id>
 vericairn runtime status
 ```
 
+## `vericairn runtime install` (0.9.6)
+
+`runtime install --plan` previews the per-user service definition and manager commands for the selected estate and
+Vericairn home. The install adds its own invocation ID to the generated definition.
+
+From 0.9.6 (FIX-196), installation checks the selected estate's endpoint before changing service registration.
+If a daemon already serves the live store, the command reports its PID and prints recovery commands. For a detached
+or foreground daemon, stop the daemon with `runtime stop`. For a login-managed daemon, remove its registration with
+`runtime uninstall`. Use the serving root and home for recovery, then retry the install for the requested estate.
+
+Installation succeeds once the process owned by the service manager serves the requested estate identity, root and
+Vericairn home. With `--json`, a successful install reports its PID in `processId` and its home in `vericairnHome`.
+
+If startup fails after registration, the command reports the available service-manager diagnostics and leaves the
+registration for inspection. Before removing that registration through its manager, compare the effective action with the
+checkout, home and invocation printed by the failed install. Check the saved definition separately before removing it.
+If you cancel after the manager accepts the start request, the service may still start. Check `runtime status` using
+the same estate root and Vericairn home before retrying.
+
 ## `vericairn events watch` (0.9.2)
 
 Follows the event stream of the daemon serving this estate over the local socket (`WATCH-05`), one line per event, and

@@ -1386,6 +1386,9 @@ shell, start the daemon in the background with `vericairn runtime start` (or reg
 launch with `--detach` and follow the run with `worker runs`. A run whose supervising process died is settled as
 described below.
 
+To switch from a detached daemon to a login service, stop the daemon before following the
+[runtime install instructions](cli.md#vericairn-runtime-install-096).
+
 **The custody precondition** (design/holds-reads-sends.md §§ 6 and 7). The worker and the agent run as the same
 operating-system user. Before launch the worker inventories Vericairn device keys accessible to that user. It refuses
 when custody lets the agent sign for a person without presence, including on keys held here for another estate. An
