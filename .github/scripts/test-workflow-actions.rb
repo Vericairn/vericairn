@@ -106,3 +106,35 @@ end
 smoke = steps.index { |step| step.fetch('run', '').include?('tools/examples/smoke.py') }
 raise 'The package job must upload dist before running the examples smoke' unless upload && smoke && upload < smoke
 puts 'PASS package artifact precedes the examples smoke'
+
+ci = Psych.safe_load(File.read(File.expand_path('../workflows/ci.yml', __dir__))).fetch('jobs')
+declarations = ci.fetch('workflow-policy').fetch('steps').find do |step|
+  step.fetch('run', '').include?('tools/surface_coverage.py --declarations-only')
+end
+build_steps = ci.fetch('build-test').fetch('steps')
+build = build_steps.index { |step| step.fetch('name', '') == 'Build' }
+inventory = build_steps.index do |step|
+  step.fetch('run', '').include?('tools/surface_coverage.py --inputs')
+end
+asset = 'dist/vericairn-$VERSION-surface-coverage.json'
+generate = steps.index do |step|
+  step.fetch('run', '').include?('tools/surface_coverage.py --inputs') && step.fetch('run').include?(asset)
+end
+checksums = steps.index { |step| step.fetch('name', '') == 'Checksums and notes' }
+release = Psych.safe_load(File.read(File.expand_path('../workflows/release.yml', __dir__))).fetch('jobs')
+draft = release.fetch('draft').fetch('steps').find { |step| step.fetch('name', '') == 'Create the draft release' }
+
+checks = {
+  'Required workflow policy validates surface declarations for documentation-only and product changes' =>
+    declarations && !declarations.key?('if') && ci.fetch('ci-gate').fetch('needs').include?('workflow-policy'),
+  'Build-test validates live inputs once per platform after the Release build' =>
+    build && inventory && build < inventory && build_steps[inventory].fetch('if') == 'matrix.share == 1' &&
+    build_steps[inventory].fetch('run').include?('surface-coverage-inputs') && ci.fetch('ci-gate').fetch('needs').include?('build-test'),
+  'Packaging generates the inventory before checksums and upload' =>
+    generate && checksums && upload && generate < checksums && checksums < upload,
+  'The release attaches the checksummed surface coverage inventory' =>
+    release.fetch('package').fetch('uses') == './.github/workflows/package.yml' &&
+    draft.fetch('run').include?(%Q{"#{asset}"})
+}
+checks.each { |name, passed| puts "#{passed ? 'PASS' : 'FAIL'} #{name}" }
+raise 'Surface coverage workflow wiring is incomplete' unless checks.values.all?
