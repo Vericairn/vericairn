@@ -848,7 +848,7 @@ deadline's default when `goal step` records it, so the contract refuses a
 transition whose rule's path, or default a rule or a deadline may take, would
 turn off a required reserved step.
 Community takes the chosen path when `goal step` is called; the carrier that
-takes paths unattended in Standard and Pro is `GOAL-10` (0.9.6). A venture
+takes paths unattended in Standard and Pro is `GOAL-10` (0.9.7). A venture
 chooses the decider, where the flow allows, by the option `decider.<step>` in
 `template-defaults` at the estate, domain or product, or the goal's own
 options, the narrowest winning; one the flow fixes is refused
@@ -929,7 +929,7 @@ Goals showed the completed draft and approval steps and who did each. The
 first approval's record showed who approved it, which result revision they
 approved and which revision superseded that result. The CLI supplied the flow
 pin and the exact result or review that settled each step. See the
-[macOS Workbench findings for 0.9.6](limitations-and-platforms.md#workbench-mcp-and-living-documents).
+[macOS Workbench findings for 0.9.7](limitations-and-platforms.md#workbench-mcp-and-living-documents).
 The live steps below use 0.9.5 custody and path rules.
 
 #### Run the starter with a local harness

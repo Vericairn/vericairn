@@ -81,6 +81,10 @@ public sealed class GitPushAdapter : IPushAdapter
             throw new ProviderRefusedException("The local branch or checked-out head moved.");
         string? remoteHead = Observe(directory, remote, branch);
         string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
+        // From 0.9.6 (FIX-204): the range is computed from the target's head as the remote holds it now, never from the clone's
+        // remote-tracking ref. A clone that lacks that commit has a stale ref, as after a merge it has not fetched: the push refuses here,
+        // before any range is computed, and names the fetch that brings the target's head into the clone.
+        if (!HasCommit(directory, targetHead)) throw FetchFirst(target);
         if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
             throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
         // The newest complete recorded push of the branch that the remote branch still holds, else the merge base with the target: the
@@ -91,6 +95,17 @@ public sealed class GitPushAdapter : IPushAdapter
         if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
         return new(branch, target, head, basis, remoteHead, targetHead);
     }
+
+    // Whether the clone holds the commit, by the real objects.
+    private bool HasCommit(string directory, string commit) =>
+        Invoke(directory, ["cat-file", "-e", commit + "^{commit}"]) is { Outcome: ProcessOutcome.Exited, ExitCode: 0 };
+
+    // From 0.9.6 (FIX-204): the refusal of a push whose clone lacks the target's remote head: "fetch first". In 0.9.6, built from
+    // release/0.9.5, the refusal is only the summary the operation record keeps, which names no machine path: the exact command with
+    // the clone's path, which 0.9.7 gives this machine alone, needs a machine-only refusal detail that release/0.9.5 does not have.
+    private static ProviderRefusedException FetchFirst(string target) => new(
+        $"Fetch first: the remote's head of the target branch {target} is a commit the registered clone does not hold, so the clone's "
+        + $"remote-tracking ref of {target} is behind and the exact push range cannot be computed. Nothing was pushed; fetch {target} into the registered clone, then push again.");
 
     // Whether the commit descends from the ancestor, by the real objects; a missing object or an unreadable answer is not ancestry.
     private bool Ancestor(string directory, string ancestor, string commit) =>

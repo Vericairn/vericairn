@@ -44,13 +44,19 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
 
     public CancellationToken CancellationToken => boundary?.Token ?? cancellationToken;
 
-    public int Invoke(Func<int> action)
+    public int Invoke(Func<int> action) => Invoke(action, json: false);
+
+    /// <summary>
+    /// Runs one invocation; from 0.9.6 (FIX-204) with --json, an unknown outcome also prints its JSON result on standard output, and a stop
+    /// names <paramref name="command"/>, the command's words after vericairn.
+    /// </summary>
+    public int Invoke(Func<int> action, bool json, string? command = null)
     {
         daemonWarnings.Clear();
         served = null;
         using var invocation = new ClientBoundary(Error, cancellationToken);
         boundary = invocation;
-        try { return invocation.Invoke(action); }
+        try { return invocation.Invoke(action, json, Output, command); }
         catch (IOException exception) when (exception is EstatePathRefusedException or RegularFileHandle.RootOpenException)
         {
             return Fail(exception.Message);
@@ -161,7 +167,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 using IDisposable? borrowedBinding = runMcpTicket is not null
                     ? (BorrowedApi as EstateService)?.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                     : mcpServing ? (BorrowedApi as EstateService)?.ForMcpRequest(principal: mcpPrincipal) : null;
-                using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command();
+                using IDisposable? borrowedCommand = (BorrowedApi as EstateService)?.Command(reads: !longLived);
                 return Showing(new CancellationBoundApi(BorrowedApi, CancellationToken), operation, readOnly || !presence);
             }
 
@@ -191,7 +197,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             using IDisposable? binding = runMcpTicket is not null
                 ? service.ForRunMcp(runMcpTicket) ?? throw new UnauthorizedAccessException("The run MCP binding could not be validated.")
                 : mcpServing ? service.ForMcpRequest(principal: mcpPrincipal) : null;
-            using IDisposable command = service.Command();
+            // From 0.9.6 (FIX-212) a command's calls also read each pinned commit once, until the runtime starts supervising a run in
+            // the foreground, which ends the shared reads; mcp serve's calls read their own.
+            using IDisposable command = service.Command(reads: !longLived);
             return Showing(new CancellationBoundApi(service, CancellationToken), operation, readOnly || !presence);
         }
         catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException) && exception is not IClientOperationFailure)

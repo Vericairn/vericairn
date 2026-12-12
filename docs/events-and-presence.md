@@ -17,7 +17,7 @@ This guide covers what is built and labels what is planned:
 | Routing past an away person, the session route, the widened hand-over | Built in 0.9.4 (`GOAL-11`) |
 | Remote's local-network notifications | Built in 0.9.5 (`REMOTE-05`) |
 | Supervised-window reminders and missed-window alerts | Built in 0.9.5 (`WATCH-04`) |
-| The carrier's reassignment after a lapse | Planned for 0.9.6 (`GOAL-10`) |
+| The carrier's reassignment after a lapse | Planned for 0.9.7 (`GOAL-10`) |
 | Signed, filtered webhooks | Planned (`CODE-50`, the `future-work` backlog) |
 
 ## Hearing what changed
@@ -468,7 +468,7 @@ claims and results are refused. `basis` is additive in record format 3; a releas
 
 ### The carrier's reassignment (planned)
 
-Planned for 0.9.6 with the carrier (`GOAL-10`): in Standard and Pro, the carrier may hand over a step
+Planned for 0.9.7 with the carrier (`GOAL-10`): in Standard and Pro, the carrier may hand over a step
 under its `dispatch` grant once a lapse ask has stood for `reassignAfterSeconds`, to the roster's next
 available principal, never itself, a reserved step or a person's step. In Community a person hands over,
 as above, and this build records no hand-over without a person.

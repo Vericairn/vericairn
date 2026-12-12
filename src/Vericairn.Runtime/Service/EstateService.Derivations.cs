@@ -23,10 +23,15 @@ public sealed partial class EstateService
     /// daemon serves, derives its own. Disposing the result ends the scope; a scope opened within this runtime's open scope on the same
     /// flow is that scope.
     /// </summary>
-    internal IDisposable Command()
+    /// <remarks>
+    /// From 0.9.6 (FIX-212) the scope also opens the command's operation reads
+    /// (<see cref="Vericairn.Runtime.Providers.OperationReads"/>), so the command reads each pinned commit once, unless
+    /// <paramref name="reads"/> is false, as for a command that serves calls until it is stopped, whose reads stay each call's own.
+    /// </remarks>
+    internal IDisposable Command(bool reads = true)
     {
         if (ScopeOf(CurrentCommand.Value) is not null) return NestedCommand.Instance;
-        var scope = new CommandScope(this, CurrentCommand.Value);
+        var scope = new CommandScope(this, CurrentCommand.Value, reads ? Vericairn.Runtime.Providers.OperationReads.Begin() : NestedCommand.Instance);
         CurrentCommand.Value = scope;
         return scope;
     }
@@ -86,7 +91,8 @@ public sealed partial class EstateService
         internal ProgressResponse? Progress { get; set; }
     }
 
-    private sealed class CommandScope(EstateService owner, CommandScope? outer) : IDisposable
+    // From 0.9.6 (FIX-212) a command's scope also holds its operation's shared reads: each exact commit it reads is read once.
+    private sealed class CommandScope(EstateService owner, CommandScope? outer, IDisposable reads) : IDisposable
     {
         private int ended;
 
@@ -101,7 +107,9 @@ public sealed partial class EstateService
         // Ends the scope on the flow that opened it, restoring the scope it was opened within.
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref ended, 1) == 0 && ReferenceEquals(CurrentCommand.Value, this)) CurrentCommand.Value = Outer;
+            if (Interlocked.Exchange(ref ended, 1) != 0) return;
+            if (ReferenceEquals(CurrentCommand.Value, this)) CurrentCommand.Value = Outer;
+            reads.Dispose();
         }
     }
 

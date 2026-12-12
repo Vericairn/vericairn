@@ -149,8 +149,11 @@ internal sealed partial class RunDispatchService(
         }
 
         var abandon = new CancellationTokenSource();
-        // A runtime that supervises a run is long-lived from here on: it judges at every load, as the daemon does (FIX-148).
+        // A runtime that supervises a run is long-lived from here on: it judges at every load, as the daemon does (FIX-148). From
+        // 0.9.6 (FIX-212) the command's shared reads end here too, so neither the supervision nor the calls that follow it keep
+        // copies of a clone for the rest of the run; each reads on its own.
         session.KeepsJudgment = false;
+        OperationReads.EndOpen();
         supervisions[run] = (Task.Run(() =>
         {
             try { Supervise(run, request.By, plan.Goal, supervisor, directory, launcher.Launcher, workspaces, workspace, baseline, Strings(plan.Assignment.Body.GetProperty("brief"), "permittedChanges"), priorAttempts, abandon.Token, admitted.Efficiency, Excluded(plan.Assignment)); }

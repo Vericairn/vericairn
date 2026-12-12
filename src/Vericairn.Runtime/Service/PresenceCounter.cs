@@ -136,7 +136,13 @@ internal sealed class PresenceCounter
     /// Names the prompt as <see cref="Prompt(PresenceSignature, out PresenceTally?)"/> does; from 0.9.4 (CODE-80) its notice carries the
     /// record's short hash, which the helper's own label shows, when the record's bytes are known.
     /// </summary>
-    internal string Prompt(PresenceSignature actual, string? shortHash, out PresenceTally? own)
+    internal string Prompt(PresenceSignature actual, string? shortHash, out PresenceTally? own) => Prompt(actual, shortHash, null, null, out own);
+
+    /// <summary>
+    /// Names the prompt as <see cref="Prompt(PresenceSignature, string?, out PresenceTally?)"/> does; from 0.9.6 (FIX-204) its notice also
+    /// names the device whose owner's presence it waits for.
+    /// </summary>
+    internal string Prompt(PresenceSignature actual, string? shortHash, string? device, string? deviceName, out PresenceTally? own)
     {
         own = null;
         PresenceTally tally = current.Value ?? (own = new PresenceTally("Writing the " + actual.Type + " record"));
@@ -168,7 +174,7 @@ internal sealed class PresenceCounter
 
             tally.Asked = index;
             string count = string.Create(CultureInfo.InvariantCulture, $"Signature {index} of {tally.Planned.Count}");
-            Notices.Publish("prompt", tally.Action, tally.Planned.Count, tally.Signed, [named], count + ": " + named.Describe(), index, null, shortHash);
+            Notices.Publish("prompt", tally.Action, tally.Planned.Count, tally.Signed, [named], count + ": " + named.Describe(), index, null, shortHash, device, deviceName);
             return PresenceReason.Text($"sign Vericairn {count.ToLowerInvariant()}: {named.Type} {named.Key}, {named.Purpose}");
         }
     }
@@ -324,13 +330,13 @@ internal sealed class PresenceNotices
 
     /// <summary>Raises a notice in order and wakes every waiting reader.</summary>
     internal PresenceNotice Publish(string kind, string action, int count, int signed, IReadOnlyList<PresenceSignature> signatures, string text, int? index = null,
-        PresenceSessionNotice? session = null, string? shortHash = null)
+        PresenceSessionNotice? session = null, string? shortHash = null, string? device = null, string? deviceName = null)
     {
         PresenceNotice notice;
         TaskCompletionSource signal;
         lock (sync)
         {
-            notice = new PresenceNotice(++head, kind, action, count, signed, signatures, text, index) { Session = session, ShortHash = shortHash };
+            notice = new PresenceNotice(++head, kind, action, count, signed, signatures, text, index) { Session = session, ShortHash = shortHash, Device = device, DeviceName = deviceName };
             kept.Add(notice);
             if (kept.Count > PresenceNoticeVocabulary.Kept) kept.RemoveRange(0, kept.Count - PresenceNoticeVocabulary.Kept);
             signal = changed;

@@ -91,7 +91,7 @@ internal static class CliApp
                 command.SetAction(parseResult =>
                 {
                     context.UseEmbedded = parseResult.GetValue(context.EmbeddedOption);
-                    return context.Invoke(() => action.Invoke(parseResult));
+                    return context.Invoke(() => action.Invoke(parseResult), parseResult.GetValue(context.JsonOption), Path(command));
                 });
             }
             foreach (Command child in command.Subcommands) Bind(child);
