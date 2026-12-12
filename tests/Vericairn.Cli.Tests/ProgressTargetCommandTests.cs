@@ -129,6 +129,95 @@ public sealed class ProgressTargetCommandTests : IDisposable
     }
 
     [Fact]
+    public void TheShippedFileAndWebhookTargetsAreConfiguredAndPreviewedThroughTheCli()
+    {
+        string file = Path.Combine(scratch, "dashboard status.csv");
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "dashboard", "--adapter", "file",
+            "--setting", "path=" + file, "--setting", "sections=work-orders", "--setting", "format=csv", "--form", "public");
+        JsonElement dry = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "dashboard", "--dry-run").Json;
+        Assert.Equal("would-create", dry.GetProperty("action").GetString());
+        Assert.False(File.Exists(file));
+        string expected = dry.GetProperty("text").GetString()!;
+        Assert.Equal("key,kind,title,id,status,basis\r\n", expected);
+
+        JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "dashboard").Json;
+        Assert.Equal("created", refreshed.GetProperty("action").GetString());
+        Assert.Equal(expected, File.ReadAllText(file));
+
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "web", "--adapter", "webhook",
+            "--setting", "url=https://dashboard.example.invalid/progress", "--setting", "sections=operator", "--form", "private");
+        JsonElement web = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "web", "--dry-run").Json;
+        Assert.Equal("public", web.GetProperty("form").GetString());
+        using JsonDocument snapshot = JsonDocument.Parse(web.GetProperty("text").GetString()!);
+        Assert.True(snapshot.RootElement.TryGetProperty("operator", out _));
+    }
+
+    [Fact]
+    public void APrivatePreviewUsesTheSameOperatorSectionAsTheWrittenSnapshot()
+    {
+        string file = Path.Combine(scratch, "operator.json");
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "operator", "--adapter", "file",
+            "--setting", "path=" + file, "--setting", "sections=operator", "--form", "private");
+        JsonElement preview = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "operator", "--dry-run").Json;
+        string expected = preview.GetProperty("text").GetString()!;
+        using JsonDocument snapshot = JsonDocument.Parse(expected);
+        Assert.Equal(JsonValueKind.Array, snapshot.RootElement.GetProperty("operator").GetProperty("duties").ValueKind);
+        Assert.False(File.Exists(file));
+
+        CliHarness.Ok("--estate", root, "progress", "target", "refresh", "operator");
+        Assert.Equal(expected, File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WebhookCommandsShowOnlyTheSchemeAndHost(bool json)
+    {
+        const string host = "https://dashboard.example.invalid";
+        string path = "/hooks/" + new string('x', 24);
+        string endpoint = host + ":9443" + path;
+        string legacy = endpoint + "?old-query=example";
+        string[] prefix = json ? ["--estate", root, "--json"] : ["--estate", root];
+
+        CliHarness.Outcome set = CliHarness.Ok([.. prefix, "progress", "target", "set", "web", "--adapter", "webhook",
+            "--setting", "url=" + endpoint, "--setting", "sections=work-orders", "--form", "public"]);
+        ProgressTargetStore.Of(root).Update("web", state => state with { PlaceId = legacy, PlaceUrl = legacy });
+
+        CliHarness.Outcome list = CliHarness.Ok([.. prefix, "progress", "target", "list"]);
+        CliHarness.Outcome preview = CliHarness.Ok([.. prefix, "progress", "target", "refresh", "web", "--dry-run"]);
+        foreach (CliHarness.Outcome outcome in new[] { set, list, preview })
+        {
+            Assert.Contains(host, outcome.Out, StringComparison.Ordinal);
+            Assert.DoesNotContain(":9443", outcome.Out, StringComparison.Ordinal);
+            Assert.DoesNotContain(path, outcome.Out, StringComparison.Ordinal);
+            Assert.DoesNotContain("old-query", outcome.Out, StringComparison.Ordinal);
+        }
+
+        if (json)
+        {
+            JsonElement target = list.Json.GetProperty("targets")[0];
+            Assert.Equal(host, target.GetProperty("settings").GetProperty("url").GetString());
+            Assert.Equal(host, target.GetProperty("place").GetProperty("url").GetString());
+            Assert.Equal(host, preview.Json.GetProperty("url").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("?old-query=example")]
+    public void AnInvalidWebhookSettingDoesNotEchoItsUrl(string query)
+    {
+        string path = "/hooks/" + new string('x', 24);
+        CliHarness.Outcome refused = CliHarness.Run("--estate", root, "progress", "target", "set", "web", "--adapter", "webhook",
+            "--setting", "https://dashboard.example.invalid" + path + query, "--setting", "sections=work-orders", "--form", "public");
+
+        Assert.Equal(2, refused.Code);
+        Assert.Contains("setting", refused.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain(path, refused.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("old-query", refused.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ACommentWithoutAnOutcomeIsListedWithItsOriginalDestination()
     {
         CliHarness.Ok("--estate", root, "progress", "target", "set", "status", "--adapter", "github-discussions",

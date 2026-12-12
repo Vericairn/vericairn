@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -17,6 +18,18 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    internal JsonElement ProgressTargetSnapshot(EstateModel model, bool attention)
+    {
+        lock (gate)
+        {
+            ProgressResponse progress = SharedProgress(model);
+            if (!attention) return progress.Json;
+            JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
+            json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
+            return Element(json);
+        }
+    }
+
     internal string ResolveProgressEffectCaller(string? by)
     {
         lock (gate) return ResolveProgressEffectCaller(session.Load(), by);

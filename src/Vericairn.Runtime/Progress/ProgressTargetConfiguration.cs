@@ -41,8 +41,11 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
     /// Why a configuration cannot be used with an adapter, or null when it can: its name, form and title, and every setting the adapter
     /// declares as required present, none it does not declare, and each a single line.
     /// </summary>
-    internal string? Problem(IProgressTargetAdapter? adapter)
+    internal string? Problem(IProgressTargetAdapter? adapter) => Problem(adapter, out _);
+
+    internal string? Problem(IProgressTargetAdapter? adapter, out ProgressSnapshotOptions? snapshot)
     {
+        snapshot = null;
         if (!Patterns.Slug.IsMatch(Name) || Name.Length > 64) return $"A target's name is lower-case kebab-case, at most 64 characters, not '{Name}'.";
         if (!ProgressReport.TargetForms.Contains(Form, StringComparer.Ordinal)) return $"A target's form is private or public, not '{Form}'.";
         if (Title is not null && (Title.Trim().Length == 0 || Title.Length > MaxTitle || Title.Any(char.IsControl)))
@@ -51,12 +54,19 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
         if (adapter is null) return $"No progress-target adapter '{Adapter}' is available in this build; nothing selects another.";
         IReadOnlyList<ProviderSetting> declared = adapter.Descriptor.DeclaredSettings;
         foreach (string name in Settings.Keys.Where(n => !declared.Any(d => d.Name == n)))
-            return $"The adapter {Adapter} takes no setting '{name}'; it takes {string.Join(", ", declared.Select(d => d.Name))}.";
+        {
+            string allowed = string.Join(", ", declared.Select(d => d.Name));
+            return adapter is ProgressWebhookTarget ? $"The webhook adapter takes only these settings: {allowed}."
+                : $"The adapter {Adapter} takes no setting '{name}'; it takes {allowed}.";
+        }
         foreach (ProviderSetting setting in declared.Where(d => d.Required && !Settings.ContainsKey(d.Name) && d.Default is null))
             return $"The adapter {Adapter} requires the setting '{setting.Name}': {setting.Summary}";
         foreach (KeyValuePair<string, string> setting in Settings.Where(s => s.Value.Trim().Length == 0 || s.Value.Length > 200 || s.Value.Any(char.IsControl)))
             return $"The setting '{setting.Key}' is one line of at most 200 characters.";
-        return null;
+        if (adapter is not ProgressSnapshotTarget writer) return null;
+        (ProgressSnapshotOptions? options, string? problem) = ProgressSnapshotOptions.Read(this, writer);
+        snapshot = options;
+        return problem;
     }
 
     /// <summary>The settings given to the adapter: the configured ones, with each declared default for a setting not configured.</summary>
@@ -68,11 +78,15 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
         return settings.ToImmutable();
     }
 
-    internal JsonObject ToJson() => new()
+    internal ImmutableSortedDictionary<string, string> DisplaySettings =>
+        Adapter == "webhook" && Settings.TryGetValue("url", out string? url)
+            ? Settings.SetItem("url", ProgressWebhookTarget.DisplayUrl(url) ?? "[invalid URL]") : Settings;
+
+    internal JsonObject ToJson(bool forDisplay = false) => new()
     {
         ["name"] = Name,
         ["adapter"] = Adapter,
-        ["settings"] = new JsonObject([.. Settings.Select(s => KeyValuePair.Create(s.Key, (JsonNode?)JsonValue.Create(s.Value)))]),
+        ["settings"] = new JsonObject([.. (forDisplay ? DisplaySettings : Settings).Select(s => KeyValuePair.Create(s.Key, (JsonNode?)JsonValue.Create(s.Value)))]),
         ["form"] = Form,
         ["title"] = Title,
         ["refresh"] = new JsonArray([.. Refresh.Select(t => (JsonNode)JsonValue.Create(t.ToString()))]),
@@ -99,8 +113,17 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
 /// </summary>
 internal sealed record ProgressTargetState(string? PlaceId = null, string? PlaceUrl = null, string? Cursor = null, ImmutableArray<string>? Waiting = null)
 {
+    // A digest of the full destination and body from the last confirmed POST.
+    internal string? WebhookSnapshotHash { get; init; }
+
     internal ImmutableSortedDictionary<string, ProgressTargetComment> Comments { get; init; } =
         ImmutableSortedDictionary.Create<string, ProgressTargetComment>(StringComparer.Ordinal);
+
+    internal ProgressTargetState RedactWebhookPlace()
+    {
+        string? address = ProgressWebhookTarget.DisplayUrl(PlaceUrl);
+        return PlaceId == address && PlaceUrl == address ? this : this with { PlaceId = address, PlaceUrl = address };
+    }
 
     internal JsonObject ToJson()
     {
@@ -112,6 +135,8 @@ internal sealed record ProgressTargetState(string? PlaceId = null, string? Place
         };
         if (Comments.Count != 0)
             node["comments"] = new JsonObject(Comments.Select(entry => KeyValuePair.Create<string, JsonNode?>(entry.Key, entry.Value.ToJson())));
+        if (WebhookSnapshotHash is not null)
+            node["webhookSnapshotHash"] = WebhookSnapshotHash;
         return node;
     }
 
@@ -119,7 +144,10 @@ internal sealed record ProgressTargetState(string? PlaceId = null, string? Place
     {
         if (node is null) return new();
         var state = new ProgressTargetState(node["place"]?["id"]?.GetValue<string>(), node["place"]?["url"]?.GetValue<string>(),
-            node["cursor"]?.GetValue<string>(), node["waiting"] is JsonArray waiting ? [.. waiting.Select(w => w!.GetValue<string>())] : null);
+            node["cursor"]?.GetValue<string>(), node["waiting"] is JsonArray waiting ? [.. waiting.Select(w => w!.GetValue<string>())] : null)
+        {
+            WebhookSnapshotHash = node["webhookSnapshotHash"]?.GetValue<string>(),
+        };
         return node["comments"] is JsonNode comments ? state with
         {
             Comments = comments.AsObject().ToImmutableSortedDictionary(e => e.Key, e => ProgressTargetComment.FromJson(e.Value), StringComparer.Ordinal),
@@ -233,10 +261,12 @@ internal sealed class ProgressTargetStore(string directory)
             : throw new InvalidOperationException("The progress target state has no targets object.");
     }
 
-    private FileStream Lock()
+    private FileStream Lock() => Lock("progress-targets.lock", TimeSpan.FromSeconds(5));
+
+    private FileStream Lock(string file, TimeSpan timeout)
     {
         OwnerOnlyState.CreateDirectory(directory);
-        string path = Path.Combine(directory, "progress-targets.lock");
+        string path = Path.Combine(directory, file);
         var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnerOnlyState.FileMode;
 
@@ -247,7 +277,7 @@ internal sealed class ProgressTargetStore(string directory)
             {
                 return new FileStream(path, options);
             }
-            catch (IOException) when (Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5))
+            catch (IOException) when (Stopwatch.GetElapsedTime(start) < timeout)
             {
                 Thread.Sleep(25);
             }
@@ -259,7 +289,9 @@ internal sealed class ProgressTargetStore(string directory)
         string path = Path.Combine(directory, name);
         try
         {
-            JsonNode? node = JsonNode.Parse(File.ReadAllText(path));
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            JsonNode? node = JsonNode.Parse(reader.ReadToEnd());
             return node?["format"]?.GetValue<string>() == format ? node : throw new InvalidOperationException($"{path} is not of format {format}.");
         }
         catch (FileNotFoundException)
@@ -327,17 +359,25 @@ internal sealed class ProgressTargetStore(string directory)
     internal FileStream? Follow(string name)
     {
         OwnerOnlyState.CreateDirectory(directory);
-        string hashed = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..16];
         var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnerOnlyState.FileMode;
         try
         {
-            return new FileStream(Path.Combine(directory, $"progress-target-{hashed}.follow"), options);
+            return new FileStream(Path.Combine(directory, LeaseName(name, "follow")), options);
         }
         catch (IOException)
         {
             return null;
         }
+    }
+
+    /// <summary>Holds a webhook's comparison and send together so that two refreshes cannot post the same snapshot concurrently.</summary>
+    internal FileStream RefreshWebhook(string name) => Lock(LeaseName(name, "webhook"), TimeSpan.FromSeconds(20));
+
+    private static string LeaseName(string name, string purpose)
+    {
+        string hashed = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..16];
+        return $"progress-target-{hashed}.{purpose}";
     }
 
     /// <summary>True when a follower on this machine holds the target now.</summary>
