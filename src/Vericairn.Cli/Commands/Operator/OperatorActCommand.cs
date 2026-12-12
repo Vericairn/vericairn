@@ -10,7 +10,7 @@ namespace Vericairn.Cli;
 /// <summary>
 /// From 0.9.4 (OPS-24): vericairn operator act --ready lists every operator item whose command is ready, each with what its signature
 /// records; with a choice, it signs the chosen items in one reviewed act on the operator's own device, leaving the others waiting or
-/// dismissing a request with a reason. From 0.9.6 (FIX-202) a work-order key names the one item about that work order, the listing shows
+/// dismissing a request with a reason. From 0.9.7 (FIX-202) a work-order key names the one item about that work order, the listing shows
 /// apart each item that is not offered with what holds it, and every refusal prints the exact command that would work.
 /// </summary>
 internal sealed class OperatorActCommand : Command
@@ -31,7 +31,7 @@ internal sealed class OperatorActCommand : Command
         SetAction(parse =>
         {
             bool every = parse.GetValue(all);
-            // From 0.9.6 (FIX-202): names are kept as typed and taken against the listing: an item's id, in any case; a work-order key, for
+            // From 0.9.7 (FIX-202): names are kept as typed and taken against the listing: an item's id, in any case; a work-order key, for
             // the one item about that work order; close:<key>, for its close item.
             string[] selected = parse.GetValue(select) ?? [];
             string[] skipped = parse.GetValue(skip) ?? [];
@@ -77,7 +77,7 @@ internal sealed class OperatorActCommand : Command
                 : null;
             if (refusal is not null)
             {
-                // From 0.9.6 (FIX-202): the refusal with the commands that would work, read from the estate's own listing so that they name the
+                // From 0.9.7 (FIX-202): the refusal with the commands that would work, read from the estate's own listing so that they name the
                 // real operator and the ids the names mean; where the estate cannot be read, the refusal alone.
                 // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
                 if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
@@ -101,7 +101,7 @@ internal sealed class OperatorActCommand : Command
                         else
                         {
                             Show(context.Output, listing, null);
-                            // From 0.9.6 (FIX-202): the items not offered, each with what holds it, and the exact commands that act on the listing.
+                            // From 0.9.7 (FIX-202): the items not offered, each with what holds it, and the exact commands that act on the listing.
                             OperatorCommandLines.ShowHeld(context.Output, listing.Held, "Held for " + listing.By);
                             if (listing.Ok && listing.Items is { Count: > 0 } && listing.By is not null)
                             {
@@ -113,7 +113,7 @@ internal sealed class OperatorActCommand : Command
                         }
 
                         if (listing.Problem is not null) CommandContext.WriteRuntime(context.Error, listing.Problem.Message);
-                        // From 0.9.6 (FIX-202): a listing refused for a principal who is no operator names the root operator's command.
+                        // From 0.9.7 (FIX-202): a listing refused for a principal who is no operator names the root operator's command.
                         if (listing.Problem?.Code == "denied" && Commands(api, asked) is { Length: > 0 } hint) context.Error.WriteLine(hint.TrimStart('\n'));
                         return listing.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
@@ -129,7 +129,7 @@ internal sealed class OperatorActCommand : Command
                         || listing.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() != listing.Items.Count || listing.By != actor)
                         return context.Fail("Supply an intact operator act --ready --json listing of --by's items." + Commands(api, asked, bind: true));
 
-                    // From 0.9.6 (FIX-202): each name is taken against the listing read, and only when it accepts exactly one item, ready or held.
+                    // From 0.9.7 (FIX-202): each name is taken against the listing read, and only when it accepts exactly one item, ready or held.
                     // What a refusal says of held items, and every command it prints, comes from the runtime's own listing, never a saved file.
                     OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
                     IReadOnlyList<OperatorHeldItem> holding = live.Ok ? live.Held ?? [] : [];
@@ -211,7 +211,7 @@ internal sealed class OperatorActCommand : Command
                         if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
                     }
 
-                    // From 0.9.6 (FIX-202): an item that changed since the listing was read is read again; the refusal says exactly how.
+                    // From 0.9.7 (FIX-202): an item that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Problem?.Code == "conflict" && response.Written.Count == 0 && Commands(api, asked, bind: true) is { Length: > 0 } again)
                         context.Error.WriteLine(again.TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
@@ -234,7 +234,7 @@ internal sealed class OperatorActCommand : Command
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
             }, readOnly: !acting);
 
-            // From 0.9.6 (FIX-202): the commands that would carry out the request, built only from the runtime's own listing of the operator
+            // From 0.9.7 (FIX-202): the commands that would carry out the request, built only from the runtime's own listing of the operator
             // named, or of the root operator when none is named or the one named is no operator, so that each names a real operator and ready ids.
             string Commands(IEstateApi api, OperatorActLine line, bool bind = false)
             {
@@ -256,7 +256,7 @@ internal sealed class OperatorActCommand : Command
     /// <summary>The listing, or the reviewed act: each item with what its signature records, its exact subject and basis, and the choice made.</summary>
     internal static void Show(TextWriter output, OperatorActListResponse listing, IReadOnlyList<OperatorActChoice>? choices)
     {
-        // From 0.9.6 (FIX-202): every word that comes from records, or from a saved listing, is shown with its control characters escaped.
+        // From 0.9.7 (FIX-202): every word that comes from records, or from a saved listing, is shown with its control characters escaped.
         static string P(string? text) => OperatorCommandLines.Plain(text);
         IReadOnlyList<OperatorActItem> items = listing.Items ?? [];
         if (choices is null) output.WriteLine($"Ready for {P(listing.By)}: {items.Count} {(items.Count == 1 ? "item" : "items")}");

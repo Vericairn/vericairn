@@ -1082,7 +1082,7 @@ public static class FlowRuns
     /// Validates an assignment of a step's review before hand-off (design/flow.md § 6), the builder's independence checks at the record:
     /// it reviews a step other than a review step, items the step declares and that take one review requirement, and its contributor
     /// meets that requirement against the step's authors as the records stood when it was written: never an author unless every item
-    /// takes a self review. From 0.9.6 (FIX-207) its subject may be a result of any revision of the step's assignments recorded before
+    /// takes a self review. From 0.9.7 (FIX-207) its subject may be a result of any revision of the step's assignments recorded before
     /// it, the same revisions whose authors it is judged against, so superseding the step's assignment leaves it valid.
     /// </summary>
     private static void ValidateReview(ValidationContext context, RecordEnvelope order, RecordEnvelope run, FlowDefinition flow, FlowStep declared, string? instance, JsonElement review, string? contributor)
@@ -1122,7 +1122,7 @@ public static class FlowRuns
         }
 
         // The subject is what carries the items: a result of the step's own work for a file or the step's result, or a record of the
-        // type a record item is counted from. From 0.9.6 (FIX-207) the step's work is the revisions of its assignment chains recorded
+        // type a record item is counted from. From 0.9.7 (FIX-207) the step's work is the revisions of its assignment chains recorded
         // before this review assignment: a step assignment superseded to repin its inputs after the review was assigned leaves the review
         // valid, standing for the result it names. The subject and the authors the reviewer is judged against come from those same
         // revisions, so a review assignment never names a result of a revision whose authors it escapes.

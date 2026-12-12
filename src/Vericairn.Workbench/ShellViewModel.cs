@@ -616,8 +616,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     }
 
     /// <summary>
-    /// From 0.9.6 (FIX-205), the whole acting line in the inspector, for a keyboard user who reaches the target bar's acting line, which a
-    /// narrow window shortens. From 0.9.6 a line for a principal named with --as leads with what happens to its writes.
+    /// From 0.9.7 (FIX-205), the whole acting line in the inspector, for a keyboard user who reaches the target bar's acting line, which a
+    /// narrow window shortens. From 0.9.7 a line for a principal named with --as leads with what happens to its writes.
     /// </summary>
     public void InspectActing() => Inspector = "Who acts: " + ActingPrincipal + "." + (ActingPrincipalId is null
         ? " Workbench writes nothing until a principal acts; the chooser beside this line lists the admitted devices held on this machine."
@@ -1311,7 +1311,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     public void RememberSizes(double left, double right, double bottom) => Layout = Layout with { LeftWidth = left, RightWidth = right, BottomHeight = bottom };
 
     /// <summary>
-    /// Closes a document's tab (from 0.9.6, FIX-205, by its own control or Cmd+W, Ctrl+W elsewhere). The tab beside it opens when it was
+    /// Closes a document's tab (from 0.9.7, FIX-205, by its own control or Cmd+W, Ctrl+W elsewhere). The tab beside it opens when it was
     /// the open one. Closing sends, records and cancels nothing: an unsent draft goes with its tab, and an effect the session could not
     /// confirm stays in the reconciliation notice until its original operation is reconciled.
     /// </summary>

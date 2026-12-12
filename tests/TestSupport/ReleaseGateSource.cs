@@ -9,7 +9,7 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.TestSupport;
 
-// Scripted source observations isolate policy and dispatch journeys from Git; real clone behavior has separate tests. From 0.9.6
+// Scripted source observations isolate policy and dispatch journeys from Git; real clone behavior has separate tests. From 0.9.7
 // (FIX-208) a fixture can also script the release's documentation set at the commit and how the clone's history holds the commits it names.
 internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? files = null, Func<string, IReadOnlyList<SourceFile>?>? trees = null,
     Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null) : ISourceAdapter

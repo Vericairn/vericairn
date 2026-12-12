@@ -208,7 +208,7 @@ exact result must pass: a step whose result has a current review with findings o
 passing self-review beside a failed independent review, is no longer listed, and a selection of it is refused; before 0.9.4 one
 passing review was enough and the others were not shown. Each listed step shows every current review of its result.
 
-From 0.9.6 (FIX-202), the listing shows apart, under **Held** (`held` in the JSON), each current work order whose latest result is
+From 0.9.7 (FIX-202), the listing shows apart, under **Held** (`held` in the JSON), each current work order whose latest result is
 not accepted and not offered, so that no step leaves it without a word. Each held step shows the id `operator act` would give it
 (`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
 exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
@@ -230,7 +230,7 @@ No ready step is named by W-9, so only the listing is printed and nothing is clo
 Run: vericairn operator close
 ```
 
-### Record a correction as a passing review or by superseding (0.9.6)
+### Record a correction as a passing review or by superseding (0.9.7)
 
 A review is a judgment of an exact result, and `operator close` and `operator act --ready` offer a result only when every current
 review of it passes. Record a review whose remarks need nothing more before acceptance as `pass`, with the remarks as `info`
@@ -384,7 +384,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --all --sk
 vericairn operator act --ready --by <operator-id> --from listing.json --select <item> --select <item>
 ```
 
-From 0.9.6 (FIX-202), each item is named as the listing shows it, kind and all, and `--ready` is required to act as well as to list.
+From 0.9.7 (FIX-202), each item is named as the listing shows it, kind and all, and `--ready` is required to act as well as to list.
 A real act, with a step `FIX-12` whose result is reviewed and an ask waiting on you:
 
 ```sh
@@ -436,10 +436,10 @@ and the exact hash reviewed:
 | `request` | An open action request put to you; a run's reserved step and a publication's close are not listed, since their own commands complete them | A close of the request as done, recording that you did what it asks; dismissed, your reason |
 
 A candidate, milestone or result with a failed review, a review with findings, no review, or a result that is not completed is not
-listed and is never signed by the act: accept it, if you do, with its own acceptance command from `operator list`. From 0.9.6
+listed and is never signed by the act: accept it, if you do, with its own acceptance command from `operator list`. From 0.9.7
 (FIX-202), the listing shows each such item apart, under **Held** (`held` in the JSON), after the steps `operator close` holds
 ([above](#close-finished-steps-in-one-action)), with what holds it, why and what clears it, its own acceptance command from
-`operator list` among them; [a correction](#record-a-correction-as-a-passing-review-or-by-superseding-096) is recorded as a passing
+`operator list` among them; [a correction](#record-a-correction-as-a-passing-review-or-by-superseding-097) is recorded as a passing
 review or by superseding.
 
 `--from` names the listing you read, saved by `--ready --json`; the act signs only the pins it holds. Without `--from` the act
@@ -465,7 +465,7 @@ performs it. The local-network ledger keeps a refused act as failed and names th
 it does for `operator close`.
 
 `GET /v1/operator/act` (optional `by`) and `POST /v1/operator/act` carry the list and the act; SDK clients use
-`OperatorActItems(principal)` and `OperatorAct(OperatorActRequest)`, or their `Async` counterparts. From 0.9.6 the listing's `Held`
+`OperatorActItems(principal)` and `OperatorAct(OperatorActRequest)`, or their `Async` counterparts. From 0.9.7 the listing's `Held`
 (`held`), like `operator close`'s, carries each `OperatorHeldItem`: `id`, `kind`, `key`, `title`, `subjectType`, `subject`, `hold`,
 `reason`, `clears` and the `reviews` that hold it. Each item provides
 `Choose(choice, reason)` to copy its pins with your choice (`sign`, `wait` or `dismiss`) and carries its `reviews`. The request

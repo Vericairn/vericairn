@@ -4,7 +4,7 @@
 
 ### In "28. Operator records and checked changes", after the paragraph beginning "`changes push`, `open`, `merge` and `observe` require repository-write authority"
 
-> From 0.9.6, a product can declare a list of checked repositories. Use
+> From 0.9.7, a product can declare a list of checked repositories. Use
 > `--repository <key>` with push, open and merge when the product declares more
 > than one. `changes push --worktree <path>` uses a verified checkout of the
 > registered clone at the requested branch and head. The upgrade preview names
@@ -34,7 +34,7 @@
 
 ### In "Checked repository changes (0.8.0)"
 
-> From 0.9.6, push, open and merge accept an optional `repository` declaration
+> From 0.9.7, push, open and merge accept an optional `repository` declaration
 > key, required for products with multiple entries. Push also accepts an optional
 > `worktree`, the absolute path on the runtime machine to a checkout of the
 > registered clone. The .NET SDK exposes these fields on the same request types.
@@ -43,7 +43,7 @@
 
 ### In the estate upgrade API, after the paragraph beginning "From 0.9.4 (FIX-145), `UpgradeRequest` adds `oneWay`"
 
-> From 0.9.6, `POST /v1/estate/upgrade` can recover a missing checked-change
+> From 0.9.7, `POST /v1/estate/upgrade` can recover a missing checked-change
 > inventory for the installed release. Preview with `check: true`. Use the
 > optional revision ID lists `excludeCheckedChangeHeads` for late successors,
 > `includeCheckedChangeHeads` for heads held at the pin move with a later claimed
@@ -55,9 +55,9 @@
 > To apply, carry the same choices and set `confirmCheckedChangeInventory` to that digest.
 > The root operator signs with an admitted device.
 
-## docs/api-compatibility-0.9.6.md
+## docs/api-compatibility-0.9.7.md
 
-### Under the 0.9.6 changes
+### Under the 0.9.7 changes
 
 > CODE-97 adds the list form `product.changes.repositories` alongside the existing
 > single form. New change operations carry `target.declaration` and

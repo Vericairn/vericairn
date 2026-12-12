@@ -160,7 +160,7 @@ public sealed partial class EstateService
     /// signature records and the reviews it rests on. A run's reserved step and a publication's close are not ready here: their own commands
     /// complete them. A release candidate's, a milestone's or a milestone result's acceptance is ready only as operator close would accept a
     /// step: its exact revision has at least one current review and every current review of it passes, and a result is completed; one with
-    /// a failed review or findings, none, or a result that is not completed, waits for the operator's own acceptance command. From 0.9.6
+    /// a failed review or findings, none, or a result that is not completed, waits for the operator's own acceptance command. From 0.9.7
     /// (FIX-202), when <paramref name="held"/> is given, each such item joins it with what holds it, after the steps operator close holds.
     /// </summary>
     private List<OperatorActItem> ReadyItems(EstateModel model, string by, List<OperatorHeldItem>? held = null)
@@ -189,7 +189,7 @@ public sealed partial class EstateService
                 JsonObject? command = item["commands"]!.AsArray().OfType<JsonObject>().FirstOrDefault(c => c["by"]?.GetValue<string>() == by);
                 string id = item["source"]!["id"]!.GetValue<string>();
                 if (command is null || closing.Contains(id) || held?.Any(h => h.Subject.Id == id) == true || !model.ById.TryGetValue(id, out RecordEnvelope? subject)) continue;
-                // From 0.9.6 (FIX-202): the work-order key a milestone's or a milestone result's acceptance is about, so that a key names an item
+                // From 0.9.7 (FIX-202): the work-order key a milestone's or a milestone result's acceptance is about, so that a key names an item
                 // only when it names exactly one.
                 string? key = kind switch
                 {

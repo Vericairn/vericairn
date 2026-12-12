@@ -45,7 +45,7 @@ public sealed class ProviderRefusedException : Exception
         "The worktree is not a checkout of this repository's registered clone at the branch and head.");
 
     /// <summary>
-    /// From 0.9.6 (FIX-204): a push refused because the registered clone lacks the remote's head of the target branch: the detail, for this
+    /// From 0.9.7 (FIX-204): a push refused because the registered clone lacks the remote's head of the target branch: the detail, for this
     /// machine, names the exact fetch command with the clone's path; the summary, for the record, names none.
     /// </summary>
     internal static ProviderRefusedException FetchFirst(string detail, string sharedSummary) => new(detail, null, sharedSummary);

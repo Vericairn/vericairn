@@ -30,7 +30,7 @@ public sealed class OperatorActApiTests
     {
         using var f = new OperatorCloseFixture();
         f.Add("STEP-1");
-        // From 0.9.6 (FIX-202) a held step travels with the listing, apart from the ready items.
+        // From 0.9.7 (FIX-202) a held step travels with the listing, apart from the ready items.
         f.Add("HELD", reviewOutcome: "findings");
         OperatorAnswerTests.Ask(f, "Ship it?", "Ship it now.");
         await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
@@ -134,7 +134,7 @@ public sealed class OperatorActApiTests
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal(["sign", "wait", "dismiss"], schemas.GetProperty("OperatorActChoice").GetProperty("properties").GetProperty("choice").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
-        // From 0.9.6 (FIX-202): both listings carry the held items, each with its hold, reason, what clears it and its reviews.
+        // From 0.9.7 (FIX-202): both listings carry the held items, each with its hold, reason, what clears it and its reviews.
         foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
             Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());
         JsonElement held = schemas.GetProperty("OperatorHeldItem");

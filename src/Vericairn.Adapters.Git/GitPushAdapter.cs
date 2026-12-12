@@ -106,8 +106,8 @@ public sealed class GitPushAdapter : IPushAdapter
     private bool HasCommit(string directory, string commit) =>
         Invoke(directory, ["cat-file", "-e", commit + "^{commit}"]) is { Outcome: ProcessOutcome.Exited, ExitCode: 0 };
 
-    // From 0.9.6 (FIX-204): the refusal of a push whose clone lacks the target's remote head: "fetch first", with the exact command for
-    // this machine, through the clone's own remote for the declared address when it has one, or else from the address itself.
+    // From 0.9.6 (FIX-204): the refusal of a push whose clone lacks the target's remote head: "fetch first"; from 0.9.7 with the exact
+    // command for this machine, through the clone's own remote for the declared address when it has one, or else from the address itself.
     private ProviderRefusedException FetchFirst(string directory, string remote, string target)
     {
         // A remote's name is checked to be letters, digits and . _ - / alone; an address is quoted.
@@ -121,7 +121,7 @@ public sealed class GitPushAdapter : IPushAdapter
     private static string Quoted(string value) => Quoted(value, OperatingSystem.IsWindows());
 
     /// <summary>
-    /// From 0.9.6 (FIX-204): a path or address in double quotes as the platform's shell reads it back exactly. A POSIX shell takes backslash,
+    /// From 0.9.7 (FIX-204): a path or address in double quotes as the platform's shell reads it back exactly. A POSIX shell takes backslash,
     /// double quote, dollar and backquote escaped; on Windows, where a backslash is the path separator and cmd and PowerShell take it as it
     /// is, the value is quoted as it is (a Windows path cannot hold a double quote), and a double quote, were there one, is doubled.
     /// </summary>

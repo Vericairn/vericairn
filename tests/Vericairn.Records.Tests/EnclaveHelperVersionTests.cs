@@ -18,7 +18,7 @@ namespace Vericairn.Records.Tests;
 /// </summary>
 public sealed partial class EnclaveHelperVersionTests : IDisposable
 {
-    private const string Current = """{"commands":["available","create","public","session","sign","sign-record","version"],"version":"0.9.6"}""";
+    private const string Current = """{"commands":["available","create","public","session","sign","sign-record","version"],"version":"0.9.7"}""";
     private readonly string home = Path.Combine(Path.GetTempPath(), "vericairn-enclave-version-" + Ulid.NewUlid().Value);
 
     [Fact]
@@ -33,13 +33,13 @@ public sealed partial class EnclaveHelperVersionTests : IDisposable
         Assert.True(report.Refused);
         Assert.Equal(
             "The vericairn-enclave helper beside this command line cannot sign for it: the helper reports no version and serves no sign-record, so it comes "
-            + "from a release before 0.9.4, and this command line is version 0.9.6+abc, which needs vericairn-enclave 0.9.6 or later. The helper and the "
+            + "from a release before 0.9.4, and this command line is version 0.9.7+abc, which needs vericairn-enclave 0.9.7 or later. The helper and the "
             + "command line come from the same release archive: put the vericairn-enclave from this command line's archive beside it. Nothing was signed.",
-            report.Refusal("0.9.6+abc"));
+            report.Refusal("0.9.7+abc"));
         Assert.Equal(
-            "vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn 0.9.6+abc expects "
-            + "vericairn-enclave 0.9.6: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it",
-            report.Doctor("0.9.6+abc"));
+            "vericairn-enclave reports no version and serves no sign-record, so it comes from a release before 0.9.4; vericairn 0.9.7+abc expects "
+            + "vericairn-enclave 0.9.7: mismatch, so Secure Enclave signatures are refused until the vericairn-enclave from this command line's release archive is beside it",
+            report.Doctor("0.9.7+abc"));
     }
 
     [Fact]
@@ -51,23 +51,23 @@ public sealed partial class EnclaveHelperVersionTests : IDisposable
         Assert.Empty(report.Missing);
         Assert.True(report.Refused);
         Assert.Equal("reports no version, so it comes from a release before 0.9.5", report.Description);
-        Assert.Contains("this command line is version 0.9.6+abc, which needs vericairn-enclave 0.9.6 or later", report.Refusal("0.9.6+abc"), StringComparison.Ordinal);
+        Assert.Contains("this command line is version 0.9.7+abc, which needs vericairn-enclave 0.9.7 or later", report.Refusal("0.9.7+abc"), StringComparison.Ordinal);
     }
 
     [Fact]
     public void AHelperOfThisReleaseSignsAndANewerOneSignsWithTheMismatchFlagged()
     {
         EnclaveHelperReport current = EnclaveHelperCheck.Read(0, Current);
-        Assert.Equal((EnclaveHelperAnswer.Version, "0.9.6"), (current.Answer, current.Version));
+        Assert.Equal((EnclaveHelperAnswer.Version, "0.9.7"), (current.Answer, current.Version));
         Assert.False(current.Refused);
         Assert.False(current.Newer);
-        Assert.Null(current.Refusal("0.9.6+abc"));
-        Assert.Equal("vericairn-enclave 0.9.6; vericairn 0.9.6+abc expects vericairn-enclave 0.9.6", current.Doctor("0.9.6+abc"));
+        Assert.Null(current.Refusal("0.9.7+abc"));
+        Assert.Equal("vericairn-enclave 0.9.7; vericairn 0.9.7+abc expects vericairn-enclave 0.9.7", current.Doctor("0.9.7+abc"));
 
-        EnclaveHelperReport newer = EnclaveHelperCheck.Read(0, Current.Replace("0.9.6", "0.9.7", StringComparison.Ordinal));
+        EnclaveHelperReport newer = EnclaveHelperCheck.Read(0, Current.Replace("0.9.7", "0.9.8", StringComparison.Ordinal));
         Assert.False(newer.Refused);
         Assert.True(newer.Newer);
-        Assert.Equal("vericairn-enclave 0.9.7; vericairn 0.9.6+abc expects vericairn-enclave 0.9.6: mismatch, the helper is newer than this command line; take both from the same release archive", newer.Doctor("0.9.6+abc"));
+        Assert.Equal("vericairn-enclave 0.9.8; vericairn 0.9.7+abc expects vericairn-enclave 0.9.7: mismatch, the helper is newer than this command line; take both from the same release archive", newer.Doctor("0.9.7+abc"));
     }
 
     [Theory]
@@ -82,7 +82,7 @@ public sealed partial class EnclaveHelperVersionTests : IDisposable
         Assert.True(report.Refused);
         Assert.Equal(description, report.Description);
         // Nothing of the helper's beyond a version and command names of a fixed form reaches the refusal.
-        Assert.DoesNotContain("/opt/", report.Refusal("0.9.6+abc"), StringComparison.Ordinal);
+        Assert.DoesNotContain("/opt/", report.Refusal("0.9.7+abc"), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -95,7 +95,7 @@ public sealed partial class EnclaveHelperVersionTests : IDisposable
         Assert.Equal(EnclaveHelperAnswer.None, report.Answer);
         Assert.True(report.Refused);
         Assert.Equal("did not answer when asked for its version", report.Description);
-        Assert.DoesNotContain(text.Length == 0 ? "\u0000" : text, report.Refusal("0.9.6+abc"), StringComparison.Ordinal);
+        Assert.DoesNotContain(text.Length == 0 ? "\u0000" : text, report.Refusal("0.9.7+abc"), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -160,7 +160,7 @@ public sealed partial class EnclaveHelperVersionTests : IDisposable
         byte[] digest = SHA256.HashData(content);
 
         var refused = Assert.Throws<EnclaveHelperMismatchException>(() => store.SignRecord(device, content, digest, "Signature 1 of 1"));
-        Assert.Contains("the helper " + description + ", and this command line is version " + EnclaveHelperCheck.CommandLineVersion + ", which needs vericairn-enclave 0.9.6 or later", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("the helper " + description + ", and this command line is version " + EnclaveHelperCheck.CommandLineVersion + ", which needs vericairn-enclave 0.9.7 or later", refused.Message, StringComparison.Ordinal);
         Assert.Contains("The helper and the command line come from the same release archive", refused.Message, StringComparison.Ordinal);
         Assert.Equal(refused.Message, Assert.Throws<EnclaveHelperMismatchException>(() => store.Sign(device, digest)).Message);
         string next = Ulid.NewUlid().Value;

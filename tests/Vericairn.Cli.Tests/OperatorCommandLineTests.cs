@@ -12,7 +12,7 @@ using Vericairn.Runtime.Tests;
 namespace Vericairn.Cli.Tests;
 
 /// <summary>
-/// FIX-202 (0.9.6): operator act accepts a work-order key for its close item, operator act --ready and operator close list held items
+/// FIX-202 (0.9.7): operator act accepts a work-order key for its close item, operator act --ready and operator close list held items
 /// apart with what holds each, and every refusal prints the exact command that would work. Each printed command is run here and works.
 /// </summary>
 [Collection("cli")]
