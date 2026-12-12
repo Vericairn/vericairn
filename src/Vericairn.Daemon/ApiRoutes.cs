@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Vericairn.Protocol;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Daemon;
 
@@ -64,12 +65,12 @@ public static class ApiRoutes
             Results.Json(service.Communication(recipient, assignment, new CommunicationValues(progress, status, decision, result, handoff)), ProtocolJson.Options));
         app.MapPost($"{v}/communication", (CommunicationSetRequest request) => Outcome(service.CommunicationSet(request)));
         app.MapPost($"{v}/communication/delegations", (CommunicationDelegateRequest request) => Outcome(service.CommunicationDelegate(request)));
-        app.MapGet($"{v}/status", (bool? runHistory) => Results.Json(service.Status(runHistory == true), ProtocolJson.Options));
+        app.MapGet($"{v}/status", (bool? runHistory, HttpContext context) => ViewResponse(service, context, () => service.Status(runHistory == true)));
         app.MapPost($"{v}/status/observations", (EstateObserveRequest request) => Outcome(service.ObserveEstate(request)));
-        app.MapGet($"{v}/progress", () => Results.Json(service.Progress(), ProtocolJson.Options));
-        app.MapGet($"{v}/attention", IResult (string? principal) =>
+        app.MapGet($"{v}/progress", (Func<HttpContext, Task<IResult>>)(context => ViewResponse(service, context, service.Progress)));
+        app.MapGet($"{v}/attention", async Task<IResult> (string? principal, HttpContext context) =>
         {
-            try { return Results.Json(service.AttentionGet(principal), ProtocolJson.Options); }
+            try { return await ViewResponse(service, context, () => service.AttentionGet(principal)).ConfigureAwait(false); }
             catch (UnauthorizedAccessException exception)
             { return Results.Json(new Problem("denied", exception.Message, []), ProtocolJson.Options, statusCode: StatusCodes.Status401Unauthorized); }
         });
@@ -258,6 +259,20 @@ public static class ApiRoutes
             shutdown();
             return Results.Accepted();
         });
+    }
+
+    private static async Task<IResult> ViewResponse<T>(IEstateApi service, HttpContext context, Func<T> read)
+    {
+        if (service is not EstateService runtime) return Results.Json(read(), ProtocolJson.Options);
+
+        return await runtime.PublishViewAfterAsync(async () =>
+        {
+            context.RequestAborted.ThrowIfCancellationRequested();
+            T result = read();
+            context.RequestAborted.ThrowIfCancellationRequested();
+            await Results.Json(result, ProtocolJson.Options).ExecuteAsync(context).ConfigureAwait(false);
+            return Results.Empty;
+        }, context.RequestAborted).ConfigureAwait(false);
     }
 
     // From 0.9.6 (FIX-204): runs a checked change asked to stop at its next safe point once its deadline passes.

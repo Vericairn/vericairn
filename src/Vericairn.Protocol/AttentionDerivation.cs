@@ -10,7 +10,7 @@ namespace Vericairn.Protocol;
 internal sealed class AttentionDerivation(
     Func<string, IReadOnlyList<RecordResponse>> readRecords,
     Func<string, RecordResponse?> readRecord,
-    Func<ProgressResponse> readProgress,
+    Func<ProgressResponse>? readProgress,
     Func<string?, AsksResponse> readAsks,
     Func<IReadOnlyList<GoalRow>> readGoals,
     Func<RunsResponse> readRuns,
@@ -277,7 +277,7 @@ internal sealed class AttentionDerivation(
     }
 
     private IReadOnlyList<GoalRow> Goals() => goals ??= readGoals();
-    private ProgressResponse Progress() => progress ??= readProgress();
+    private ProgressResponse Progress() => progress ??= readProgress?.Invoke() ?? throw new InvalidOperationException("Progress is unavailable.");
     private List<JsonElement> Orders() => orders ??= Array(Progress().Json.GetProperty("workOrders"), "states").SelectMany(s => Array(s, "workOrders")).ToList();
 
     private void Blockers()
