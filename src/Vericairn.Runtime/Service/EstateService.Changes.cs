@@ -45,6 +45,7 @@ public sealed partial class EstateService
         internal string? MergeTargetHead { get; set; }
         internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
+        internal RecordEnvelope? PriorAttempt { get; init; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
         internal string? StopBaseIdentity { get; init; }
@@ -442,13 +443,30 @@ public sealed partial class EstateService
             // Where the estate checks commit messages, the merge commit is created with exactly the message checked (CODE-81).
             ChangeReceipt receipt = message is null ? claim.Configuration.Provider.Merge(claim.Configuration.Destination, pull.Number, request.Head)
                 : claim.Configuration.Provider.Merge(claim.Configuration.Destination, pull.Number, request.Head, message);
-            if (receipt.PullRequest != pull.Number || receipt.MergeCommit is null || !Patterns.Commit.IsMatch(receipt.MergeCommit))
-                throw new ProviderUncertainException("The merge was requested but its exact merge commit was not confirmed.");
+            if (receipt.PullRequest != pull.Number || receipt.MergeCommit is null || !Patterns.Commit.IsMatch(receipt.MergeCommit)
+                || !MergeReceiptMatchesTarget(claim, pull.Number, receipt))
+                throw new ProviderUncertainException("The merge was requested but its exact merge commit on the requested target was not confirmed.");
             claim.Body["target"]!["mergeCommit"] = receipt.MergeCommit;
             FinishChange(claim, "observed-success", "The host confirmed the merge of the pinned head.");
             ChangeResponse merged = ObserveChangeTarget(claim, receipt.MergeCommit);
             return warned is null ? merged : merged with { Message = merged.Message + " " + warned };
         }, stoppedOperation: stoppedOperation);
+    }
+
+    private static bool MergeReceiptMatchesTarget(ChangeClaim claim, string number, ChangeReceipt receipt)
+    {
+        ChangeConfiguration configuration = claim.Configuration;
+        if (receipt.Target is not null) return receipt.Target == configuration.Target;
+        // An older provider can return the commit alone. Reconcile it against the exact landing before signing success.
+        try
+        {
+            PullRequestObservation? observed = configuration.Provider.ObserveOutcome(configuration.Destination, number);
+            return MergeLanding(observed, number, claim.Head, configuration.Target) == receipt.MergeCommit;
+        }
+        catch (ProviderRefusedException exception)
+        {
+            throw new ProviderUncertainException("The merge was requested but its target could not be confirmed.", exception);
+        }
     }
 
     // CODE-81: the message of the merge commit this merge would create is matched against the estate's blocked terms at the estate's
@@ -522,16 +540,23 @@ public sealed partial class EstateService
         PullRequestObservation? pull = ObserveChange(claim, "pull-request", observation =>
         {
             // The queue is read first: a merge between the two reads then shows as merged, never as an open change out of the queue.
-            queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, number);
-            PullRequestObservation? value = claim.Configuration.Provider.Observe(claim.Configuration.Destination, number);
+            try { queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, number); }
+            catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
+            {
+                // Even if the queue position is unavailable, the pull request can establish a completed merge.
+            }
+            PullRequestObservation? value = claim.Configuration.Provider.ObserveOutcome(claim.Configuration.Destination, number);
             if (value is not null) StorePullObservation(observation, value);
             StoreQueueObservation(observation, queue);
             return value;
         }, out RecordWritten observation);
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
-        bool complete = pull is { Complete: true } && WholeQueue(queue) && pull.Number == number && pull.Target == claim.Configuration.Target;
-        if (complete && pull!.State == "merged" && pull.Head == claim.Head && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit))
-            return RecordQueuedMerge(claim, pull.MergeCommit);
+        if (MergeLanding(pull, number, claim.Head, claim.Configuration.Target) is string mergeCommit)
+        {
+            RestorePriorMergeEvidence(claim);
+            return RecordQueuedMerge(claim, mergeCommit);
+        }
+        bool complete = pull is { Complete: true } && pull.Number == number && pull.Target == claim.Configuration.Target && WholeQueue(queue);
         bool open = complete && pull!.State == "open";
         bool atHead = open && pull!.Head == claim.Head && queue!.Head == claim.Head;
         if (atHead && queue!.State == "queued")
@@ -572,6 +597,10 @@ public sealed partial class EstateService
         static string Because(string? reason) => QueueReason(reason) is string token ? " (" + token + ")." : ".";
     }
 
+    private static string? MergeLanding(PullRequestObservation? pull, string number, string head, string target) =>
+        pull is { Complete: true, State: "merged", MergeCommit: { } commit } && pull.Number == number
+        && pull.Head == head && pull.Target == target && Patterns.Commit.IsMatch(commit) ? commit : null;
+
     // Records the merge queue's merge of the pinned head at its merge commit, then observes that commit's target run (CODE-71).
     private ChangeResponse RecordQueuedMerge(ChangeClaim claim, string mergeCommit)
     {
@@ -589,6 +618,27 @@ public sealed partial class EstateService
         FinishChange(claim, "observed-success", "The merge queue merged the pinned head; the target branch moved to the commit its group's run tested.");
         ExpectPresence(claim.By, ObservationPresence(key, "target-run"), "the merge queue merged the change, so the target branch's run at the merge commit is observed");
         return ObserveChangeTarget(claim, mergeCommit);
+    }
+
+    // An interrupted retry can be current without usable checks. A confirmed landing can use the signed evidence of
+    // the latest dispatch of this identity. Keep it out of retry admission, which must check the head again.
+    private void RestorePriorMergeEvidence(ChangeClaim claim)
+    {
+        if (claim.Status is not ("known-failure" or "canceled") && claim.Body["checks"] is JsonArray inventory
+            && ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, JsonSerializer.SerializeToElement(inventory)))
+            return;
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            RecordEnvelope current = model.ById[claim.Written.Id];
+            RecordEnvelope? dispatch = ChangeOperationRules.LastMergeDispatch(model, current);
+            if (dispatch is null || !dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
+                || !ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, dispatched)) return;
+            claim.Body["checks"] = JsonNode.Parse(dispatched.GetRawText());
+            JsonArray evidence = claim.Body["evidence"]!.AsArray();
+            foreach (JsonNode? item in JsonNode.Parse(dispatch.Body.GetProperty("evidence").GetRawText())!.AsArray())
+                if (!evidence.Any(recorded => JsonNode.DeepEquals(recorded, item))) evidence.Add(item?.DeepClone());
+        }
     }
 
     // Whether the host dates a removal after this attempt's dispatch, recorded before the enqueue was requested.
@@ -847,20 +897,27 @@ public sealed partial class EstateService
                 string identity = claim.Body["target"]!["pullRequest"]?.GetValue<string>() ?? claim.Body["target"]!["branch"]!.GetValue<string>();
                 PullRequestObservation? pull = ObserveChange(claim, "pull-request", observed =>
                 {
-                    PullRequestObservation? value = claim.Configuration.Provider.Observe(claim.Configuration.Destination, identity);
+                    PullRequestObservation? value = action == "change-merge"
+                        ? claim.Configuration.Provider.ObserveOutcome(claim.Configuration.Destination, identity)
+                        : claim.Configuration.Provider.Observe(claim.Configuration.Destination, identity);
                     if (value is not null) StorePullObservation(observed, value);
                     return value;
                 }, out observation);
-                confirmed = pull is { Complete: true } && pull.Head == claim.Head && pull.Target == claim.Configuration.Target
-                    && (action == "change-open" || pull.State == "merged" && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit));
-                if (confirmed)
+                if (action == "change-merge")
                 {
-                    claim.Body["target"]!["pullRequest"] = pull!.Number;
-                    if (action == "change-merge") claim.Body["target"]!["mergeCommit"] = pull.MergeCommit;
+                    string? landing = MergeLanding(pull, identity, claim.Head, claim.Configuration.Target);
+                    confirmed = landing is not null;
+                    if (confirmed) claim.Body["target"]!["mergeCommit"] = landing;
+                }
+                else
+                {
+                    confirmed = pull is { Complete: true } && pull.Head == claim.Head && pull.Target == claim.Configuration.Target;
+                    if (confirmed) claim.Body["target"]!["pullRequest"] = pull!.Number;
                 }
             }
             if (confirmed && claim.Status != "observed-success")
             {
+                if (action == "change-merge") RestorePriorMergeEvidence(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"
                     ? [OperationSignature(action, "uncertain", key), OperationSignature(action, "observed-success", key)] : [OperationSignature(action, "observed-success", key)],
@@ -985,7 +1042,7 @@ public sealed partial class EstateService
                     }
                     WriteOutcome written = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}", prior?.Id));
                     if (!written.Ok) throw new ChangeWriteException(written.Problem!);
-                    claim = new(configuration, by, body, written.Written!) { OpeningPayload = openingPayload };
+                    claim = new(configuration, by, body, written.Written!) { OpeningPayload = openingPayload, PriorAttempt = prior };
                 }
                 changeEffects.Add(claim.Identity);
             }
@@ -1455,6 +1512,13 @@ public sealed partial class EstateService
     {
         // A later observation failure cannot turn an already confirmed effect into a failed effect.
         if (claim.Status == "observed-success") return ChangeAnswer(claim, false, "The effect succeeded; its follow-up observation is incomplete.") with { CheckStatus = "uncertain" };
+        if (status == "known-failure" && !claim.EffectMayHaveStarted && claim.PriorAttempt is { } earlier && QueuedMerge(earlier))
+        {
+            // A retry refused before dispatch keeps the evidence of the earlier enqueue needed to observe its outcome.
+            foreach (string field in new[] { "checks", "evidence" })
+                if (earlier.Body.TryGetProperty(field, out JsonElement priorValue))
+                    claim.Body[field] = JsonNode.Parse(priorValue.GetRawText());
+        }
         try { FinishChange(claim, status, summary); return ChangeAnswer(claim, false, detail ?? summary); }
         catch (Exception exception) when (exception is ChangeWriteException or IOException or UnauthorizedAccessException)
         { return ChangeAnswer(claim, false, "The receipt could not be recorded; reconcile the original identity before any retry.") with { Status = "uncertain" }; }
