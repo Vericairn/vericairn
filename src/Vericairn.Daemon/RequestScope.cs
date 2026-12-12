@@ -57,6 +57,8 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             }
         }
         bool servingMcp = localMcp || context.HttpContext.Items.ContainsKey(SigningItem);
+        // From 0.9.6 (FIX-212): one request is one operation, which reads each exact commit it pins once.
+        using IDisposable reads = Vericairn.Runtime.Providers.OperationReads.Begin();
         using IDisposable? mcp = servingMcp ? service.ForMcpRequest(principal: localPrincipal, localSession: localSession) : null;
         try { return await InvokeScopedAsync(context, next).ConfigureAwait(false); }
         catch (McpExposureRefusal refusal)
