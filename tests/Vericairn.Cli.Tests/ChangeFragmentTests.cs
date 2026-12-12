@@ -27,6 +27,18 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Fix192ScopesTheOrderingFindingToPinsThatWriteGeneratedRevisionHistories()
+    {
+        string root = RepositoryRoot();
+        if (Frozen(root).Contains("0.9.6")) return;
+        string fragment = File.ReadAllText(Path.Combine(root, "docs", "changes", "0.9.6", "FIX-192.md"));
+        string guidance = string.Join(" ", fragment.Split('\n').Where(line => line.StartsWith("> ", StringComparison.Ordinal))
+            .Select(line => line[2..].Trim()));
+        Assert.Contains("`record.id-order` finding when the pin would write a generated revision history", guidance, StringComparison.Ordinal);
+        Assert.Contains("`--convert-revisions`", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");

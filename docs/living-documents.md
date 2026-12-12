@@ -183,6 +183,13 @@ can be replaced without changing the bytes that its pin hashes, including the
 pin's own revision line. Whole generated companions keep their source-based
 verification and do not receive authored revision regions.
 
+From 0.9.6, when a pin would write a generated revision history and a previous
+revision exists, the new identifier sorts after the previous revision's identifier.
+The new pin is dated at the current time or the previous revision's recorded time,
+whichever is later. If the previous identifier encodes the last millisecond of
+year 9999 or a later time, the operation returns a `record.id-order` finding
+before writing records or refreshing the file.
+
 Context packages and exact original reads return the bytes selected by the pin's
 mode. For authored-content pins this means empty revision markers and the complete
 authored body; generated history can be rendered from the records. The Git adapter
