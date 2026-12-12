@@ -1,14 +1,18 @@
-# The operator's guide, Vericairn 0.9.5
+# The operator's guide, Vericairn 0.9.6
 
-This guide walks the journeys an operator and the agents working for them perform with the 0.9.5 command line, Workbench and the MCP server. Commands, API operations and record bodies are generated in `cli-reference.md`, `api-reference.md` and `record-reference.md`; the format rules are in `record-format-v1.md`, `record-format-v2.md` and `record-format-v3.md`, related by `record-format.md`. Commands below assume you are inside the estate directory or pass `--estate <path>`; `--json` selects machine-readable output. With the NuGet tool, use `dotnet vc` wherever an example says `vericairn`. Sections 2 to 12 cover established journeys; sections 13 to 16 cover Workbench, MCP and documents; sections 17 to 19 cover goals, the configured worker and pairing. Sections 20 to 23 cover measured context, hand-over, communication and watching; sections 24 and 25 cover release notices and current attention. Sections 26 to 29 cover policies, readable companions, checked changes and client interruption; sections 30 and 31 cover durable operator requests and the support bundle.
+This guide walks the journeys an operator and the agents working for them perform with the 0.9.6 command line, Workbench and the MCP server. Commands, API operations and record bodies are generated in `cli-reference.md`, `api-reference.md` and `record-reference.md`; the format rules are in `record-format-v1.md`, `record-format-v2.md` and `record-format-v3.md`, related by `record-format.md`. Commands below assume you are inside the estate directory or pass `--estate <path>`; `--json` selects machine-readable output. With the NuGet tool, use `dotnet vc` wherever an example says `vericairn`. Sections 2 to 12 cover established journeys; sections 13 to 16 cover Workbench, MCP and documents; sections 17 to 19 cover goals, the configured worker and pairing. Sections 20 to 23 cover measured context, hand-over, communication and watching; sections 24 and 25 cover release notices and current attention. Sections 26 to 29 cover policies, readable companions, checked changes and client interruption; sections 30 and 31 cover durable operator requests and the support bundle.
 
-0.9.5 checks what an agent run can hold, read and send before launch. The runtime checks exact repository configuration
+0.9.6 is a patch release; it follows 0.9.5. A checked change or an operator action keeps going while it progresses and stops only at a safe
+point, and a presence prompt names the device that asks (FIX-204); one command reads each pinned commit of a registered clone
+once (FIX-212); and the Windows bootstrap unpacks a release without `unzip` (FIX-213).
+From 0.9.5 the runtime checks what an agent run can hold, read and send before launch. It checks exact repository configuration
 and instruction-file reviews, and a goal preview gives the basis for dispatch. A person can review and sign exact rendered
 material, and checked outward effects can stop at intent for the operator. Remote adds paired relay connections, notifications
 and reminders, approved Android presence, interventions and handoffs to Workbench. Network MCP serves signed connections and
 a separate HTTPS OAuth listener, with optional forwarding through a self-run relay gateway. See [Holds, reads and sends](holds-reads-sends.md),
-[Remote](remote.md), [The MCP server](mcp.md) and the [0.9.5 compatibility notes](api-compatibility-0.9.5.md).
-The 0.9.5 archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes from the
+[Remote](remote.md), [The MCP server](mcp.md) and the compatibility notes for [0.9.5](api-compatibility-0.9.5.md) and
+[0.9.6](api-compatibility-0.9.6.md).
+The 0.9.6 archives are built with SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes from the
 December 8, 2026 security release (FIX-199).
 
 ## Earlier releases
@@ -55,8 +59,8 @@ commit the merge queue already tested (CI-07), with FIX-118 and FIX-133. It read
 0.5.0, 0.5.1, 0.6.0, 0.7.0 and 0.8.1, are recorded in their own frozen sets.
 ## Record formats and starting workflows
 
-0.9.5 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate at format 3
-upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3 or 0.9.4 without changing its format. The format-3 upgrade
+0.9.6 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3. An estate at format 3
+upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4 or 0.9.5 without changing its format. The format-3 upgrade
 from 0.7.3 preserves historical records and requires explicit adoption afterwards. Earlier features and corrections remain.
 
 NuGet availability follows publication and a successful package workflow. The remaining limits are in
@@ -104,7 +108,7 @@ without a recorded commit requires this option; omitting it refuses before any m
 are written. The default comes from the build's version metadata, so the estate's Git history does
 not choose the pin.
 
-`estate init` writes two records and the manifest, which validate together: the operator principal (you), the charter (name, purpose, operator, policies: `signatures: optional` at first) and the estate manifest, which is a file of the repository rather than a record. It prints your principal id. Keep that id; every record you author names it with `--by`. The manifest pins the Vericairn source commit for the estate's bootstrap; the ordinary way to run the tool against the estate is the binary you installed with `--estate`, and the verified upgrade in section 9 can later move that source pin to a published release. `--profile local-only` keeps the records in this machine's live store instead of files; the default, `repository-synced`, is the profile the first-party estate uses. A new estate starts at record format 3, the newest format 0.9.5 writes, which the manifest's `recordFormat` states; an estate begun under an earlier release moves to it by the upgrade of section 9.
+`estate init` writes two records and the manifest, which validate together: the operator principal (you), the charter (name, purpose, operator, policies: `signatures: optional` at first) and the estate manifest, which is a file of the repository rather than a record. It prints your principal id. Keep that id; every record you author names it with `--by`. The manifest pins the Vericairn source commit for the estate's bootstrap; the ordinary way to run the tool against the estate is the binary you installed with `--estate`, and the verified upgrade in section 9 can later move that source pin to a published release. `--profile local-only` keeps the records in this machine's live store instead of files; the default, `repository-synced`, is the profile the first-party estate uses. A new estate starts at record format 3, the newest format 0.9.6 writes, which the manifest's `recordFormat` states; an estate begun under an earlier release moves to it by the upgrade of section 9.
 
 Expected observation: `status` shows the estate's name, the operator principal, no work orders yet, and `estate check` reports `2 records: 0 errors, 0 warnings`. The manifest is not a third record.
 
@@ -126,6 +130,13 @@ from `vericairn estate bootstrap`; renormalize it once afterwards (`git add --re
 on Linux and macOS, or `./bootstrap.ps1 estate check` in Windows PowerShell 5.1 or PowerShell 7.
 The scripts use the manifest's source or release pin; [Route A](install.md#1-route-a-as-part-of-an-estate-through-its-bootstrap)
 describes the prerequisites and cold start.
+
+From 0.9.6 (FIX-213), `./bootstrap estate check` also runs from Git Bash on Windows when the
+estate pins a release. After verifying the archive against the manifest hash, `bootstrap` uses
+`unzip` if available, then Windows' System32 `tar.exe` or Windows PowerShell's `Expand-Archive`.
+When upgrading an existing estate to 0.9.6 or later, refresh its committed `bootstrap` with
+`vericairn estate bootstrap --force` from the new command line and commit the refreshed script
+so fresh clones get the fallback.
 
 An existing estate obtains or refreshes the copies from an installed command line from 0.8.4 or later:
 
@@ -285,7 +296,7 @@ To replace an older Android pairing, update Remote and run
 `vericairn devices pair --principal <principal> --by <administrator>` on the runtime for the same principal. On the Remote
 home screen, choose **Add**, enter the same address and the new code, and pair. On the runtime, use `vericairn devices list`
 to confirm the new presence device is `required`, then revoke both old device ids. A phone with only a request key can
-instead use **Add presence key** inside a decision with a new code. Remote builds from 0.9.0 through 0.9.4 can still pair a request key with a 0.9.5 runtime. See [Remote pairing and custody](remote.md#pairing-a-phone).
+instead use **Add presence key** inside a decision with a new code. Remote builds from 0.9.0 through 0.9.4 can still pair a request key with a runtime from 0.9.5 on. See [Remote pairing and custody](remote.md#pairing-a-phone).
 
 From 0.9.5 (FIX-182), the runtime checks verified presence on a person's decision, acceptance or reviewed act when
 the charter sets `policies.presence` to `per-signature` or `per-action`, the request is authenticated by a device
@@ -341,6 +352,20 @@ From 0.9.4 the helper reads the record before it signs it and opens the dialog's
 `sign Vericairn record <type> <short hash>:`, before the action's sentence; a digest it cannot read as a record, such as a request's,
 opens with `sign an unread Vericairn digest:`. When the action ends it says how many it signed (`runtime: Signed 4 of 4.`). A command that signs
 nothing with presence prints nothing of this.
+
+From 0.9.6 (FIX-204), the first prompt on a device names that device, as the
+runtime's words, and the command says it is waiting for the person's presence
+there. A prompt can be slow to appear: the command keeps waiting while the prompt
+is open, up to five minutes for each signature, the device's own wait, and while
+the action keeps reporting progress. It no longer stops at a fixed six minutes, as
+it did at signature 10 of a long operator action. Once the action has written a
+record, the command waits for its answer, up to a ceiling of two hours. Before the
+action writes any record, the command stops waiting after its deadline and then
+fifteen minutes in which the action reported no progress, and the action then
+writes nothing. The command says so, names itself and the step it stopped in, and
+says the action resumes with the same command, which is true of `operator act`,
+`close`, `answer`, `record`, `finish` and `done` alike. With `--json` that result
+has `status` and `problem.code` `stopped-before-writing` and `outcomeUnknown` false.
 
 From 0.9.5 (FIX-158), a single-record write such as `records new` or `work assign` checks the body's fields, types, lengths and
 record-specific rules, the subject rules the record alone decides (whether it has one, its type and its pinned hash) and its own
@@ -1058,7 +1083,7 @@ From 0.9.5 (CODE-88), source inspection, adoption, observation and clone registr
 
 A worker acquires the named base commit into its own repository without submodules or repository-defined programs. If it finds any Git settings outside the allow-list, including an ordinary clone's upstream settings, a human operator must sign a passing `review` of the exact repository resource revision. Run `vericairn records new review --by <operator-id> --subject resource:<resource-id>:<resource-hash> --body <review.json>` with the operator's admitted device. Set `outcome` to `pass` and include `independence`, `summary` and `findings` as for other reviews. Set `repositoryConfiguration.config` to the reported SHA-256 and, when present, `repositoryConfiguration.worktreeConfig` to the reported worktree configuration hash. An edit to either configuration file requires review of the new bytes. Ignored settings stay ignored during acquisition.
 
-Before upgrading from an earlier release, retain any running worker's work through its existing runtime. A workspace with an alternate object store is refused for reuse or retention under 0.9.5 because the alternate can point outside the workspace. Preserve existing commits and files and prepare a new independent workspace for a later run.
+Before upgrading from an earlier release, retain any running worker's work through its existing runtime. A workspace with an alternate object store is refused for reuse or retention from 0.9.5 on because the alternate can point outside the workspace. Preserve existing commits and files and prepare a new independent workspace for a later run.
 
 A check runs a command in a repository and records a verification of the exact commit (command, environment, exit code, duration, output as an object):
 
@@ -1169,15 +1194,15 @@ publishes a release automatically.
 From 0.9.2 a release can run as a goal on the software pack's release flow, which orders the steps below and checks the traps of
 earlier releases before each ([the software release and upgrade flows](#the-software-release-and-upgrade-flows-092)).
 
-A release of a software product is recorded as intent before effect, through a release provider: a module that builds a release on a destination, observes the run and the draft, and names the operator's manual publication without ever running it. 0.9.5 carries one, the GitHub Releases provider (`github-releases`), which dispatches a GitHub Actions workflow and observes it through the GitHub CLI logged in as you on the runtime's machine; Vericairn never sees or stores the token, and never publishes. `vericairn release providers` lists the providers and adapters this build carries, each with the settings it declares, their defaults and the setting that names the destination.
+A release of a software product is recorded as intent before effect, through a release provider: a module that builds a release on a destination, observes the run and the draft, and names the operator's manual publication without ever running it. 0.9.6 carries one, the GitHub Releases provider (`github-releases`), which dispatches a GitHub Actions workflow and observes it through the GitHub CLI logged in as you on the runtime's machine; Vericairn never sees or stores the token, and never publishes. `vericairn release providers` lists the providers and adapters this build carries, each with the settings it declares, their defaults and the setting that names the destination.
 
 A release goes through the provider its request names (`--provider`) or the one its product declares, and is refused when neither does. A product declares how its releases are made in the optional `release` object of its product record: the destination (the provider and the settings the product fixes, for GitHub at least `repository`), the checksum asset, and the artifacts a complete release carries, each a name with `{version}` and optionally `{platform}`, a role (distributable, bill of materials, notices, documentation or other) and its platforms. Without declared artifacts, a generic rule reads the draft: a platform identifier in an asset's name gives its platform, and a draft is complete when its checksum file names every other asset. From 0.9.4 (FIX-140) a draft is complete only when it also attaches every file its checksum file names; once its run has succeeded, a draft that leaves one out is observed as a known failure naming each missing file, no candidate is recorded, and `release submit --check` names those files until the retry gives a reconciliation. `software.md` has the record's shape. Published releases before 0.4.2 refuse a product record that declares a release profile, so an estate records one only after every clone that writes to it runs 0.4.2 or later.
 
 ```sh
 vericairn release providers
-vericairn release submit --check --product <product id> --version 0.9.5 --commit <exact-commit> --expected <current-product-hash> --by <builder id>
-vericairn release submit --product <product id> --version 0.9.5 --commit <exact-commit> --expected <current-product-hash> --by <builder id> [--provider github-releases] [--repository owner/name] [--ref <release ref>] [--workflow release.yml] [--setting name=value]
-vericairn release observe --version 0.9.5 --product <product id> --by <builder id> --qualified linux-x64 --qualified osx-arm64 --qualified win-x64 --limitation "..."
+vericairn release submit --check --product <product id> --version 0.9.6 --commit <exact-commit> --expected <current-product-hash> --by <builder id>
+vericairn release submit --product <product id> --version 0.9.6 --commit <exact-commit> --expected <current-product-hash> --by <builder id> [--provider github-releases] [--repository owner/name] [--ref <release ref>] [--workflow release.yml] [--setting name=value]
+vericairn release observe --version 0.9.6 --product <product id> --by <builder id> --qualified linux-x64 --qualified osx-arm64 --qualified win-x64 --limitation "..."
 ```
 
 From 0.8.3, `release submit --check` uses the intended submission's options and reports
@@ -1294,8 +1319,8 @@ The operator accepts the exact candidate before publishing:
 
 ```sh
 vericairn records new acceptance --by <operator id> --subject release:<candidate id>:<candidate hash> --body accept-release.json
-gh release edit v0.9.5 -R owner/name --draft=false --latest
-vericairn release observe --version 0.9.5 --product <product id> --by <builder id>
+gh release edit v0.9.6 -R owner/name --draft=false --latest
+vericairn release observe --version 0.9.6 --product <product id> --by <builder id>
 vericairn release list
 ```
 
@@ -1849,7 +1874,7 @@ A local-only estate's database is never moved, deleted or rebuilt as a cache, an
 
 From 0.9.2 (FIX-99), one writer at a time writes a working tree. Every runtime that writes records takes an exclusive write lock in the working tree's own `.vericairn/write-lock/` directory, whether it is a daemon or an embedded command and whatever its Vericairn home. It holds the lock from judging the write against the tree's current record files until the records and their companions are stored. A second writer therefore judges against the records the first one stored, and the ordinary rules refuse it before it writes anything, for example with `operation.duplicate-identity`. A writer that cannot take the lock within 30 seconds is refused with a `conflict` that names the holder: its process id, host, a digest of its Vericairn home and when it took the lock. The holder records these beside the lock in `holder.json`, never as a path. The operating system releases the lock when its process ends, so a stopped command leaves no lock behind. A local-only estate keeps its records in the live store under the Vericairn home, so its writers take the same lock beside that store instead.
 
-The lock covers one working tree on one machine. It is separate from the per-home `live.lock`, which guards a cache rebuild, and it makes no claim across clones or machines. Two clones still meet at merge, where duplicates are reported for reconciliation. Keep to one writer anyway: route writes through one daemon per working tree, or run embedded commands from one home, and do not edit record files while a writer runs. A runtime of a release before 0.9.2 takes no lock, so do not run one beside 0.9.5 on the same tree.
+The lock covers one working tree on one machine. It is separate from the per-home `live.lock`, which guards a cache rebuild, and it makes no claim across clones or machines. Two clones still meet at merge, where duplicates are reported for reconciliation. Keep to one writer anyway: route writes through one daemon per working tree, or run embedded commands from one home, and do not edit record files while a writer runs. A runtime of a release before 0.9.2 takes no lock, so do not run one beside 0.9.6 on the same tree.
 
 Duplicates written before this rule, by two writers of an earlier release or by two merged clones, are never repaired automatically. While such an error stands, the runtime refuses further writes. To recover:
 
@@ -2306,20 +2331,20 @@ orientation file's agent matrix shows. See
 Every release carries its own documentation set under `docs/releases/<version>` in the product's repository, written for that release and then frozen. `docs/releases/documents.json` declares the required document names. The build tool, not part of the shipped command line, generates references and the manifest from the build. Generate only from a committed source tree built at that exact commit:
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- generate --out docs/releases/0.9.5 --documents docs/releases/documents.json
-vericairn docs check docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.5
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- generate --out docs/releases/0.9.6 --documents docs/releases/documents.json
+vericairn docs check docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.6
 ```
 
 The manifest names the exact reference build commit, distinct from the later documentation or release commit. Comparison checks version, record formats, public inventories, complete reference bytes and retained companion inputs. A later documentation-only commit can retain that build pin only when the build sources agree; both commits must be locally available. A structural docs check does not judge prose, note completeness or release acceptance. FIX-09's frozen-set checksum guard detects changed, missing or added files in earlier sets, including the set withdrawn in 0.7.0; never repair an earlier set in place.
 
-The notes command renders the estate's records after the notes cutoff recorded in 0.9.4 and through the selected cutoff for 0.9.5:
+The notes command renders the estate's records after the notes cutoff recorded in 0.9.5 and through the selected cutoff for 0.9.6:
 
 ```sh
-vericairn --estate <root> docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5
+vericairn --estate <root> docs notes --from 0.9.5 --to 0.9.6 --out docs/releases/0.9.6
 ```
 
-`docs notes` writes the exact window to the manifest. The exclusive start follows 0.9.4's recorded end at `2026-11-23T14:17:47Z`.
+`docs notes` writes the exact window to the manifest. The exclusive start follows 0.9.5's recorded end at `2026-12-08T03:26:06Z`.
 From 0.8.4, decisions, work orders, acceptances, identity and policy records, and migrations are listed
 once per supersession chain, at the revision current when the window ends. Revised entries name all
 replaced revision IDs, earliest first, including those recorded before the window. A later revision does
@@ -2345,14 +2370,14 @@ and a step refuses rather than overwrite what a person wrote or what a frozen se
 that differ from its commit, as `generate` always has, and a set whose directory does not name its build's version.
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- assemble --out docs/releases/0.9.5 --documents docs/releases/documents.json --overview overview.md
-vericairn --estate <root> docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- insert docs/releases/0.9.5 --section security.md --expected-hash sha256:<hex>
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- llms docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- freeze docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- point-root docs/releases/0.9.5
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- index docs/releases/0.9.5 --paragraph paragraph.md
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- assemble --out docs/releases/0.9.6 --documents docs/releases/documents.json --overview overview.md
+vericairn --estate <root> docs notes --from 0.9.5 --to 0.9.6 --out docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- insert docs/releases/0.9.6 --section security.md --expected-hash sha256:<hex>
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- llms docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- compare docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- freeze docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- point-root docs/releases/0.9.6
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- index docs/releases/0.9.6 --paragraph paragraph.md
 ```
 
 - `assemble` generates the references and the manifest as `generate` does. It copies every declared maintained guide byte
@@ -2388,8 +2413,8 @@ steps in order for a version, stopping at the first refusal. It runs `assemble`,
 `freeze` reports it from `docs check`, or differs from the build, as `compare` reports it; 2 means a step refused.
 
 ```sh
-dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- prepare --out docs/releases/0.9.5 \
-  --documents docs/releases/documents.json --estate <root> --from 0.9.4 --overview overview.md \
+dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- prepare --out docs/releases/0.9.6 \
+  --documents docs/releases/documents.json --estate <root> --from 0.9.5 --overview overview.md \
   --security security.md --security-hash sha256:<hex> --index-paragraph paragraph.md
 ```
 
@@ -2741,7 +2766,7 @@ Use the exact head captured at registration or release adoption. If you do not k
 the registered clone's current full commit id from `git -C <registered-clone> rev-parse HEAD`.
 If it differs, the refusal names the captured commit. Repeat with that commit as `--head`.
 A runtime with an already registered clone and no capture cannot establish the baseline in 0.9.5.
-This can happen when a machine with a pre-0.9.5 registration receives the upgrade by sync. Use a
+This can happen when a machine with a registration made before 0.9.5 receives the upgrade by sync. Use a
 runtime that captured the head for work that needs the baseline, and record the review there. A
 synced review cannot cut on the machine without the capture. A range review leaves the base and
 its ancestors uncovered by that review.
@@ -2759,7 +2784,7 @@ its base's ancestry. The runtime needs a verified-presence signature and local e
 write outside any applicable reading interval. A synced review without that evidence cannot cut.
 
 **Review committed instruction files.** Preview a format-2 upgrade using the target binary and
-`vericairn estate upgrade --to 0.9.5 --check`, then apply it as the operator. The run admission report names
+`vericairn estate upgrade --to 0.9.6 --check`, then apply it as the operator. The run admission report names
 the repository, workspace commit, quoted path and hash. Run
 `vericairn sources render-review <resource> --head <commit> --instructions` to inspect its committed inventory.
 Repeat with `--json` for the file pins and Base64 rendition. Record a passing review of the current repository
@@ -2767,7 +2792,7 @@ resource using the exact `files` pins. Use `operator`, `self` if the operator au
 resource, or `independent-person` for a person who is neither an operator nor an author of any revision.
 Sign outside applicable exposure intervals with an admitted presence device on the runtime's Mac, or use a
 verified Android presence signature through the SDK. Edited instruction bytes need a new review. The
-standalone phone instruction-file review and reconciliation workflows are outside Remote 0.9.5.
+standalone phone instruction-file review and reconciliation workflows are outside Remote in 0.9.6.
 
 The worker checks `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and
 `GEMINI.md` at any depth, including Unicode-folded names and names the workspace volume opens
@@ -3288,7 +3313,7 @@ reserved step a path leads to still stops for the operator with its exact comman
 API's goal read, the SDK and MCP `goal_get` give each such step's `decision` (its state, `pending`, `held`, `in-review`,
 `taken`, `returning` or `attention`, the decider in the run, and once decided its paths, who decided and when, why and the
 evidence or the records read); status gives each run's decisions, and Workbench and Remote list them. In Community the chosen
-path is taken when `goal step` is called; the carrier that takes it unattended in Standard and Pro is GOAL-10 (0.9.6).
+path is taken when `goal step` is called; the carrier that takes it unattended in Standard and Pro is GOAL-10 (0.9.7).
 
 ### Standing agents (0.9.4)
 
@@ -4263,6 +4288,60 @@ beyond what the list allows, so a real run usually asks two or three checks rath
 for each check phase, not measured) ([presence sessions](#presence-sessions-094)).
 [Operator actions](operator-actions.md) explains recovery with the same
 body and identity, presence, authority and the action's push and merge trail.
+
+From 0.9.6 (FIX-204), `changes push`, `open`, `merge` and `observe` and the operator
+actions that carry them check their deadline only at safe points, before an effect
+is dispatched. The deadline is fifteen minutes, and it counts only while the change
+makes no progress: a change that keeps reporting progress (each signed write, each
+judgment of the estate, each git, scan or host step) is never stopped, however slow
+the disk, so a slower machine slows a landing but does not make it stop before
+dispatch every time. Once the deadline has passed and then fifteen minutes go by
+without progress, the change stops at its next safe point and records its intent as
+a known failure that requested no repository effect; its answer, in JSON too, names
+the operation and that the same command runs again with `--reconciliation`, as every
+retry of a known failure does. From the intent on, the command waits for the
+change's answer, so it never leaves the intent `not-started`. Once an effect is
+dispatched, the push, opening or merge and its observation run to their own bounds
+(two minutes for each git or gh process) and their outcome is recorded.
+`operator record` and `operator finish` stop at their next recorded step and resume
+with the same command. An observation stopped at its deadline says what it recorded:
+nothing, or, for an intent with no confirmed outcome, the uncertain revision every
+observation records first; either way, observe again with the same command.
+
+A change that stalls before it writes its intent stops waiting after its deadline
+and fifteen minutes without progress; the change then writes nothing, and the
+command says that nothing was written and the same command runs again. With
+`--json` it still prints one JSON result on standard output, with `status` and
+`problem.code` `stopped-before-writing`, `outcomeUnknown` false, `stage` and
+`nextStep`. Once the intent is written, a step that hangs is waited for up to a
+ceiling of two hours from the command's start, past which the command stops waiting:
+it says the operation's records may be part-written, names the operation it last
+recorded and the step that reconciles it (`vericairn changes observe --operation
+<id> --by <operator-id>`, and the operator's cancel for an intent the host shows no
+effect of), and its JSON result has `status` `uncertain` and `problem.code`
+`timed-out`. Every `--json` command prints a result when its outcome is unknown or
+it stopped before writing.
+A daemon serving a checked change stops it at the same safe points, under the same
+rule, counted from the request's arrival; its client, which hears no progress, waits
+the deadline and fifteen minutes more.
+
+On Windows, Ctrl+C and Ctrl+Break, and elsewhere SIGINT and SIGQUIT (Ctrl+\\), are
+the interrupts the command handles, the second the same way as the first.
+A first Ctrl+C of a command that has begun writing, or that has an effect in
+flight, asks the operation to stop at its next safe point and waits for its answer,
+saying so; a push, opening or merge already requested finishes within its own bound
+and its outcome is recorded. A second Ctrl+C stops at once: the command names what
+it last recorded and what that needs, and a git or gh process already running then
+finishes within its own bound with its outcome unrecorded, to be observed. Before
+the command writes anything, Ctrl+C stops it at once, as before.
+
+From 0.9.6 (FIX-204), a push whose registered clone lacks the remote's head of the
+target branch, as when its remote-tracking ref is behind after a merge it has not
+fetched, is refused before the push range is computed with "Fetch first", naming
+the target branch to fetch into the registered clone; nothing is pushed on a stale
+range. Fetch it, then push again with `--reconciliation`. (0.9.6 names the target
+to fetch without the exact `git -C <clone> fetch <remote> <target>` command, which
+0.9.7 gives on the clone's own machine.)
 
 From 0.9.2, an action that stopped after its merge, for example while main's
 check was still running, is finished from its own records. Once the merge is

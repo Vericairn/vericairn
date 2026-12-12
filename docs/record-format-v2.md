@@ -7,7 +7,7 @@ carries the records goals need, the additions milestone M3 adopted, and the livi
 0.5.1 wrote it and were withdrawn before publication; 0.5.2 was the first published release to write it. The 0.6.0
 candidate implemented goal evaluation and execution, routing and asks, and pairing, but was also withdrawn before
 publication. The 0.7.0 candidate was also withdrawn before publication; 0.7.1 carries its work with FIX-12.
-This document describes the format-2 rules retained by 0.9.5. Published 0.7.3 reads formats 1 and 2,
+This document describes the format-2 rules retained by 0.9.6. Published 0.7.3 reads formats 1 and 2,
 writing at most format 2. The additions first present in 0.7.0 are work-progress, communication-setting, communication-delegation and harness-qualification types,
 estate observations, watching settings and execution admission fields. These additions require a 0.7.0-capable
 reader before authoring them, but no format-3 migration; older records retain their original bytes and rules.
@@ -716,8 +716,8 @@ give a device a new key than to record a new device.
   revision with a new public key, is signed by the previous key, which proves continuity, and by the new key, which
   proves possession (`device.rotation`, `signature.rotation`). Custody and presence change only with the key, by a
   rotation (`device.custody`). A device first recorded in format 1 reads as presence `none` and purpose `signing`.
-- **Presence, restated (0.9.4).** In 0.9.4 `presence` still has the values `required` and `none`. On main for
-  0.9.5, formats 2 and 3 also allow `declared`. See [Android presence evidence](#android-presence-evidence-095)
+- **Presence, restated (0.9.4).** In 0.9.4 `presence` still has the values `required` and `none`.
+  From 0.9.5, formats 2 and 3 also allow `declared`. See [Android presence evidence](#android-presence-evidence-095)
   below for the evidence and the compatibility boundary. The `signatures[]` entries still carry
   `algorithm`, `device` and `signature`, and a signature made under a presence session cannot be told from one made after its own
   check, as no signature shows whether a prompt was asked. What `required` promises is restated: each signature with the device's

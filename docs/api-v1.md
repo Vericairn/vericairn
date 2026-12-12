@@ -31,9 +31,11 @@ instead; see [release-basis diagnostics](#release-basis-diagnostics-083).
 The SDK exposes `ReviewResult` and `ReleaseBasis`, their asynchronous counterparts and typed duty
 and release-evidence values. See [policy and duty transport](policies.md) for the full surface map.
 
-This guide describes Vericairn 0.9.5's API. Its additions include public OAuth MCP, a relay profile for paired
-devices, reviewed interventions and desktop tasks, and run exposure and reconciliation views.
-[API compatibility for 0.9.5](api-compatibility-0.9.5.md) lists the changes. In 0.9.4, additions to `IEstateApi` and the daemon included presence leases for agent sessions,
+This guide describes Vericairn 0.9.6's API. The patch names the device a presence prompt asks on and lets an operation
+that may write keep going while it progresses (FIX-204); [API compatibility for 0.9.6](api-compatibility-0.9.6.md) lists
+its changes. In 0.9.5 the additions included public OAuth MCP, a relay profile for paired devices, reviewed interventions
+and desktop tasks, and run exposure and reconciliation views. [API compatibility for 0.9.5](api-compatibility-0.9.5.md)
+lists them. In 0.9.4, additions to `IEstateApi` and the daemon included presence leases for agent sessions,
 `POST /v1/presence`, its heartbeat and release, and `GET /v1/presence` (ID-11); a standing agent's occurrences and outputs,
 `GET /v1/goals/{id}/due` and `POST /v1/standing/outputs` (GOAL-07 and GOAL-08); a decision step's decision,
 `POST /v1/goals/{id}/decide` (PROC-19); concurrent assignments, `GET /v1/overlaps` and `POST /v1/overlaps/preview` (CODE-73); the
@@ -278,7 +280,7 @@ for it. Its body, `PresencePromptsRequest`, names `after`, the position the read
 and `wait`, 0 to 25 seconds to wait for a notice (0 by default). `PresencePromptsResponse` carries the `notices` after that
 position, oldest first, and the `cursor` to continue from; a position newer than the runtime's, as after a restart, delivers
 every notice it keeps (the newest 256). Each `PresenceNotice` has its `sequence`, its `kind`, the `action` (such as
-`operator close` or `release submit 0.9.5`), the `count` of signatures announced so far, how many were `made`, its
+`operator close` or `release submit 0.9.6`), the `count` of signatures announced so far, how many were `made`, its
 `signatures` (each `PresenceSignature`: the record `type`, the `key` a person knows it by and the `purpose` signing it
 authorizes), the `text` a client prints and, for a prompt, its `index` from 1. The kinds come in order: `announced` before the
 first prompt, listing every record; `added` before signatures the action did not announce, with why; `revised` when the path
@@ -318,6 +320,10 @@ the mark on every row (the command line), and show a notice they cannot check (a
 runtime that predates them raises FIX-124's notices. A refusal that ended a session appears in `GET /v1/attention` as a notice of
 subject type `presence.outside-list`, kind `incident`, its subject id the refused record's content hash; it is kept in the runtime's
 memory until the runtime restarts.
+
+From 0.9.6 (FIX-204), a `prompt` notice carries `device`, the id of the admitted
+device whose owner's presence it waits for, and `deviceName`, its recorded name when
+it has one; both are null on every other notice.
 
 ## Automated observers (0.9.4)
 
@@ -525,6 +531,15 @@ On `POST /v1/changes/observe`, set `resume` to true and send the stopped operati
 operator's `by`. The runtime requires the operator's rendered, verified-presence close of the exact
 request and rechecks the original intent at dispatch. Instead of resuming, supply `cancel` with a
 reason to record a cancellation. A cancellation dispatches nothing.
+
+From 0.9.6 (FIX-204), a change stopped at its deadline before dispatch answers with
+`status` `known-failure`, its `operation` and `problem.code` `operation.deadline`;
+its message names the `reconciliation` its retry gives. An observation stopped at its
+deadline before it observes the host answers `problem.code` `operation.deadline`,
+saying whether it recorded the uncertain revision that observation records first for
+an intent with no confirmed outcome. The daemon counts the deadline from the
+request's arrival and stops a change only after it then makes no progress for
+fifteen minutes.
 
 ## Required attention (0.7.3 addition)
 
@@ -1190,7 +1205,7 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    crosses the network.
 3. The device sends `POST /v1/pairing/hello` with a 32-byte nonce and an HMAC-SHA256 under the device's key
    over the nonce and the fingerprint of the certificate its own handshake showed. From 0.9.0 it sets `presence` true when it
-   will also present a presence device. A client that supports the 0.9.5 presence rules adds optional `presenceAttestation: true` to its hello.
+   will also present a presence device. A client that supports the presence rules from 0.9.5 adds optional `presenceAttestation: true` to its hello.
 4. The runtime tries every code it holds against that MAC, with the certificate it presented on this
    connection; its MAC is exactly 32 bytes, refused unread otherwise, and a pairing message's body is read only
    as far as 16 KiB for parsing (`413` beyond), for hello and confirm alike. A MAC of the wrong length in
@@ -1205,7 +1220,7 @@ admission as `vericairn devices admit` signs it. The exchange is scheme `vericai
    fingerprint of the certificate it presented on this connection, the principal with its name and kind, the
    profiles, and the id, time and record format of the device record it will write, with an HMAC-SHA256 under
    the runtime's key over the hello and all of it. A runtime that supports those rules replies with `presenceAttestation: true` when the client announced it
-   and the record format is at least 2. A 0.9.5 runtime offers `presenceRecord` only when the hello sets both capability
+   and the record format is at least 2. A runtime from 0.9.5 on offers `presenceRecord` only when the hello sets both capability
    flags and the principal and format allow a presence device. Clients from 0.9.0 through 0.9.4 receive a request-only
    exchange even when their hello asks for a presence device. None of it reaches anyone who has not proved the code. A
    hello uses none of the code's attempts; at most four exchanges of a code are open at once, and a further

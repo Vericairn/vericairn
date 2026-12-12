@@ -1,18 +1,22 @@
-# Installing Vericairn 0.9.5
+# Installing Vericairn 0.9.6
 
-The 0.9.5 workflow builds self-contained distributables per platform: no separately installed .NET runtime is required. The operating system's native libraries are still required, and Workbench needs a desktop session. `vericairn-0.9.5-<platform>` holds the command line (`bin/vericairn`, and on macOS also `bin/vericairn-enclave`, the helper the command line calls for Secure Enclave custody). `vericairn-workbench-0.9.5-<platform>` holds the desktop (`bin/vericairn-workbench`) with a copy of the command line beside it, because Workbench drives the daemon through that command line. The workflow also packages the self-contained `vericairn-relay-0.9.5-<platform>` archive for a
+The 0.9.6 workflow builds self-contained distributables per platform: no separately installed .NET runtime is required. The operating system's native libraries are still required, and Workbench needs a desktop session. `vericairn-0.9.6-<platform>` holds the command line (`bin/vericairn`, and on macOS also `bin/vericairn-enclave`, the helper the command line calls for Secure Enclave custody). `vericairn-workbench-0.9.6-<platform>` holds the desktop (`bin/vericairn-workbench`) with a copy of the command line beside it, because Workbench drives the daemon through that command line. The workflow also packages the self-contained `vericairn-relay-0.9.6-<platform>` archive for a
 [self-run relay](operator-guide.md#19-pairing-local-network-connections-and-revocation). `git` is needed for the commands that read or adopt repositories and for a repository-synced estate; the GitHub CLI `gh`, logged in as you, is needed for release and checked-change providers and for observing workflow runs, because Vericairn never holds a token of its own. From 0.9.4 (FIX-161) Vericairn starts git, gh, gitleaks and `secret-tool` only from an absolute directory of `PATH`. On Linux, secret-service custody needs `secret-tool` (from libsecret) and a running secret service such as GNOME Keyring; without them device keys are kept in owner-only files.
 
 The archives install `vericairn`. Introduced in published 0.7.1, the NuGet tool installs `dotnet-vc`, canonically invoked as `dotnet vc`; the two command lines take the same estate arguments. Workbench is installed by direct download only (section 3). The SDK is a separate NuGet package (section 9). See [Remote build availability](limitations-and-platforms.md#archive-dependencies-and-remote-builds) for the phone companion.
 
-Use the 0.9.5 archives once the release's publication is observed. NuGet installs require the separate
+Use the 0.9.6 archives once the release's publication is observed. NuGet installs require the separate
 Trusted Publishing run to upload the published package assets. The `0.0.1-reserved` packages reserve names.
 The [release index](https://github.com/Vericairn/vericairn/blob/main/docs/releases/README.md) records published and withdrawn versions.
 
-0.9.5 follows 0.9.4. Remote adds paired relay access, private notices, companion reads, reviewed goal and run
-interventions and desktop hand-off. Network MCP adds an opt-in public OAuth listener alongside the signed listener.
-Agent admission checks what a run can hold, read and send, and checked outward effects can wait for an operator's
-rendered approval. See the [operator guide](operator-guide.md), the [release workflow's platform coverage](limitations-and-platforms.md#platforms-and-the-release-workflow), and [language and first-use limits](limitations-and-platforms.md#language-and-first-use).
+0.9.6 is a patch release; it follows 0.9.5. A checked change or an operator action keeps going while it progresses and
+stops only at a safe point, a presence prompt names the device that asks, and a push from a registered clone that lacks
+the remote's head of its target is refused until that is fetched (FIX-204); one command reads each pinned commit of a
+registered clone once (FIX-212); and the Windows bootstrap unpacks a release without `unzip` (FIX-213).
+In 0.9.5 Remote added paired relay access, private notices, companion reads, reviewed goal and run interventions and
+desktop hand-off; network MCP added an opt-in public OAuth listener alongside the signed listener; agent admission
+began checking what a run can hold, read and send; and checked outward effects began to wait for an operator's
+rendered approval where one is required. See the [operator guide](operator-guide.md), the [release workflow's platform coverage](limitations-and-platforms.md#platforms-and-the-release-workflow), and [language and first-use limits](limitations-and-platforms.md#language-and-first-use).
 
 In 0.9.3 Vericairn corrected what the estates reported in 0.9.2 and readied the release flow for the next release.
 Export and restore kept each file's executable mode (FIX-112), a timestamp in the wrong form was refused with the form
@@ -30,10 +34,10 @@ DOCS-32), an estate's root could hold its owner's agent instruction files (CODE-
 commit the merge queue already tested (CI-07), with FIX-118 and FIX-133. It read a key only in the form Vericairn makes
 (FIX-132), as its release notes' Security section describes. Earlier published releases, and the withdrawn candidates
 0.5.0, 0.5.1, 0.6.0, 0.7.0 and 0.8.1, are recorded in their own frozen sets.
-0.9.5 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3; an estate at format 3
-upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3 or 0.9.4 without a format step. The format-3 upgrade
+0.9.6 reads record formats 1, 2 and 3 and writes the estate's own format, at most 3; an estate at format 3
+upgrades from 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4 or 0.9.5 without a format step. The format-3 upgrade
 from 0.7.3 preserves historical records and requires explicit adoption afterwards. The features and corrections
-of 0.8.0 through 0.9.4 remain. Earlier sets stay frozen.
+of 0.8.0 through 0.9.5 remain. Earlier sets stay frozen.
 
 The repository adapter and release provider share one bounded runner: 30 seconds per adapter Git
 command, two minutes per provider gh command, and
@@ -112,7 +116,7 @@ Expected observation: `estate check` ends with a line like `N records: 0 errors,
 
 If the manifest pins a source commit instead of a release (the default for `estate init`), the bootstrap builds Vericairn from that commit and needs the .NET SDK named by the source's `global.json`; set `VERICAIRN_SOURCE` to a clean local clone at that exact commit to build from it instead of fetching.
 
-The 0.9.5 source names SDK 10.0.405 with `latestPatch`, so any 10.0.4xx SDK from 10.0.405 on builds it. The
+The 0.9.6 source names SDK 10.0.405 with `latestPatch`, so any 10.0.4xx SDK from 10.0.405 on builds it. The
 bootstrap does not check for the SDK first. Without `dotnet` on `PATH` it stops after fetching the source, with
 `dotnet: not found` on Linux (where `/bin/sh` is usually dash), `dotnet: command not found` on macOS (where
 `/bin/sh` is bash), or `The term 'dotnet' is not recognized` in PowerShell. Read the version
@@ -158,10 +162,10 @@ Install the .NET SDK required by that clone's `global.json` and rerun the bootst
 
 ## 2. Route B: direct download of the command line
 
-1. After publication, open the 0.9.5 entry on the [release page](https://github.com/Vericairn/vericairn/releases) and download the distributable for your platform and `SHA256SUMS`.
-2. Verify the download. Linux: `sha256sum -c SHA256SUMS --ignore-missing`. macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`. Windows PowerShell: `(Get-FileHash .\vericairn-0.9.5-win-x64.zip).Hash` and compare with the line in `SHA256SUMS`. The expected hashes are in the estate's published release record, which is the authority: a tag can be moved, a record cannot.
-3. Unpack: `tar -xzf vericairn-0.9.5-<platform>.tar.gz -C <directory>` on Linux and macOS; `Expand-Archive` on Windows. The archive holds `bin/vericairn` (with `bin/vericairn-enclave` beside it on macOS), `LICENSE`, `NOTICE`, the third-party notices and `licenses/` with the license and notice texts of every component the command line bundles.
-4. Run `<directory>/bin/vericairn version` (`bin\vericairn.exe` on Windows). It prints `0.9.5+<commit>`, the source commit the archive was built from. Compare it with the release commit in the estate's published release record. The commit named in this documentation set's overview is the build that generated its references, and can differ. For a recovery offline or on an isolated network, run `vericairn updates configure --enabled false` before this step: `version`, `doctor` and `status` otherwise check GitHub for a newer release ([release check](#release-check-and-upgrades)).
+1. After publication, open the 0.9.6 entry on the [release page](https://github.com/Vericairn/vericairn/releases) and download the distributable for your platform and `SHA256SUMS`.
+2. Verify the download. Linux: `sha256sum -c SHA256SUMS --ignore-missing`. macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`. Windows PowerShell: `(Get-FileHash .\vericairn-0.9.6-win-x64.zip).Hash` and compare with the line in `SHA256SUMS`. The expected hashes are in the estate's published release record, which is the authority: a tag can be moved, a record cannot.
+3. Unpack: `tar -xzf vericairn-0.9.6-<platform>.tar.gz -C <directory>` on Linux and macOS; `Expand-Archive` on Windows. The archive holds `bin/vericairn` (with `bin/vericairn-enclave` beside it on macOS), `LICENSE`, `NOTICE`, the third-party notices and `licenses/` with the license and notice texts of every component the command line bundles.
+4. Run `<directory>/bin/vericairn version` (`bin\vericairn.exe` on Windows). It prints `0.9.6+<commit>`, the source commit the archive was built from. Compare it with the release commit in the estate's published release record. The commit named in this documentation set's overview is the build that generated its references, and can differ. For a recovery offline or on an isolated network, run `vericairn updates configure --enabled false` before this step: `version`, `doctor` and `status` otherwise check GitHub for a newer release ([release check](#release-check-and-upgrades)).
 5. Put the unpacked directory’s `bin` on your `PATH` using the examples below. Every command takes `--estate <path>`; without it the current directory is the estate. Keep `vericairn-enclave` beside `vericairn`: the command line looks for the helper next to itself, and without it Secure Enclave custody is unavailable. From 0.9.4 the command line signs each record through the helper's `sign-record`, which an earlier release's helper lacks: beside one, every Secure Enclave signature fails with `the device's key store refused to sign, InvalidOperationException` and nothing is written, so when you upgrade, replace the helper with the command line from the same archive. From 0.9.5 the command line asks the helper for its version and the commands it serves before its first signature, and refuses a helper that serves no `sign-record` or is older than the helper version it was built with: the refusal names the helper's version and the command line's, says that the helper comes from the same release archive, and nothing is signed. `vericairn doctor` prints a `helper` line with the helper's version beside the command line's, flagged `mismatch` when they do not match.
 
 For an archive unpacked to `vericairn` in your home directory:
@@ -191,7 +195,7 @@ Run `vericairn version` to check that your shell finds it.
 
 ## 3. Workbench, the desktop
 
-1. From the same release page download `vericairn-workbench-0.9.5-<platform>.tar.gz` (`.zip` on Windows) and verify it against `SHA256SUMS` as above.
+1. From the same release page download `vericairn-workbench-0.9.6-<platform>.tar.gz` (`.zip` on Windows) and verify it against `SHA256SUMS` as above.
 2. Unpack it to a directory of its own. It holds `bin/vericairn-workbench` and `bin/vericairn` (with `.exe` on Windows, and with `bin/vericairn-enclave` on macOS), `LICENSE`, `NOTICE`, the third-party notices and `licenses/` with the license and notice texts of every bundled component, the fonts' among them.
 3. Run it:
 
@@ -649,13 +653,13 @@ dotnet vc doctor
 dotnet vc --estate <estate root> status
 ```
 
-Put the global tool directory on PATH if the installer asks. The tool uses the .NET and ASP.NET Core shared runtimes supplied by the SDK. From 0.9.5 (FIX-188), the framework-dependent CLI can roll forward to .NET and ASP.NET Core 11 if the 10 runtimes are unavailable. The archives carry their own runtimes. Use `--version 0.9.5` on the install command to pin this release, and `dotnet tool update --global dotnet-vc` to update a global installation to a published version. Installation grants no estate authority.
+Put the global tool directory on PATH if the installer asks. The tool uses the .NET and ASP.NET Core shared runtimes supplied by the SDK. From 0.9.5 (FIX-188), the framework-dependent CLI can roll forward to .NET and ASP.NET Core 11 if the 10 runtimes are unavailable. The archives carry their own runtimes. Use `--version 0.9.6` on the install command to pin this release, and `dotnet tool update --global dotnet-vc` to update a global installation to a published version. Installation grants no estate authority.
 
 For a repository-local tool, create a manifest once and commit it:
 
 ```sh
 dotnet new tool-manifest
-dotnet tool install dotnet-vc --version 0.9.5
+dotnet tool install dotnet-vc --version 0.9.6
 dotnet vc version
 ```
 
@@ -664,7 +668,7 @@ A new checkout runs `dotnet tool restore` and then `dotnet vc ...` from that rep
 In a .NET 10 console or library project, add the SDK front door:
 
 ```sh
-dotnet add package Vericairn --version 0.9.5
+dotnet add package Vericairn --version 0.9.6
 ```
 
 `Vericairn` is a dependency-only package that brings `Vericairn.Sdk`, `Vericairn.Protocol` and `Vericairn.Records`. The namespace and assembly remain `Vericairn.Sdk`; see `api-v1.md` for client construction. The front door does not embed a runtime or daemon. Embedding hosts can add `Vericairn.Runtime` or `Vericairn.Daemon` separately, and adapters can use `Vericairn.Mcp`. These Community packages use Apache-2.0.
@@ -682,11 +686,11 @@ the `mcp-registry` workflow ([MCP Registry publication](operator-actions.md#mcp-
 each release from 0.9.2 on when it was published. For each later release these are publication targets, not evidence that its
 listing is live.
 
-After the 0.9.5 tool package is published, a client with the .NET 10 or .NET 11 SDK can start the server without
+After the 0.9.6 tool package is published, a client with the .NET 10 or .NET 11 SDK can start the server without
 installing a global tool:
 
 ```sh
-dnx dotnet-vc@0.9.5 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
+dnx dotnet-vc@0.9.6 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
 ```
 
 Supply an existing estate root and the principal id to act for. Registry clients request both
