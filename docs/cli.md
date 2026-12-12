@@ -1890,6 +1890,13 @@ vericairn observers report ci-main --outcome not-observing --reason quota-exhaus
 vericairn status
 ```
 
+## Dashboard progress (0.9.7)
+
+`vericairn progress --release <version> --section <name>` writes selected members of `vericairn.progress/1`. Repeat
+`--section` to combine sections in JSON, or use `--format csv` with one section for a table. Use
+`vericairn progress metrics --from <utc> --to <utc>` for record counts over a stated window. The `file` and `webhook`
+progress-target adapters keep those selected sections current. See [Progress targets](progress-targets.md#dashboard-exports).
+
 ## `vericairn progress target` (0.9.4)
 
 Keeps the estate's progress at a target, such as a pinned GitHub discussion, through the adapter its configuration on this

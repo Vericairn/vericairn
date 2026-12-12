@@ -112,10 +112,27 @@ internal sealed class EstateViews(CommandContext context)
     }
 
     /// <summary>Recorded progress with labelled local claims and worker observations, through the API; exit 1 when the check it shows found errors, as status does.</summary>
-    public int Progress(string root, bool json, CommunicationSelection? presentation = null) => context.WithApi(root, api =>
+    public int Progress(string root, bool json, CommunicationSelection? presentation, string? release, IReadOnlyList<string> sections, string? format) => context.WithApi(root, api =>
     {
         ProgressResponse progress = api.Progress();
-        context.Output.Write(json ? CanonicalJson.SerializePretty(progress.Json) : CommandPresentation.Protected(api, "status", "estate progress", progress.Text, presentation) + CommunicationPresentation.RenderAttention(CommunicationPresentation.Attention(api, presentation?.Recipient, () => progress)));
+        if (json || format is not null || release is not null || sections.Count > 0)
+        {
+            JsonElement document = progress.Json;
+            if (release is not null)
+            {
+                IEnumerable<(string, JsonElement)> orders = api.Records("work-order").Select(r => (r.Id, r.Envelope.GetProperty("body")));
+                document = ProgressExport.FilterRelease(document, release, orders, api.Releases().Select(r => r.Version),
+                    id => api.Observe(id)?.Json.GetProperty("workOrder").GetProperty("id").GetString());
+            }
+
+            context.Output.Write(ProgressExport.Render(document, sections, format ?? "json"));
+        }
+        else
+        {
+            context.Output.Write(CommandPresentation.Protected(api, "status", "estate progress", progress.Text, presentation)
+                + CommunicationPresentation.RenderAttention(CommunicationPresentation.Attention(api, presentation?.Recipient, () => progress)));
+        }
+
         return progress.HasErrors ? HasErrors : Clean;
     });
 

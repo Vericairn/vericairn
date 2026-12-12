@@ -129,6 +129,46 @@ public sealed class ProgressTargetCommandTests : IDisposable
     }
 
     [Fact]
+    public void TheShippedFileAndWebhookTargetsAreConfiguredAndPreviewedThroughTheCli()
+    {
+        string file = Path.Combine(scratch, "dashboard status.csv");
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "dashboard", "--adapter", "file",
+            "--setting", "path=" + file, "--setting", "sections=work-orders", "--setting", "format=csv", "--form", "public");
+        JsonElement dry = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "dashboard", "--dry-run").Json;
+        Assert.Equal("would-create", dry.GetProperty("action").GetString());
+        Assert.False(File.Exists(file));
+        string expected = dry.GetProperty("text").GetString()!;
+        Assert.Equal("key,kind,title,id,status,basis\r\n", expected);
+
+        JsonElement refreshed = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "dashboard").Json;
+        Assert.Equal("created", refreshed.GetProperty("action").GetString());
+        Assert.Equal(expected, File.ReadAllText(file));
+
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "web", "--adapter", "webhook",
+            "--setting", "url=https://dashboard.example.invalid/progress", "--setting", "sections=operator", "--form", "private");
+        JsonElement web = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "web", "--dry-run").Json;
+        Assert.Equal("public", web.GetProperty("form").GetString());
+        using JsonDocument snapshot = JsonDocument.Parse(web.GetProperty("text").GetString()!);
+        Assert.True(snapshot.RootElement.TryGetProperty("operator", out _));
+    }
+
+    [Fact]
+    public void APrivatePreviewUsesTheSameOperatorSectionAsTheWrittenSnapshot()
+    {
+        string file = Path.Combine(scratch, "operator.json");
+        CliHarness.Ok("--estate", root, "progress", "target", "set", "operator", "--adapter", "file",
+            "--setting", "path=" + file, "--setting", "sections=operator", "--form", "private");
+        JsonElement preview = CliHarness.Ok("--estate", root, "--json", "progress", "target", "refresh", "operator", "--dry-run").Json;
+        string expected = preview.GetProperty("text").GetString()!;
+        using JsonDocument snapshot = JsonDocument.Parse(expected);
+        Assert.Equal(JsonValueKind.Array, snapshot.RootElement.GetProperty("operator").GetProperty("duties").ValueKind);
+        Assert.False(File.Exists(file));
+
+        CliHarness.Ok("--estate", root, "progress", "target", "refresh", "operator");
+        Assert.Equal(expected, File.ReadAllText(file));
+    }
+
+    [Fact]
     public void ACommentWithoutAnOutcomeIsListedWithItsOriginalDestination()
     {
         CliHarness.Ok("--estate", root, "progress", "target", "set", "status", "--adapter", "github-discussions",

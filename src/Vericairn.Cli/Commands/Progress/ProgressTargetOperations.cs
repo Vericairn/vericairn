@@ -37,11 +37,12 @@ internal sealed class ProgressTargetOperations(CommandContext context)
             if (!values.TryAdd(setting[..equals], setting[(equals + 1)..])) return context.Fail($"--setting names {setting[..equals]} once. Nothing was changed.");
         }
 
+        IProgressTargetAdapter? implementation = ProviderRegistry.Current.ProgressTarget(adapter);
         ImmutableArray<ProgressTrigger> refreshing, commenting;
         try
         {
             refreshing = Triggers(refresh, ProgressTrigger.DefaultRefresh);
-            commenting = Triggers(comment, ProgressTrigger.DefaultComment);
+            commenting = Triggers(comment, implementation is ProgressSnapshotTarget ? [] : ProgressTrigger.DefaultComment);
         }
         catch (FormatException exception)
         {
@@ -49,7 +50,7 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         }
 
         var target = new ProgressTargetConfiguration(name, adapter, values.ToImmutable(), form, title, refreshing, commenting);
-        if (target.Problem(ProviderRegistry.Current.ProgressTarget(adapter)) is string problem) return context.Fail(problem + " Nothing was changed.");
+        if (target.Problem(implementation) is string problem) return context.Fail(problem + " Nothing was changed.");
         try
         {
             ProgressTargetStore store = ProgressTargetStore.Of(root);
@@ -150,8 +151,8 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
         try
         {
-            using EstateService? runtime = dryRun ? null : EstateService.Open(root);
-            ProgressOutcome outcome = Runner(root, runtime, by).Refresh(name, dryRun);
+            using EstateService runtime = dryRun ? EstateService.OpenReadOnly(root) : EstateService.Open(root);
+            ProgressOutcome outcome = Runner(root, runtime, by, dryRun).Refresh(name, dryRun);
             Write(outcome, json, dryRun);
             return Code(outcome);
         }
@@ -210,9 +211,9 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         return [.. given.Select(ProgressTrigger.Parse).Distinct()];
     }
 
-    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null)
+    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null, bool dryRun = false)
     {
-        string? caller = runtime?.ResolveProgressEffectCaller(by);
+        string? caller = dryRun ? null : runtime?.ResolveProgressEffectCaller(by);
         return new ProgressTargetRunner(() =>
         {
             if (runtime is not null) return runtime.Session.Load();
@@ -220,7 +221,8 @@ internal sealed class ProgressTargetOperations(CommandContext context)
             return session.Load();
         }, ProviderRegistry.Current, ProgressTargetStore.Of(root))
         {
-            Dispatch = runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(caller!, effect, composed, send),
+            Dispatch = caller is null || runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(caller, effect, composed, send),
+            SnapshotSource = runtime is null ? null : runtime.ProgressTargetSnapshot,
         };
     }
 

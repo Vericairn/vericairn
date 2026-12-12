@@ -64,13 +64,17 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     /// <summary>Records and checks the intent before invoking the provider, then records its outcome.</summary>
     internal Func<ProgressEffect, ProgressOutcome, Func<ProgressOutcome>, ProgressOutcome>? Dispatch { get; init; }
 
+    /// <summary>Adds the runtime's operator duties and attention to a private snapshot when requested.</summary>
+    internal Func<EstateModel, bool, JsonElement>? SnapshotSource { get; init; }
+
     /// <summary>The configured target of a name with its adapter and settings, or why it cannot be used.</summary>
     internal (Target? Target, string? Problem) Resolve(string name)
     {
         ProgressTargetConfiguration? configuration = store.Find(name);
         if (configuration is null) return (null, $"No progress target is named '{name}' on this machine; set one with 'vericairn progress target set'.");
         IProgressTargetAdapter? adapter = registry.ProgressTarget(configuration.Adapter);
-        return configuration.Problem(adapter) is string problem ? (null, problem) : (new Target(configuration, adapter!), null);
+        if (configuration.Problem(adapter, out ProgressSnapshotOptions? snapshot) is string problem) return (null, problem);
+        return (new Target(configuration, adapter!, snapshot), null);
     }
 
     /// <summary>The event filter a follower of a target reads with: only the kinds its triggers name.</summary>
@@ -289,16 +293,27 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
 
         (string form, string? note) = Form(configuration, destination);
         DateTimeOffset at = time.GetUtcNow();
-        // The text's heading is the place's title; the charter is charged when its name gives it.
-        ProgressPayload payload = ProgressReport.RenderTarget(model, form, configuration.Title, spec.Marker, at);
+        ProgressPayload payload;
+        string? reason;
+        if (target.Snapshot is { } snapshot)
+        {
+            try { (payload, reason) = ComposeSnapshot(model, form, snapshot, at); }
+            catch (ArgumentException invalid) { return new ProgressOutcome(name, "refused", destination.Place?.Url, form, [], invalid.Message); }
+        }
+        else
+        {
+            // The text's heading is the place's title; the charter is charged when its name gives it.
+            payload = ProgressReport.RenderTarget(model, form, configuration.Title, spec.Marker, at);
+            reason = ProgressReport.TargetRefusal(model, form, payload.Text, at);
+        }
         var composed = new ProgressOutcome(name, string.Empty, destination.Place?.Url, form, payload.Carried, note) { Text = payload.Text, LeftOut = payload.LeftOut };
-        if (ProgressReport.TargetRefusal(model, form, payload.Text, at) is string reason)
+        if (reason is not null)
             return composed with { Action = "refused", Detail = $"The {form} form would carry {reason}; nothing was sent." };
 
         ProgressTargetPlace? place = destination.Place;
-        if (place is not null && Same(place.Body, payload.Text))
+        if (place is not null && (target.Snapshot is null ? Same(place.Body, payload.Text) : place.Body == payload.Text))
         {
-            Keep(name, place);
+            if (!dryRun || target.Snapshot is null) Keep(name, place);
             return composed with { Action = "unchanged" };
         }
 
@@ -341,9 +356,28 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
             }
             catch (ProviderUncertainException uncertain)
             {
-                return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh compares the text and replaces it again." };
+                string detail = target.Adapter is ProgressWebhookTarget ? uncertain.Message
+                    : uncertain.Message + " The next refresh compares the text and replaces it again.";
+                return composed with { Action = "uncertain", Detail = detail };
             }
         }
+    }
+
+    private (ProgressPayload Payload, string? Refusal) ComposeSnapshot(EstateModel model, string form, ProgressSnapshotOptions snapshot, DateTimeOffset at)
+    {
+        bool attention = snapshot.Sections.Contains("attention", StringComparer.Ordinal);
+        bool enrich = form == ProgressReport.PrivateForm && (attention || snapshot.Sections.Contains("operator", StringComparer.Ordinal));
+        JsonElement progress = enrich && SnapshotSource is { } source
+            ? source(model, attention)
+            : JsonSerializer.Deserialize<JsonElement>(ProgressReport.RenderJson(model, null));
+        if (snapshot.Release is { } version)
+        {
+            progress = ProgressExport.FilterRelease(progress, version,
+                model.Current("work-order").Select(record => (record.Id, record.Body)),
+                model.Current("release").Select(record => EstateModel.BodyString(record, "version")),
+                id => WorkView.FindOrder(model, id)?.Id);
+        }
+        return ProgressReport.RenderTargetSnapshot(model, progress, form, snapshot.Sections, snapshot.Format, snapshot.Window, at);
     }
 
     private static ProgressOutcome MissingDispatcher(ProgressOutcome composed) => composed with
@@ -572,7 +606,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     private sealed record Remark(string Text, IReadOnlyList<RecordReference> Carried, string Public, IReadOnlyList<RecordReference> PublicCarried);
 
     /// <summary>A configured target with the adapter its configuration chose.</summary>
-    internal sealed record Target(ProgressTargetConfiguration Configuration, IProgressTargetAdapter Adapter);
+    internal sealed record Target(ProgressTargetConfiguration Configuration, IProgressTargetAdapter Adapter, ProgressSnapshotOptions? Snapshot = null);
 
     /// <summary>Something that waits on a principal, by a key that stays the same while it waits.</summary>
     internal sealed record Wait(string Kind, string Key, string? Principal, RecordEnvelope Subject, RecordEnvelope? Delivered)

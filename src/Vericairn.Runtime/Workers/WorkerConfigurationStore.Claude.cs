@@ -270,7 +270,7 @@ public sealed partial class WorkerConfigurationStore
         if (!HasOwnerOnlyPermissions(path, isDirectory)) throw SetupTokenProblem(message);
     }
 
-    private static bool HasOwnerOnlyPermissions(string path, bool isDirectory)
+    internal static bool HasOwnerOnlyPermissions(string path, bool isDirectory)
     {
         if (OperatingSystem.IsWindows())
         {

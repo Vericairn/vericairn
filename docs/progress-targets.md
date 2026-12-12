@@ -1,5 +1,7 @@
 # Progress targets
 
+Revision 3, December 12, 2026. Add dashboard exports, record metrics, file targets and webhook targets (CODE-116).
+
 Revision 2, November 27, 2026. Describe how a follower records comment attempts and surfaces uncertain deliveries after an interruption (FIX-177).
 
 Revision 1, November 21, 2026. Describe progress targets, the GitHub Discussions adapter, their forms and triggers (WATCH-06).
@@ -26,7 +28,7 @@ vericairn progress target remove status
 
 | Option | Meaning |
 |---|---|
-| `--adapter <id>` | The adapter that places the target, by id; no other is ever selected. This build ships `github-discussions`. |
+| `--adapter <id>` | The adapter that places the target, by id; no other is ever selected. This build ships `github-discussions`, `file` and `webhook`. |
 | `--setting <name=value>` | One of the adapter's settings; repeatable. An adapter refuses a setting it does not declare and requires the ones it needs. |
 | `--form <private\|public>` | The text's form; see [Forms](#forms). |
 | `--title <text>` | The place's title, "Progress of" and the estate's name when omitted. |
@@ -177,6 +179,72 @@ wrote in that category, so the same target refreshed from another machine replac
 reports private takes the private form; a public or internal one takes the public form. A text or comment longer than 65,536
 characters is refused before anything is sent, and each is handed to `gh` in an owner-only temporary file deleted once `gh` has
 answered. A creation `gh` could not confirm is reconciled by locating the discussion before another is created.
+
+## Dashboard exports
+
+From 0.9.7, select data from the progress report with `--release <version>` and one or more `--section <name>` options. The
+section names are `work-orders`, `releases`, `eligible`, `operator` and `attention`. Selected JSON includes the
+`vericairn.progress/1` format marker and the selected members in their existing shape. Either selector implies JSON and
+`--format json` requests it explicitly. A release matches the exact recorded version across products. It narrows work orders,
+releases and eligible work. Operator and attention are estate-wide.
+
+```sh
+vericairn progress --release 0.9.7 --section work-orders --section operator
+vericairn progress --release 0.9.7 --section work-orders --format csv
+vericairn progress metrics --from 2026-11-11T00:00:00Z --to 2026-12-13T00:00:00Z
+```
+
+CSV takes one section. The header is present even when the section has no rows. Strings, numbers and booleans have their JSON
+values, missing or null values are empty, and nested values are JSON within the cell. Rows end with CRLF. Treat CSV cells as
+data when importing them into a spreadsheet.
+
+| Section | Rows |
+| --- | --- |
+| `work-orders` | One current work order, with `key`, `kind`, `title`, `id`, `status` and `basis`. |
+| `releases` | One published release, with `version`, `id`, `product`, `commit`, `publishedAt`, `window`, `accepted` and `notAccepted`. |
+| `eligible` | One planned work order, with an `eligible` boolean, work-order columns, `relations` and `assignments`. |
+| `operator` | One item, with a `type` such as `ask`, `milestone-result` or `duty`, and columns for the native item fields. |
+| `attention` | One attention item, with `kind`, `text`, `record`, `recordType`, `hash`, `subject`, `state`, `asOf`, `command` and `target`. |
+
+`progress metrics` reads the selected local estate's counting records, using their envelope timestamps. It writes
+`vericairn.metrics/1` with `window.from` inclusive and `window.to` exclusive, both UTC to the second. Each entry in `counts`
+gives a `key`, `count` and `definition`. Decisions, acceptances and results count each counting record, including revisions.
+`mergesRecorded` counts successful `change-merge` operation revisions. `workOrdersPlaced` counts entries into a release
+placement. `workOrdersMoved` counts transitions from a release to a different placement or out of release placement.
+Previously recorded placement can establish a transition even when its own timestamp precedes the window.
+
+## File and webhook targets
+
+Set `sections` to a comma-separated selection, `format` to `json` (the default) or `csv`, and optionally `release` to an
+exact version. CSV takes a single section. Snapshot targets use refresh triggers. Their default comment list is empty.
+
+- `file` takes `path`, the absolute local destination file path. Create its parent directory first. The adapter writes
+  UTF-8 and replaces the file atomically with owner-only permissions. Use a dedicated output file. An equal file with those permissions stays in place.
+- `webhook` takes `url`, an absolute HTTPS endpoint without credentials, a query or a fragment. The adapter sends a single
+  POST with `application/json` or `text/csv` for each refresh, with no redirects. The receiver can replace its whole snapshot
+  with each successful delivery. An unconfirmed delivery is reported as uncertain.
+- Webhooks always use the public form. Public snapshots carry only disclosure-safe work and omit principal fields and the
+  details of operator and attention items. A private JSON file can add metrics by setting both `from` and `to` to explicit
+  UTC timestamps. Its metrics object is the same document that `progress metrics` emits, under `metrics`.
+
+The [status dashboard example](examples/status-dashboard.html) reads one private snapshot directly. Serve the HTML and
+`progress.json` from the same private local origin with a server running as the owner of the file. Set `dashboard_dir` to
+that directory's absolute path. The dispatch requirements in [Outward effects](#outward-effects) apply to refresh and follow.
+
+```sh
+vericairn progress target set dashboard --adapter file --form private \
+  --setting "path=$dashboard_dir/progress.json" --setting sections=work-orders,operator \
+  --setting release=0.9.7 --setting from=2026-11-11T00:00:00Z --setting to=2026-12-13T00:00:00Z \
+  --refresh "record type=work-order,work-status,ask,decision,acceptance,result,operation,release,goal-status"
+vericairn progress target refresh dashboard --dry-run
+vericairn progress target follow dashboard
+```
+
+```sh
+vericairn progress target set public-status --adapter webhook --form public \
+  --setting url=https://status.example.org/progress --setting sections=work-orders --setting format=csv \
+  --refresh "record type=work-order,work-status,acceptance,release"
+```
 
 ## Outward effects
 

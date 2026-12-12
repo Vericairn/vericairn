@@ -41,8 +41,11 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
     /// Why a configuration cannot be used with an adapter, or null when it can: its name, form and title, and every setting the adapter
     /// declares as required present, none it does not declare, and each a single line.
     /// </summary>
-    internal string? Problem(IProgressTargetAdapter? adapter)
+    internal string? Problem(IProgressTargetAdapter? adapter) => Problem(adapter, out _);
+
+    internal string? Problem(IProgressTargetAdapter? adapter, out ProgressSnapshotOptions? snapshot)
     {
+        snapshot = null;
         if (!Patterns.Slug.IsMatch(Name) || Name.Length > 64) return $"A target's name is lower-case kebab-case, at most 64 characters, not '{Name}'.";
         if (!ProgressReport.TargetForms.Contains(Form, StringComparer.Ordinal)) return $"A target's form is private or public, not '{Form}'.";
         if (Title is not null && (Title.Trim().Length == 0 || Title.Length > MaxTitle || Title.Any(char.IsControl)))
@@ -56,7 +59,10 @@ internal sealed record ProgressTargetConfiguration(string Name, string Adapter, 
             return $"The adapter {Adapter} requires the setting '{setting.Name}': {setting.Summary}";
         foreach (KeyValuePair<string, string> setting in Settings.Where(s => s.Value.Trim().Length == 0 || s.Value.Length > 200 || s.Value.Any(char.IsControl)))
             return $"The setting '{setting.Key}' is one line of at most 200 characters.";
-        return null;
+        if (adapter is not ProgressSnapshotTarget writer) return null;
+        (ProgressSnapshotOptions? options, string? problem) = ProgressSnapshotOptions.Read(this, writer);
+        snapshot = options;
+        return problem;
     }
 
     /// <summary>The settings given to the adapter: the configured ones, with each declared default for a setting not configured.</summary>

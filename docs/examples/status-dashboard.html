@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vericairn status</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+  body { max-width: 72rem; margin: 2rem auto; padding: 0 1rem 2rem; }
+  h1, h2 { line-height: 1.2; }
+  section { margin: 2rem 0; }
+  table { border-collapse: collapse; text-align: left; width: 100%; }
+  th, td { border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); padding: .5rem .75rem .5rem 0; vertical-align: top; }
+  .table { overflow-x: auto; }
+  .count { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Vericairn status</h1>
+<p id="status" role="status">Loading progress.json…</p>
+<main id="dashboard" hidden>
+  <section aria-labelledby="orders">
+    <h2 id="orders">Release work orders</h2>
+    <p id="order-counts" class="count"></p>
+    <div class="table">
+      <table aria-labelledby="orders">
+        <thead><tr><th scope="col">Key</th><th scope="col">Title</th><th scope="col">State</th></tr></thead>
+        <tbody id="order-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section aria-labelledby="waiting">
+    <h2 id="waiting">Waiting on the operator</h2>
+    <div class="table">
+      <table aria-labelledby="waiting">
+        <thead><tr><th scope="col">Kind</th><th scope="col">Item</th><th scope="col">Recommendation</th></tr></thead>
+        <tbody id="waiting-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section aria-labelledby="activity">
+    <h2 id="activity">Recorded activity</h2>
+    <p id="window"></p>
+    <div class="table">
+      <table aria-labelledby="activity">
+        <thead><tr><th scope="col">Measure</th><th scope="col">Count</th><th scope="col">Definition</th></tr></thead>
+        <tbody id="metric-rows" class="count"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const labels = {
+    decisions: 'Decisions', acceptances: 'Acceptances', results: 'Results',
+    mergesRecorded: 'Recorded merges', workOrdersPlaced: 'Work orders placed',
+    workOrdersMoved: 'Work orders moved',
+  };
+
+  function table(id, rows, columns) {
+    const body = document.createDocumentFragment();
+    for (const values of rows.length ? rows : [['None']]) {
+      const row = document.createElement('tr');
+      for (const value of values) {
+        const cell = document.createElement('td');
+        cell.textContent = value ?? '';
+        if (!rows.length) cell.colSpan = columns;
+        row.append(cell);
+      }
+      body.append(row);
+    }
+    byId(id).replaceChildren(body);
+  }
+
+  function render(progress) {
+    const { workOrders, operator, metrics } = progress;
+    if (progress.format !== 'vericairn.progress/1' || !workOrders || !operator || metrics?.format !== 'vericairn.metrics/1') {
+      throw new Error('Expected a private progress snapshot with work orders, operator and metrics.');
+    }
+    const orders = workOrders.states.flatMap(group => group.workOrders.map(order => [order.key, order.title, order.status]));
+    const acceptance = operator.acceptances;
+    const waiting = [
+      ...operator.asks.map(ask => ['Ask', ask.question, ask.recommendation]),
+      ...acceptance.milestoneWorkOrders.map(order => ['Milestone acceptance', order.title, '']),
+      ...acceptance.milestoneResults.map(result => ['Milestone result', result.workOrder.title, '']),
+      ...acceptance.releaseCandidates.map(candidate => ['Release candidate', candidate.version, '']),
+      ...acceptance.goals.map(goal => ['Goal acceptance', goal.title, '']),
+      ...(operator.duties ?? []).map(duty => ['Duty', duty.finding.item, duty.finding.nextAction]),
+      ...(operator.releaseCadences ?? []).map(cadence => ['Release due', cadence.productName, cadence.dueAt]),
+    ];
+    const counts = metrics.counts.map(metric => [labels[metric.key] ?? metric.key, metric.count, metric.definition]);
+
+    byId('order-counts').textContent = [
+      workOrders.total + ' total',
+      ...workOrders.states.map(group => group.count + ' ' + group.state),
+    ].join(' · ');
+    byId('window').textContent = metrics.window.from + ' inclusive to ' + metrics.window.to + ' exclusive';
+    table('order-rows', orders, 3);
+    table('waiting-rows', waiting, 3);
+    table('metric-rows', counts, 3);
+    byId('dashboard').hidden = false;
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('./progress.json', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Progress file unavailable.');
+      render(await response.json());
+      byId('status').textContent = '';
+    } catch {
+      byId('status').textContent = byId('dashboard').hidden
+        ? 'Progress is unavailable. Check that progress.json is served beside this page.'
+        : 'Refresh failed. Showing the last loaded snapshot.';
+    } finally {
+      setTimeout(refresh, 15_000);
+    }
+  }
+
+  refresh();
+</script>
+</body>
+</html>
