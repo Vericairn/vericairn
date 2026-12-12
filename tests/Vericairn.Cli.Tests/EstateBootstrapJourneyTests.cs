@@ -15,6 +15,8 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class EstateBootstrapJourneyTests
 {
+    private static readonly string[] UnixToolDirectories = ["/usr/bin/", "/bin/", "/sbin/"];
+
     public static IEnumerable<object[]> NativeShells()
     {
         foreach (bool release in new[] { false, true })
@@ -23,6 +25,7 @@ public sealed class EstateBootstrapJourneyTests
             {
                 yield return ["powershell", release];
                 yield return ["pwsh", release];
+                if (release) yield return ["git-sh", release];
             }
             else yield return ["sh", release];
         }
@@ -62,6 +65,7 @@ public sealed class EstateBootstrapJourneyTests
             Assert.Equal(EstateBootstrapTests.WrittenJson, initialized.Json.GetProperty("bootstrap").GetRawText());
             EstateBootstrapTests.AssertInstalled(root);
             Assert.False(Directory.Exists(Path.Combine(root, ".vericairn", "toolchain")));
+            if (shell == "git-sh") CreateZipToolPath(scratch);
 
             CliHarness.Outcome cold = await RunBootstrap(shell, root, home, source, payload, download);
             Assert.True(cold.Code == 0, cold.Out + cold.Err);
@@ -95,6 +99,169 @@ public sealed class EstateBootstrapJourneyTests
             Assert.Contains("--expect needs a history checkpoint", incomplete.Out + incomplete.Err, StringComparison.Ordinal);
         }
         finally { CliHarness.Delete(scratch); }
+    }
+
+    [Theory]
+    [InlineData("unzip")]
+    [InlineData("tar")]
+    [InlineData("powershell")]
+    [InlineData("none")]
+    public async Task WindowsZipSelectsTheAvailableExtractorByAbsolutePath(string tool)
+    {
+        string scratch = CliHarness.TempDirectory("bootstrap-zip");
+        string root = Path.Combine(scratch, "estate with spaces");
+        string download = Path.Combine(scratch, "release");
+        const string version = "1.0.0";
+        string archive = Path.Combine(download, $"vericairn-{version}-win-x64.zip");
+        string stamp = Path.Combine(root, ".vericairn", "toolchain", "release", version, "win-x64", ".sha256");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "estate"));
+            Directory.CreateDirectory(download);
+            File.WriteAllText(archive, "pinned archive fixture\n");
+            string hash = ContentHash.Sha256File(archive);
+            File.WriteAllText(Path.Combine(root, "estate", "manifest.json"), $$"""
+                {
+                  "mode": "release",
+                  "version": "{{version}}",
+                  "win-x64": "{{hash}}"
+                }
+                """);
+            File.WriteAllBytes(Path.Combine(root, "bootstrap"), EstateBootstrapTests.ShippedBytes("bootstrap"));
+            string tools = CreateZipToolPath(scratch, standIns: true);
+            string system32 = Path.Combine(scratch, "fake Windows", "System32");
+            string powerShell = Path.Combine(system32, "WindowsPowerShell", "v1.0");
+            Directory.CreateDirectory(powerShell);
+            WriteShellTool(Path.Combine(tools, "uname"), "case \"$1\" in -s) echo MINGW64_NT ;; -m) echo x86_64 ;; *) exit 90 ;; esac");
+            WriteShellTool(Path.Combine(tools, "cygpath"), """
+                case "$1:$2" in
+                  '-u:fake Windows') printf '%s/../fake Windows\n' "$PWD" ;;
+                  -w:/*) printf 'native:%s\n' "$2" ;;
+                  *) exit 91 ;;
+                esac
+                """);
+            if (tool == "unzip")
+                WriteZipExtractor(Path.Combine(tools, "unzip"), "unzip", """
+                    [ "$1" = -q ] && [ "$3" = -d ] || exit 92
+                    archive=$2 dir=$4
+                    """);
+            if (tool is "unzip" or "tar")
+                WriteZipExtractor(Path.Combine(system32, "tar.exe"), "tar", """
+                    [ "$1" = -xf ] && [ "$3" = -C ] || exit 93
+                    archive=$2 dir=$4
+                    """);
+            if (tool != "none")
+                WriteZipExtractor(Path.Combine(powerShell, "powershell.exe"), "powershell", """
+                    [ "$1" = -NoProfile ] && [ "$2" = -Command ] && [ -z "${PSModulePath+x}" ] || exit 94
+                    case "$3" in 'Expand-Archive -LiteralPath '*'-DestinationPath '*'-ErrorAction Stop') ;; *) exit 95 ;; esac
+                    case "$VERICAIRN_BOOTSTRAP_ARCHIVE:$VERICAIRN_BOOTSTRAP_DESTINATION" in native:/*:native:/*) ;; *) exit 96 ;; esac
+                    archive=${VERICAIRN_BOOTSTRAP_ARCHIVE#native:} dir=${VERICAIRN_BOOTSTRAP_DESTINATION#native:}
+                    """);
+
+            if (tool == "tar")
+            {
+                File.AppendAllText(archive, "bad bytes\n");
+                CliHarness.Outcome rejected = await RunZipProbe(root, download, requireNoUnzip: true);
+                Assert.Equal(2, rejected.Code);
+                Assert.Contains("the manifest pins", rejected.Err, StringComparison.Ordinal);
+                Assert.DoesNotContain("extractor ran", rejected.Err, StringComparison.Ordinal);
+                Assert.Empty(rejected.Out);
+                Assert.False(Directory.Exists(Path.Combine(Path.GetDirectoryName(stamp)!, "bin")));
+                File.WriteAllText(archive, "pinned archive fixture\n");
+            }
+
+            CliHarness.Outcome result = await RunZipProbe(root, download, requireNoUnzip: tool != "unzip");
+            if (tool == "none")
+            {
+                Assert.Equal(2, result.Code);
+                Assert.Contains("install unzip", result.Err, StringComparison.Ordinal);
+                Assert.Empty(result.Out);
+                Assert.False(File.Exists(stamp));
+            }
+            else
+            {
+                Assert.True(result.Code == 0, result.Out + result.Err);
+                Assert.Equal($"ran via {tool}\n", result.Out.ReplaceLineEndings("\n"));
+                Assert.Contains($"extractor ran: {tool}", result.Err, StringComparison.Ordinal);
+                Assert.Equal(hash["sha256:".Length..], File.ReadAllText(stamp).TrimEnd());
+            }
+        }
+        finally { CliHarness.Delete(scratch); }
+    }
+
+    private static void WriteZipExtractor(string path, string tool, string checkArguments) => WriteShellTool(path, $$"""
+        case "$0" in /*) ;; *) exit 97 ;; esac
+        {{checkArguments}}
+        [ -f "$archive" ] && [ -d "$dir" ] || exit 98
+        printf 'extractor ran: {{tool}}\n' >&2
+        mkdir "$dir/bin"
+        printf '#!/bin/sh\nprintf "ran via {{tool}}\\n"\n' > "$dir/bin/vericairn.exe"
+        chmod +x "$dir/bin/vericairn.exe"
+        """);
+
+    private static string CreateZipToolPath(string scratch, bool standIns = false)
+    {
+        string tools = Path.Combine(scratch, "bootstrap tools");
+        Directory.CreateDirectory(tools);
+        foreach (string name in new[] { "cat", "chmod", "cp", "cut", "dirname", "grep", "head", "mkdir", "rm", "sed", "sha256sum", "shasum" })
+        {
+            // Forward only the utilities the bootstrap needs. On Windows the real binaries stay beside their MSYS DLLs.
+            string? program = OperatingSystem.IsWindows()
+                ? name == "shasum" ? null : "/usr/bin/" + name
+                : UnixToolDirectories.Select(dir => dir + name).FirstOrDefault(File.Exists);
+            if (program is not null) WriteShellTool(Path.Combine(tools, name), $"exec {program} \"$@\"");
+        }
+        WriteShellTool(Path.Combine(tools, "tar"), "echo 'bootstrap invoked the PATH tar' >&2; exit 99");
+        if (!standIns)
+        {
+            WriteShellTool(Path.Combine(tools, "uname"), "exec /usr/bin/uname \"$@\"");
+            WriteShellTool(Path.Combine(tools, "cygpath"), "exec /usr/bin/cygpath \"$@\"");
+        }
+        return tools;
+    }
+
+    private static void WriteShellTool(string path, string body)
+    {
+        File.WriteAllText(path, "#!/bin/sh\nset -eu\n" + body + "\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    }
+
+    private static async Task<ProcessStartInfo> StartZipBootstrap(string root, bool requireNoUnzip, bool standIns = false)
+    {
+        string shell = "/bin/sh";
+        if (OperatingSystem.IsWindows())
+        {
+            ProcessStartInfo git = BootstrapStartInfo("git", root);
+            git.ArgumentList.Add("--exec-path");
+            CliHarness.Outcome execPath = await CaptureBootstrap(git);
+            Assert.True(execPath.Code == 0, execPath.Err);
+            shell = Path.GetFullPath(Path.Combine(execPath.Out.Trim(), "..", "..", "..", "usr", "bin", "sh.exe"));
+            Assert.True(File.Exists(shell), $"Git for Windows' POSIX shell was not found at {shell}.");
+        }
+        var start = BootstrapStartInfo(shell, root);
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("""
+            export PATH='../bootstrap tools'
+            if [ "$1" = true ] && command -v unzip >/dev/null 2>&1; then
+              echo 'unzip was found in the restricted PATH' >&2; exit 89
+            fi
+            if [ "$2" = true ]; then
+              export SYSTEMROOT='fake Windows' PSModulePath='PowerShell 7 modules'
+            fi
+            shift 2
+            exec /bin/sh ./bootstrap "$@"
+            """);
+        start.ArgumentList.Add("bootstrap-test");
+        start.ArgumentList.Add(requireNoUnzip ? "true" : "false");
+        start.ArgumentList.Add(standIns ? "true" : "false");
+        return start;
+    }
+
+    private static async Task<CliHarness.Outcome> RunZipProbe(string root, string download, bool requireNoUnzip)
+    {
+        ProcessStartInfo start = await StartZipBootstrap(root, requireNoUnzip, standIns: true);
+        start.Environment["VERICAIRN_RELEASE_BASE"] = download.Replace('\\', '/');
+        return await CaptureBootstrap(start);
     }
 
     private static string CreatePayload(string scratch)
@@ -157,22 +324,16 @@ public sealed class EstateBootstrapJourneyTests
         string source, string payload, string download, params string[] arguments)
     {
         Directory.CreateDirectory(home);
-        var start = new ProcessStartInfo(shell == "sh" ? Path.Combine(root, "bootstrap") : shell)
-        {
-            WorkingDirectory = root,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        if (shell != "sh")
+        ProcessStartInfo start = shell == "git-sh" ? await StartZipBootstrap(root, requireNoUnzip: true)
+            : BootstrapStartInfo(shell == "sh" ? Path.Combine(root, "bootstrap") : shell, root);
+        if (shell is "powershell" or "pwsh")
             foreach (string argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(root, "bootstrap.ps1") })
                 start.ArgumentList.Add(argument);
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         start.Environment[VericairnHome.EnvironmentVariable] = home;
         start.Environment["VERICAIRN_SOURCE"] = source;
         start.Environment["VERICAIRN_SOURCE_OVERRIDE"] = "0";
-        start.Environment["VERICAIRN_RELEASE_BASE"] = download;
+        start.Environment["VERICAIRN_RELEASE_BASE"] = shell == "git-sh" ? download.Replace('\\', '/') : download;
         start.Environment["BootstrapTestRuntime"] = Path.Combine(payload, "bin");
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true";
@@ -180,6 +341,20 @@ public sealed class EstateBootstrapJourneyTests
         // the PowerShell 7 that runs CI's test step points it at modules it cannot load, so even Get-FileHash goes missing.
         if (shell == "powershell") start.Environment.Remove("PSModulePath");
         CliChildCustody.Isolate(start, startupHook: false);
+        return await CaptureBootstrap(start);
+    }
+
+    private static ProcessStartInfo BootstrapStartInfo(string program, string root) => new(program)
+    {
+        WorkingDirectory = root,
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true,
+    };
+
+    private static async Task<CliHarness.Outcome> CaptureBootstrap(ProcessStartInfo start)
+    {
         using Process process = Process.Start(start)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -189,6 +364,13 @@ public sealed class EstateBootstrapJourneyTests
             await Task.WhenAll(output, error).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
             return new(process.ExitCode, await output, await error);
         }
-        finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(TestTiming.HangTimeout);
+            }
+        }
     }
 }

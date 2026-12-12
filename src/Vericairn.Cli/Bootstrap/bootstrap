@@ -44,6 +44,38 @@ sha256_of() {
   fi
 }
 
+unpack_zip() {
+  if unzip_path=$(command -v unzip); then
+    case "$unzip_path" in /*|[A-Za-z]:/*) ;; *) unzip_path="$PWD/$unzip_path" ;; esac
+    "$unzip_path" -q "$1" -d "$2"
+    return $?
+  fi
+
+  windows=$(cygpath -u "${SYSTEMROOT:-${SystemRoot:-C:\Windows}}" 2>/dev/null) || windows=/c/Windows
+  # The tar on Git Bash's PATH may be GNU tar, which cannot read ZIP archives.
+  windows_tar="$windows/System32/tar.exe"
+  if [ -x "$windows_tar" ]; then
+    "$windows_tar" -xf "$1" -C "$2"
+    return $?
+  fi
+
+  powershell="$windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+  if [ -x "$powershell" ] && command -v cygpath >/dev/null 2>&1; then
+    archive_windows=$(cygpath -w "$1") || return $?
+    dir_windows=$(cygpath -w "$2") || return $?
+    (
+      # Windows PowerShell needs its own module path when launched from PowerShell 7.
+      unset PSModulePath
+      VERICAIRN_BOOTSTRAP_ARCHIVE="$archive_windows" VERICAIRN_BOOTSTRAP_DESTINATION="$dir_windows" \
+        "$powershell" -NoProfile -Command 'Expand-Archive -LiteralPath $env:VERICAIRN_BOOTSTRAP_ARCHIVE -DestinationPath $env:VERICAIRN_BOOTSTRAP_DESTINATION -ErrorAction Stop'
+    )
+    return $?
+  fi
+
+  echo "bootstrap: no ZIP extractor available; install unzip or make Windows System32 tar.exe or Windows PowerShell available" >&2
+  return 2
+}
+
 case "$mode" in
   source)
     [ -n "$commit" ] || { echo "bootstrap: manifest has no commit" >&2; exit 2; }
@@ -106,7 +138,7 @@ case "$mode" in
         echo "bootstrap: $name has hash $actual, the manifest pins $expected; refusing to run it" >&2
         exit 2
       fi
-      case "$ext" in zip) unzip -q "$archive" -d "$dir" || exit $? ;; *) tar -xzf "$archive" -C "$dir" || exit $? ;; esac
+      case "$ext" in zip) unpack_zip "$archive" "$dir" || exit $? ;; *) tar -xzf "$archive" -C "$dir" || exit $? ;; esac
       printf '%s' "$expected" > "$stamp"
     fi
     exe="$dir/bin/vericairn"
