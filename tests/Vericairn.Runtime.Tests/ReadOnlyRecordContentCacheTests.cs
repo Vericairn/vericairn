@@ -3,6 +3,7 @@
 
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -21,7 +22,9 @@ public sealed class ReadOnlyRecordContentCacheTests
 
         string database = writer.Session.Live.Path;
         string[] files = [database, database + "-wal", database + "-shm"];
-        var original = files.Where(File.Exists).ToDictionary(path => path, File.ReadAllBytes);
+        // The writer stays open so its WAL stays in place, and SQLite holds the database and its sidecars open for writing. Windows
+        // refuses a reader that does not share writes, so each file is hashed sharing them, as the read-only session's own copy does.
+        var original = files.Where(File.Exists).ToDictionary(path => path, SharedFileHash.Sha256);
         Assert.Contains(database + "-wal", original.Keys);
 
         using (EstateService reader = EstateService.OpenReadOnly(estate.Root))
@@ -33,6 +36,6 @@ public sealed class ReadOnlyRecordContentCacheTests
         }
 
         Assert.Equal(original.Keys, files.Where(File.Exists));
-        foreach ((string path, byte[] bytes) in original) Assert.Equal(bytes, File.ReadAllBytes(path));
+        foreach ((string path, string hash) in original) Assert.Equal(hash, SharedFileHash.Sha256(path));
     }
 }
