@@ -88,9 +88,8 @@ internal static class ChangeOperationRules
             context.Error("operation.change-cancel", "Only the operator can cancel a repository intent, recording an explicit no-effect reconciliation.");
         if (status is "dispatched" or "observed-success")
         {
-            if (action == "change-merge" && (required is not { Count: > 0 } || checks is null
-                || required.Any(name => !checks.Any(c => Text(c.Element, "name") == name))
-                || checks.Any(c => Text(c.Element, "head") != head || Text(c.Element, "status") != "completed" || Text(c.Element, "conclusion") != "success")))
+            if (action == "change-merge" && (!context.Record.Body.TryGetProperty("checks", out JsonElement inventory)
+                || !PassingMergeChecks(head, required, inventory)))
                 context.BodyError("operation.merge-checks", "A merge requires every declared check and every reported check to succeed at its exact head.");
             if (action == "change-push" && (scan is null || Text(scan.Element, "verdict") != "passed"
                 || Text(scan.Element, "range") != Text(target, "base") + ".." + head
@@ -101,7 +100,8 @@ internal static class ChangeOperationRules
         if (context.Find(context.Record.Supersedes) is { } previous && IsChange(previous))
         {
             if (!previous.Body.TryGetProperty("target", out JsonElement oldTarget) || oldTarget.ValueKind != JsonValueKind.Object || target.ValueKind != JsonValueKind.Object) return;
-            bool retry = EstateModel.BodyString(previous, "status") is "known-failure" or "canceled"
+            string? previousStatus = EstateModel.BodyString(previous, "status");
+            bool retry = previousStatus is "known-failure" or "canceled"
                 && status == "uncertain" && !string.IsNullOrWhiteSpace(EstateModel.BodyString(context.Record, "reconciliation"));
             foreach (JsonProperty fact in oldTarget.EnumerateObject())
             {
@@ -109,15 +109,36 @@ internal static class ChangeOperationRules
                 if (!target.TryGetProperty(fact.Name, out JsonElement kept) || CanonicalJson.Serialize(kept) != CanonicalJson.Serialize(fact.Value))
                     context.Error("operation.change-target", "A repository operation keeps every pinned target fact; a different head needs a new intent.");
             }
-            if (action is "change-push" or "change-merge" && EstateModel.BodyString(previous, "status") is "dispatched" or "uncertain" && !retry)
+            if (action is "change-push" or "change-merge" && previousStatus is "dispatched" or "uncertain" && !retry)
             {
                 foreach (string field in new[] { "scan", "checks", "requiredChecks" })
                     if (previous.Body.TryGetProperty(field, out JsonElement old) && (!context.Record.Body.TryGetProperty(field, out JsonElement kept)
-                        || CanonicalJson.Serialize(old) != CanonicalJson.Serialize(kept)))
+                        || CanonicalJson.Serialize(old) != CanonicalJson.Serialize(kept)
+                        && !(field == "checks" && action == "change-merge" && previousStatus == "uncertain" && status == "observed-success"
+                            && Text(target, "mergeCommit") is string mergeCommit && Patterns.Commit.IsMatch(mergeCommit)
+                            && !PassingMergeChecks(head, required, old) && RestoresDispatchChecks(context.Model, previous, kept))))
                         context.Error("operation.change-evidence-kept", "A dispatched change retains the checks and scan on which it relied.");
             }
         }
     }
+
+    internal static bool PassingMergeChecks(string? head, IReadOnlyList<string>? required, JsonElement checks) =>
+        required is { Count: > 0 } && checks.ValueKind == JsonValueKind.Array
+        && required.All(name => checks.EnumerateArray().Any(check => Text(check, "name") == name))
+        && checks.EnumerateArray().All(check => Text(check, "head") == head && Text(check, "status") == "completed"
+            && Text(check, "conclusion") == "success");
+
+    internal static RecordEnvelope? LastMergeDispatch(EstateModel model, RecordEnvelope current) =>
+        model.Chain(current).Reverse().Select(id => model.ById[id]).FirstOrDefault(revision =>
+            EstateModel.BodyString(revision, "action") == "change-merge"
+            && EstateModel.BodyString(revision, "status") == "dispatched"
+            && EstateModel.BodyString(revision, "identity") == EstateModel.BodyString(current, "identity"));
+
+    // An uncertain retry can contain observations that never admitted a dispatch. A confirmed landing can replace
+    // those observations only with the exact checks recorded on the earlier dispatch.
+    private static bool RestoresDispatchChecks(EstateModel model, RecordEnvelope previous, JsonElement restored) =>
+        LastMergeDispatch(model, previous) is { } dispatch && dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
+        && CanonicalJson.Serialize(dispatched) == CanonicalJson.Serialize(restored);
 
     private static ProductChangeDeclaration? Declaration(RecordEnvelope product, JsonElement target)
     {
