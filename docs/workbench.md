@@ -7,7 +7,7 @@ and release submissions with an exact commit, expected product hash and visible 
 stops of the estate's runs and its history line from 0.9.2, plus presence prompts and work proposed for a goal
 from 0.9.3. In 0.9.4, Workbench added timed steps, decision steps, presence sessions and the operator act.
 In 0.9.5, it added run exposure in Goals, paired connections and desktop tasks from Remote. From 0.9.6 (FIX-204),
-the activity log shows which device the first presence prompt is waiting on, using the runtime's own words.
+the activity log names the device and shows that the action waits for the person's presence there, using the runtime's own words.
 From 0.8.2
 (FIX-39), a record stored while its companion publication was interrupted keeps its identity beside the
 recovery action in the assignment, review, acceptance and document-review views.

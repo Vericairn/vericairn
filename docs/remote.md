@@ -231,8 +231,8 @@ open the task in **From Remote**. If a connection check, such as the one when Re
 companion unavailable while that task form is open, Remote closes the form without preparing a task and shows the
 unavailable explanation from the companion's heading.
 
-When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version older than
-0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
+When a record collection has no page metadata, Remote still shows its text. If the runtime reports a version
+older than 0.9.5, Remote says item navigation requires a newer runtime. Otherwise it says the generator reports no pages.
 
 ## Desktop tasks
 
@@ -493,7 +493,7 @@ key can sign its own device record. The runtime records both devices for the sam
 the authority of the administrator who issued the code. The presence device's record says whether the runtime verified the
 requirement, and its admission names the request device it pairs with. If the runtime refuses either device, it records neither.
 If the phone cannot make the presence key (an iPhone without a passcode, an Android phone without a secure lock screen) or you
-decline the prompt, the phone pairs with its request key alone. A 0.9.5 runtime offers Remote 0.9.0 through 0.9.4 only a request
+decline the prompt, the phone pairs with its request key alone. A runtime from 0.9.5 on offers Remote 0.9.0 through 0.9.4 only a request
 key, even if the phone has a secure lock screen. The connection pins the runtime's identity.
 
 When you sign out from **Add estate** or **Preferences**, Remote returns to first pairing and hides the header Back and
