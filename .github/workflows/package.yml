@@ -164,6 +164,13 @@ jobs:
           fi
           dotnet run --configuration Release --project tools/Vericairn.DocsTool -- compare "$docs"
           echo "DOCS=$docs" >> "$GITHUB_ENV"
+      - name: Generate the surface coverage inventory
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p artifacts dist
+          dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- surface-coverage-inputs > artifacts/surface-coverage-inputs.json
+          python3 tools/surface_coverage.py --inputs artifacts/surface-coverage-inputs.json --output "dist/vericairn-$VERSION-surface-coverage.json"
       - name: Resolve the latest published API baselines
         timeout-minutes: 10
         run: python3 .github/scripts/api-baselines.py artifacts/api-baselines
@@ -337,6 +344,7 @@ jobs:
             echo
             echo "Documentation: vericairn-$VERSION-docs.zip is this release's documentation set (docs/releases/$VERSION in the repository): overview, installation and cold start, the operator's journeys, the command-line, API and record references, release notes and known limitations."
             echo "Release evidence: vericairn-$VERSION-companions.zip holds the build's readable reports (checksums, components, workflow actions, documentation contents and the frozen index) with the exact inputs they were generated from. Every file SHA256SUMS names is attached to this release."
+            echo "Cohesion qualification includes vericairn-$VERSION-surface-coverage.json, the checked inventory of operations and capabilities on each surface and the gaps for DESIGN-72. Its coverage statuses describe implementation and plans. The workflow run above records what the release build exercised."
             echo
             # MCP-07: the build's MCP tool definitions, each with its hints and SHA-256, and the set's SHA-256 initialize carries.
             dotnet artifacts/bin/Vericairn.DocsTool/release/vericairn-docs.dll mcp-tools

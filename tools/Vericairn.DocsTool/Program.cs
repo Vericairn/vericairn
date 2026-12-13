@@ -122,4 +122,8 @@ var mcpTools = new Command("mcp-tools", "Print this build's MCP tool definitions
 mcpTools.SetAction(parseResult => McpTools.Print(parseResult.GetValue(jsonOption)));
 root.Subcommands.Add(mcpTools);
 
+var surfaceCoverageInputs = new Command("surface-coverage-inputs", "Print the API operations, CLI commands and MCP tools from this build for the surface coverage inventory.");
+surfaceCoverageInputs.SetAction(_ => ReferenceSet.PrintSurfaceCoverageInputs());
+root.Subcommands.Add(surfaceCoverageInputs);
+
 return root.Parse(args).Invoke();
