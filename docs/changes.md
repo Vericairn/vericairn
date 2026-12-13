@@ -570,6 +570,9 @@ auto-merge. From 0.9.3 a target branch that requires a merge queue is entered
 through its queue instead, as [Required merge queues](#required-merge-queues-093)
 describes; before 0.9.3 such a repository refused the merge.
 A response that does not identify a confirmed merge commit remains uncertain.
+When the provider later confirms the exact pull request, head, target branch
+and merge commit, `changes observe` can use the head checks recorded before
+dispatch even if the provider can no longer read those checks.
 After a confirmed merge, another operation observes
 the target branch's push runs and jobs at that exact merge commit. It never
 substitutes the target branch's newest run. A known failure records an ask to
@@ -609,7 +612,7 @@ taken for the head, and the host may name none before it builds a group. The
 command then answers with `status` `dispatched`, `checkStatus` `queued` and
 `ok` false. A lost or unconfirmed receipt leaves the merge `uncertain`.
 
-`changes observe --operation <merge-id>` records the queue's outcome against the
+`changes observe --operation <merge-id> --by <principal-id>` records the queue's outcome against the
 same merge, each time in a new observation that reads the change's place in the
 queue first and its pull request after it, so a merge between the two reads
 shows as merged, never as an open change out of the queue:
@@ -626,7 +629,10 @@ shows as merged, never as an open change out of the queue:
   summary says which, with the host's reason token. A retry needs
   `--reconciliation`, fresh checks and a scanned push, and enqueues the same
   pinned head again; if the pull request reads merged at the pinned head by
-  then, the retry records that merge instead, sending nothing;
+  then, the retry sends nothing. It can record the merge if fresh head checks
+  pass. If those checks are unavailable, use
+  `changes observe --operation <merge-id> --by <principal-id>` to confirm the
+  landing with the original dispatch's recorded checks.
 - anything else, such as a change out of the queue with no removal dated after
   its dispatch while its pull request does not yet read merged, or with only an
   earlier removal: the merge is `uncertain`. It is never retried until a later
