@@ -26,11 +26,12 @@ namespace Vericairn.Cli;
 /// <param name="Warning">What still stands and exactly what to run, when something does.</param>
 internal sealed record RuntimeReplacement(string Outcome, ServingRuntime? Served, ServingRuntime? Started, string? Done, string? Warning);
 
-internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoint, HealthResponse?>? probe = null)
+internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoint, HealthResponse?>? probe = null,
+    DaemonOptions? serveOptions = null)
 {
     internal const string DaemonLogName = "daemon.log";
 
-    public int RuntimeServe(string root, bool loopback, bool detached = false)
+    public int RuntimeServe(string root, bool loopback, bool detached = false, string? serviceInvocation = null)
     {
         TextWriter? logWriter = null;
         TextWriter originalOut = Console.Out, originalError = Console.Error;
@@ -54,8 +55,8 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 Console.SetError(logWriter);
             }
 
-            DaemonEndpoint? existing = DaemonHost.Discover(root);
-            if (existing is not null && context.IsAlive(existing))
+            // The service host checks the publication itself before opening the live store.
+            if (serviceInvocation is null && DaemonHost.Discover(root) is { } existing && Probe(existing)?.Api == ApiVersion.Current)
             {
                 return context.Fail($"Daemon {existing.ProcessId} already serves this estate; one process owns an estate's live state.");
             }
@@ -63,7 +64,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
             using IDisposable interrupt = context.HandleInterrupt(stop.Cancel);
             using PosixSignalRegistration? hangup = IgnoreHangup();
-            var options = new DaemonOptions { Log = line => context.Output.WriteLine($"{RecordParser.FormatTimestamp(DateTimeOffset.UtcNow)} {line}") };
+            DaemonOptions options = (serveOptions ?? new()) with
+            {
+                Log = line => context.Output.WriteLine($"{RecordParser.FormatTimestamp(DateTimeOffset.UtcNow)} {line}"),
+                ServiceInvocation = serviceInvocation,
+            };
             DaemonHost host = DaemonHost.StartAsync(root, loopback: loopback, options: options, cancellationToken: context.CancellationToken).GetAwaiter().GetResult();
             context.Output.WriteLine($"vericairnd {CommandContext.VersionText()} serving {host.Service.Root}");
             context.Output.WriteLine($"  {host.Endpoint.Kind}  {host.Endpoint.Address}");
@@ -531,7 +536,8 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         }
     }
 
-    public int RuntimeInstall(string root, bool planOnly, bool json)
+    public int RuntimeInstall(string root, bool planOnly, bool json, ServicePlan? testPlan = null,
+        Func<IReadOnlyList<string>, ServiceCommandResult>? execute = null, TimeSpan? startupWait = null)
     {
         try
         {
@@ -546,11 +552,93 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 return Clean;
             }
 
-            ServicePlan plan = ServiceInstaller.PlanHereForInstall(root);
-            IReadOnlyList<string> log = ServiceInstaller.Install(plan, ServiceInstaller.LegacyPlanHere(root));
+            root = Path.GetFullPath(root);
+            string home = VericairnHome.Path();
+            EstateManifest manifest = ServingRuntime.Pin(root) ?? throw new InvalidOperationException("The selected estate manifest could not be read.");
+            string endpointFile = EstateLocations.EndpointFilePath(root, manifest.Estate, manifest.Profile, home);
+            LocalRuntimeOwner.Publication? published = LocalRuntimeOwner.ReadEndpoint(endpointFile);
+            if (published?.Endpoint is { } existing)
+            {
+                if (!LocalRuntimeOwner.CouldServe(existing, root, home, manifest))
+                    return InstallPreflightInconclusive(root, home, "The publication does not match the selected live store.");
+
+                (HealthResponse? health, string? refused) = ProbeInstall(existing, ServingRuntime.ProbeDeadline, context.CancellationToken);
+                if (LocalRuntimeOwner.ReadEndpoint(endpointFile) != published || !IsCurrentEstate(root, manifest))
+                    return InstallPreflightInconclusive(root, home, "The endpoint publication or the selected estate changed during the check.");
+                if (refused is not null)
+                    return context.Fail($"Unable to verify the daemon published for '{root}' in Vericairn home '{home}': {refused}");
+
+                if (health is not null && LocalRuntimeOwner.MatchesHealth(existing, health, manifest))
+                {
+                    if (!LocalRuntimeOwner.HomeIsVerified(existing, root, home, manifest))
+                    {
+                        if (LocalRuntimeOwner.HasLegacyDefaultAddress(existing))
+                            return context.Fail($"Daemon {health.ProcessId} answers this estate's legacy runtime endpoint. Verify its launch home before stopping it.\n"
+                                + $"If it resolves to the selected Vericairn home '{home}', use that home to stop a detached or foreground daemon with\n  {InstallCommand(health.Root, "stop")}\n"
+                                + $"Then retry from Vericairn home '{home}' with\n  {InstallCommand(root, "install")}");
+                        return context.Fail($"A daemon answers the selected endpoint, but its publication does not verify Vericairn home '{home}'. Check the serving daemon's home before retrying.");
+                    }
+
+                    string ownerHome = existing.VericairnHome ?? home;
+                    return context.Fail($"Daemon {health.ProcessId} already owns this estate's runtime endpoint "
+                        + $"in Vericairn home '{home}'. Use Vericairn home '{ownerHome}' for the recovery commands.\n"
+                        + $"For a detached or foreground daemon, stop it with\n  {InstallCommand(health.Root, "stop")}\n"
+                        + $"For a login-managed daemon, remove its registration with\n  {InstallCommand(health.Root, "uninstall")}\n"
+                        + $"Then retry from Vericairn home '{home}' with\n  {InstallCommand(root, "install")}");
+                }
+
+                if (health is not null || !LocalRuntimeOwner.ProcessIsAbsent(existing.ProcessId))
+                    return InstallPreflightInconclusive(root, home, $"Could not confirm that the publication for process {existing.ProcessId} is stale.");
+            }
+
+            context.CancellationToken.ThrowIfCancellationRequested();
+            ServicePlan plan = testPlan ?? ServiceInstaller.PlanHereForInstall(root, manifest.Estate);
+            if (plan.EstateId != manifest.Estate)
+                return context.Fail("The service plan does not match the selected estate.");
+            if (LocalRuntimeOwner.ReadEndpoint(endpointFile) != published || !IsCurrentEstate(root, manifest))
+                return InstallPreflightInconclusive(root, home, "The endpoint publication or the selected estate changed during the check.");
+
+            IReadOnlyList<string> log;
+            try
+            {
+                log = ServiceInstaller.Install(plan, ServiceInstaller.LegacyPlanHere(root, manifest.Estate), execute);
+            }
+            catch (ServiceStartException exception)
+            {
+                return InstallStartFailed($"The service manager's start command for '{plan.Label}' failed. {exception.Message}", plan, root, execute,
+                    plan.Platform == "macos" ? "The service definition remains in place."
+                    : "The registration remains in place.");
+            }
+
+            HealthResponse? serving;
+            try
+            {
+                serving = AwaitInstalledRuntime(plan, root, home, manifest, endpointFile, execute, startupWait ?? TimeSpan.FromSeconds(30));
+                context.CancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException exception) when (context.CancellationToken.IsCancellationRequested)
+            {
+                context.Error.WriteLine($"The service manager accepted the start request for '{plan.Label}'. Its registration remains in place and the service may still start. "
+                    + $"Check the runtime in Vericairn home '{home}' with\n  {InstallCommand(root, "status")}");
+                throw new ClientCancelledException(true, context.CancellationToken, exception);
+            }
+
+            if (serving is null)
+            {
+                return InstallStartFailed($"The service manager accepted the start request for '{plan.Label}', but its runtime did not start serving "
+                    + $"'{root}' in Vericairn home '{home}'.", plan, root, execute, "The registration remains in place.");
+            }
+
             if (json)
             {
-                context.Output.WriteLine(JsonSerializer.Serialize(new { installed = plan.Label, unit = plan.UnitPath, log }));
+                context.Output.WriteLine(JsonSerializer.Serialize(new
+                {
+                    installed = plan.Label,
+                    unit = plan.UnitPath,
+                    log,
+                    processId = serving.ProcessId,
+                    vericairnHome = home,
+                }));
             }
             else
             {
@@ -559,7 +647,8 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                     context.Output.WriteLine(line);
                 }
 
-                context.Output.WriteLine($"installed {plan.Label}: the runtime starts at login and restarts after failure; remove it with 'vericairn runtime uninstall'.");
+                context.Output.WriteLine($"installed {plan.Label}: daemon {serving.ProcessId} serves {root} in Vericairn home '{home}'.");
+                context.Output.WriteLine("The runtime starts at login and restarts after failure; remove it with 'vericairn runtime uninstall'.");
             }
 
             return Clean;
@@ -568,6 +657,91 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         {
             return context.Fail(exception.Message);
         }
+    }
+
+    private int InstallPreflightInconclusive(string root, string home, string detail) =>
+        context.Fail($"Unable to verify whether a daemon serves '{root}' in Vericairn home '{home}'. {detail} Check the runtime before retrying.");
+
+    private static bool IsCurrentEstate(string root, EstateManifest manifest) =>
+        ServingRuntime.Pin(root) is { } current && current.Estate == manifest.Estate && current.Profile == manifest.Profile;
+
+    private int InstallStartFailed(string message, ServicePlan plan, string root,
+        Func<IReadOnlyList<string>, ServiceCommandResult>? execute, string recovery)
+    {
+        string inspect = plan.Platform switch
+        {
+            "macos" => $"launchctl print {ShellArgument(plan.Lookup[^1])}",
+            "linux" => $"systemctl --user show -p ExecStart -p Environment -p FragmentPath {ShellArgument(plan.Label + ".service")}",
+            _ => $"schtasks /Query /TN {ShellArgument(plan.Label)} /XML",
+        };
+
+        return context.Fail($"{message}\n{ServiceInstaller.StartupDiagnostics(plan, execute, context.CancellationToken)}\n"
+            + $"{recovery} Inspect the manager's registration with\n  {inspect}\n"
+            + $"Remove the registration through the service manager only if its effective action names checkout '{root}', "
+            + $"Vericairn home '{plan.VericairnHome}' and service invocation '{plan.ServiceInvocation}'. "
+            + (plan.Platform == "windows" ? "The action carries the home in its encoded --service-home argument.\n" : "\n")
+            + $"Remove the saved definition '{plan.UnitPath}' only after independently verifying the same checkout, home and invocation in that file "
+            + "and confirming a different registration does not use it.");
+    }
+
+    private static string InstallCommand(string root, string operation) =>
+        $"vericairn --estate {ShellArgument(root)} runtime {operation}";
+
+    // Single quotes preserve literal arguments in the platform's shell.
+    private static string ShellArgument(string argument) => "'" + (OperatingSystem.IsWindows()
+        ? argument.Replace("'", "''", StringComparison.Ordinal).Replace("‘", "‘‘", StringComparison.Ordinal).Replace("’", "’’", StringComparison.Ordinal)
+        : argument.Replace("'", "'\\''", StringComparison.Ordinal)) + "'";
+
+    private (HealthResponse? Health, string? Refused) ProbeInstall(DaemonEndpoint endpoint, TimeSpan timeout, CancellationToken cancellationToken) =>
+        probe is null ? ServingRuntime.Probe(endpoint, cancellationToken, timeout) : (probe(endpoint), null);
+
+    private HealthResponse? AwaitInstalledRuntime(ServicePlan plan, string root, string home, EstateManifest manifest, string endpointFile,
+        Func<IReadOnlyList<string>, ServiceCommandResult>? execute, TimeSpan wait)
+    {
+        string invocation = plan.ServiceInvocation ?? throw new InvalidOperationException("The service plan has no invocation id.");
+        if (wait <= TimeSpan.Zero)
+            return null;
+
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        startup.CancelAfter(wait);
+        var elapsed = Stopwatch.StartNew();
+        TimeSpan pollInterval = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            for (TimeSpan remaining = wait; remaining > TimeSpan.Zero; remaining = wait - elapsed.Elapsed)
+            {
+                startup.Token.ThrowIfCancellationRequested();
+                if (DaemonHost.DiscoverServiceAt(endpointFile, invocation) is { VericairnHome: not null } endpoint
+                    && LocalRuntimeOwner.CouldServe(endpoint, root, home, manifest) && VericairnHome.SamePath(endpoint.Root, root)
+                    && ProbeInstall(endpoint, remaining, startup.Token).Health is { } health && health.Api == ApiVersion.Current
+                    && LocalRuntimeOwner.MatchesHealth(endpoint, health, manifest)
+                    && IsCurrentEstate(root, manifest)
+                    && ServiceOwnership.OwnsProcess(plan, health.ProcessId, execute, startup.Token))
+                {
+                    remaining = wait - elapsed.Elapsed;
+                    if (remaining > TimeSpan.Zero && ProbeInstall(endpoint, remaining, startup.Token).Health is { } confirmed
+                        && confirmed.Api == ApiVersion.Current && confirmed.StartedAt == health.StartedAt
+                        && LocalRuntimeOwner.MatchesHealth(endpoint, confirmed, manifest)
+                        && DaemonHost.DiscoverServiceAt(endpointFile, invocation) == endpoint
+                        && IsCurrentEstate(root, manifest) && elapsed.Elapsed < wait)
+                    {
+                        startup.Token.ThrowIfCancellationRequested();
+                        return confirmed;
+                    }
+                }
+
+                remaining = wait - elapsed.Elapsed;
+                if (remaining > TimeSpan.Zero)
+                    Task.Delay(remaining < pollInterval ? remaining : pollInterval,
+                        startup.Token).GetAwaiter().GetResult();
+            }
+        }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested && startup.IsCancellationRequested)
+        {
+            // The startup budget expired before ownership and readiness could be confirmed.
+        }
+
+        return null;
     }
 
     public int RuntimeUninstall(string root, bool json)

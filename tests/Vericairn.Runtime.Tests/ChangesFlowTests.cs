@@ -793,6 +793,170 @@ public sealed class ChangesFlowTests
     }
 
     [Fact]
+    public void ObservingAnUncertainMergeRecordsTheLandingWithoutANewIntent()
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.Uncertain = true;
+        ChangeResponse first = f.Service.ChangesMerge(f.Merge);
+        Assert.Equal("uncertain", first.Status);
+        f.Reopen();
+
+        var observe = new ChangesObserveRequest(first.Operation!.Id, f.Estate.OperatorId);
+        ChangeResponse pending = f.Service.ChangesObserve(observe);
+        Assert.False(pending.Ok);
+        Assert.Equal("uncertain", pending.Status);
+
+        f.Provider.Memory.Merge("Example/widget", f.Merge.PullRequest, Head);
+        f.Provider.HeadCheckReadFails = true;
+        ChangeResponse settled = f.Service.ChangesObserve(observe);
+        Assert.True(settled.Ok, settled.Message);
+        Assert.Equal((first.Identity, "observed-success", "passed", Merged),
+            (settled.Identity, settled.Status, settled.CheckStatus, settled.MergeCommit));
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope intent = Assert.Single(model.OfType("operation"), o => o.Supersedes is null && EstateModel.BodyString(o, "action") == "change-merge");
+        Assert.Contains(first.Operation.Id, model.Chain(model.ById[settled.Operation!.Id]));
+        Assert.Equal(settled.Operation.Id, model.Latest(intent).Id);
+        Assert.Equal(1, f.Provider.Calls);
+        Assert.Equal(1, f.Provider.Memory.Effects);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void ObservingAnUncertainMergeKeepsItsPinWhenTheProviderReturnsAnotherPullRequest()
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.AfterEffect = () => throw new IOException("The receipt was interrupted.");
+        ChangeResponse first = f.Service.ChangesMerge(f.Merge);
+        Assert.Equal("uncertain", first.Status);
+        f.Provider.ObservedPullNumber = "2";
+
+        ChangeResponse observed = f.Service.ChangesObserve(new(first.Operation!.Id, f.Estate.OperatorId));
+
+        Assert.False(observed.Ok);
+        Assert.Equal(("uncertain", f.Merge.PullRequest), (observed.Status, observed.PullRequest));
+        Assert.Null(observed.MergeCommit);
+        Assert.Equal(first.Operation.Id, f.Current("change-merge").Id);
+        Assert.Null(f.Provider.ObservedTarget);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObservingAnUncertainMergeRejectsALandingOnAnotherTarget(bool queued)
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.Memory.QueueRequired = queued;
+        f.Provider.AfterEffect = () => throw new IOException("The receipt was interrupted.");
+        ChangeResponse first = f.Service.ChangesMerge(f.Merge);
+        Assert.Equal("uncertain", first.Status);
+
+        const string destination = "Example/widget";
+        string number = f.Merge.PullRequest;
+        if (queued) f.Provider.Memory.SettleQueue(destination, number, "merged");
+        PullRequestObservation landing = Assert.IsType<PullRequestObservation>(f.Provider.Memory.Observe(destination, number));
+        Assert.Equal((number, Head, "main", "merged", Merged),
+            (landing.Number, landing.Head, landing.Target, landing.State, landing.MergeCommit));
+        f.Provider.Memory.Set(destination, landing with { Target = "release" });
+
+        ChangeResponse observed = f.Service.ChangesObserve(new(first.Operation!.Id, f.Estate.OperatorId));
+
+        Assert.Equal("uncertain", observed.Status);
+        Assert.False(observed.Ok);
+        Assert.Null(observed.MergeCommit);
+        Assert.Equal(first.Operation.Id, f.Current("change-merge").Id);
+        Assert.Null(f.Provider.ObservedTarget);
+        JsonElement evidence = f.Service.Session.Load().ById[observed.Observation!.Id].Body.GetProperty("target");
+        Assert.Equal("release", evidence.GetProperty("observedTarget").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACompletedQueuedMergeIsRecoveredWhenItsQueuePositionCannotBeRead(bool queueReadFails)
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.Memory.QueueRequired = true;
+        f.Provider.AfterEffect = () => throw new IOException("The receipt was interrupted.");
+        ChangeResponse first = f.Service.ChangesMerge(f.Merge);
+        Assert.Equal("uncertain", first.Status);
+        f.Provider.AfterEffect = null;
+        f.Provider.Memory.SettleQueue("Example/widget", "1", "merged");
+        f.Provider.QueueUnavailable = true;
+        f.Provider.QueueReadFails = queueReadFails;
+
+        ChangeResponse found = f.Service.ChangesObserve(new(first.Operation!.Id, f.Estate.OperatorId));
+        Assert.True(found.Ok, found.Message);
+        Assert.Equal(("observed-success", "passed", Merged), (found.Status, found.CheckStatus, found.MergeCommit));
+        Assert.Equal(Merged, f.Provider.ObservedQueuedTarget);
+        EstateModel model = f.Service.Session.Load();
+        Assert.Contains(first.Operation.Id, model.Chain(model.ById[found.Operation!.Id]));
+        Assert.Single(model.OfType("operation"), operation =>
+            operation.Supersedes is null && EstateModel.BodyString(operation, "action") == "change-merge");
+        Assert.Equal(1, f.Provider.Memory.Effects);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueueEvidenceForAnotherPullRequestCannotSettleTheOriginalMerge(bool wrongRemoval)
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.Memory.QueueRequired = true;
+        ChangeResponse enqueued = f.Service.ChangesMerge(f.Merge);
+        Assert.Equal("dispatched", enqueued.Status);
+        string removedAt = DateTimeOffset.UtcNow.AddSeconds(1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        f.Provider.QueueHost = new GitHubPullRequestProvider(info =>
+        {
+            string query = info.ArgumentList.Single(a => a.StartsWith("query=", StringComparison.Ordinal));
+            object pull = query.Contains("timelineItems", StringComparison.Ordinal)
+                ? new { number = 2, timelineItems = new { nodes = new[] { new { createdAt = removedAt, reason = "FAILED_CHECKS" } } } }
+                : new { number = wrongRemoval ? 1 : 2, headRefOid = Head, isMergeQueueEnabled = true,
+                    mergeQueueEntry = wrongRemoval ? null : new { state = "UNMERGEABLE", headCommit = (object?)null } };
+            return new(ProcessOutcome.Exited, true, 0,
+                JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = pull } } }), string.Empty);
+        });
+        var observe = new ChangesObserveRequest(enqueued.Operation!.Id, f.Estate.OperatorId);
+
+        ChangeResponse pending = f.Service.ChangesObserve(observe);
+
+        Assert.Equal(("uncertain", "uncertain", false), (pending.Status, pending.CheckStatus, pending.Ok));
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", Head, "merged", Merged, Checks(Head)));
+        Assert.True(f.Service.ChangesObserve(observe).Ok);
+        Assert.Equal(1, f.Provider.Memory.Effects);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObservingAfterARefusedQueueRetryRecoversTheLanding(bool queueReadFails)
+    {
+        using var f = new Fixture();
+        f.SeedPull();
+        f.Provider.Memory.QueueRequired = true;
+        ChangeResponse queued = f.Service.ChangesMerge(f.Merge);
+        f.Provider.Memory.SettleQueue("Example/widget", "1", "removed", "MANUAL");
+        ChangeResponse failed = f.Service.ChangesObserve(new(queued.Operation!.Id, f.Estate.OperatorId));
+        Assert.Equal("known-failure", failed.Status);
+        // The merge is confirmed, but the retry cannot rely on a complete inventory of the earlier head's checks.
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", Head, "merged", Merged, []));
+        f.Provider.QueueReadFails = queueReadFails;
+
+        ChangeResponse retry = f.Service.ChangesMerge(f.Merge with { Reconciliation = "The removal was resolved." });
+        Assert.False(retry.Ok);
+        ChangeResponse found = f.Service.ChangesObserve(new(failed.Operation!.Id, f.Estate.OperatorId));
+        Assert.True(found.Ok, found.Message);
+        Assert.Equal(Merged, found.MergeCommit);
+        Assert.Equal(1, f.Provider.Memory.Effects);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void OnlyAnExplicitOperatorReconciliationAllowsRetryOfAnUnconfirmedEffect()
     {
         using var f = new Fixture();
@@ -986,7 +1150,7 @@ public sealed class ChangesFlowTests
         {
             string query = info.ArgumentList.Single(a => a.StartsWith("query=", StringComparison.Ordinal));
             object answer = query.Contains("timelineItems", StringComparison.Ordinal)
-                ? new { data = new { repository = new { pullRequest = new { timelineItems = new { nodes = removedAt is null ? [] : new[] { new { createdAt = removedAt, reason } } } } } } }
+                ? new { data = new { repository = new { pullRequest = new { number = 1, timelineItems = new { nodes = removedAt is null ? [] : new[] { new { createdAt = removedAt, reason } } } } } } }
                 : new { data = new { repository = new { pullRequest = new { id = "PR_kwDOexample", number = 1, headRefOid = Head, isMergeQueueEnabled = true,
                     mergeQueueEntry = queued ? new { state = "AWAITING_CHECKS", headCommit = new { oid = Merged } } : null } } } };
             return new(ProcessOutcome.Exited, true, 0, JsonSerializer.Serialize(answer), string.Empty);
@@ -1038,7 +1202,7 @@ public sealed class ChangesFlowTests
     [Theory]
     [InlineData("closed")]
     [InlineData("head-moved")]
-    public void AClosedPullRequestOrAMovedHeadSettlesAQueuedMergeUnmerged(string kind)
+    public void AClosedPullRequestOrAMovedHeadNeedsACompleteQueueReadToSettleUnmerged(string kind)
     {
         using var f = new Fixture();
         f.SeedPull();
@@ -1048,9 +1212,21 @@ public sealed class ChangesFlowTests
         f.Provider.Memory.Set("Example/widget", kind == "closed"
             ? new("1", "work/change", "main", Head, "closed", null, Checks(Head))
             : new("1", "work/change", "main", Basis, "open", null, Checks(Basis)));
-        ChangeResponse observed = f.Service.ChangesObserve(new(queued.Operation!.Id, f.Estate.OperatorId));
+        var observe = new ChangesObserveRequest(queued.Operation!.Id, f.Estate.OperatorId);
+        f.Provider.QueueReadFails = true;
+        ChangeResponse pending = f.Service.ChangesObserve(observe);
+        Assert.Equal(("uncertain", "uncertain", false), (pending.Status, pending.CheckStatus, pending.Ok));
+        Assert.Equal(queued.Identity, pending.Identity);
+        Assert.Null(pending.MergeCommit);
+        JsonElement evidence = f.Service.Session.Load().ById[pending.Observation!.Id].Body.GetProperty("target");
+        Assert.Equal(kind == "closed" ? "closed" : "open", evidence.GetProperty("state").GetString());
+        Assert.Equal("false", evidence.GetProperty("complete").GetString());
+
+        f.Provider.QueueReadFails = false;
+        ChangeResponse observed = f.Service.ChangesObserve(observe);
         Assert.Equal("known-failure", observed.Status);
         Assert.Contains(kind == "closed" ? "closed without its merge" : "head moved", observed.Message, StringComparison.Ordinal);
+        Assert.Equal(1, f.Provider.Memory.Effects);
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
@@ -1342,7 +1518,12 @@ public sealed class ChangesFlowTests
         internal bool Uncertain { get; set; }
         internal bool ReadUnavailable { get; set; }
         internal bool QueueUnavailable { get; set; }
+        internal bool QueueReadFails { get; set; }
         internal bool ObserveAlreadyCoveredTarget { get; set; }
+        internal bool UseLegacyMergeReceipt { get; set; }
+        internal string? ObservedPullNumber { get; set; }
+        internal IPullRequestProvider? PullHost { get; set; }
+        internal bool HeadCheckReadFails { get; set; }
         internal int Calls { get; private set; }
         internal string? MergedHead { get; private set; }
         internal string? ObservedTarget { get; private set; }
@@ -1356,13 +1537,30 @@ public sealed class ChangesFlowTests
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
         {
             Read();
-            PullRequestObservation? pull = Memory.Observe(destination, numberOrBranch);
+            if (HeadCheckReadFails) throw new ProviderRefusedException("Head checks unavailable.");
+            return ApplyPullFixture((PullHost ?? Memory).Observe(destination, numberOrBranch));
+        }
+        public PullRequestObservation? ObserveOutcome(string destination, string numberOrBranch)
+        {
+            Read();
+            return ApplyPullFixture((PullHost ?? Memory).ObserveOutcome(destination, numberOrBranch));
+        }
+        private PullRequestObservation? ApplyPullFixture(PullRequestObservation? pull)
+        {
+            if (pull is not null && ObservedPullNumber is { } number) pull = pull with { Number = number };
             return ObserveAlreadyCoveredTarget && pull is { TargetHead: null } ? pull with { TargetHead = pull.Head } : pull;
         }
-        public ChangeReceipt Merge(string destination, string number, string head)
-        { Effect("change-merge"); MergedHead = head; ChangeReceipt result = Memory.Merge(destination, number, head); AfterEffect?.Invoke(); return result; }
-        public ChangeReceipt Merge(string destination, string number, string head, string message)
-        { Effect("change-merge"); MergedHead = head; ChangeReceipt result = Memory.Merge(destination, number, head, message); AfterEffect?.Invoke(); return result; }
+        public ChangeReceipt Merge(string destination, string number, string head) => MergeChange(destination, number, head, message: null);
+        public ChangeReceipt Merge(string destination, string number, string head, string message) => MergeChange(destination, number, head, message);
+        private ChangeReceipt MergeChange(string destination, string number, string head, string? message)
+        {
+            Effect("change-merge");
+            MergedHead = head;
+            IPullRequestProvider provider = PullHost ?? Memory;
+            ChangeReceipt result = message is null ? provider.Merge(destination, number, head) : provider.Merge(destination, number, head, message);
+            AfterEffect?.Invoke();
+            return UseLegacyMergeReceipt ? new(result.PullRequest, result.MergeCommit) : result;
+        }
         public TargetObservation ObserveTarget(string destination, string branch, string commit)
         { Read(); ObservedTarget = commit; return Memory.ObserveTarget(destination, branch, commit); }
         internal string? EnqueuedHead { get; private set; }
@@ -1373,6 +1571,7 @@ public sealed class ChangesFlowTests
         public MergeQueueObservation ObserveQueue(string destination, string number)
         {
             Read();
+            if (QueueReadFails) throw new ProviderRefusedException("Queue observation unavailable.");
             MergeQueueObservation place = (QueueHost ?? Memory).ObserveQueue(destination, number);
             return QueueUnavailable ? place with { Complete = false } : place;
         }

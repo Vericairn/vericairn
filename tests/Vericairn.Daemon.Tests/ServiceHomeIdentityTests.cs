@@ -78,15 +78,22 @@ public sealed class ServiceHomeIdentityTests
         try
         {
             Environment.SetEnvironmentVariable(variable, home);
-            string planned = ServiceInstaller.PlanHere(estate.Root).Label;
+            ServicePlan preview = ServiceInstaller.PlanHere(estate.Root);
             Assert.False(Directory.Exists(home));
-            Assert.Equal(planned, ServiceInstaller.PlanHereForInstall(estate.Root).Label);
+            ServicePlan install = ServiceInstaller.PlanHereForInstall(estate.Root);
+            Assert.Equal(preview.Label, install.Label);
+            Assert.Null(preview.ServiceInvocation);
+            Assert.True(Guid.TryParseExact(install.ServiceInvocation, "N", out _));
+            Assert.Contains(ServiceInstaller.ServiceInvocationOption, install.UnitContent, StringComparison.Ordinal);
+            Assert.Contains(install.ServiceInvocation!, install.UnitContent, StringComparison.Ordinal);
             Assert.True(Directory.Exists(home));
 
             if (Directory.Exists(alias))
             {
                 Environment.SetEnvironmentVariable(variable, alias);
-                Assert.Equal(planned, ServiceInstaller.PlanHereForInstall(estate.Root).Label);
+                ServicePlan retry = ServiceInstaller.PlanHereForInstall(estate.Root);
+                Assert.Equal(preview.Label, retry.Label);
+                Assert.NotEqual(install.ServiceInvocation, retry.ServiceInvocation);
             }
         }
         finally
