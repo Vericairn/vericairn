@@ -31,6 +31,8 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 RequireChangeStopOperator(model, request.By);
                 stopped = FindStoppedChange(model, request.Operation);
+                if (OperatorReviewStop(stopped))
+                    throw new ProviderRefusedException("Resume the original operator record command for this action review.");
                 if (DuplicateChangeStopRequests(model, stopped) is { } problem)
                     return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
                 RequireChangeAuthority(request.By);
@@ -98,16 +100,22 @@ public sealed partial class EstateService
             throw new ProviderRefusedException("This merge is waiting for a review of the exact incoming range. Record the range review before retrying the merge.");
         if (DuplicateChangeStopRequests(model, stopped) is { } duplicate)
             throw new ProviderRefusedException(duplicate.Message);
+        string? reviewer = by;
+        if (OperatorReviewStop(stopped))
+        {
+            if (stopped.By != by) throw new ProviderRefusedException("Resume the reviewed operator action as its original author.");
+            reviewer = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
+        }
         RecordEnvelope? root = OperatorRequestType.StopRequestRoots(model, stopped)
             .Where(candidate => model.Counts(candidate) && candidate.By == stopped.By && EstateModel.BodyString(candidate, "askedBy") == stopped.By
-                && EstateModel.BodyString(candidate, "to") == by)
+                && EstateModel.BodyString(candidate, "to") == reviewer)
             .OrderBy(candidate => candidate.At, StringComparer.Ordinal).ThenBy(candidate => candidate.Id, StringComparer.Ordinal).FirstOrDefault();
         if (root is not null && model.Latest(root) is { } request && model.Counts(request))
         {
             ExposureOrigins origins = runAdmission.Origins(model);
             RecordEnvelope? approval = Requests.Closures(model, request).FirstOrDefault(close =>
-                close.Type == "operator-request-close" && close.By == by && close.Subject == request.Reference
-                && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(by, Roles.Operator, close)
+                close.Type == "operator-request-close" && close.By == reviewer && close.Subject == request.Reference
+                && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close)
                 && origins.CanCut(close));
             if (approval is not null) return approval;
         }
@@ -137,11 +145,13 @@ public sealed partial class EstateService
     }
 
     private ChangeClaim ClaimStoppedChange(EstateModel model, ChangeConfiguration configuration, string by, string identity,
-        string action, string name, string head, string stoppedOperation, byte[]? openingPayload)
+        string action, string name, string head, string stoppedOperation, byte[]? openingPayload, string? reconciliation)
     {
         RecordEnvelope stopped = FindStoppedChange(model, stoppedOperation);
         RecordEnvelope current = model.Latest(stopped);
-        RequireResumableChange(current);
+        bool retry = OperatorReviewStop(stopped) && EstateModel.BodyString(current, "status") == "known-failure"
+            && EstateModel.BodyString(current, "dispatchedAt") is not null && !string.IsNullOrWhiteSpace(reconciliation);
+        if (!retry) RequireResumableChange(current);
         string stoppedIdentity = EstateModel.BodyString(stopped, "identity")!;
         if (changeEffects.Contains(stoppedIdentity) || changeEffects.Contains(identity))
             throw new ProviderRefusedException("This effect is already in progress.");
@@ -177,10 +187,19 @@ public sealed partial class EstateService
             throw new ProviderRefusedException("Another unresolved intent names this branch or pull request. Reconcile it before resuming.");
         RecordEnvelope approval = RequireChangeStopApproval(model, stopped, by);
         JsonObject body = JsonNode.Parse(current.Body.GetRawText())!.AsObject();
-        if (EstateModel.BodyString(current, "status") == "known-failure")
+        RecordWritten written = new(current.ExpectedPath, current.Id, current.ComputedHash);
+        if (retry)
+        {
+            body["status"] = "uncertain";
+            body["dispatchedAt"] = Now();
+            body["reconciliation"] = reconciliation;
+            WriteOutcome attempt = NewRecord(new("operation", by, EstateServiceValues.Element(body), current.Subject!.ToString(), current.Id));
+            written = attempt.Written ?? throw new ChangeWriteException(attempt.Problem!);
+        }
+        else if (EstateModel.BodyString(current, "status") == "known-failure")
             body["reconciliation"] = "The earlier attempt failed before dispatch. The operator's reviewed stop still pins this intent.";
-        return new(configuration, by, body, new(current.ExpectedPath, current.Id, current.ComputedHash))
-            { StoppedIntent = stopped, StopApproval = approval, StopBaseIdentity = identity, OpeningPayload = openingPayload };
+        return new(configuration, by, body, written)
+            { StoppedIntent = stopped, StopApproval = approval, StopBaseIdentity = identity, OpeningPayload = openingPayload, PriorAttempt = retry ? current : null };
     }
 
     private static string ReplacementStopIdentity(string identity, string earlierId) => identity + ":exposure:" + earlierId;

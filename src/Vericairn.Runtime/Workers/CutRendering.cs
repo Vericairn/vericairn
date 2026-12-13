@@ -178,9 +178,14 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             if (request.Subject is { } target)
             {
                 if (Add(target.Id, target.Hash, target.Type) is not { } requested) return false;
-                if (requested.Type == "operation" && Text(Property(requested.Body, "target"), "contentHash") is string payload
-                    && !AddObject("Outward payload", payload,
+                if (requested.Type == "operation")
+                {
+                    JsonElement pins = Property(requested.Body, "target");
+                    if (Text(pins, "contentHash") is string payload && !AddObject("Outward payload", payload,
                         Text(requested.Body, "action") == "change-open" ? readOpening : null)) return false;
+                    if (Text(pins, "operatorRecord") is string actionRecord
+                        && (Text(pins, "operatorRecordHash") is not { } hash || Add(actionRecord, hash) is null)) return false;
+                }
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;
             return Items(request.Body, "content").All(item => Text(item, "kind") != "file" || AddObject(Text(item, "name"), Text(item, "hash")));
