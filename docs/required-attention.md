@@ -72,9 +72,18 @@ compact items point to the complete asks and state how many more are queued.
 Blocked goals, exhausted budgets and worker signals retain their existing
 workflow semantics. Worker signals can remain continuity concerns after an
 operation settles; settling an effect is not a disposition of every worker
-observation. From 0.9.0 a principal can acknowledge a notice, from Remote or Workbench: the acknowledgement is
-unsigned presentation state kept per principal, resolves nothing and clears when the notice changes. No expiry
-scheduler or dismissal state is added.
+observation. From 0.9.0 a principal can acknowledge a notice from Remote or Workbench. The acknowledgment is
+unsigned presentation state kept per principal and resolves nothing. It clears when a writable attention read
+observes that the notice is gone or has a different revision. An acknowledgment for a reminder occurrence stays
+saved while that occurrence is unavailable.
+
+From 0.9.6 (CODE-92), attention can reuse record content findings for display. Embedded human
+`status` presents acknowledgments that match the displayed notice's exact revision. When the display would
+clear a saved acknowledgment, status confirms any replayed findings involved by scanning only the affected
+record text from the same repository walk. An edited cache that reproduces the acknowledged revision can delay
+expiry until a trusted read observes the change. Standalone and journal-backed attention expire acknowledgments
+using findings the serving runtime scanned from the current record bytes. Explicit acknowledgments and
+independent event journal passes run fresh repository checks.
 
 ## Shared and structured surfaces
 

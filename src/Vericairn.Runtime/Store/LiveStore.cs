@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 
 namespace Vericairn.Runtime.Store;
@@ -16,6 +18,7 @@ namespace Vericairn.Runtime.Store;
 /// </summary>
 public sealed class LiveStore : IDisposable
 {
+    private const int RecordContentStorageVersion = 1;
     private readonly object connectionSync = new();
     private readonly SqliteConnection connection;
     private readonly SqliteReadSnapshot? readSnapshot;
@@ -23,6 +26,8 @@ public sealed class LiveStore : IDisposable
     private FileSnapshot? snapshot;
     private long snapshotVersion;
     private long filesRead;
+    private long recordContentRowsRead;
+    private bool recordContentStorageCurrent;
     // Numbers every snapshot taken in this process, so a snapshot's number says which records it holds whichever store took it.
     private static long snapshots;
 
@@ -30,6 +35,11 @@ public sealed class LiveStore : IDisposable
     internal long FilesRead
     {
         get { lock (connectionSync) return filesRead; }
+    }
+
+    internal long RecordContentRowsRead
+    {
+        get { lock (connectionSync) return recordContentRowsRead; }
     }
 
     /// <summary>Opens (creating when needed) the live store database.</summary>
@@ -60,6 +70,7 @@ public sealed class LiveStore : IDisposable
             Execute("PRAGMA journal_mode = WAL;");
             Execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, bytes BLOB NOT NULL);");
             Execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+            if (!transient) ForgetLegacyRecordContentText();
         }
         catch (SqliteException exception)
         {
@@ -80,6 +91,180 @@ public sealed class LiveStore : IDisposable
         if (new FileInfo(snapshot.Path).Length != length || ContentHash.Sha256File(snapshot.Path) != digest) return null;
         using var store = new LiveStore(snapshot.Path, readOnly: true, transient: false, profile: null, verifiedExport: snapshot);
         return store.Files();
+    }
+
+    private void ForgetLegacyRecordContentText()
+    {
+        try
+        {
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandTimeout = 1;
+            command.CommandText = "PRAGMA user_version;";
+            recordContentStorageCurrent = (long)command.ExecuteScalar()! >= RecordContentStorageVersion;
+            if (recordContentStorageCurrent) return;
+            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'record_content_checks';";
+            if (command.ExecuteScalar() is null) return;
+
+            command.CommandText = "PRAGMA secure_delete = ON;";
+            command.ExecuteNonQuery();
+            int removed;
+            using (SqliteTransaction transaction = connection.BeginTransaction(deferred: true))
+            {
+                command.Transaction = transaction;
+                removed = ForgetLegacyRecordContentText(command);
+                transaction.Commit();
+            }
+            recordContentStorageCurrent = true;
+            if (removed == 0) return;
+
+            TruncateRecordContentWal(command);
+        }
+        catch (SqliteException)
+        {
+            // A cache repair can be retried when a busy store is reopened. Legacy rows cannot be replayed by this scanner.
+        }
+    }
+
+    private static int ForgetLegacyRecordContentText(SqliteCommand command)
+    {
+        // Version 1 of the provisional scanner stored literal key paths and spacing tokens. Erase those rows securely
+        // once so even a later database export cannot copy them from SQLite's free pages.
+        command.CommandText = """
+            DELETE FROM record_content_checks WHERE scanner_version = 1
+                AND (instr(findings, '"Code":"secrets.key"') > 0 OR instr(findings, '"Code":"writing.spacing"') > 0);
+            """;
+        int removed = command.ExecuteNonQuery();
+        command.CommandText = FormattableString.Invariant($"PRAGMA user_version = {RecordContentStorageVersion};");
+        command.ExecuteNonQuery();
+        return removed;
+    }
+
+    private static void TruncateRecordContentWal(SqliteCommand command)
+    {
+        command.Transaction = null;
+        command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+        command.ExecuteNonQuery();
+    }
+
+    internal RecordContentCheckReader OpenRecordContentChecks(bool snapshot = false) =>
+        snapshot ? new RecordContentCheckReader(Path) : new RecordContentCheckReader(this);
+
+    internal sealed class RecordContentCheckReader : IDisposable
+    {
+        private readonly string? snapshotSource;
+        private LiveStore? store;
+        private SqliteCommand? command;
+        private bool unavailable;
+
+        internal RecordContentCheckReader(LiveStore store) => this.store = store;
+
+        internal RecordContentCheckReader(string snapshotSource) => this.snapshotSource = snapshotSource;
+
+        internal string? Read(string digest)
+        {
+            if (unavailable) return null;
+            if (store is null)
+            {
+                // Do not copy the database when the session can answer the entire walk from its parse cache.
+                try
+                {
+                    if (snapshotSource is string path && File.Exists(path)) store = new LiveStore(path, readOnly: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // A missing or unusable cache can always be replaced by a scan.
+                }
+
+                if (store is null)
+                {
+                    unavailable = true;
+                    return null;
+                }
+            }
+
+            lock (store.connectionSync)
+            {
+                try
+                {
+                    if (command is null)
+                    {
+                        command = store.connection.CreateCommand();
+                        command.CommandTimeout = 1;
+                        command.CommandText = "SELECT findings FROM record_content_checks WHERE scanner_version = $version AND digest = $digest;";
+                        command.Parameters.AddWithValue("$version", EstateChecks.RecordContentScannerVersion);
+                        command.Parameters.Add("$digest", SqliteType.Text);
+                        command.Prepare();
+                    }
+
+                    command.Parameters["$digest"].Value = digest;
+                    string? findings = command.ExecuteScalar() as string;
+                    if (findings is not null) store.recordContentRowsRead++;
+                    return findings;
+                }
+                catch (SqliteException)
+                {
+                    // Older live stores have no table. If SQLite fails, scan for the rest of this pass.
+                    unavailable = true;
+                    return null;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (store is null) return;
+            lock (store.connectionSync) command?.Dispose();
+            if (snapshotSource is not null) store.Dispose();
+        }
+    }
+
+    internal void StoreRecordContentChecks(Dictionary<string, EstateChecks.RecordContentScan> checks)
+    {
+        if (checks.Count == 0) return;
+        Guard(() =>
+        {
+            try
+            {
+                using SqliteCommand command = connection.CreateCommand();
+                command.CommandTimeout = 1;
+                if (!recordContentStorageCurrent)
+                {
+                    command.CommandText = "PRAGMA secure_delete = ON;";
+                    command.ExecuteNonQuery();
+                }
+                using SqliteTransaction transaction = connection.BeginTransaction(deferred: true);
+                command.Transaction = transaction;
+                command.CommandText = """
+                    CREATE TABLE IF NOT EXISTS record_content_checks (
+                        scanner_version INTEGER NOT NULL, digest TEXT NOT NULL, findings TEXT NOT NULL,
+                        PRIMARY KEY (scanner_version, digest)
+                    );
+                    """;
+                command.ExecuteNonQuery();
+                int removed = recordContentStorageCurrent ? 0 : ForgetLegacyRecordContentText(command);
+                command.CommandText = "INSERT OR REPLACE INTO record_content_checks (scanner_version, digest, findings) VALUES ($version, $digest, $findings);";
+                command.Parameters.AddWithValue("$version", EstateChecks.RecordContentScannerVersion);
+                SqliteParameter digest = command.Parameters.Add("$digest", SqliteType.Text);
+                SqliteParameter findings = command.Parameters.Add("$findings", SqliteType.Text);
+                command.Prepare();
+                foreach ((string hash, EstateChecks.RecordContentScan scan) in checks)
+                {
+                    digest.Value = hash;
+                    Finding[] content = scan.Stored;
+                    findings.Value = content.Length == 0 ? "[]" : JsonSerializer.Serialize(content);
+                    command.ExecuteNonQuery();
+                }
+                transaction.Commit();
+                recordContentStorageCurrent = true;
+                if (removed != 0) TruncateRecordContentWal(command);
+            }
+            catch (SqliteException)
+            {
+                // The view already has its findings. Future sessions can refill the cache.
+            }
+
+            return true;
+        });
     }
 
     /// <summary>A metadata value, or null.</summary>
@@ -106,6 +291,17 @@ public sealed class LiveStore : IDisposable
         return (IReadOnlyList<string>)keys;
     });
 
+    internal Dictionary<string, string> MetaValues(string prefix) => Guard(() =>
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT key, value FROM meta WHERE substr(key, 1, length($prefix)) = $prefix;";
+        command.Parameters.AddWithValue("$prefix", prefix);
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read()) values.Add(reader.GetString(0), reader.GetString(1));
+        return values;
+    });
+
     /// <summary>Sets a metadata value.</summary>
     public void SetMeta(string key, string value) => Guard(() => WriteMeta(key, value, null));
 
@@ -116,6 +312,23 @@ public sealed class LiveStore : IDisposable
         int affected = WriteMeta(key, update(ReadMeta(key, transaction)), transaction);
         transaction.Commit();
         return affected;
+    });
+
+    // The callback may be repeated with newer metadata and must have no side effects.
+    internal T UpdateMetaIfChanged<T>(string key, Func<string?, (string? Value, T Result)> update) => Guard(() =>
+    {
+        string? current = ReadMeta(key, null);
+        (string? value, T result) = update(current);
+        if (value is null || value == current) return result;
+
+        // Take the writer lock only for a candidate change. Reconsider it if another process updated this key meanwhile.
+        using SqliteTransaction transaction = connection.BeginTransaction();
+        string? latest = ReadMeta(key, transaction);
+        if (latest != current) (value, result) = update(latest);
+        if (value is null || value == latest) return result;
+        WriteMeta(key, value, transaction);
+        transaction.Commit();
+        return result;
     });
 
     private int WriteMeta(string key, string value, SqliteTransaction? transaction)
