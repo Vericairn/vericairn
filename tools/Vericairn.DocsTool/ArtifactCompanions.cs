@@ -24,13 +24,16 @@ internal static partial class ReferenceSet
     private const string WorkflowRoot = "inputs/workflows/";
     private const string WorkflowInput = WorkflowRoot + "workflow-inputs.json";
     private static string SbomPath => "inputs/artifacts/vericairn-" + ReleaseVersion + "-sbom.cdx.json";
+    private static string FrozenManifestPath => "docs/releases/" + ReleaseVersion + "/manifest.json";
+    private static string DocumentationArchive => "vericairn-" + ReleaseVersion + "-docs.zip";
     private static string CompanionArchive => "vericairn-" + ReleaseVersion + "-companions.zip";
 
     private static void WriteArtifactCompanions(string directory, string artifacts, JsonObject companions)
     {
-        Dictionary<string, byte[]> retained = CaptureArtifacts(artifacts, Commit!);
+        Dictionary<string, byte[]> retained = CaptureArtifacts(artifacts, Commit!, out string manifestSource);
         foreach ((string path, byte[] bytes) in retained) WriteBytes(directory, path, bytes);
         companions["scope"] = "release";
+        companions["documentationManifestSource"] = manifestSource;
         companions["artifactInputs"] = Inputs(retained);
         foreach ((string name, string source, string[] paths) in ArtifactReaders(retained.Keys))
         {
@@ -41,7 +44,7 @@ internal static partial class ReferenceSet
         }
     }
 
-    private static Dictionary<string, byte[]> CaptureArtifacts(string artifacts, string commit)
+    private static Dictionary<string, byte[]> CaptureArtifacts(string artifacts, string commit, out string manifestSource)
     {
         var retained = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var observations = new JsonArray();
@@ -60,12 +63,57 @@ internal static partial class ReferenceSet
         retained[SbomPath] = ReadBytes(artifacts, Path.GetFileName(SbomPath));
         retained[FrozenIndex] = GitBytes(commit, "docs/releases/frozen-sha256.json");
         retained[ProductDocuments] = GitBytes(commit, "docs/releases/documents.json");
-        retained[SetManifest] = GitBytes(commit, "docs/releases/" + ReleaseVersion + "/manifest.json");
+        byte[]? frozenManifest = FrozenDocumentationManifest(commit, retained[FrozenIndex]);
+        manifestSource = frozenManifest is null ? DocumentationArchive : FrozenManifestPath;
+        retained[SetManifest] = frozenManifest ?? PackagedDocumentationManifest(artifacts);
         foreach (string path in GitPaths(commit).Where(p => (p.StartsWith("src/", StringComparison.Ordinal) || p.StartsWith("tools/", StringComparison.Ordinal)) && p.EndsWith("packages.lock.json", StringComparison.Ordinal)))
             retained["inputs/locks/" + path] = GitBytes(commit, path);
         foreach (string path in WorkflowPaths(commit)) retained[WorkflowRoot + path] = GitBytes(commit, path);
         retained[WorkflowInput] = CaptureWorkflow(retained, commit);
         return retained;
+    }
+
+    private static byte[]? FrozenDocumentationManifest(string commit, byte[] frozenIndex)
+    {
+        using JsonDocument index = JsonDocument.Parse(frozenIndex);
+        CompanionInput.CheckUnique(index.RootElement);
+        if (!index.RootElement.GetProperty("sets").TryGetProperty(ReleaseVersion, out JsonElement set)) return null;
+
+        byte[] manifest = GitBytes(commit, FrozenManifestPath);
+        if (Str(set, "manifest.json") != ContentHash.Sha256(manifest))
+            throw new InvalidOperationException("The documentation manifest differs from the frozen index: " + FrozenManifestPath + ".");
+        return manifest;
+    }
+
+    private static byte[] PackagedDocumentationManifest(string artifacts)
+    {
+        SafeDestination(artifacts, DocumentationArchive);
+        try
+        {
+            using ZipArchive archive = ZipFile.OpenRead(Path.Combine(artifacts, DocumentationArchive));
+            string member = ReleaseVersion + "/manifest.json";
+            ZipArchiveEntry[] matches = archive.Entries.Where(entry => entry.FullName == member).Take(2).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidOperationException("The documentation archive must contain exactly one " + member + ".");
+            using Stream source = matches[0].Open();
+            using var bytes = new MemoryStream();
+            CopyBounded(source, bytes, 64L * 1024 * 1024).GetAwaiter().GetResult();
+            byte[] manifest = bytes.ToArray();
+            CheckPackagedDocumentationManifest(manifest);
+            return manifest;
+        }
+        catch (InvalidDataException)
+        {
+            throw new InvalidOperationException("The packaged documentation manifest could not be read from " + DocumentationArchive + ".");
+        }
+    }
+
+    private static void CheckPackagedDocumentationManifest(byte[] manifest)
+    {
+        using JsonDocument document = JsonDocument.Parse(manifest);
+        CompanionInput.CheckUnique(document.RootElement);
+        if (Str(document.RootElement, "format") != ManifestFormat || Str(document.RootElement, "version") != ReleaseVersion)
+            throw new InvalidOperationException("The packaged documentation manifest does not document this version.");
     }
 
     private static IEnumerable<(string Name, string Source, string[] Paths)> ArtifactReaders(IEnumerable<string> inputs)
@@ -99,13 +147,19 @@ internal static partial class ReferenceSet
         if (!expectedPaths.SetEquals(retained.Keys)) throw new InvalidOperationException("The complete retained artifact input inventory differs from the selected build.");
         Exact(FrozenIndex, "docs/releases/frozen-sha256.json");
         Exact(ProductDocuments, "docs/releases/documents.json");
-        Exact(SetManifest, "docs/releases/" + ReleaseVersion + "/manifest.json");
+        byte[]? frozenManifest = FrozenDocumentationManifest(commit, retained[FrozenIndex]);
+        if (Str(declaration, "documentationManifestSource") != (frozenManifest is null ? DocumentationArchive : FrozenManifestPath))
+            throw new InvalidOperationException("The documentation manifest source differs from the selected build.");
+        if (frozenManifest is null)
+            CheckPackagedDocumentationManifest(retained[SetManifest]);
+        else if (!retained[SetManifest].AsSpan().SequenceEqual(frozenManifest))
+            throw new InvalidOperationException("A retained source differs from the exact build commit: " + FrozenManifestPath + ".");
         // Establish the exact originals before invoking the build's pinned parser.
         if (!retained[WorkflowInput].AsSpan().SequenceEqual(CaptureWorkflow(retained, commit)))
             throw new InvalidOperationException("The workflow capture differs from the actual retained parser and sources.");
         if (artifacts is not null)
         {
-            Dictionary<string, byte[]> fresh = CaptureArtifacts(artifacts, commit);
+            Dictionary<string, byte[]> fresh = CaptureArtifacts(artifacts, commit, out _);
             if (!fresh.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(retained.Keys) || fresh.Any(f => !f.Value.AsSpan().SequenceEqual(retained[f.Key])))
                 throw new InvalidOperationException("The local payload bytes differ from the retained artifact observations.");
             if (!ReadBytes(artifacts, CompanionArchive).AsSpan().SequenceEqual(PackageBytes(directory)))
