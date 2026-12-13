@@ -62,6 +62,8 @@ public sealed record ToolDefinition(string Name, string Description, JsonObject 
 /// </summary>
 public sealed partial class ToolRegistry
 {
+    private const string RecordContentCacheHelp = "A successful read can populate the machine-local cache of record content findings.";
+
     private readonly IEstateApi api;
     private readonly string? actingPrincipal;
     private readonly List<ToolDefinition> tools;
@@ -273,11 +275,11 @@ public sealed partial class ToolRegistry
                 async (api, _, token) => Json((await api.HealthAsync(cancellationToken: token).ConfigureAwait(false)))),
             Read("communication_get", "The recipient's effective communication values, every contributing revision, conflicts and freshness; shipped and estate defaults when no recipient is named. Read-only; no permission or preference is inferred.", Arguments(("recipient", "Recipient principal id; omit for estate defaults."), ("assignment", "Exact assignment id for a personal override.")),
                 async (api, a, token) => Json((await api.CommunicationAsync(OptionalArg(a, "recipient"), OptionalArg(a, "assignment"), cancellationToken: token).ConfigureAwait(false)))),
-            Read("estate_status", "The estate's current state derived from its records, as the canonical status document: work orders, releases, assignments, operations and findings. Identical on every machine for the same records.", NoArguments(),
+            Read("estate_status", "The estate's current state derived from its records, as the canonical status document: work orders, releases, assignments, operations and findings. " + RecordContentCacheHelp, NoArguments(),
                 async (api, _, token) => new ToolCallResult((await api.StatusAsync(cancellationToken: token).ConfigureAwait(false)).Json.GetRawText(), false)),
             Read("estate_check", "Validation of every record plus the repository cleanliness and portability checks: the findings with their counts.", NoArguments(),
                 async (api, _, token) => Json((await api.CheckAsync(cancellationToken: token).ConfigureAwait(false)))),
-            Read("estate_progress", "The progress report, with record-derived sections and separately labelled latest local agent claims: where the estate stands, the work orders by state, each published release and what it contained, what comes next by release, the next eligible work and what waits on the operator, each line naming the records it rests on. As text, or as the canonical JSON when form is json. Reading it changes nothing.", Arguments(("form", "text (the default) or json.")),
+            Read("estate_progress", "The progress report, with record-derived sections and separately labelled latest local agent claims: where the estate stands, the work orders by state, each published release and what it contained, what comes next by release, the next eligible work and what waits on the operator, each line naming the records it rests on. As text, or as the canonical JSON when form is json. " + RecordContentCacheHelp, Arguments(("form", "text (the default) or json.")),
                 async (api, a, token) => OptionalArg(a, "form") switch
                 {
                     null or "text" => new ToolCallResult((await api.ProgressAsync(cancellationToken: token).ConfigureAwait(false)).Text, false),
@@ -454,7 +456,7 @@ public sealed partial class ToolRegistry
         return Definition(name, description, schema, true, invoke);
     }
 
-    // A read changes nothing, so repeating it has no further effect; a write's hints are stated where it is defined.
+    // Repeating a read leaves estate records and authority unchanged. Each write defines its own hints.
     private static ToolDefinition Definition(string name, string description, JsonObject schema, bool writes,
         Func<IEstateApi, JsonObject?, CancellationToken, Task<ToolCallResult>> invoke) =>
         new(name, description, schema, writes, (api, arguments) => invoke(api, arguments, CancellationToken.None).GetAwaiter().GetResult()) { InvokeAsync = invoke, Idempotent = !writes };

@@ -301,6 +301,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>The acting principal, as the devices held here say.</summary>
     public string ActingPrincipal { get => actingPrincipal; private set => Set(ref actingPrincipal, value); }
 
+    /// <summary>The clock that dates each view; tests pin it to a time of day.</summary>
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
     /// <summary>When the view was taken.</summary>
     public string Freshness { get => freshness; private set => Set(ref freshness, value); }
 
@@ -471,7 +474,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             LastPersonObservation = response.Json.TryGetProperty("lastObservedByPerson", out JsonElement observed) && observed.ValueKind == JsonValueKind.Object
                 ? $"Last observed by a person: {Str(observed, "at")} · {Str(observed, "name") ?? Str(observed, "by")} · observation {Str(observed, "record")}."
                 : "Last observed by a person: unknown (no estate observation recorded).";
-            string now = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            string now = Clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
             estate = EstateView.From(response, now);
             Freshness = $"current as of {now}";
 

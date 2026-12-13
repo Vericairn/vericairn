@@ -105,7 +105,7 @@ public sealed partial class EstateService
             var pass = new EventPass { Asks = Consumed("ask"), Requests = Consumed("request"), Steps = Consumed("step"), Runs = Consumed("run"), Presence = Consumed("presence") };
             foreach (EventSubscription subscription in readers.Where(s => s.Admits("attention")))
             {
-                pass.Attention.TryAdd(subscription.Principal, null);
+                pass.Attention.Add(subscription.Principal);
             }
 
             DeriveEventsLocked(model, pass);
@@ -191,7 +191,7 @@ public sealed partial class EstateService
             var pass = new EventPass();
             if (matcher.Admits("attention") && events.Baseline(AttentionProjection(principal!)) is null)
             {
-                pass.Attention[principal!] = null;
+                pass.Attention.Add(principal!);
             }
 
             try
@@ -723,8 +723,11 @@ public sealed partial class EstateService
         (List<PendingEvent> reminders, Action reminderCommitted) = ReminderEvents(model, now, clockStamp, sleepSample, events);
         appended.AddRange(reminders);
 
+        // The projections are durable. Share one fresh repository scan across the principals this pass derives.
+        FindingList? freshAttentionChecks = null;
+        FindingList FreshAttentionChecks() => freshAttentionChecks ??= pass.AttentionChecks?.Invoke() ?? RepositoryChecks(model);
         var touched = new List<string>();
-        foreach ((string named, AttentionResponse? computed) in pass.Attention)
+        foreach (string named in pass.Attention)
         {
             if (model.CurrentPrincipal(named) is null)
             {
@@ -735,7 +738,7 @@ public sealed partial class EstateService
 
             string projection = AttentionProjection(principal);
             // A projection registering now starts empty, so its first derivation raises every current item, even in an epoch's first pass.
-            AttentionResponse attention = computed ?? AttentionLocked(model, principal);
+            AttentionResponse attention = AttentionLocked(model, principal, forView: false, freshRepositoryChecks: FreshAttentionChecks);
             pass.AttentionResults[principal] = attention;
             Compare(projection, AttentionItems(model, principal, attention, relations), events.Baseline(projection), silent: false);
             touched.Add(projection);
@@ -981,6 +984,8 @@ public sealed partial class EstateService
     /// <summary>What one derivation pass covers.</summary>
     private sealed class EventPass
     {
+        public Func<FindingList>? AttentionChecks { get; init; }
+
         public Dictionary<string, AttentionResponse> AttentionResults { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The asks, as an asks read shows them.</summary>
@@ -1001,8 +1006,8 @@ public sealed partial class EstateService
         /// <summary>One goal's flow steps, as a goal read shows them.</summary>
         public string? StepsOfGoal { get; init; }
 
-        /// <summary>The principals whose attention is derived, with the attention a read already computed.</summary>
-        public Dictionary<string, AttentionResponse?> Attention { get; } = new(StringComparer.Ordinal);
+        /// <summary>The principals whose attention is derived.</summary>
+        public HashSet<string> Attention { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed class EventListener(EstateService service, EventSubscription subscription) : IDisposable

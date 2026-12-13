@@ -12,27 +12,31 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    private const string AttentionMetaPrefix = "attention:";
+
     /// <inheritdoc />
     public AttentionResponse AttentionGet(string? principal = null)
     {
         lock (gate)
         {
+            using ViewRead view = BeginView();
             EstateModel model = session.Load();
             principal ??= RequestPrincipal(model) ?? (model.CurrentEstate is { } charter ? EstateModel.BodyString(charter, "operator") : null);
             if (AttentionPrincipalRefusal(model, principal) is { } problem) throw new UnauthorizedAccessException(problem.Message);
-            if (journal is null) return AttentionLocked(model, principal!);
-            var pass = new EventPass();
-            pass.Attention[principal!] = null;
+            if (journal is null) return view.Complete(AttentionLocked(model, principal!, forView: true));
+            var pass = new EventPass { AttentionChecks = () => SharedViewRepositoryChecks(model, trusted: true) };
+            pass.Attention.Add(principal!);
             string? cursor = EventsCursorLocked(model, principal, pass);
             string identity = model.Chain(model.ById[principal!])[0];
-            AttentionResponse attention = pass.AttentionResults.GetValueOrDefault(identity) ?? AttentionLocked(model, principal!);
+            AttentionResponse attention = pass.AttentionResults.GetValueOrDefault(identity) ??
+                AttentionLocked(model, principal!, forView: false, freshRepositoryChecks: pass.AttentionChecks);
             if (cursor is not null && requestDevice.Value is { Closed: false } device && PairedReminderProfile(device.Profile))
                 ObserveReminderAttentionRead(attention);
-            return attention with
+            return view.Complete(attention with
             {
                 EventsCursor = cursor,
                 RetainedMissedReminderKeys = cursor is null ? null : RetainedMissedReminderKeys(identity),
-            };
+            });
         }
     }
 
@@ -47,20 +51,40 @@ public sealed partial class EstateService
             if (AttentionPrincipalRefusal(model, request.By) is { } problem) return new(null, problem);
             if (request.SubjectType == "reminder" && journal is not null && EventsCursorLocked(model, request.By, new EventPass()) is null)
                 return new(null, new Problem("unavailable", "The current reminder could not be inspected. Refresh attention before acknowledging it.", []));
-            AttentionNotice? item = AttentionLocked(model, request.By).Items.FirstOrDefault(i =>
+            Dictionary<string, AttentionAcknowledgment> observed = ReadAcknowledgments(request.By);
+            var expired = new List<string>();
+            AttentionNotice? item = AttentionLocked(model, request.By, forView: false, observed: observed, deferredExpiry: expired).Items.FirstOrDefault(i =>
                 i.Kind == request.Kind && i.SubjectType == request.SubjectType && i.SubjectId == request.SubjectId);
             if (item is null || item.Revision != request.Expected)
                 return new(null, new Problem("conflict", "This notice changed or is no longer present. Refresh attention before acknowledging it.", []));
 
             // No authoring path or signing key is involved. A repeated tap returns the first acknowledgment.
-            Dictionary<string, AttentionAcknowledgment> kept = ReadAcknowledgments(request.By);
-            string at = item.AcknowledgedAt ?? RecordParser.FormatTimestamp(WorkerOptions.Clock.GetUtcNow());
-            kept[item.Key] = new(item.Revision, at);
-            session.Live.SetMeta("attention:" + request.By, JsonSerializer.Serialize(kept, ProtocolJson.Options));
+            string? at = session.Live.UpdateMetaIfChanged<string?>(AttentionMetaPrefix + request.By, json =>
+            {
+                Dictionary<string, AttentionAcknowledgment> latest = ReadAcknowledgmentMap(json);
+                if (latest.GetValueOrDefault(item.Key) is { } saved)
+                {
+                    if (saved.Revision == item.Revision && saved.At is not null)
+                    {
+                        string? updated = RemoveExpiredAcknowledgments(latest, observed, expired) ? JsonSerializer.Serialize(latest, ProtocolJson.Options) : null;
+                        return (updated, saved.At);
+                    }
+                    // Another runtime accepted a different revision while this one was checking the notice.
+                    if (saved.Revision != item.Revision && saved != observed.GetValueOrDefault(item.Key)) return (null, null);
+                }
+                RemoveExpiredAcknowledgments(latest, observed, expired);
+                string savedAt = RecordParser.FormatTimestamp(WorkerOptions.Clock.GetUtcNow());
+                latest[item.Key] = new(item.Revision, savedAt, Guid.NewGuid().ToString("N"));
+                return (JsonSerializer.Serialize(latest, ProtocolJson.Options), savedAt);
+            });
+            if (at is null)
+                return new(null, new Problem("conflict", "This notice changed or is no longer present. Refresh attention before acknowledging it.", []));
             MarkEventsDirty();
             return new(item with { AcknowledgedAt = at });
         }
     }
+
+    private bool PresentsStatusAttention => ScopeOf(CurrentCommand.Value) is { PresentsStatusAttention: true };
 
     private string? RequestPrincipal(EstateModel model) => requestDevice.Value is { Closed: false } request ? Standing(model, request.Device)?.Principal : null;
 
@@ -79,23 +103,42 @@ public sealed partial class EstateService
     // The stage a client operation stopped at its request limit names while attention is derived (FIX-152).
     private const string AttentionStage = "deriving the required attention";
 
-    private AttentionResponse AttentionLocked(EstateModel model, string principal)
+    private AttentionResponse AttentionLocked(EstateModel model, string principal, bool forView, Func<FindingList>? freshRepositoryChecks = null,
+        Dictionary<string, AttentionAcknowledgment>? observed = null, List<string>? deferredExpiry = null)
     {
         using IDisposable stage = ClientOperationActivity.Stage(AttentionStage);
         string at = RecordParser.FormatTimestamp(WorkerOptions.Clock.GetUtcNow());
-        // One derivation of the checks and the progress projection serves a command's status and attention alike (FIX-152).
-        FindingList checks = SharedRepositoryChecks(model);
-        ProgressResponse progress = SharedProgress(model);
+        Dictionary<string, AttentionAcknowledgment> kept = observed ?? ReadAcknowledgments(principal);
+        // Embedded status shares the advisory walk for display. A persisted cache replay that could clear an acknowledgment
+        // needs confirmation from the bytes that walk read. Standalone attention can ask for trusted findings up front.
+        bool statusPresentation = PresentsStatusAttention && requestDevice.Value is not { Closed: false };
+        bool advisory = forView && (session.IsReadOnly || kept.Count == 0 || statusPresentation);
+        FindingList checks = forView
+            ? SharedViewRepositoryChecks(model, trusted: !advisory)
+            : freshRepositoryChecks?.Invoke() ?? RepositoryChecks(model);
+        StatusAttentionBasis? statusBasis = advisory && statusPresentation ? DerivationOf(model)?.StatusAttention : null;
+        ProgressResponse progress = forView ? SharedProgress(model, checks) : ProgressCore(model, checks);
         var notices = new List<AttentionNotice>();
         using JsonDocument status = JsonDocument.Parse(EstateStatus.RenderJson(model, checks));
         JsonElement document = status.RootElement;
 
-        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null, AskAttentionPreview? ask = null)
+        AttentionNotice Notice(string kind, string subject, string why, string state, string next, string type, string id, string? hash, string? sourceAt, AttentionReference? target, string? basis, AskAttentionPreview? ask)
         {
             if (model.ById.TryGetValue(id, out RecordEnvelope? record)) { hash ??= record.ComputedHash; sourceAt ??= record.At; }
             string revision = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { kind, subject, why = basis ?? why, state, next, type, id, hash }, ProtocolJson.Options)));
-            notices.Add(new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target, Ask = ask });
+            return new(kind, subject, why, state, sourceAt ?? at, next, type, id, revision) { Target = target, Ask = ask };
         }
+
+        void Add(string kind, string subject, string why, string state, string next, string type, string id, string? hash = null, string? sourceAt = null, AttentionReference? target = null, string? basis = null, AskAttentionPreview? ask = null) =>
+            notices.Add(Notice(kind, subject, why, state, next, type, id, hash, sourceAt, target, basis, ask));
+
+        IEnumerable<AttentionNotice> FindingNotices(FindingList repository) => model.Findings.Concat(repository)
+            .Where(finding => finding.Severity is Severity.Error or Severity.Warning)
+            .OrderBy(finding => finding.Location, StringComparer.Ordinal).ThenBy(finding => finding.Code, StringComparer.Ordinal)
+            .ThenBy(finding => finding.Message, StringComparer.Ordinal)
+            .Select(finding => Notice(finding.Severity == Severity.Error ? "failed check" : "information",
+                finding.Location, finding.Message, finding.Code, "Inspect the estate check in Workbench or run vericairn check.",
+                "finding", finding.Location + ":" + finding.Code, null, null, null, null, null));
 
         // Acceptance notices are directed to the operator. Shared checks remain visible to every estate reader.
         if (model.HasRole(principal, Roles.Operator))
@@ -122,9 +165,7 @@ public sealed partial class EstateService
                 "waiting for the sponsor",
                 $"Read it with vericairn work brief {AttentionString(proposal, "key")}; approve it by recording its status planned: echo '{{\"status\":\"planned\",\"note\":\"Approved for the goal.\"}}' | vericairn records new work-status --by {principal} --subject work-order:{AttentionString(proposal, "id")}:{AttentionString(proposal, "hash")} --body -",
                 "work-order", AttentionString(proposal, "id"));
-        foreach (JsonElement finding in AttentionRows(document, "findings").Where(f => AttentionString(f, "severity") is "error" or "warning"))
-            Add(AttentionString(finding, "severity") == "error" ? "failed check" : "information", AttentionString(finding, "location"), AttentionString(finding, "message"), AttentionString(finding, "code"),
-                "Inspect the estate check in Workbench or run vericairn check.", "finding", AttentionString(finding, "location") + ":" + AttentionString(finding, "code"));
+        notices.AddRange(FindingNotices(checks));
         foreach (JsonElement finding in AttentionRows(document, "reconcile"))
             Add("incident", AttentionString(finding, "location"), AttentionString(finding, "message"), AttentionString(finding, "code"),
                 "Inspect reconciliation in Workbench or the command line.", "reconciliation", AttentionString(finding, "location") + ":" + AttentionString(finding, "code"));
@@ -183,35 +224,95 @@ public sealed partial class EstateService
                 "Configure the assigned gateway endpoint without a public bind address, then restart the runtime.", "runtime", "public-mcp-gateway");
         notices.AddRange(PolicyNotices(progress, principal));
         notices.AddRange(ReminderAttention(model, principal));
-        Dictionary<string, AttentionAcknowledgment> kept = ReadAcknowledgments(principal);
-        // Several findings can concern the same kind and subject. Keep every reason in that notice.
-        var current = notices.GroupBy(n => n.Key, StringComparer.Ordinal).Select(group =>
+        var current = notices.GroupBy(n => n.Key, StringComparer.Ordinal).Select(MergeAttentionNotices).ToDictionary(n => n.Key, StringComparer.Ordinal);
+        Dictionary<string, AttentionAcknowledgment> expiryBasis = statusBasis is null ? kept
+            : ReadAcknowledgmentMap(statusBasis.Acknowledgments.GetValueOrDefault(AttentionMetaPrefix + principal));
+        if ((!advisory || statusBasis is not null) && !session.IsReadOnly && expiryBasis.Count != 0)
         {
-            AttentionNotice first = group.First();
-            string[] revisions = group.Select(n => n.Revision).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            return revisions.Length == 1 ? first : first with
+            List<string> expired = deferredExpiry ?? [];
+            FindExpiredAcknowledgments(current, expiryBasis, expired);
+            if (expired.Count != 0 && statusBasis?.Replays is { Count: > 0 } replays)
             {
-                Why = string.Join("\n", group.Select(n => n.Why).Distinct(StringComparer.Ordinal)),
-                Revision = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(revisions, ProtocolJson.Options))),
-            };
-        }).ToDictionary(n => n.Key, StringComparer.Ordinal);
-        bool changed = false;
-        foreach (string key in kept.Keys.ToArray())
+                var selected = replays.Where(record => expired.Any(key => FindingKeyUsesRecord(key, record.Key))).ToArray();
+                if (selected.Length != 0)
+                {
+                    FindingList confirmed = session.ConfirmReplayedRecordContents(checks, selected, activeView!.Stage);
+                    var candidates = expired.ToHashSet(StringComparer.Ordinal);
+                    var verified = FindingNotices(confirmed).Where(item => candidates.Contains(item.Key))
+                        .GroupBy(item => item.Key, StringComparer.Ordinal).Select(MergeAttentionNotices).ToDictionary(item => item.Key, StringComparer.Ordinal);
+                    expired.RemoveAll(key => verified.TryGetValue(key, out AttentionNotice? item) && item.Revision == expiryBasis[key]?.Revision);
+                }
+            }
+            if (deferredExpiry is null && expired.Count != 0) ExpireAcknowledgments(principal, expiryBasis, expired);
+        }
+        kept = ReadAcknowledgments(principal);
+        return new(principal, at, current.Values.Select(i => kept.GetValueOrDefault(i.Key) is { } ack && ack.Revision == i.Revision
+                ? i with { AcknowledgedAt = ack.At } : i)
+            .OrderBy(i => AttentionPriority(i.Kind)).ThenBy(i => i.AsOf, StringComparer.Ordinal).ThenBy(i => i.Key, StringComparer.Ordinal).ToList());
+    }
+
+    // Several findings can concern the same kind and subject. Keep every reason in that notice.
+    private static AttentionNotice MergeAttentionNotices(IGrouping<string, AttentionNotice> group)
+    {
+        AttentionNotice first = group.First();
+        string[] revisions = group.Select(n => n.Revision).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        return revisions.Length == 1 ? first : first with
+        {
+            Why = string.Join("\n", group.Select(n => n.Why).Distinct(StringComparer.Ordinal)),
+            Revision = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(revisions, ProtocolJson.Options))),
+        };
+    }
+
+    private static bool FindingKeyUsesRecord(string key, string path)
+    {
+        const string error = "failed check:finding:";
+        const string warning = "information:finding:";
+        ReadOnlySpan<char> subject = key.StartsWith(error, StringComparison.Ordinal) ? key.AsSpan(error.Length)
+            : key.StartsWith(warning, StringComparison.Ordinal) ? key.AsSpan(warning.Length) : [];
+        int separator = subject.LastIndexOf(':');
+        if (separator < path.Length || !subject.StartsWith(path, StringComparison.Ordinal)
+            || !RecordParseCache.IsContentFindingCode(subject[(separator + 1)..])) return false;
+        ReadOnlySpan<char> suffix = subject[path.Length..separator];
+        return suffix.IsEmpty || suffix[0] == '#' || EstateChecks.IsLineSuffix(suffix);
+    }
+
+    private static void FindExpiredAcknowledgments(Dictionary<string, AttentionNotice> current,
+        Dictionary<string, AttentionAcknowledgment> observed, List<string> expired)
+    {
+        foreach ((string key, AttentionAcknowledgment acknowledgment) in observed)
         {
             bool found = current.TryGetValue(key, out AttentionNotice? item);
             // A reminder's key pins its exact occurrence and kind. Keep its acknowledgment even while a source or daemon is unavailable.
             if (!found && (key.StartsWith("information:reminder:", StringComparison.Ordinal) || key.StartsWith("blocker:reminder:", StringComparison.Ordinal))) continue;
-            if (!found || kept[key] is null || item!.Revision != kept[key].Revision) { kept.Remove(key); changed = true; }
+            if (!found || item!.Revision != acknowledgment?.Revision) expired.Add(key);
         }
-        // Expire obsolete presentation state so an item that disappears and returns is never silently acknowledged again.
-        if (changed && !session.IsReadOnly) session.Live.SetMeta("attention:" + principal, JsonSerializer.Serialize(kept, ProtocolJson.Options));
-        return new(principal, at, current.Values.Select(i => kept.TryGetValue(i.Key, out AttentionAcknowledgment? ack) ? i with { AcknowledgedAt = ack.At } : i)
-            .OrderBy(i => AttentionPriority(i.Kind)).ThenBy(i => i.AsOf, StringComparer.Ordinal).ThenBy(i => i.Key, StringComparer.Ordinal).ToList());
     }
 
-    private Dictionary<string, AttentionAcknowledgment> ReadAcknowledgments(string principal)
+    private void ExpireAcknowledgments(string principal, Dictionary<string, AttentionAcknowledgment> observed, List<string> expired) =>
+        session.Live.UpdateMetaIfChanged(AttentionMetaPrefix + principal, json =>
+        {
+            Dictionary<string, AttentionAcknowledgment> latest = ReadAcknowledgmentMap(json);
+            bool removed = RemoveExpiredAcknowledgments(latest, observed, expired);
+            return (removed ? JsonSerializer.Serialize(latest, ProtocolJson.Options) : null, removed);
+        });
+
+    private static bool RemoveExpiredAcknowledgments(Dictionary<string, AttentionAcknowledgment> latest,
+        Dictionary<string, AttentionAcknowledgment> observed, List<string> expired)
     {
-        try { return session.Live.Meta("attention:" + principal) is string json ? JsonSerializer.Deserialize<Dictionary<string, AttentionAcknowledgment>>(json, ProtocolJson.Options) ?? [] : []; }
+        // Expire only the acknowledgments this pass found obsolete, preserving updates made during derivation.
+        bool removed = false;
+        foreach (string key in expired)
+            if (latest.TryGetValue(key, out AttentionAcknowledgment? acknowledgment) && acknowledgment == observed[key])
+                removed |= latest.Remove(key);
+        return removed;
+    }
+
+    private Dictionary<string, AttentionAcknowledgment> ReadAcknowledgments(string principal) =>
+        ReadAcknowledgmentMap(session.Live.Meta(AttentionMetaPrefix + principal));
+
+    private static Dictionary<string, AttentionAcknowledgment> ReadAcknowledgmentMap(string? json)
+    {
+        try { return json is not null ? JsonSerializer.Deserialize<Dictionary<string, AttentionAcknowledgment>>(json, ProtocolJson.Options) ?? [] : []; }
         catch (JsonException) { return []; }
     }
 
@@ -226,5 +327,6 @@ public sealed partial class EstateService
 
     private static JsonElement.ArrayEnumerator AttentionRows(JsonElement json, string name) => json.TryGetProperty(name, out JsonElement items) && items.ValueKind == JsonValueKind.Array ? items.EnumerateArray() : default;
     private static string AttentionString(JsonElement json, string name) => json.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "unknown";
-    private sealed record AttentionAcknowledgment(string Revision, string At);
+    // The instance distinguishes an acknowledgment saved again in the same second after expiry.
+    private sealed record AttentionAcknowledgment(string Revision, string At, string? Instance = null);
 }
