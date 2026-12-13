@@ -83,6 +83,8 @@ public class McpTests
 
             List<string> names = replies[2]["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToList();
             Assert.Contains("estate_status", names);
+            JsonNode? statusTool = Assert.Single(replies[2]["result"]!["tools"]!.AsArray(), t => t!["name"]!.GetValue<string>() == "estate_status");
+            Assert.Contains("A successful read can populate the machine-local cache of record content findings.", statusTool!["description"]!.GetValue<string>(), StringComparison.Ordinal);
             Assert.Contains("work_brief", names);
             Assert.Contains("asks_list", names);
             Assert.Contains("prompts_list", names);
@@ -345,7 +347,7 @@ public class McpTests
     }
 
     [Fact]
-    public void TheProgressToolReadsTheReportAsTextOrJsonAndWritesNothing()
+    public void TheProgressToolDisclosesItsCacheAndReadsTheReportWithoutWritingRecords()
     {
         string root = CliHarness.TempDirectory("mcp-progress");
         string scratch = CliHarness.TempDirectory("mcp-progress-scratch");
@@ -356,6 +358,7 @@ public class McpTests
             using EstateService api = EstateService.Open(root);
             ToolDefinition tool = Assert.Single(new ToolRegistry(api, null).Visible(), t => t.Name == "estate_progress");
             Assert.False(tool.Writes);
+            Assert.Contains("A successful read can populate the machine-local cache of record content findings.", tool.Description, StringComparison.Ordinal);
             int records = Directory.EnumerateFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories).Count();
 
             List<JsonObject> replies = Drive(api, null,

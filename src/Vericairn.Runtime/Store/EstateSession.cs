@@ -442,6 +442,85 @@ public sealed class EstateSession : IDisposable
     /// </summary>
     public EstateModel Load() => LoadWithFiles().Model;
 
+    internal long ScannedRecordContents
+    {
+        get { lock (loadSync) return parseCache.ScannedContents; }
+    }
+
+    // A repository-synced read-only session keeps its own transient Live store for other state.
+    // Only record content lookups may consult a private snapshot of the writable store.
+    private LiveStore.RecordContentCheckReader OpenViewRecordContentChecks() =>
+        Live.OpenRecordContentChecks(snapshot: readOnly && Profile == "repository-synced");
+
+    internal FindingList CheckRepository(EstateModel model, IReadOnlySet<string>? ignoredTopLevel, bool forView, bool trusted = false,
+        Action<Action>? stagePublication = null, Dictionary<string, ReplayedRecordContent>? replayed = null)
+    {
+        if (!forView) return RefuseProtectedLinks(EstateChecks.Run(model, ignoredTopLevel));
+        lock (loadSync)
+        {
+            using var stored = trusted ? null : OpenViewRecordContentChecks();
+            Func<string, string?>? readStored = stored is null ? null : stored.Read;
+            var scanned = new Dictionary<string, EstateChecks.RecordContentScan>(StringComparer.Ordinal);
+            var matched = new Dictionary<string, RecordParseCache.ContentMatch>(StringComparer.Ordinal);
+            FindingList checks = RefuseProtectedLinks(EstateChecks.RunView(model, ignoredTopLevel,
+                (path, bytes, findings) =>
+                {
+                    int first = findings.Count;
+                    RecordParseCache.ContentMatch match = parseCache.AddContentFindings(path, bytes, findings, readStored, trusted, scanned, matched);
+                    if (!match.Scanned) replayed?.Add(path, new(match.Bytes, first, findings.Count - first));
+                }));
+            if (stagePublication is null) Publish();
+            else stagePublication(Publish);
+            return checks;
+
+            void Publish()
+            {
+                lock (loadSync)
+                {
+                    parseCache.RememberContentFindings(matched);
+                    if (!readOnly && !trusted) Live.StoreRecordContentChecks(scanned);
+                }
+            }
+        }
+    }
+
+    // A status walk can replay advisory record findings, including an empty result. Keep the bytes and the range
+    // of findings they contributed so expiry can confirm selected results without reopening files or walking again.
+    internal sealed record ReplayedRecordContent(byte[] Bytes, int FirstFinding, int FindingCount);
+
+    internal FindingList ConfirmReplayedRecordContents(FindingList checks, KeyValuePair<string, ReplayedRecordContent>[] selected,
+        Action<Action> stagePublication)
+    {
+        lock (loadSync)
+        {
+            var scanned = new Dictionary<string, EstateChecks.RecordContentScan>(StringComparer.Ordinal);
+            var matched = new Dictionary<string, RecordParseCache.ContentMatch>(StringComparer.Ordinal);
+            var confirmed = new FindingList();
+            int index = 0;
+            foreach ((string path, ReplayedRecordContent replay) in selected.OrderBy(entry => entry.Value.FirstFinding)
+                .ThenBy(entry => entry.Value.FindingCount))
+            {
+                while (index < replay.FirstFinding) confirmed.Add(checks[index++]);
+                index += replay.FindingCount;
+                parseCache.AddContentFindings(path, replay.Bytes, confirmed, null, true, scanned, matched);
+            }
+            while (index < checks.Count) confirmed.Add(checks[index++]);
+            stagePublication(() =>
+            {
+                lock (loadSync) parseCache.RememberContentFindings(matched);
+            });
+            return confirmed;
+        }
+    }
+
+    private static FindingList RefuseProtectedLinks(FindingList checks)
+    {
+        // Protected trees are a read boundary, including aliases with a different on-disk case.
+        if (checks.FirstOrDefault(f => f.Code == "layout.symlink" && EstateFiles.IsProtected(f.Location)) is { } linked)
+            throw new EstatePathRefusedException(linked.Location);
+        return checks;
+    }
+
     /// <summary>
     /// From 0.9.4 (FIX-148): the model <see cref="Load"/> gives and the exact record files it was judged from, one snapshot, so a read that
     /// needs both parses nothing again. The files are not copied and must not be changed.
@@ -553,9 +632,11 @@ public sealed class EstateSession : IDisposable
     {
         using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
         IReadOnlyList<RecordFile> read = ReadFiles();
-        loadedFiles = new LiveStore.FileSnapshot(read, read.ToDictionary(f => f.Path, StringComparer.Ordinal), 0);
+        var byPath = read.ToDictionary(f => f.Path, StringComparer.Ordinal);
+        parseCache.Retain(byPath);
+        loadedFiles = new LiveStore.FileSnapshot(read, byPath, 0);
         ClientOperationActivity.Report(JudgingStage(read.Count));
-        return (AttachLocalVerification(EstateLoader.Load(Root, read, null, objects: ObjectReader, context: Judgments)), read);
+        return (AttachLocalVerification(EstateLoader.Load(Root, read, parseCache, objects: ObjectReader, context: Judgments)), read);
     }
 
     // The stages of a judgment as a client operation stopped at its request limit names them (FIX-152).
