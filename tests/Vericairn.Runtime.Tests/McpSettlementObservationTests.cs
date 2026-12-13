@@ -10,7 +10,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class McpSettlementObservationTests
 {
     [Fact]

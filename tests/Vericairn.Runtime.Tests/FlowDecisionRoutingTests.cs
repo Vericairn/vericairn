@@ -19,7 +19,6 @@ namespace Vericairn.Runtime.Tests;
 /// which records the result of the assignment with its paths, reasons and evidence by hash, refusing every problem before anything is
 /// written; goal step then takes the path chosen; and a decision the flow requires of a person is never routed to, or decided by, an agent.
 /// </summary>
-[Collection("home")]
 public class FlowDecisionRoutingTests
 {
     [Theory]

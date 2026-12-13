@@ -12,7 +12,6 @@ namespace Vericairn.Runtime.Tests;
 /// it and what clears it, so that a result held by a current review with outcome findings no longer leaves the listing without a word. The
 /// rule is unchanged: a held item is never offered, and choosing it still refuses the whole act.
 /// </summary>
-[Collection("home")]
 public sealed class OperatorHeldTests
 {
     [Fact]

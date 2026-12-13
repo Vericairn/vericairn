@@ -15,7 +15,6 @@ using PresenceDevice = Vericairn.Runtime.Tests.RunExposureJourneyTests.PresenceD
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
 {
     private static RunAdmissionService Admission(RunEstate run) =>

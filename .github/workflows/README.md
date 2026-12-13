@@ -311,6 +311,24 @@ measurements, the CLI smoke and the local feed check. `release.yml` runs three s
 per platform from the same seconds, without a reserve. Every share is checked against
 test discovery before it runs, so every class runs exactly once per platform.
 
+Inside a share, xUnit can run runtime test classes in parallel. `TestHome` gives each
+class its own Vericairn home. Use a nonparallel collection for tests that need exclusive
+access to process-wide state, and document the reason next to the class. The operator
+record polling tests also run in a nonparallel collection because they exercise a real
+one-second polling window. The 20,000-record load budget runs exclusively within its
+test host to keep other Runtime fixtures' CPU and disk I/O out of the measurement.
+After a Release build, run
+`python3 .github/scripts/run-tests.py --check-shares --platform <runner-label>` to verify
+the class filters against discovery. Use a runner label from `.github/test-shards.json`.
+
+To measure a scheduling change, build the base and candidate in Release. Time the full
+Runtime test host on each revision with the runner's default thread count and with
+`--max-threads 4`. Use a fresh test home for each run and run the hosts one at a time.
+Keep the xUnit XML reports to compare failed test cases, including theory rows.
+For CI, record the `build-test` test-step durations from the full gate on each revision.
+Use `Test, with a secret service` on Linux and `Test` on macOS and Windows. Compare
+the longest share on each platform and record any test retries.
+
 Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14
 days. To rebalance, download the reports of a full gate, a `merge_group` or push run
 of `ci.yml` and never a pull request's, which holds Linux's only and ran that pull

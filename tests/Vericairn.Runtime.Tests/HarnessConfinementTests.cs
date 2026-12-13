@@ -17,7 +17,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class HarnessConfinementTests
 {
     private const string Version = "1.2.3";

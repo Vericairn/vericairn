@@ -15,7 +15,6 @@ namespace Vericairn.Runtime.Tests;
 /// harness, with a harness's filtered environment and the variables it names (FIX-96), its outcome alone recorded when it succeeds; a
 /// failure, a timeout, an unsafe instruction path or a change outside the permitted paths refuses before the intent.
 /// </summary>
-[Collection("home")]
 public sealed class SetupBeforeDispatchTests
 {
     [Theory]
@@ -138,7 +137,7 @@ public sealed class SetupBeforeDispatchTests
         Assert.Empty(FakeHarness.Reports(setup));
     }
 
-    /// <summary>A repository's setup command for the length of a test, under the shared test home and keyed by its unique resource.</summary>
+    /// <summary>A repository's setup command for the length of a test, under the class's test home and keyed by its unique resource.</summary>
     private sealed class Configured : IDisposable
     {
         private readonly string resource;

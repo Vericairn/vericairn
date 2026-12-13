@@ -12,6 +12,10 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
+/// <summary>Runs classes that need the test process to themselves after the parallel collections finish.</summary>
+[CollectionDefinition(TestHome.SerialCollection, DisableParallelization = true)]
+public sealed class RuntimeProcessIsolation;
+
 /// <summary>
 /// The Vericairn homes of the runtime test process: one for the process, set before any test runs and never swapped, and inside it one
 /// for each test class, which every test of that class, its constructor and disposal and everything they start reach through
@@ -23,6 +27,8 @@ namespace Vericairn.Runtime.Tests;
 /// </summary>
 public sealed class TestHome : IDisposable
 {
+    internal const string SerialCollection = "runtime process isolation";
+
     private static int instances;
     private static readonly ConcurrentDictionary<string, string> Classes = new(StringComparer.Ordinal);
     private static string? root;

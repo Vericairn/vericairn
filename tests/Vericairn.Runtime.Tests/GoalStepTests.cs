@@ -17,7 +17,6 @@ namespace Vericairn.Runtime.Tests;
 /// an assignment and an ask, and a step no principal is available for as an ask to the sponsor; and a person takes over a step an
 /// agent holds, the hand-over being a record. Every harness is the stand-in.
 /// </summary>
-[Collection("home")]
 public class GoalStepTests
 {
     [Fact]

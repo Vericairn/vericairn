@@ -8,7 +8,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RunDirectoryRetryTests : IDisposable
 {
     private readonly string estate = Ulid.NewUlid().Value;

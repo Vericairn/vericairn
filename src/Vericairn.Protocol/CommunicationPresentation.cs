@@ -160,16 +160,23 @@ public static class CommunicationPresentation
         return Attention(api, recipient, api.Progress);
     }
 
+    internal static IReadOnlyList<CommunicationAttention> RecipientAttention(IEstateApi api, string recipient) =>
+        Derivation(api, readProgress: null).AskItems(recipient);
+
+    private static AttentionDerivation Derivation(IEstateApi api, Func<ProgressResponse>? readProgress) =>
+        new(api.Records, api.Record, readProgress, api.Asks, api.Goals, api.Runs, api.OperatorRequests);
+
     // Use the runtime's compact projection when present, or derive it through the same rules for an older runtime.
     // This observation is shared only within this refresh, including its failure; no retained client cache selects attention.
-    internal static IReadOnlyList<CommunicationAttention> Attention(IEstateApi api, string? recipient, Func<ProgressResponse> readProgress)
+    internal static IReadOnlyList<CommunicationAttention> Attention(IEstateApi api, string? recipient, Func<ProgressResponse> readProgress,
+        IReadOnlyList<CommunicationAttention>? recipientAttention = null)
     {
         ArgumentNullException.ThrowIfNull(api);
         ProgressResponse? progress = null;
         Exception? unavailable = null;
         try { progress = readProgress(); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.Net.Http.HttpRequestException or JsonException or NotSupportedException) { unavailable = exception; }
-        var derivation = new AttentionDerivation(api.Records, api.Record, () => progress ?? throw new InvalidOperationException("Progress is unavailable.", unavailable), api.Asks, api.Goals, api.Runs, api.OperatorRequests);
+        AttentionDerivation derivation = Derivation(api, () => progress ?? throw new InvalidOperationException("Progress is unavailable.", unavailable));
         if (progress?.Json.ValueKind == JsonValueKind.Object && progress.Json.TryGetProperty("attention", out JsonElement observed))
         {
             try
@@ -177,7 +184,7 @@ public static class CommunicationPresentation
                 IReadOnlyList<CommunicationAttention>? attention = observed.Deserialize<List<CommunicationAttention>>(ProtocolJson.Options);
                 if (attention is not null && attention.All(a => a is not null && !string.IsNullOrWhiteSpace(a.Kind) && !string.IsNullOrWhiteSpace(a.Text) && a.State is not null && a.Command is not null))
                 {
-                    return recipient is null ? attention : [.. derivation.AskItems(recipient), .. attention.Where(a => a.RecordType is not ("ask" or "operator-request"))];
+                    return recipient is null ? attention : [.. (recipientAttention ?? derivation.AskItems(recipient)), .. attention.Where(a => a.RecordType is not ("ask" or "operator-request"))];
                 }
             }
             catch (JsonException) { }

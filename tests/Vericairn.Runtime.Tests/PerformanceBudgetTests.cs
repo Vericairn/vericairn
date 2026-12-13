@@ -14,7 +14,8 @@ using Vericairn.Runtime.Store;
 namespace Vericairn.Runtime.Tests;
 
 /// <summary>Opening an estate stays within a budget as it grows; the live store makes a second open cheaper than the first.</summary>
-[Collection("home")]
+// The wall-clock budgets need the test host to itself. Concurrent fixture setup contends for CPU and disk I/O during the load.
+[Collection(TestHome.SerialCollection)]
 public class PerformanceBudgetTests
 {
     private const int Records = 20_000;

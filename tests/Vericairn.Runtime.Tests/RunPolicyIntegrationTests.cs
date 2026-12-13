@@ -6,10 +6,10 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class RunPolicyIntegrationTests
 {
     [Theory]
@@ -22,9 +22,13 @@ public class RunPolicyIntegrationTests
     {
         using var run = new RunEstate();
         if (change != "unknown") Roster(run, """{"choices":{"effort":"high"}}""");
+        // Start writes the intent before requesting the dispatch command. The import check only needs that intent.
+        const string stopAfterIntent = "Stop after writing the fixture intent.";
+        HookedLauncher.Install(run, command: () => throw new ProviderRefusedException(stopAfterIntent));
         RunResponse started = run.Start("claude-code", "claude", run.Report("original"));
-        Assert.True(started.Ok, started.Message);
-        run.Settled(started.Run);
+        Assert.False(started.Ok);
+        Assert.Equal("known-failure", started.Status);
+        Assert.Equal(stopAfterIntent, started.Problem!.Message);
         AgentRuns.Run original = AgentRuns.Find(run.Estate.Load(), started.Run)!;
         JsonObject body = JsonNode.Parse(original.Intent.Body.GetRawText())!.AsObject();
         body["identity"] = "agent-run:" + Vericairn.Records.Identity.Ulid.NewUlid().Value;

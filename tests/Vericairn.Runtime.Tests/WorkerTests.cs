@@ -17,7 +17,6 @@ namespace Vericairn.Runtime.Tests;
 /// workspace prepared on a work branch, never the shared clone; the brief exported into it; the MCP server configured for the agent;
 /// an environment with no ambient credential; the cap recorded before the run and the observed usage after; nothing accepted.
 /// </summary>
-[Collection("home")]
 public class WorkerTests
 {
     [Fact]
@@ -88,7 +87,7 @@ public class WorkerTests
                 if (Interlocked.Increment(ref inventories) == 2)
                 {
                     repeated.Set();
-                    Assert.True(resume.Wait(TestTiming.HangTimeout, cancellation), "The boundary inspection was not released.");
+                    Assert.True(resume.Wait(TestTiming.ParallelHangTimeout, cancellation), "The boundary inspection was not released.");
                 }
 
                 return Volatile.Read(ref empty) == 0 ? 1u : 0u;
@@ -104,7 +103,7 @@ public class WorkerTests
             child = System.Diagnostics.Process.GetProcessById(Assert.Single(FakeHarness.Reports(report + ".child"))["process"]!.GetValue<int>());
             // End only the ready leader. Its child ignores this file and remains in the actual native boundary to signal.
             new RunDirectory(run.Service.Session.Manifest.Estate, started.Run).TransmitStop(new StopRequest("2026-10-15T12:00:00Z", "test"));
-            Assert.True(repeated.Wait(TestTiming.HangTimeout, cancellation), "The boundary inventory was not retried.");
+            Assert.True(repeated.Wait(TestTiming.ParallelHangTimeout, cancellation), "The boundary inventory was not retried.");
             Assert.Null(run.Row(started.Run).Stop);
             Assert.Equal(60, run.Row(started.Run).Charged.GetProperty("wallMinutes").GetInt64());
             clock.Advance(TimeSpan.FromSeconds(1));
@@ -115,7 +114,7 @@ public class WorkerTests
             Assert.Null(run.Row(started.Run).Stop!.ContainedAt);
             Assert.Equal("dispatched", run.Row(started.Run).Status);
             Assert.Equal(60, run.Row(started.Run).Charged.GetProperty("wallMinutes").GetInt64());
-            Assert.True(child.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds), "The descendant did not exit.");
+            Assert.True(child.WaitForExit(TestTiming.ParallelHangTimeout), "The descendant did not exit.");
             Volatile.Write(ref empty, 1);
             RunRow settled = run.Settled(started.Run);
             Assert.Equal("known-failure", settled.Status);
@@ -447,7 +446,7 @@ public class WorkerTests
         run.WaitUntil(() => run.Row(started.Run).Liveness?.Attention is not null);
         clock.Advance(TimeSpan.FromSeconds(30));
         File.WriteAllText(run.Report("recovered") + ".recover", "release");
-        Assert.True(eventSeen.Wait(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        Assert.True(eventSeen.Wait(TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken));
         var files = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
         long heartbeat = files.Read()!.Heartbeats;
         clock.Advance(TimeSpan.FromSeconds(30)); // The old silence deadline; the new event reset it.
@@ -865,14 +864,22 @@ public class WorkerTests
     [Fact]
     public void AStopToAHarnessThatIgnoresItIsEscalatedAfterTheGracePeriodAndEachFactIsKept()
     {
-        using var run = new RunEstate();
+        var clock = new WorkerClock();
+        using var run = new RunEstate(options: new WorkerOptions
+        {
+            Clock = clock, Heartbeat = TimeSpan.FromMilliseconds(100), StopWait = TimeSpan.Zero,
+        });
         RunResponse started = run.Start("claude-code", "ignore-stop", run.Report("ignore"));
         Assert.True(started.Ok, started.Message);
         run.WaitUntil(() => File.Exists(run.Report("ignore")) && run.Row(started.Run).Observed);
 
         RunStopResponse stopped = run.Service.RunStop(started.Run, new RunStopRequest(run.Estate.OperatorId, "The widget is cancelled.", 1));
         Assert.True(stopped.Ok, stopped.Message);
-        RunStop stop = run.Settled(started.Run).Stop!;
+        run.WaitUntil(() => run.Row(started.Run).Stop?.TransmittedAt is not null, "the worker to transmit the cancel");
+        Assert.Null(run.Row(started.Run).Stop!.EscalatedAt);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        RunRow observation = run.Settled(started.Run);
+        RunStop stop = Assert.IsType<RunStop>(observation.Stop);
         Assert.Equal(run.Estate.OperatorId, stop.RequestedBy);
         Assert.NotNull(stop.TransmittedAt);
         Assert.Contains("VERICAIRN_STOP_FILE", stop.Transmission, StringComparison.Ordinal);
@@ -882,10 +889,15 @@ public class WorkerTests
         Assert.NotNull(stop.ContainedAt);
         Assert.True(string.CompareOrdinal(stop.RequestedAt, stop.ContainedAt) <= 0);
 
-        // The settlement records the same facts as observed, the run a known failure charged for the time it ran.
+        // Read the settlement again to verify the full stop record survives a separate load.
         RunRow row = run.Settled(started.Run);
+        Assert.NotSame(observation, row);
+        Assert.Equal(stop, row.Stop);
         Assert.Equal("known-failure", row.Status);
-        Assert.Equal(stop with { }, row.Stop);
+        var directory = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
+        Assert.Equal(137, directory.Read()!.ExitCode); // Native force termination: SIGKILL or the Windows job termination code.
+        JsonObject standIn = Assert.Single(FakeHarness.Reports(run.Report("ignore")));
+        Assert.Equal((long)TimeSpan.FromMinutes(20).TotalMilliseconds, standIn["selfExitAfterMilliseconds"]!.GetValue<long>());
         JsonElement recorded = Assert.Single(run.Service.Records("operation")).Envelope.GetProperty("body");
         Assert.Equal(stop.EscalatedAt, recorded.GetProperty("stop").GetProperty("escalatedAt").GetString());
         Assert.False(recorded.GetProperty("stop").TryGetProperty("acknowledgedAt", out _));
@@ -898,7 +910,7 @@ public class WorkerTests
     {
         using var run = new RunEstate(options: new WorkerOptions
         {
-            Clock = new WorkerClock(), Heartbeat = TimeSpan.FromMilliseconds(50), StopWait = TimeSpan.FromMilliseconds(200),
+            Clock = new WorkerClock(), Heartbeat = TimeSpan.FromMilliseconds(50), StopWait = TimeSpan.Zero,
         });
         RunResponse started = run.Start("claude-code", "ignore-stop", run.Report("tightened"));
         Assert.True(started.Ok, started.Message);

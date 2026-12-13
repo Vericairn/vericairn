@@ -19,7 +19,6 @@ namespace Vericairn.Runtime.Tests;
 /// exited without observation, once, releasing its branch, keeping its workspace and charging the usage observed up to its last
 /// heartbeat. A run that may still be observed keeps today's answer. The supervisor here is a real process the test kills.
 /// </summary>
-[Collection("home")]
 public sealed class LostSupervisorSettlementTests
 {
     private const string Budget = """{"wallMinutes":60,"tokens":5000,"attemptsPerStep":3,"concurrency":2}""";
@@ -135,10 +134,11 @@ public sealed class LostSupervisorSettlementTests
         Directory.CreateDirectory(scratch);
         try
         {
+            using var owner = FakeHarness.OwnStandIns(scratch);
             int killed = Killed(Path.Combine(scratch, "killed.jsonl"), condition =>
             {
                 using var changed = new FileSignal(scratch);
-                changed.Until(condition, "the stand-in supervisor", TestContext.Current.CancellationToken);
+                changed.Until(condition, "the stand-in supervisor", TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
             });
             Assert.True(RunProcesses.Gone(killed, now));
             Assert.True(RunProcesses.BoundaryGone(killed, now));
@@ -234,11 +234,17 @@ public sealed class LostSupervisorSettlementTests
         var info = new ProcessStartInfo(command[0]) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in command.Skip(1)) info.ArgumentList.Add(argument);
         using Process process = Process.Start(info)!;
-        waitUntil(() => File.Exists(ready));
-        int id = process.Id;
-        process.Kill(entireProcessTree: true);
-        Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The killed stand-in supervisor did not exit.");
-        return id;
+        try
+        {
+            waitUntil(() => File.Exists(ready));
+            return process.Id;
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            TestTiming.WaitForParallelAsync(process.WaitForExitAsync(cancellation), cancellationToken: cancellation).GetAwaiter().GetResult();
+        }
     }
 
     private static int Revisions(RunEstate run, string id) => AgentRuns.Find(run.Estate.Load(), id)!.Revisions.Count;

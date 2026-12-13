@@ -9,7 +9,6 @@ using Vericairn.Records.Model;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class DecisionRunProseTests
 {
     [Fact]

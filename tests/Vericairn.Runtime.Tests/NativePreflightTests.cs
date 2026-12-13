@@ -149,6 +149,7 @@ public class NativePreflightTests
 internal sealed class NativeProbe : IDisposable
 {
     private readonly bool previousCanaryCustodies;
+    private readonly FileStream standInOwner;
 
     public NativeProbe(string harness, string? setupToken = null)
     {
@@ -174,13 +175,22 @@ internal sealed class NativeProbe : IDisposable
             new WorkerConfigurationStore(environment["VERICAIRN_HOME"]).ImportClaudeSetupToken(setupToken, "max");
         string mcp = Path.Combine(Root, "run", "mcp.json");
         environment["VERICAIRN_MCP_CONFIG"] = mcp;
-        var server = FakeHarness.Command("native-server", Path.Combine(Root, "server.jsonl"));
-        File.WriteAllText(mcp, JsonSerializer.Serialize(new { mcpServers = new { vericairn = new { command = server[0], args = server.Skip(1), env = new { } } } }));
-        Context = new(Path.Combine(Root, "workspace"), "Is it done?", "brief.md", mcp, server,
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("native-" + harness, Report) }, environment,
-            Execution: JsonSerializer.SerializeToElement(new { requested = new { model = "model-a", effort = "high" } }));
-        if (setupToken is not null) Behavior("setupToken", "required");
+        standInOwner = FakeHarness.OwnStandIns(Root);
+        try
+        {
+            var server = FakeHarness.Command("native-server", Path.Combine(Root, "server.jsonl"));
+            File.WriteAllText(mcp, JsonSerializer.Serialize(new { mcpServers = new { vericairn = new { command = server[0], args = server.Skip(1), env = new { } } } }));
+            Context = new(Path.Combine(Root, "workspace"), "Is it done?", "brief.md", mcp, server,
+                new Dictionary<string, string>(StringComparer.Ordinal),
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["command"] = FakeHarness.Setting("native-" + harness, Report) }, environment,
+                Execution: JsonSerializer.SerializeToElement(new { requested = new { model = "model-a", effort = "high" } }));
+            if (setupToken is not null) Behavior("setupToken", "required");
+        }
+        catch
+        {
+            standInOwner.Dispose();
+            throw;
+        }
         previousCanaryCustodies = ConfinementCanaries.UseStandInCustodies.Value;
         ConfinementCanaries.UseStandInCustodies.Value = true;
     }
@@ -191,7 +201,22 @@ internal sealed class NativeProbe : IDisposable
     public IAgentLauncher Launcher { get; }
     public LaunchContext Context { get; }
     public LaunchContext Prepare() => Launcher.Prepare(Context);
-    public void Behavior(string key, string value)
+    public void Behavior(string key, string value) => SetBehavior(key, JsonValue.Create(value));
+
+    public string HoldVersionProbe()
+    {
+        SetBehavior("pauseVersion", JsonValue.Create(true));
+        return Report + ".version-1";
+    }
+
+    public void ReleaseVersionProbe()
+    {
+        // Later version probes must be able to finish after this one is released.
+        SetBehavior("pauseVersion", JsonValue.Create(false));
+        File.WriteAllText(Report + ".version-1.continue", "release");
+    }
+
+    private void SetBehavior(string key, JsonNode? value)
     {
         JsonObject behavior = File.Exists(Report + ".behavior") ? JsonNode.Parse(File.ReadAllText(Report + ".behavior"))!.AsObject() : [];
         behavior[key] = value;
@@ -199,6 +224,7 @@ internal sealed class NativeProbe : IDisposable
     }
     public void Dispose()
     {
+        standInOwner.Dispose();
         ConfinementCanaries.UseStandInCustodies.Value = previousCanaryCustodies;
         WorkspaceCleanup.Delete(Root);
     }

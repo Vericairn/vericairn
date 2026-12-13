@@ -17,7 +17,6 @@ namespace Vericairn.Runtime.Tests;
 /// after a hand-over only the current holder's work counts. Every wait is a controlled clock moved by hand and a sweep run in the test;
 /// nothing sleeps.
 /// </summary>
-[Collection("home")]
 public sealed class PresenceLeaseTests
 {
     private const string ResultBody = """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"Review it."}""";

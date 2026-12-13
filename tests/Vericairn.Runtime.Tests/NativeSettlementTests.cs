@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class NativeSettlementTests
 {
     [Theory]
@@ -42,16 +42,26 @@ public class NativeSettlementTests
     [InlineData("unreadable")]
     public void AbsentOrUnreadableCodexRolloutLeavesSelectionUnknown(string scenario)
     {
-        using var fixture = new NativeRun("codex");
-        if (scenario != "missing") fixture.Probe.Behavior("rollout", scenario);
-        RunResponse started = fixture.Start();
+        using var run = new RunEstate();
+        // Supply the rollout in the prepared run home. The native inventory probes are exercised separately.
+        run.Service.Providers.Register(new HookedLauncher(new ReportedLauncher(new CodexLauncher()), beforeCommand: launch =>
+        {
+            if (scenario == "missing") return;
+            string sessions = Directory.CreateDirectory(Path.Combine(launch.Environment["CODEX_HOME"], "sessions", "2026", "10", "17")).FullName;
+            string rollout = Path.Combine(sessions, "rollout-stand-in.jsonl");
+            if (scenario == "unreadable") Directory.CreateDirectory(rollout);
+            else File.WriteAllText(rollout, """{"type":"turn_context","payload":{"model":"model-a","effort":"high"}}""" + "\n{truncated");
+        }));
+        RunResponse started = run.Start("codex", "codex", run.Report("rollout"));
         Assert.True(started.Ok, started.Message);
-        JsonElement facts = fixture.Run.Settled(started.Run).ExecutionObserved!.Value;
+        RunRow settled = run.Settled(started.Run);
+        Assert.Equal("observed-success", settled.Status);
+        JsonElement facts = settled.ExecutionObserved!.Value;
         Assert.Empty(facts.GetProperty("reports").EnumerateArray());
         Assert.Contains("model", facts.GetProperty("unknown").EnumerateArray().Select(v => v.GetString()));
         Assert.Contains("effort", facts.GetProperty("unknown").EnumerateArray().Select(v => v.GetString()));
         Assert.Empty(facts.GetProperty("discrepancies").EnumerateArray());
-        Assert.Equal(0, fixture.Run.Service.Check().Errors);
+        Assert.Equal(0, run.Service.Check().Errors);
     }
 
     [Fact]
@@ -84,6 +94,9 @@ public class NativeSettlementTests
         Assert.True(started.Ok, started.Message);
         try
         {
+            using var ready = new FileSignal(fixture.Probe.Root);
+            ready.Until(() => File.Exists(fixture.Probe.Report), "the native stand-in to reach its held run",
+                TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
             if (attempt is "during" or "other-assignment")
             {
                 string assignment = attempt == "during" ? run.Assignment : RunEstate.Ok(run.Service.Assign(new("W-1", run.Estate.BuilderId, run.Estate.OperatorId, RunEstate.Json(RunEstate.Brief)))).Id;

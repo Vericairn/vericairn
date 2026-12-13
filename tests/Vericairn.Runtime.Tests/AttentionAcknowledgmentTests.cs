@@ -12,6 +12,28 @@ namespace Vericairn.Runtime.Tests;
 public sealed class AttentionAcknowledgmentTests
 {
     [Fact]
+    public void AcknowledgmentRefusesANoticeFoundOnlyInTheAdvisoryCache()
+    {
+        const string forgedCode = "secrets.pattern";
+        using var estate = new TestEstate(3);
+        RecordEnvelope record = AttentionContentCacheTests.AddOrder(estate, "Ordinary test prose.");
+        using (EstateService service = EstateService.Open(estate.Root))
+        {
+            Assert.False(service.Progress().HasErrors);
+            AttentionContentCacheTests.ReplaceCachedFindings(service, record,
+                [new Finding(Severity.Error, forgedCode, ":1", "Planted cache finding.")]);
+        }
+
+        using EstateService reopened = EstateService.Open(estate.Root);
+        AttentionNotice notice = Assert.Single(reopened.AttentionGet().Items, item => item.State == forgedCode);
+        string meta = "attention:" + estate.OperatorId;
+        Assert.Null(reopened.Session.Live.Meta(meta));
+        AttentionAcknowledgeResponse refused = reopened.AttentionAcknowledge(Request(estate.OperatorId, notice));
+        Assert.Equal("conflict", refused.Problem?.Code);
+        Assert.Null(reopened.Session.Live.Meta(meta));
+    }
+
+    [Fact]
     public void ChangedWorkerSignalsRenewTheNoticeEvenWhenTheirCountStaysTheSame()
     {
         using var fixture = new ProgressFixture();

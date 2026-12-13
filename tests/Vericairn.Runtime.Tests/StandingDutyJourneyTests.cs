@@ -15,7 +15,6 @@ using Vericairn.Runtime.Policies;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class StandingDutyJourneyTests
 {
     [Fact]

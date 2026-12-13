@@ -11,7 +11,6 @@ namespace Vericairn.Runtime.Tests;
 /// A directory at a workspace's location that the worker did not prepare, or that was altered, is refused by its path and why (FIX-86,
 /// issue 238), where a run said only that a scope entry was not a regular file. Nothing is recorded and the directory stays.
 /// </summary>
-[Collection("home")]
 public sealed class UnregisteredWorkspaceRefusalTests
 {
     [Fact]
