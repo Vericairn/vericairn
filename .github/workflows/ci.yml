@@ -96,6 +96,8 @@ jobs:
           persist-credentials: false
       - name: Check the workflow action allow-list and full commit pins
         run: ruby .github/scripts/check-workflow-actions.rb
+      - name: Check the surface coverage declarations
+        run: python3 tools/surface_coverage.py --declarations-only
       - name: Check each allowed action's owner and repository ids and its pinned commit at GitHub
         # CI-08: the ids actions.allow records must be those of the repository GitHub serves under the action's name, and the
         # pinned commit must be in it, so a repository re-created, renamed or transferred under that name fails here.
@@ -243,6 +245,14 @@ jobs:
         run: dotnet restore --locked-mode
       - name: Build
         run: dotnet build --no-restore --configuration Release
+      - name: Check surface coverage against the build
+        if: matrix.share == 1
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p artifacts
+          dotnet run --no-build --configuration Release --project tools/Vericairn.DocsTool -- surface-coverage-inputs > artifacts/surface-coverage-inputs.json
+          python tools/surface_coverage.py --inputs artifacts/surface-coverage-inputs.json
       - name: Verify retained companion inputs and bytes
         if: matrix.share == 1
         run: python tests/companion-build.py
