@@ -265,6 +265,10 @@ public partial interface IEstateApi
     Task<OperatorRecordResponse> OperatorFinishAsync(OperatorFinishRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(OperatorFinish), () => OperatorFinish(request), true, this as IClientOperationLifetime, cancellationToken);
 
+    /// <summary>The cancellable counterpart of <see cref="OperatorAbandon"/>.</summary>
+    Task<OperatorRecordResponse> OperatorAbandonAsync(OperatorAbandonRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(OperatorAbandon), () => OperatorAbandon(request), true, this as IClientOperationLifetime, cancellationToken);
+
     /// <summary>The cancellable read of operator-close candidates.</summary>
     Task<OperatorCloseCandidatesResponse> OperatorCloseCandidatesAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(OperatorCloseCandidates), OperatorCloseCandidates, false, this as IClientOperationLifetime, cancellationToken);

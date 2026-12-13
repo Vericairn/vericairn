@@ -336,6 +336,10 @@ public sealed partial class VericairnClient
     public Task<OperatorRecordResponse> OperatorFinishAsync(OperatorFinishRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<OperatorRecordResponse>(nameof(OperatorFinish), async token => (await PostAsync<OperatorFinishRequest, OperatorRecordResponse>("/v1/operator/unfinished", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(OperatorFinish)), cancellationToken);
 
+    /// <summary>Ends an unfinished operator action over the local runtime connection.</summary>
+    public Task<OperatorRecordResponse> OperatorAbandonAsync(OperatorAbandonRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<OperatorRecordResponse>(nameof(OperatorAbandon), async token => (await PostAsync<OperatorAbandonRequest, OperatorRecordResponse>("/v1/operator/unfinished/abandon", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(OperatorAbandon)), cancellationToken);
+
     /// <inheritdoc />
     public Task<OperatorCloseCandidatesResponse> OperatorCloseCandidatesAsync(CancellationToken cancellationToken = default) =>
         RunOperationAsync<OperatorCloseCandidatesResponse>(nameof(OperatorCloseCandidates), async token => (await GetAsync<OperatorCloseCandidatesResponse>("/v1/operator/close", cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(OperatorCloseCandidates)), cancellationToken);

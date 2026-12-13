@@ -946,6 +946,8 @@
                 <StackPanel Spacing="6">
                   <vm:RemoteActionButton x:Name="ReadActAction" AutomationProperties.AutomationId="Remote.Attention.ReadyRead" Content="Read my ready items" Command="{Binding ReadActCommand}" AutomationProperties.Name="Read my ready items" AutomationProperties.HelpText="Read every operator item whose command is ready for you; reading signs nothing" />
                   <TextBlock x:Name="ReadActOutcome" AutomationProperties.AutomationId="Remote.Attention.ReadyReadOutcome" Text="{Binding ReadActMessage}" IsVisible="{Binding ReadActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
+                  <SelectableTextBlock x:Name="UnfinishedActionStatusText" AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite"
+                                       Text="{Binding UnfinishedActionStatus}" TextWrapping="Wrap" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
                   <ItemsControl ItemsSource="{Binding ActChoices}" AutomationProperties.Name="Ready items, each with what its signature records">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteActChoice">

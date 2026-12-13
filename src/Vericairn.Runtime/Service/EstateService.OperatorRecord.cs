@@ -30,10 +30,13 @@ public sealed partial class EstateService
     // pins, by path and byte hash, the settled trail records of earlier actions its commit carries (FIX-126).
     private sealed record OperatorCheckpoint(string Product, string ProductHash, string RepositoryHash, string Id, string At,
         RecordCommitBasis Basis, string Branch, string Hash, string? Head = null, ChangeResponse? Completed = null,
-        string? Type = null, string? Subject = null, string? By = null, string? Follows = null, IReadOnlyDictionary<string, string>? Carried = null)
+        string? Type = null, string? Subject = null, string? By = null, string? Follows = null, IReadOnlyDictionary<string, string>? Carried = null,
+        OperatorDisposition? Disposition = null)
     {
         internal IReadOnlyDictionary<string, string> CarriedFiles => Carried ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
+
+    private sealed record OperatorDisposition(string Status, string Reason, string By, string At, string Stage);
 
     // This proof stays inside the operator action. The adapter verified this exact head, its sole parent, and all
     // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
@@ -89,6 +92,8 @@ public sealed partial class EstateService
         }
         try
         {
+            using FileStream? actionLock = TryLockOperatorAction();
+            if (actionLock is null) return OperatorActionBusy(identity);
             cancellationToken.ThrowIfCancellationRequested();
             ChangeConfiguration configuration;
             IRecordCommitAdapter adapter = Providers.RecordCommitAdapter ?? throw new ProviderRefusedException("No local record commit adapter is registered.");
@@ -126,6 +131,9 @@ public sealed partial class EstateService
                 string? saved = session.Live.Meta(identity);
                 checkpoint = saved is null ? null : JsonSerializer.Deserialize<OperatorCheckpoint>(saved, ProtocolJson.Options);
                 active = session.Live.Meta(OperatorActive);
+                if (checkpoint?.Disposition is { } ended)
+                    return new(identity, "refused", $"This operator action was {ended.Status}. Recorded reason: {ended.Reason}", false,
+                        "Start a different operator action, or inspect the retained records and branch under the original identity.", Branch: checkpoint.Branch, Head: checkpoint.Head);
             }
 
             // Every record the action signs with presence is announced before the first prompt, from where the action stands; an
@@ -169,6 +177,8 @@ public sealed partial class EstateService
                     HashSet<string> tolerated = followed is null ? new(StringComparer.Ordinal) : OperatorReceiptsLocked(followed);
                     tolerated.UnionWith(carried.Keys);
                     RecordCommitBasis basis = adapter.Prepare(Root, tolerated);
+                    if (SettledActionsLocked().Any(earlier => earlier.Disposition is not null && earlier.Branch == basis.Branch))
+                        throw new ProviderRefusedException("This branch retains an ended operator action. Check out the intended base branch before starting a new action.");
                     string id = Ulid.NewUlid().Value;
                     string at = Now();
                     var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, ParseAt(at), id);
@@ -584,6 +594,8 @@ public sealed partial class EstateService
         }
         try
         {
+            using FileStream? actionLock = TryLockOperatorAction();
+            if (actionLock is null) return OperatorActionBusy(identity);
             string? active;
             OperatorCheckpoint? checkpoint;
             lock (gate)

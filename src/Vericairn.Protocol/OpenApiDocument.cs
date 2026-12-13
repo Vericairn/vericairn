@@ -129,6 +129,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record"),
         ("GET", "/v1/operator/unfinished"),
         ("POST", "/v1/operator/unfinished"),
+        ("POST", "/v1/operator/unfinished/abandon"),
         ("GET", "/v1/operator/close"),
         ("POST", "/v1/operator/close"),
         ("GET", "/v1/operator/answers"),
@@ -692,6 +693,14 @@ public static class OpenApiDocument
                     ? "OperatorUnfinishedResponse: this clone's unfinished operator action with its record, branch, head, pull request, stage, recorded merge, latest target-run observation, whether its records alone can finish it and what finishing needs; null when none. Reading writes nothing."
                     : "OperatorRecordResponse: completed when the recorded merge's target checks passed; otherwise the action is retained as it was, with what finishing it needs. Nothing is signed, branched, committed, pushed, opened or merged.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference(schema) } },
+            };
+        }
+        else if (path == "/v1/operator/unfinished/abandon")
+        {
+            responses["200"] = new JsonObject
+            {
+                ["description"] = "OperatorRecordResponse: canceled before an outward effect could have started, or abandoned when one may have started. Existing records and effects are retained. A refusal leaves the unfinished action in place.",
+                ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("OperatorRecordResponse") } },
             };
         }
         else if (path == "/v1/operator/act")
@@ -1291,6 +1300,7 @@ public static class OpenApiDocument
             ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string")),
             ["OperatorRecordRequest"] = operatorRecordRequest,
             ["OperatorFinishRequest"] = operatorFinishRequest,
+            ["OperatorAbandonRequest"] = Required(Object(("by", "string"), ("expected", "string"), ("reason", "string")), "by", "expected", "reason"),
             ["OperatorUnfinishedAction"] = unfinishedAction,
             ["OperatorUnfinishedResponse"] = unfinishedResponse,
             ["OperatorRequestsResponse"] = Object(("text", "string"), ("json", "object"), ("hasErrors", "boolean")),
@@ -1494,6 +1504,7 @@ public static class OpenApiDocument
         "/v1/changes/push" => "ChangesPushRequest",
         "/v1/operator/record" => "OperatorRecordRequest",
         "/v1/operator/unfinished" => "OperatorFinishRequest",
+        "/v1/operator/unfinished/abandon" => "OperatorAbandonRequest",
         "/v1/operator/requests" => "OperatorRequestWriteRequest",
         "/v1/operator/asks/{id}/carry" => "OperatorRequestCarryRequest",
         "/v1/operator/requests/{id}/done" or "/v1/operator/requests/{id}/dismiss" => "OperatorRequestCloseRequest",
@@ -1637,6 +1648,7 @@ public static class OpenApiDocument
         ("GET", "/v1/operator/actions") => "Every open operator ask, pending operator acceptance and recorded waiting reserved action, with reasons, dependencies, exact record-authoring commands and required JSON input (vericairn.operator-actions/1). Text follows communication settings, defaulting to the estate's root operator; JSON always contains the complete queue. Record errors suppress authoring commands. This read neither signs nor records, inspects keys or calls providers. Not exposed through MCP.",
         ("GET", "/v1/operator/close") => "Read every current work order whose latest result is completed, has current passing reviews and has no acceptance of that exact result. Includes the exit question, result summary, review summaries and independence, and exact record hashes. Reads sign and write nothing. Not exposed through MCP.",
         ("POST", "/v1/operator/close") => "Close the exact displayed selections with the operator's admitted signing device. Each acceptance pins its result and names every displayed passing review as its basis. All also pins complete candidate membership. Changed evidence, missing passing reviews and non-operators refuse the whole action without writes. Custody checks presence per signature, or from 0.9.4 once for an announced list of up to 16 acceptances under a presence session where the release helper and the macOS version allow it and neither the charter nor the device's owner asks per signature. Not exposed through MCP.",
+        ("POST", "/v1/operator/unfinished/abandon") => "End the pinned unfinished operator action and keep the reason in this clone. The local operator connection is required. Existing records, branches and outward effects are retained. Workbench and Remote read the cleared state through the existing GET. Not exposed through MCP.",
         ("GET", "/v1/operator/answers") => "From 0.9.4: every ask waiting on an operator, or on the one named by to, that an act may answer with its recommendation: the exact ask revision, its recommendation and that recommendation's SHA-256 first, then the question, the consequence of leaving it unanswered, its options and state. Reading answers nothing.",
         ("POST", "/v1/operator/answers") => "From 0.9.4: answer the exact displayed asks with their recommendations in one act signed by the operator's own admitted device: one decision for each ask naming the act, decidedAt the act's time, stored together. A changed ask or recommendation refuses the whole act; all also pins the complete membership of the asks waiting on the operator. Only the operator the asks are put to, a person, performs it; never through MCP.",
         ("GET", "/v1/operator/act") => "From 0.9.4: every operator item whose command is ready for the operator named by by, or the root operator: acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's, a milestone's and a milestone result's acceptance, and action requests' closes, each with what its signature records, its exact subject and basis, and whether it may be dismissed. Reading signs nothing.",
