@@ -16,6 +16,8 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    private const string RevisionIdOrderFinding = "record.id-order";
+
     private DocumentPinResponse PinRevisionLines(DocumentPinRequest request, EstateModel model, RecordDraft draft)
     {
         if (RequestDeviceRefusal(model) is { } denied) return new(null, null, denied);
@@ -29,7 +31,8 @@ public sealed partial class EstateService
             if (ContentHash.Sha256(RevisionLines.AuthoredContent(prepared)) != draft.Body.GetProperty("hash").GetString())
                 return new(null, null, new("conflict", "The document changed during pin preparation.", []));
             IReadOnlyList<RecordEnvelope> history = RevisionLines.History(model, request.Path);
-            draft = StampRevision(draft, history);
+            (draft, Problem? stampProblem) = StampRevision(draft, history);
+            if (stampProblem is not null) return new(null, null, stampProblem);
             RecordEnvelope? declaration = request.RenderTemplate ? TemplateDocument(model, request.Path) : null;
             if (declaration is not null && TemplateRenderingRefusal(model, declaration) is { } ownership)
                 return new(null, null, ownership);
@@ -67,14 +70,27 @@ public sealed partial class EstateService
         }
     }
 
-    private static RecordDraft StampRevision(RecordDraft draft, IReadOnlyList<RecordEnvelope> history)
+    private static (RecordDraft Draft, Problem? Problem) StampRevision(RecordDraft draft,
+        IReadOnlyList<RecordEnvelope> history)
     {
-        DateTimeOffset at = DateTimeOffset.UtcNow;
-        if (history.Count > 0 && history[^1].AtTime > at) at = history[^1].AtTime;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        RecordEnvelope? previous = history.Count > 0 ? history[^1] : null;
+        DateTimeOffset at = previous is not null && previous.AtTime > now ? previous.AtTime : now;
         DateTimeOffset identityAt = at;
-        if (history.Count > 0 && Ulid.Parse(history[^1].Id).Timestamp >= identityAt)
-            identityAt = Ulid.Parse(history[^1].Id).Timestamp.AddMilliseconds(1);
-        // Ties are ordered by identity. Advancing identity need not invent a future recorded date.
-        return draft with { At = at, Id = Ulid.NewUlid(identityAt).Value, Format = 3 };
+        if (previous is not null)
+        {
+            long priorMilliseconds = Ulid.Parse(previous.Id).TimestampMilliseconds;
+            // Use a later millisecond with an independently generated suffix. A forced successor
+            // near the end of the ULID range could give different records on two copies the same ID.
+            if (priorMilliseconds >= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+            {
+                string message = $"Document revision {previous.Id} has no later identifier millisecond within the supported calendar range.";
+                return (draft, new("rejected", message, [new("error", RevisionIdOrderFinding, previous.ExpectedPath, message)]));
+            }
+            if (priorMilliseconds >= at.ToUnixTimeMilliseconds())
+                identityAt = DateTimeOffset.FromUnixTimeMilliseconds(priorMilliseconds + 1);
+        }
+        // Subsequent records in the same recorded second must sort after this pin.
+        return (draft with { At = at, Id = Ulid.NewUlid(identityAt).Value, Format = 3 }, null);
     }
 }

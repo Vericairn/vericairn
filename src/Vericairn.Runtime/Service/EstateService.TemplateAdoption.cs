@@ -98,6 +98,8 @@ public sealed partial class EstateService
                     { TemplateContent = scaffold, PreparedContent = prepared };
                 if (request.Preview) return response with { Problem = preparation ?? (evidence is { Status: not DocumentGenerationStatus.Success }
                     ? new("incomplete", string.Join(" ", evidence.Problems), []) : null) };
+                if (preparation?.Findings.Any(finding => finding.Code == RevisionIdOrderFinding) == true)
+                    return response with { Problem = preparation };
                 if (migration && (evidence is null || !DocumentMigration.IsReviewed(model, preview.Envelope, evidence)))
                     return response with { Problem = new("review-required", "Generated-region changes retain the existing requirement for an exact migration result and independent operator review. Inspect the adoption preview before applying it.", []) };
                 if (preparation is not null) return response with { Problem = preparation };
@@ -164,8 +166,13 @@ public sealed partial class EstateService
                 value = TemplateDocuments.RefreshGenerated(projected, declaration, value);
                 return authored ? new UTF8Encoding(false, true).GetString(RevisionLines.Refresh(projected, path, new UTF8Encoding(false, true).GetBytes(value))) : value;
             }
-            var draft = new RecordDraft("document-revision", by, JsonSerializer.SerializeToElement(body), Supersedes: previous?.Id, At: at, Id: Ulid.NewUlid(at).Value, Format: 3);
-            if (authored) draft = StampRevision(draft, RevisionLines.History(model, path));
+            var draft = new RecordDraft("document-revision", by, JsonSerializer.SerializeToElement(body), Supersedes: previous?.Id,
+                At: at, Id: authored ? null : Ulid.NewUlid(at).Value, Format: 3);
+            if (authored)
+            {
+                (draft, Problem? stampProblem) = StampRevision(draft, RevisionLines.History(model, path));
+                if (stampProblem is not null) return (null, null, stampProblem);
+            }
             content = Render(ProjectRevision(model, RecordAuthor.Create(draft).Envelope), text);
             byte[] bytes = new UTF8Encoding(false, true).GetBytes(content);
             if (EstateChecks.Content(path, bytes).HasErrors) return (null, null, new("refused", "The prepared document fails repository content checks.", []));

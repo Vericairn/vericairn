@@ -168,7 +168,8 @@ public sealed partial class EstateService
                     JsonObject pinBody = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
                     pinBody["decision"] = decisionId;
                     draft = draft with { Body = JsonSerializer.SerializeToElement(pinBody) };
-                    draft = StampRevision(draft, RevisionLines.History(model, document.Path));
+                    (draft, Problem? stampProblem) = StampRevision(draft, RevisionLines.History(model, document.Path));
+                    if (stampProblem is not null) return new(null, [], stampProblem);
                 }
                 draft = Fixed(draft, at);
                 (AuthoredRecord? pin, Problem? refusal) = AuthorUnsignedLocked(draft, model);
