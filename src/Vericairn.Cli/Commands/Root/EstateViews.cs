@@ -121,17 +121,33 @@ internal sealed class EstateViews(CommandContext context)
     }
 
     /// <summary>Recorded progress with labelled local claims and worker observations, through the API; exit 1 when the check it shows found errors, as status does.</summary>
-    public int Progress(string root, bool json, CommunicationSelection? presentation = null) => context.WithApi(root, api =>
+    public int Progress(string root, bool json, CommunicationSelection? presentation, string? release, IReadOnlyList<string> sections, string? format) => context.WithApi(root, api =>
     {
+        bool export = json || format is not null || release is not null || sections.Count > 0;
         // A separate request can refuse before progress, which can populate the machine-local findings cache.
-        CommunicationProfile? profile = !json && ThroughDaemon ? CommandPresentation.Profile(api, "status", presentation) : null;
+        CommunicationProfile? profile = !export && ThroughDaemon ? CommandPresentation.Profile(api, "status", presentation) : null;
         string? recipient = presentation?.Recipient;
         IReadOnlyList<CommunicationAttention>? recipientAttention = profile is not null && recipient is not null
             ? CommunicationPresentation.RecipientAttention(api, recipient) : null;
         ProgressResponse progress = api.Progress();
-        context.Output.Write(json ? CanonicalJson.SerializePretty(progress.Json)
-            : CommandPresentation.Protected(profile ?? CommandPresentation.Profile(api, "status", presentation), "status", "estate progress", progress.Text)
+        if (export)
+        {
+            JsonElement document = progress.Json;
+            if (release is not null)
+            {
+                IEnumerable<(string, JsonElement)> orders = api.Records("work-order").Select(r => (r.Id, r.Envelope.GetProperty("body")));
+                document = ProgressExport.FilterRelease(document, release, orders, api.Releases().Select(r => r.Version),
+                    id => api.Observe(id)?.Json.GetProperty("workOrder").GetProperty("id").GetString());
+            }
+
+            context.Output.Write(ProgressExport.Render(document, sections, format ?? "json"));
+        }
+        else
+        {
+            context.Output.Write(CommandPresentation.Protected(profile ?? CommandPresentation.Profile(api, "status", presentation), "status", "estate progress", progress.Text)
                 + CommunicationPresentation.RenderAttention(CommunicationPresentation.Attention(api, recipient, () => progress, recipientAttention)));
+        }
+
         return progress.HasErrors ? HasErrors : Clean;
     }, deferViewCache: true);
 
