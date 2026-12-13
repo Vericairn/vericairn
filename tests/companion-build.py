@@ -245,6 +245,10 @@ class CompanionBuildTests(unittest.TestCase):
         self.tool("compare", self.output, "--artifacts", artifacts)
         self.write_documentation_package(package, version, provisional + b"\n")
         self.assertIn("payload bytes differ", self.tool("compare", self.output, "--artifacts", artifacts, expected=1))
+        duplicate = provisional.replace(b'"format":', b'"format": "vericairn.docs/1", "format":', 1)
+        self.write_documentation_package(package, version, duplicate)
+        self.assertIn("error:", self.tool("generate", "--out", self.output, "--documents", self.declaration,
+                                         "--artifacts", artifacts, expected=2))
 
     def test_frozen_release_artifacts_require_the_exact_git_manifest(self):
         artifacts, _, version, provisional, frozen = self.artifact_fixture()

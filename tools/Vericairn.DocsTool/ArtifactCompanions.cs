@@ -75,9 +75,11 @@ internal static partial class ReferenceSet
 
     private static byte[]? FrozenDocumentationManifest(string commit, byte[] frozenIndex)
     {
-        using JsonDocument index = JsonDocument.Parse(frozenIndex);
-        CompanionInput.CheckUnique(index.RootElement);
-        if (!index.RootElement.GetProperty("sets").TryGetProperty(ReleaseVersion, out JsonElement set)) return null;
+        using JsonDocument index = JsonDocument.Parse(frozenIndex, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (index.RootElement.ValueKind != JsonValueKind.Object || !index.RootElement.TryGetProperty("sets", out JsonElement sets)
+            || sets.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("The frozen index does not declare its documentation sets.");
+        if (!sets.TryGetProperty(ReleaseVersion, out JsonElement set)) return null;
 
         byte[] manifest = GitBytes(commit, FrozenManifestPath);
         if (Str(set, "manifest.json") != ContentHash.Sha256(manifest))
@@ -110,8 +112,7 @@ internal static partial class ReferenceSet
 
     private static void CheckPackagedDocumentationManifest(byte[] manifest)
     {
-        using JsonDocument document = JsonDocument.Parse(manifest);
-        CompanionInput.CheckUnique(document.RootElement);
+        using JsonDocument document = JsonDocument.Parse(manifest, new JsonDocumentOptions { AllowDuplicateProperties = false });
         if (Str(document.RootElement, "format") != ManifestFormat || Str(document.RootElement, "version") != ReleaseVersion)
             throw new InvalidOperationException("The packaged documentation manifest does not document this version.");
     }

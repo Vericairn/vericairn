@@ -1028,7 +1028,8 @@ a frozen set, it retains the manifest from the build's documentation ZIP, which 
 when release preparation has yet to assemble the version's set. It writes the
 readable reports outside frozen directories and packages the exact report inventory as
 `vericairn-<version>-companions.zip`. Comparison replays the build's parser over the retained originals and, with
-`--artifacts dist`, checks the payload observations and archive bytes. ZIP entries are stored in ordinal order with
+`--artifacts dist`, checks the payload observations, the packaged documentation manifest for an unfrozen version,
+and the companion archive bytes. ZIP entries are stored in ordinal order with
 fixed metadata. The report's checksum table describes the payload before the report archive, final `SHA256SUMS`
 and release notes are added; it has no checksum cycle and claims no integrity acceptance. The release workflow
 then includes the report archive in its final checksums and retained CI artifact. From 0.9.4 (FIX-140) it also
