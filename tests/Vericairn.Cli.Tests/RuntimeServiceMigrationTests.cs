@@ -114,8 +114,13 @@ public sealed class RuntimeServiceMigrationTests
         string logs = Path.Combine(service.Home, "Library", "Application Support", "Vericairn", "logs");
         Assert.False(Directory.Exists(logs));
 
-        CliHarness.Ok("--estate", service.Root, "runtime", "install");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var lifecycle = new DaemonLifecycle(new CommandContext(output, error, TestContext.Current.CancellationToken));
+        int code = lifecycle.RuntimeInstall(service.Root, planOnly: false, json: false, startupWait: TimeSpan.Zero);
 
+        Assert.Equal(CommandContext.Failed, code);
+        Assert.Empty(output.ToString());
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(logs));
         Assert.True(File.Exists(service.Unit));
     }

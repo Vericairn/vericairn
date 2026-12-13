@@ -36,6 +36,9 @@ public static class EstateLocations
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         var findings = new Model.FindingList();
         EstateManifest manifest = EstateManifest.Load(Path.GetFullPath(root), findings) ?? throw new InvalidOperationException(string.Join("; ", findings.Select(f => f.Message)));
-        return Path.Combine(Path.GetDirectoryName(LiveStorePath(root, manifest.Estate, manifest.Profile))!, "daemon.json");
+        return EndpointFilePath(root, manifest.Estate, manifest.Profile, VericairnHome.Path());
     }
+
+    internal static string EndpointFilePath(string root, string estateId, string profile, string home) =>
+        Path.Combine(Path.GetDirectoryName(LiveStorePath(root, estateId, profile, home))!, "daemon.json");
 }
