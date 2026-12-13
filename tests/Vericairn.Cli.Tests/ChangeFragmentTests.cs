@@ -27,6 +27,22 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Fix195DatesCheckedMergeRecoveryTo097()
+    {
+        string changes = Path.Combine(RepositoryRoot(), "docs", "changes");
+        Assert.False(File.Exists(Path.Combine(changes, "0.9.6", "FIX-195.md")), "FIX-195 ships in 0.9.7.");
+
+        string fragment = Path.Combine(changes, "0.9.7", "FIX-195.md");
+        if (File.Exists(fragment))
+        {
+            string text = File.ReadAllText(fragment);
+            Assert.Contains("From 0.9.7 (FIX-195)", text, StringComparison.Ordinal);
+            Assert.Contains("## docs/api-compatibility-0.9.7.md", text, StringComparison.Ordinal);
+            Assert.Contains("### Under the 0.9.7 changes", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");

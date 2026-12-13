@@ -137,6 +137,35 @@ public sealed class RepositoryChangeRecordsTests
         Assert.Contains(fixture.Estate.Load().Findings, f => f.Code == "operation.change-evidence-kept");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACompletedMergeCanOnlyReplaceIncompleteRetryChecksWithTheDispatchedInventory(bool restored)
+    {
+        using var fixture = new Fixture();
+        JsonObject body = fixture.Body("change-merge");
+        var checks = new JsonArray(new JsonObject { ["name"] = "tests", ["head"] = Head, ["status"] = "completed", ["conclusion"] = "success" });
+        body["checks"] = checks.DeepClone();
+        RecordEnvelope dispatched = fixture.Dispatch(body);
+        body["status"] = "known-failure";
+        body["observed"] = new JsonObject { ["summary"] = "The pull request left the queue.", ["at"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1)) };
+        RecordEnvelope failed = fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), supersedes: dispatched.Id);
+        body["status"] = "uncertain";
+        body["checks"] = new JsonArray();
+        body["reconciliation"] = "The earlier attempt was reconciled.";
+        RecordEnvelope retry = fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), supersedes: failed.Id);
+        body["status"] = "observed-success";
+        body["observed"]!["summary"] = "The provider confirmed the landing.";
+        body["target"]!["mergeCommit"] = Basis;
+        if (!restored)
+            checks.Add(new JsonObject { ["name"] = "extra", ["head"] = Head, ["status"] = "completed", ["conclusion"] = "success" });
+        body["checks"] = checks;
+        fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), supersedes: retry.Id);
+        Finding[] findings = [.. fixture.Estate.Load().Findings.Where(f => f.Severity == Severity.Error)];
+        if (restored) Assert.Empty(findings);
+        else Assert.Equal("operation.change-evidence-kept", Assert.Single(findings).Code);
+    }
+
     [Fact]
     public void AMissingOrMalformedTargetProducesFindingsWithoutCrashingValidation()
     {
