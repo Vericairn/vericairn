@@ -222,7 +222,7 @@ public sealed class PullRequestProviderTests
                 queued = true;
                 return Success("""{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"state":"QUEUED"}}}}""");
             }
-            if (query.Contains("timelineItems", StringComparison.Ordinal)) return Success("""{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}""");
+            if (query.Contains("timelineItems", StringComparison.Ordinal)) return Success("""{"data":{"repository":{"pullRequest":{"number":1,"timelineItems":{"nodes":[]}}}}}""");
             // As the host answers: the entry's head commit is the merge group's commit, or null before a group is built.
             return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { id = "PR_kwDOexample", number = 1, headRefOid = Head,
                 isMergeQueueEnabled = true, mergeQueueEntry = queued ? new { state = "AWAITING_CHECKS", headCommit = groupBuilt ? new { oid = GroupCommit } : null } : null } } } }));
@@ -253,7 +253,7 @@ public sealed class PullRequestProviderTests
         {
             string query = info.ArgumentList.Single(a => a.StartsWith("query=", StringComparison.Ordinal));
             if (query.Contains("timelineItems", StringComparison.Ordinal))
-                return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { timelineItems = new { nodes = new[] { new { createdAt = "2026-11-13T07:15:30Z", reason } }.Where(_ => reason is not null).ToArray() } } } } }));
+                return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { number = 1, timelineItems = new { nodes = new[] { new { createdAt = "2026-11-13T07:15:30Z", reason } }.Where(_ => reason is not null).ToArray() } } } } }));
             return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { id = "PR_kwDOexample", number = 1, headRefOid = Head,
                 isMergeQueueEnabled = true, mergeQueueEntry = entry is null ? null : new { state = entry, headCommit = new { oid = GroupCommit } } } } } }));
         });
@@ -286,7 +286,7 @@ public sealed class PullRequestProviderTests
         {
             string query = info.ArgumentList.Single(a => a.StartsWith("query=", StringComparison.Ordinal));
             if (query.Contains("timelineItems", StringComparison.Ordinal))
-                return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { timelineItems = new { nodes = new[] { new { createdAt = "2026-11-23T06:17:21Z", reason = sent } } } } } } }));
+                return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { number = 1, timelineItems = new { nodes = new[] { new { createdAt = "2026-11-23T06:17:21Z", reason = sent } } } } } } }));
             return Success(JsonSerializer.Serialize(new { data = new { repository = new { pullRequest = new { id = "PR_kwDOexample", number = 1, headRefOid = Head,
                 isMergeQueueEnabled = true, mergeQueueEntry = (object?)null } } } }));
         });
@@ -377,6 +377,19 @@ public sealed class PullRequestProviderTests
         Assert.False(other.ObserveQueuedTarget("Example/widget", "main", MergeCommit).Complete);
     }
 
+    [Theory]
+    [InlineData("main", false)]
+    [InlineData("main/release", true)]
+    public void AQueueGroupMustBelongToTheExactTargetBranch(string branch, bool sameTarget)
+    {
+        var provider = new GitHubPullRequestProvider(Runs("gh-readonly-queue/main/release/pr-1-" + Head, branch));
+
+        TargetObservation observed = provider.ObserveQueuedTarget("Example/widget", branch, MergeCommit);
+
+        Assert.Equal(sameTarget, observed.Complete);
+        Assert.Equal(sameTarget, ChangeGate.QueuedRefusals(MergeCommit, ["tests"], observed.Checks, observed.Complete).Count == 0);
+    }
+
     [Fact]
     public void TheGitHubQueuedTargetReadsTheQueuesRunOfTheExactCommitBesideThePushRun()
     {
@@ -392,11 +405,11 @@ public sealed class PullRequestProviderTests
     }
 
     // The runs of the merge commit: main's push run, whose job the queue's run already passed and is skipped, and the queue's own run.
-    private static Func<ProcessStartInfo, ProcessResult> Runs(string queueBranch) => info =>
+    private static Func<ProcessStartInfo, ProcessResult> Runs(string queueBranch, string branch = "main") => info =>
     {
         string route = info.ArgumentList[1];
         if (route.Contains("/actions/runs?", StringComparison.Ordinal) && route.Contains("event=push", StringComparison.Ordinal))
-            return Success(JsonSerializer.Serialize(new[] { new { total_count = 1, workflow_runs = new[] { new { id = 10, name = "CI", head_sha = MergeCommit, head_branch = "main", @event = "push", status = "completed", conclusion = "success" } } } }));
+            return Success(JsonSerializer.Serialize(new[] { new { total_count = 1, workflow_runs = new[] { new { id = 10, name = "CI", head_sha = MergeCommit, head_branch = branch, @event = "push", status = "completed", conclusion = "success" } } } }));
         if (route.Contains("/actions/runs?", StringComparison.Ordinal) && route.Contains("event=merge_group", StringComparison.Ordinal))
             return Success(JsonSerializer.Serialize(new[] { new { total_count = 1, workflow_runs = new[] { new { id = 11, name = "CI", head_sha = MergeCommit, head_branch = queueBranch, @event = "merge_group", status = "completed", conclusion = "success" } } } }));
         if (route.Contains("/runs/10/jobs?", StringComparison.Ordinal))

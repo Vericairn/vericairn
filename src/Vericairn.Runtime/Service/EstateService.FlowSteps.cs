@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
@@ -22,6 +23,41 @@ namespace Vericairn.Runtime.Service;
 /// </summary>
 public sealed partial class EstateService
 {
+    private static string? TakeoverRosterRefusal(EstateModel model, RecordEnvelope order, string contributor, string? role, bool review)
+    {
+        if (review && role is null)
+        {
+            return "The flow's reviewer role cannot be resolved here: the review stays with its holder.";
+        }
+
+        IReadOnlyList<RecordEnvelope> goals = review
+            ? FlowRuns.RunOf(model, order) is RecordEnvelope flowRun ? [flowRun] : []
+            : Routing.GoalsOf(model, order);
+        if (Routing.NamesForRole(model, goals, role ?? Routing.DefaultRole, contributor))
+        {
+            return null;
+        }
+
+        return review
+            ? $"{PrincipalName(model, contributor)} ({contributor}) is not a principal the roster names for the review's role, {role}."
+            : $"{PrincipalName(model, contributor)} ({contributor}) is not a principal the roster names for the step's role, {role}: a hand-over gives the step to a person, or to a principal of its role.";
+    }
+
+    /// <summary>Applies the review roster to a new write that changes the holder, including a direct assignment.</summary>
+    private static string? ReviewAssignmentRefusal(RecordDraft draft, EstateModel model, RecordEnvelope order)
+    {
+        if (TJson.Object(draft.Body, "step").ValueKind != JsonValueKind.Object
+            || TJson.Text(draft.Body, "contributor") is not string contributor
+            || Routing.HolderFor(model, order, draft.Body) is not RecordEnvelope held
+            || Routing.Identity(model, EstateModel.BodyString(held, "contributor")) == Routing.Identity(model, contributor))
+        {
+            return null;
+        }
+
+        (string? role, bool review) = FlowRuns.AssignmentRole(model, order, held.Body);
+        return review ? TakeoverRosterRefusal(model, order, contributor, role, review) : null;
+    }
+
     private static Problem? FlowPathRefusal(EstateModel model, RecordEnvelope goal)
     {
         bool standing = StandingAgents.IsStanding(goal);
