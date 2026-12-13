@@ -8,6 +8,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
@@ -127,11 +128,12 @@ public sealed partial class EstateService
 
     /// <summary>
     /// The steps operator close offers. From 0.9.7 (FIX-202), when <paramref name="held"/> is given, each step whose latest result is
-    /// not accepted and not offered joins it with what holds it: a result that is not completed, no current review of it, or a current
-    /// review of it that does not pass.
+    /// not accepted and not offered joins it with what holds it: an incomplete result, a missing review or rendered cut, or a
+    /// current review that does not pass.
     /// </summary>
-    private static List<OperatorCloseItem> CloseCandidates(EstateModel model, List<OperatorHeldItem>? held = null)
+    private List<OperatorCloseItem> CloseCandidates(EstateModel model, List<OperatorHeldItem>? held = null, Lazy<ExposureOrigins>? origins = null)
     {
+        origins ??= new(() => runAdmission.Origins(model));
         var results = model.Current("result").Select(r => (Result: r, Order: WorkView.OrderOfResult(model, r)))
             .Where(r => r.Order is not null).GroupBy(r => model.Latest(r.Order!).Id)
             .ToDictionary(g => g.Key, g => g.OrderBy(r => r.Result.At, StringComparer.Ordinal).ThenBy(r => r.Result.Id, StringComparer.Ordinal).Last().Result, StringComparer.Ordinal);
@@ -153,14 +155,21 @@ public sealed partial class EstateService
             // least one; a passing review beside a failed one, or one with findings, such as a passing self-review beside a failed
             // independent review, leaves the step out, for operator close and operator act alike. From 0.9.7 (FIX-202) it is listed as held.
             RecordEnvelope[] current = [.. model.About(result.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == result.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
-            if (current.Length == 0 || current.Any(r => EstateModel.BodyString(r, "outcome") != "pass"))
+            RecordEnvelope[] failing = [.. current.Where(r => EstateModel.BodyString(r, "outcome") != "pass")];
+            if (failing.Length > 0)
             {
-                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, current.Length == 0 ? "unreviewed" : "review",
-                    [.. current.Where(r => EstateModel.BodyString(r, "outcome") != "pass")], null));
+                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, "review", failing, null));
                 continue;
             }
 
-            OperatorCloseReview[] reviews = [.. current.Select(r => new OperatorCloseReview(r.Id, r.ComputedHash,
+            RecordEnvelope[]? basis = PassingReviewBasis(model, result, current, origins);
+            if (basis is null || basis.Length == 0)
+            {
+                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, "unreviewed", [], null, needsRenderedReview: basis is null));
+                continue;
+            }
+
+            OperatorCloseReview[] reviews = [.. basis.Select(r => new OperatorCloseReview(r.Id, r.ComputedHash,
                 EstateModel.BodyString(r, "independence")!, EstateModel.BodyString(r, "summary")!))];
             items.Add(new(key, new(order.Id, order.ComputedHash), EstateModel.BodyString(order, "exitQuestion")!,
                 new(result.Id, result.ComputedHash), EstateModel.BodyString(result, "outcome")!, EstateModel.BodyString(result, "summary")!, reviews));

@@ -10,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Workers;
 using Actions = Vericairn.Records.Estate.OperatorActions;
 using Requests = Vericairn.Records.Estate.OperatorRequests;
 
@@ -159,16 +160,17 @@ public sealed partial class EstateService
     /// Every operator item whose command is ready for one operator, in the order of <see cref="OperatorActs.Kinds"/>, each with what its
     /// signature records and the reviews it rests on. A run's reserved step and a publication's close are not ready here: their own commands
     /// complete them. A release candidate's, a milestone's or a milestone result's acceptance is ready only as operator close would accept a
-    /// step: its exact revision has at least one current review and every current review of it passes, and a result is completed; one with
-    /// a failed review or findings, none, or a result that is not completed, waits for the operator's own acceptance command. From 0.9.7
-    /// (FIX-202), when <paramref name="held"/> is given, each such item joins it with what holds it, after the steps operator close holds.
+    /// step: its exact revision has at least one current review and every current review of it passes, and a result is completed.
+    /// An outside-derived result also needs a rendered operator review. From 0.9.7 (FIX-202), when <paramref name="held"/> is given,
+    /// each item that cannot be offered joins it with what holds it, after the steps operator close holds.
     /// </summary>
     private List<OperatorActItem> ReadyItems(EstateModel model, string by, List<OperatorHeldItem>? held = null)
     {
         var items = new List<OperatorActItem>();
         if (model.Findings.HasErrors) return items;
         var closing = new HashSet<string>(StringComparer.Ordinal);
-        foreach (OperatorCloseItem close in CloseCandidates(model, held))
+        var origins = new Lazy<ExposureOrigins>(() => runAdmission.Origins(model));
+        foreach (OperatorCloseItem close in CloseCandidates(model, held, origins))
         {
             RecordEnvelope result = model.ById[close.Result.Id];
             closing.Add(result.Id);
@@ -205,14 +207,23 @@ public sealed partial class EstateService
                     // As operator close admits a step: its exact revision reviewed, every current review of it passing, and a result completed.
                     reviews = [.. model.About(subject.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == subject.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
                     bool incomplete = subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed";
-                    if (reviews.Length == 0 || reviews.Any(r => EstateModel.BodyString(r, "outcome") != "pass") || incomplete)
+                    RecordEnvelope[] failing = [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")];
+                    if (incomplete || failing.Length > 0)
                     {
                         held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
-                            incomplete ? "outcome" : reviews.Length == 0 ? "unreviewed" : "review", [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")],
-                            command["command"]?.GetValue<string>()));
+                            incomplete ? "outcome" : "review", failing, command["command"]?.GetValue<string>()));
                         continue;
                     }
 
+                    RecordEnvelope[]? passing = PassingReviewBasis(model, subject, reviews, origins);
+                    if (passing is null || passing.Length == 0)
+                    {
+                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
+                            "unreviewed", [], passing is null ? null : command["command"]?.GetValue<string>(), needsRenderedReview: passing is null));
+                        continue;
+                    }
+
+                    reviews = passing;
                     basis = [.. reviews.Select(r => new OperatorClosePin(r.Id, r.ComputedHash))];
                 }
 
