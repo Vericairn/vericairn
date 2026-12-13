@@ -25,6 +25,8 @@ internal static class Composition
         registry.RegisterIfAbsent(new GitHubPullRequestProvider());
         registry.RegisterIfAbsent(new GitHubSecurityAdvisoryReader());
         registry.RegisterIfAbsent(new GitHubDiscussionsTarget());
+        registry.RegisterIfAbsent(new ProgressFileTarget());
+        registry.RegisterIfAbsent(new ProgressWebhookTarget());
         registry.RegisterIfAbsent(Vericairn.Providers.NuGet.NuGetRegistryProvider.Default);
         registry.PushAdapter ??= new GitPushAdapter();
         registry.SecretScanner ??= new GitleaksScanner();
