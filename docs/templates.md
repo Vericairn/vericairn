@@ -930,11 +930,11 @@ first approval's record showed who approved it, which result revision they
 approved and which revision superseded that result. The CLI supplied the flow
 pin and the exact result or review that settled each step. See the
 [macOS Workbench findings for 0.9.7](limitations-and-platforms.md#workbench-mcp-and-living-documents).
-The live steps below use 0.9.5 custody and path rules.
+The live steps below use 0.9.6 custody and path rules.
 
 #### Run the starter with a local harness
 
-Use a fresh 0.9.5 estate on a Mac with a Secure Enclave for this example. Set
+Use a fresh 0.9.6 estate on a Mac with a Secure Enclave for this example. Set
 `scratch` to an absolute scratch directory outside any repository or estate.
 Run the example from the estate directory. Follow [estate creation](operator-guide.md#2-create-an-estate) and
 [device admission](operator-guide.md#3-principals-devices-and-admission). With

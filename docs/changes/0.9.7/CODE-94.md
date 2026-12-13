@@ -4,7 +4,7 @@
 
 ### In "Platforms and the release workflow", after the paragraph beginning "A passing release run supplies this automation evidence"
 
-> From 0.9.6 (CODE-94), the runtime suite can run classes with isolated test homes in parallel within each test share.
+> From 0.9.7 (CODE-94), the runtime suite can run classes with isolated test homes in parallel within each test share.
 > Tests that need exclusive access to process-wide state, operator record tests with a real one-second polling window,
 > and the 20,000-record load budget run in serial collections.
 > Test fixtures supply synthetic worker inventories in the test process. Native inventory tests probe the stand-in executable.

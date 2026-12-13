@@ -94,7 +94,7 @@ public sealed class LocalPushTests : IDisposable
         Assert.Equal(objects, Git(repository, "count-objects", "-v"));
 
         Assert.StartsWith("Fetch first: ", refused.SharedSummary, StringComparison.Ordinal);
-        Assert.Contains("Nothing was pushed", refused.SharedSummary, StringComparison.Ordinal);
+        Assert.Contains("Nothing was pushed; fetch main into the registered clone, then push again.", refused.SharedSummary, StringComparison.Ordinal);
         Assert.DoesNotContain(repository, refused.SharedSummary, StringComparison.Ordinal);
         Assert.EndsWith($" Run: git -C \"{repository}\" fetch origin main", refused.Message, StringComparison.Ordinal);
 
