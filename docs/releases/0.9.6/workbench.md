@@ -5,8 +5,8 @@
 This guide describes Workbench in 0.9.6, a patch release that follows 0.9.5: cancellable client commands, readable companion views
 and release submissions with an exact commit, expected product hash and visible policy holds, from 0.9.2 the
 stops of the estate's runs and its history line, from 0.9.3 the presence prompts of what it sends and the
-work proposed for a goal, from 0.9.4 timed steps, decision steps, presence sessions and the operator act, and from
-0.9.5 run exposure in Goals, paired connections and desktop tasks from Remote. From 0.9.6 (FIX-204), the first presence prompt on a
+work proposed for a goal, from 0.9.4 timed steps, decision steps, presence sessions and the operator act, and
+from 0.9.5 run exposure in Goals, paired connections and desktop tasks from Remote. From 0.9.6 (FIX-204), the first presence prompt on a
 device also names that device in the activity log, as the runtime's words, with a line saying that the action waits for
 the person's presence there. From 0.8.2
 (FIX-39), a record stored while its companion publication was interrupted keeps its identity beside the

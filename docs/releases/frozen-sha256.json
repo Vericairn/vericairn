@@ -917,7 +917,7 @@
       "large-artifacts.md": "sha256:6db026eec9022ddf118c29b0031a2b24df893653bb30d9d5d837e8ac67477ad6",
       "limitations-and-platforms.md": "sha256:39a04e260670eb11a31eeac06bc8f5ec189acca1cf8beb8b44a4959b085bd541",
       "living-documents.md": "sha256:1f4d350b419aa8a0f2b9daf76af9e287efcd44f46fb2dd24c1809b32b6c1280a",
-      "llms-full.txt": "sha256:402270c378ed4b28866e962bcb3ee7c9a405ab65919cf902afaffceec7d20661",
+      "llms-full.txt": "sha256:eeb2b5fa9440df67289ad31c3f1ae88b4ff1597db7c70a63dbf504864fa5971e",
       "llms.txt": "sha256:72ad21d140da5c9155b622e0b29b522512724261273efa47448f1669525d7d81",
       "manifest.json": "sha256:fee792c8d55bbc037a0d052510fc6e23695a2a065387f3a38d397e0bcd5fc202",
       "mcp.md": "sha256:b1b19c8988fd8310ceedf32404d44a45ac9dfcfc924653da32b1dab60fd508d2",
@@ -950,7 +950,7 @@
       "required-attention.md": "sha256:a3a6c53617fb0173110e6c0b5c877efa55b22f254dd28acbcd7ca5376a0fce4c",
       "software.md": "sha256:aad07d998e885b5b46d9df537d00ac2da271c75319e28880658c16be10ed717d",
       "templates.md": "sha256:35fe42da25d13d1e4579bcff808f96e4f8f029638b145de46303429bf8391144",
-      "workbench.md": "sha256:8132befb2c90c62de2fb2067c2f0514d9112079b10a677668097e4d87005645b"
+      "workbench.md": "sha256:6bd0d7d4823e113318bdd090eb69bf59947bc092c17cc1df78307ca88bb29073"
     }
   }
 }
