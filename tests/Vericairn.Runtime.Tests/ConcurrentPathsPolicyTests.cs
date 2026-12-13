@@ -22,7 +22,6 @@ namespace Vericairn.Runtime.Tests;
 /// new attempt that leave an unmet or unavailable pair, naming each pair and the remedies that apply to the write (an exception only for an
 /// attempt or a run on recorded assignments), and honors an exception for the exact pair. No finding of the kind holds a release.
 /// </summary>
-[Collection("home")]
 public class ConcurrentPathsPolicyTests
 {
     [Fact]

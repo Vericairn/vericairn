@@ -3,12 +3,12 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class QualifiedAdmissionTests
 {
     [Theory]
@@ -133,6 +133,17 @@ public class QualifiedAdmissionTests
         Assert.Contains("not qualified", refused.Message, StringComparison.Ordinal);
         Assert.Empty(fixture.Run.Service.Runs().Runs);
         Assert.False(File.Exists(fixture.Probe.Report));
+    }
+
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("claude")]
+    public void FixtureOwnershipLeavesMatchingNativeInventoryArguments(string harness)
+    {
+        using var source = new NativeProbe(harness);
+        using var target = new NativeProbe(harness);
+        Assert.NotEqual(source.Report, target.Report);
+        Assert.Equal(HarnessInventory.Arguments(source.Context, harness), HarnessInventory.Arguments(target.Context, harness));
     }
 
     [Theory]

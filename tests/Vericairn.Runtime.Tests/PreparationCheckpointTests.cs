@@ -10,7 +10,6 @@ namespace Vericairn.Runtime.Tests;
 /// The local checkpoint supports repeat inspection of a prepared checkout. An altered or shared checkpoint refuses inspection,
 /// and a repeated preparation replaces a stale checkpoint. A launch starts with a clean checkout.
 /// </summary>
-[Collection("home")]
 public sealed class PreparationCheckpointTests
 {
     [Fact]

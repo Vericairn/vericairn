@@ -14,7 +14,6 @@ using Vericairn.Sdk;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class ProgressContractTests
 {
     [Theory]

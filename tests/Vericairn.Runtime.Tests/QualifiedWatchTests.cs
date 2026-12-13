@@ -6,12 +6,55 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
+using Vericairn.Runtime.Workers;
+using Xunit.Sdk;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class QualifiedWatchTests
 {
+    [Fact]
+    public async Task WatchQualificationTimesOutAnUnresponsiveVersionProbeAndDisposesItsFixture()
+    {
+        var configured = new TaskCompletionSource<(NativeProbe Fixture, string Gate)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<Exception?> qualification = Task.Run(() =>
+        {
+            bool priorCustody = ConfinementCanaries.UseStandInCustodies.Value;
+            Exception? refusal = Record.Exception(() =>
+            {
+                using var run = new NativeRun("codex", newer: true, qualify: true, beforeInspection: probe =>
+                {
+                    configured.SetResult((probe, probe.HoldVersionProbe()));
+                });
+            });
+            Assert.Equal(priorCustody, ConfinementCanaries.UseStandInCustodies.Value);
+            return refusal;
+        });
+
+        Task ready = await Task.WhenAny(configured.Task, qualification).WaitAsync(TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
+        Assert.Same(configured.Task, ready);
+        (NativeProbe fixture, string gate) = await configured.Task;
+        try
+        {
+            using var changed = new FileSignal(fixture.Root);
+            await changed.UntilAsync(() => File.Exists(gate), "the qualification version probe to reach its hold",
+                hangTimeout: TimeSpan.FromSeconds(30), cancellationToken: TestContext.Current.CancellationToken);
+            // The stand-in cannot reply until released. The shipped inventory probe has 30 seconds to refuse it.
+            var refusal = Assert.IsAssignableFrom<XunitException>(
+                await qualification.WaitAsync(TimeSpan.FromSeconds(45), TestContext.Current.CancellationToken));
+            Assert.Contains("qualification probes failed", refusal.Message, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(fixture.Root));
+        }
+        finally
+        {
+            if (!qualification.IsCompleted && Directory.Exists(fixture.Root))
+            {
+                fixture.ReleaseVersionProbe();
+                await qualification.WaitAsync(TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
+            }
+        }
+    }
+
     [Theory]
     [InlineData("codex", false)]
     [InlineData("claude", false)]

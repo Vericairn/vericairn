@@ -12,7 +12,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class CommunicationRunRecoveryTests
 {
     [Theory]
@@ -31,17 +30,23 @@ public class CommunicationRunRecoveryTests
         string report = run.Report("interrupted");
         RunResponse started = run.Start("claude-code", "ack-stop", report, wallMinutes: 5);
         Assert.True(started.Ok, started.Message);
-        Assert.Equal(dispatchRecorded ? "dispatched" : "not-started", started.Status);
-        run.WaitUntil(() => File.Exists(report));
+        run.WaitUntil(() => File.Exists(report), "the interrupted stand-in's readiness report");
         using Process harness = Process.GetProcessById(Assert.Single(FakeHarness.Reports(report))["process"]!.GetValue<int>());
-        var directory = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
-        string launchedAt = directory.Read()!.LaunchedAt!;
-        byte[] retained = File.ReadAllBytes(directory.ContextFile);
-        AgentRuns.Run original = AgentRuns.Find(run.Estate.Load(), started.Run)!;
-        byte[] intent = File.ReadAllBytes(Path.Combine(run.Estate.Root, original.Intent.ExpectedPath));
-        string identity = run.Row(started.Run).Identity;
+        void StopHarness()
+        {
+            if (!harness.HasExited) harness.Kill(entireProcessTree: true);
+            Assert.True(harness.WaitForExit(TestTiming.ParallelHangTimeout), "The interrupted stand-in did not exit.");
+        }
+
         try
         {
+            Assert.Equal(dispatchRecorded ? "dispatched" : "not-started", started.Status);
+            var directory = new RunDirectory(run.Service.Session.Manifest.Estate, started.Run);
+            string launchedAt = directory.Read()!.LaunchedAt!;
+            byte[] retained = File.ReadAllBytes(directory.ContextFile);
+            AgentRuns.Run original = AgentRuns.Find(run.Estate.Load(), started.Run)!;
+            byte[] intent = File.ReadAllBytes(Path.Combine(run.Estate.Root, original.Intent.ExpectedPath));
+            string identity = run.Row(started.Run).Identity;
             // Dispose abandons observation without claiming the stand-in stopped. A successor only has the retained facts.
             run.Reopen();
             clock.Advance(TimeSpan.FromMinutes(1));
@@ -74,8 +79,7 @@ public class CommunicationRunRecoveryTests
             }
 
             // Only this synthetic process is terminated and observed. No provider conversation or external effect is inferred.
-            harness.Kill(entireProcessTree: true);
-            Assert.True(harness.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds));
+            StopHarness();
             JsonObject reconciled = (JsonObject)uncertain.DeepClone();
             reconciled["status"] = "known-failure";
             reconciled["reconciliation"] = "The stand-in process was terminated and its exit observed. No usage or provider conversation was recovered.";
@@ -109,11 +113,7 @@ public class CommunicationRunRecoveryTests
         }
         finally
         {
-            if (!harness.HasExited)
-            {
-                harness.Kill(entireProcessTree: true);
-                Assert.True(harness.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds));
-            }
+            StopHarness();
         }
     }
 
@@ -140,17 +140,20 @@ public class CommunicationRunRecoveryTests
             File.WriteAllText(changedSource, "Instructions changed after inventory admission.\n");
         });
         run = fixture.Run;
+        // The inventory recheck returns the refusal and its persisted revision together.
         RunResponse refused = fixture.Start();
+        Assert.True(admittedId is not null, "The run returned before the dispatch hook changed the inventory. " + refused.Message);
         Assert.False(refused.Ok, refused.Message);
-        Assert.Equal("known-failure", refused.Status);
+        Assert.True(refused.Status == "known-failure", refused.Message);
         Assert.Equal(admittedId, refused.Run);
-        Assert.Contains("inventory", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("inventory", refused.Problem?.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(fixture.Probe.Report));
+        RunRow row = run.Settled(refused.Run);
+        Assert.Equal("known-failure", row.Status);
         AgentRuns.Run failed = AgentRuns.Find(run.Estate.Load(), refused.Run)!;
         Assert.Equal(["not-started", "known-failure"], failed.Revisions.Select(r => EstateModel.BodyString(r, "status")));
         Assert.False(failed.Dispatched);
         Assert.All(failed.Revisions, r => Assert.Equal(admittedExecution, CanonicalJson.Serialize(r.Body.GetProperty("execution"))));
-        RunRow row = run.Row(refused.Run);
         Assert.Empty(row.Charged.EnumerateObject());
         Assert.Equal(0, row.Usage!.Value.GetProperty("wallMinutes").GetInt64());
         Assert.Empty(row.ExecutionObserved!.Value.GetProperty("reports").EnumerateArray());

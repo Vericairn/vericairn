@@ -19,7 +19,6 @@ namespace Vericairn.Runtime.Tests;
 /// pinning its inputs by hash; a stale step rerun from a fresh assignment; a person taking a step over; reserved steps never dispatched;
 /// and a run whose flow does not resolve here shown and never run. Every harness is the stand-in.
 /// </summary>
-[Collection("home")]
 public class FlowStepRoutingTests
 {
     [Fact]

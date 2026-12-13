@@ -2,12 +2,22 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 
 namespace Vericairn.Runtime.Tests;
 
 internal static class ProcessHarness
 {
     private const string Marker = "--vericairn-process-test";
+    internal const string StandInOwnerPrefix = "stand-in-owner-";
+    internal const string FixtureHostPrefix = "fixture-host-";
+    internal const string StreamHolderOwnerGoneSuffix = ".owner-gone";
+    internal const string StreamHolderOwnerObservedSuffix = ".owner-observed";
+    internal const string StreamHolderWatchPipeLeader = "VERICAIRN_PROCESS_TEST_WATCH_PIPE_LEADER";
+    internal const string PipeLeaderIdentitySuffix = ".pipe-leader";
+    private const string OwnerVariable = "VERICAIRN_PROCESS_TEST_OWNER";
+    private const string PipeLeaderVariable = "VERICAIRN_PROCESS_TEST_PIPE_LEADER";
 
     /// <summary>The variable naming the working directory of the onward-git scenario.</summary>
     internal const string DirectoryVariable = "VERICAIRN_PROCESS_TEST_DIRECTORY";
@@ -32,6 +42,12 @@ internal static class ProcessHarness
         info.ArgumentList.Add(Marker);
         info.ArgumentList.Add(scenario);
         if (ready is not null) info.ArgumentList.Add(ready);
+        if (scenario.StartsWith(StandInOwnerPrefix, StringComparison.Ordinal)
+            || scenario.StartsWith(FixtureHostPrefix, StringComparison.Ordinal) || scenario is "hold-stdout" or "hold-stderr" or "host-identity")
+        {
+            info.Environment[OwnerVariable] = FakeHarness.CurrentHostOwner
+                ?? throw new InvalidOperationException("The test host process could not be identified.");
+        }
         return info;
     }
 
@@ -68,13 +84,166 @@ internal static class ProcessHarness
             return;
         }
 
+        string scenario = arguments[at + 1];
+        string? owner = Environment.GetEnvironmentVariable(OwnerVariable);
+        if (scenario == "hold-stream")
+        {
+            RunStreamHolder(arguments[at + 2], owner);
+            return;
+        }
+
+        using var ownership = FakeHarness.WatchHostOwner(owner);
+        if (scenario.StartsWith(FixtureHostPrefix, StringComparison.Ordinal))
+        {
+            RunFixtureHost(scenario[FixtureHostPrefix.Length..], arguments[at + 2]);
+        }
+        if (scenario.StartsWith(StandInOwnerPrefix, StringComparison.Ordinal))
+        {
+            RunStandInOwner(scenario[StandInOwnerPrefix.Length..], arguments[at + 2]);
+        }
+        if (scenario is "hold-stdout" or "hold-stderr")
+        {
+            string ready = arguments[at + 2];
+            // The holder always inherits its host. The negative control also observes this short-lived leader.
+            ProcessStartInfo info = Command("hold-stream", ready);
+            bool watchPipeLeader = Environment.GetEnvironmentVariable(StreamHolderWatchPipeLeader) == "1";
+            if (watchPipeLeader)
+            {
+                info.Environment[PipeLeaderVariable] = FakeHarness.CurrentHostOwner
+                    ?? throw new InvalidOperationException("The pipe leader process could not be identified.");
+            }
+            info.RedirectStandardOutput = scenario != "hold-stdout";
+            info.RedirectStandardError = scenario != "hold-stderr";
+            using Process child = Process.Start(info)!;
+            PublishReady(ready, child.Id.ToString(CultureInfo.InvariantCulture));
+            if (watchPipeLeader)
+            {
+                using var changed = new FileSignal(Path.GetDirectoryName(ready)!);
+                changed.Until(() => File.Exists(ready + PipeLeaderIdentitySuffix),
+                    "the fixture host to capture the pipe leader identity", hangTimeout: TestTiming.ParallelHangTimeout);
+            }
+            Environment.Exit(0); // Only the descendant retains the selected handle.
+        }
+
         // Even the broken sequential reader has a finite test lifetime.
         using var guard = new Timer(_ => Environment.Exit(98), null, TestTiming.HangTimeout, Timeout.InfiniteTimeSpan);
         if (arguments.Length > at + 2) File.WriteAllText(arguments[at + 2], "ready");
-        int code = Run(arguments[at + 1]);
+        int code = Run(scenario);
         Console.Out.Flush();
         Console.Error.Flush();
         Environment.Exit(code);
+    }
+
+    private static void RunStreamHolder(string ready, string? owner)
+    {
+        string release = ready + ".exit";
+        string? pipeLeader = Environment.GetEnvironmentVariable(PipeLeaderVariable);
+        string? exitedHost = null;
+        string? exitedLeader = null;
+        using var changed = new FileSignal(Path.GetDirectoryName(ready)!);
+        using var ownership = FakeHarness.WatchHostOwner(owner, (pid, started) =>
+        {
+            Volatile.Write(ref exitedHost, FakeHarness.HostOwnerIdentity(pid, started));
+            changed.Notify();
+        });
+        using var observation = FakeHarness.WatchHostOwner(pipeLeader, (pid, started) =>
+        {
+            Volatile.Write(ref exitedLeader, FakeHarness.HostOwnerIdentity(pid, started));
+            changed.Notify();
+        });
+
+        if (pipeLeader is not null)
+        {
+            changed.Until(() => Volatile.Read(ref exitedLeader) is not null || HostExitedOrReleased(),
+                "the earlier pipe leader exit, release signal or loss of the host");
+            if (Volatile.Read(ref exitedLeader) is string leaderIdentity && !HostExitedOrReleased())
+            {
+                PublishReady(ready + StreamHolderOwnerObservedSuffix, leaderIdentity);
+            }
+        }
+
+        // The holder reports the watched identity from this thread before exiting.
+        changed.Until(HostExitedOrReleased, "the stream holder release signal or loss of its host");
+        if (Volatile.Read(ref exitedHost) is string hostIdentity && !File.Exists(release))
+        {
+            string? identity = pipeLeader is null ? hostIdentity : Volatile.Read(ref exitedLeader);
+            if (identity is not null)
+                PublishReady(ready + StreamHolderOwnerGoneSuffix, identity);
+            Environment.Exit(FakeHarness.OwnerGoneExitCode);
+        }
+
+        Environment.Exit(0);
+
+        bool HostExitedOrReleased() => Volatile.Read(ref exitedHost) is not null || File.Exists(release);
+    }
+
+    internal static bool StreamHolderObservedHost(string ready, string expectedOwner)
+    {
+        string report = ready + StreamHolderOwnerGoneSuffix;
+        return File.Exists(report) && File.ReadAllText(report) == expectedOwner;
+    }
+
+    internal sealed record OwnedStandIn(string[] Command, string Waiting);
+
+    private static void RunFixtureHost(string scenario, string ready)
+    {
+        string childReady = ready + ".child";
+        using Process child = Process.Start(Command(scenario, childReady))!;
+        using var changed = new FileSignal(Path.GetDirectoryName(ready)!);
+        child.EnableRaisingEvents = true;
+        child.Exited += (_, _) => changed.Notify();
+        changed.Until(() => File.Exists(childReady) || child.HasExited,
+            "the subprocess to publish its readiness", hangTimeout: TestTiming.ParallelHangTimeout);
+        Assert.True(File.Exists(childReady));
+        if (scenario is "hold-stdout" or "hold-stderr")
+        {
+            if (Environment.GetEnvironmentVariable(StreamHolderWatchPipeLeader) == "1")
+            {
+                // Read the live leader's identity from the process this fixture started, independently of the holder.
+                PublishReady(childReady + PipeLeaderIdentitySuffix,
+                    FakeHarness.HostOwnerIdentity(child.Id, FakeHarness.ProcessStart(child.Id)
+                        ?? throw new InvalidOperationException("The pipe leader process could not be identified.")));
+            }
+            Assert.True(child.WaitForExit(TestTiming.HangTimeoutMilliseconds));
+            Assert.Equal(0, child.ExitCode);
+        }
+        PublishReady(ready, child.Id.ToString(CultureInfo.InvariantCulture));
+        changed.Until(() => File.Exists(ready + ".exit"), "the test host exit signal", hangTimeout: TestTiming.ParallelHangTimeout);
+        Environment.Exit(0);
+    }
+
+    private static void RunStandInOwner(string kind, string ready)
+    {
+        using IDisposable? fixture = kind switch
+        {
+            "run" => new RunEstate(),
+            "native" => new NativeProbe("codex"),
+            "host" => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        OwnedStandIn standIn;
+        if (fixture is NativeProbe native)
+        {
+            File.WriteAllText(native.Report + ".behavior", """{"pauseVersion":true}""");
+            string[] command = JsonSerializer.Deserialize<string[]>(native.Context.Settings["command"])!;
+            standIn = new([.. command, "--version"], native.Report + ".version-1");
+        }
+        else
+        {
+            string report = fixture is RunEstate run ? run.Report("owned") : ready + ".stand-in";
+            standIn = new([.. FakeHarness.Command("close-output", report)], report + ".closed");
+        }
+
+        using var changed = new FileSignal(Path.GetDirectoryName(ready)!);
+        PublishReady(ready, JsonSerializer.Serialize(standIn));
+        changed.Until(() => File.Exists(ready + ".exit"), "the owner process exit signal", hangTimeout: TestTiming.ParallelHangTimeout);
+        Environment.Exit(0); // The host exits without disposing its fixture.
+    }
+
+    private static void PublishReady(string ready, string value)
+    {
+        File.WriteAllText(ready + ".new", value);
+        File.Move(ready + ".new", ready);
     }
 
     private static int Run(string scenario)
@@ -127,6 +296,13 @@ internal static class ProcessHarness
                     Console.Out.Write($"{result.Outcome} {result.ExitCode} {process.ExitCode}");
                 }
 
+                return 0;
+            case "host-identity":
+                // The child has passed its owner check; it also writes the identity it reads for the test host.
+                string hostOwner = Environment.GetEnvironmentVariable(OwnerVariable)!;
+                int hostId = int.Parse(hostOwner[(hostOwner.IndexOf('=', StringComparison.Ordinal) + 1)..hostOwner.IndexOf('/', StringComparison.Ordinal)],
+                    CultureInfo.InvariantCulture);
+                Console.Out.Write(FakeHarness.ProcessStart(hostId) is long hostStarted ? FakeHarness.HostOwnerIdentity(hostId, hostStarted) : "unread");
                 return 0;
             default:
                 return 99;

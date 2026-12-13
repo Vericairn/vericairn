@@ -2,18 +2,59 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
+using Xunit.Sdk;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class NativeAdmissionTests
 {
+    [Fact]
+    public void RefusedQualificationRestoresTheAdmissionFixtureKeys()
+    {
+        string keys = Directory.CreateDirectory(Path.Combine(VericairnHome.Path(), "keys")).FullName;
+        string[] before = Directory.GetFiles(keys, "*.p8").Order(StringComparer.Ordinal).ToArray();
+
+        var refusal = Assert.ThrowsAny<XunitException>(() => new NativeRun("codex", newer: true, qualify: true,
+            beforeInspection: probe => probe.Behavior("probeFailure", "--version")));
+
+        Assert.Contains("qualification probes failed", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Directory.GetFiles(keys, "*.p8").Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task AVersionProbeStopsWaitingForAnUnresponsiveStandIn()
+    {
+        using var fixture = new NativeProbe("codex");
+        string gate = fixture.HoldVersionProbe();
+        using var changed = new FileSignal(fixture.Root);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        IReadOnlyList<string> command = HarnessProcess.Command(fixture.Context.Settings, "codex");
+        Task<Exception?> probe = Task.Run(() => Record.Exception(() => HarnessProcess.Run(
+            [.. command, "--version"], fixture.Context.Environment, TimeSpan.FromSeconds(10), fixture.Context.Workspace)), cancellation);
+        try
+        {
+            await changed.UntilAsync(() => File.Exists(gate), "the version probe to reach its hold", TimeSpan.FromSeconds(10), cancellation);
+            var refusal = Assert.IsType<ProviderRefusedException>(await probe.WaitAsync(TimeSpan.FromSeconds(20), cancellation));
+            Assert.EndsWith("did not answer within 10 seconds.", refusal.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!probe.IsCompleted)
+            {
+                fixture.ReleaseVersionProbe();
+                await probe.WaitAsync(TestTiming.ParallelHangTimeout, cancellation);
+            }
+        }
+    }
+
     [Theory]
     [InlineData("codex")]
     [InlineData("claude")]
@@ -96,10 +137,12 @@ public class NativeAdmissionTests
             fixture.Run.Service.Providers.Register(new HookedLauncher(fixture.Probe.Launcher,
                 beforeCommand: afterIntent ? Change : null, probed: afterIntent ? null : Change, standInCannotSend: true));
             RunResponse refused = fixture.Start();
-            Assert.False(refused.Ok);
-            Assert.Equal(afterIntent ? "known-failure" : "not-started", refused.Status);
+            Assert.False(refused.Ok, refused.Message);
+            string expectedStatus = afterIntent ? "known-failure" : "not-started";
+            Assert.True(refused.Status == expectedStatus, refused.Message);
+            Assert.Contains(afterIntent ? "changed after the intent" : "changed during preparation", refused.Message, StringComparison.Ordinal);
             Assert.False(File.Exists(fixture.Probe.Report));
-            if (afterIntent) Assert.Empty(fixture.Run.Row(refused.Run).Charged.EnumerateObject());
+            if (afterIntent) Assert.Empty(fixture.Run.Settled(refused.Run).Charged.EnumerateObject());
             else Assert.Empty(fixture.Run.Service.Runs().Runs);
         }
         finally
@@ -131,6 +174,7 @@ public class NativeAdmissionTests
         if (newer && !qualified)
         {
             Assert.False(started.Ok);
+            Assert.Contains("not qualified", started.Message, StringComparison.Ordinal);
             Assert.Empty(fixture.Run.Service.Runs().Runs);
             Assert.False(File.Exists(fixture.Probe.Report));
             return;
@@ -209,6 +253,7 @@ public class NativeAdmissionTests
     [InlineData("claude", "binding")]
     public void NativeInventoryChangesBetweenAdmissionAndDispatchRefuseWithoutACharge(string harness, string change)
     {
+        bool changed = false;
         using var fixture = new NativeRun(harness, (probe, context) =>
         {
             switch (change)
@@ -219,12 +264,24 @@ public class NativeAdmissionTests
                 case "help": probe.Behavior("helpSuffix", "Changed help evidence."); break;
                 case "binding": ((IDictionary<string, string>)context.Environment)["LANG"] = "changed-binding"; break;
             }
+            changed = true;
         });
+        // Start returns the dispatch refusal after the recheck and record write have finished.
         RunResponse refused = fixture.Start();
+        Assert.True(changed, "The run returned before the dispatch hook changed the inventory. " + refused.Message);
         Assert.False(refused.Ok, refused.Message);
-        Assert.Equal("known-failure", refused.Status);
+        Assert.True(refused.Status == "known-failure", refused.Message);
+        string reason = change switch
+        {
+            "mcp" => "MCP configuration",
+            "home" => "unadmitted configuration",
+            _ => "inventory",
+        };
+        Assert.Contains(reason, refused.Problem?.Message, StringComparison.OrdinalIgnoreCase);
         Assert.False(File.Exists(fixture.Probe.Report));
-        Assert.Empty(fixture.Run.Row(refused.Run).Charged.EnumerateObject());
+        RunRow settled = fixture.Run.Settled(refused.Run);
+        Assert.Equal("known-failure", settled.Status);
+        Assert.Empty(settled.Charged.EnumerateObject());
         Assert.Equal(0, fixture.Run.Service.Check().Errors);
     }
 }

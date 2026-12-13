@@ -12,7 +12,6 @@ namespace Vericairn.Runtime.Tests;
 /// left them, so an agent could hide a new file by adding a rule, and a nested repository under an excluded directory was
 /// skipped silently.
 /// </summary>
-[Collection("home")]
 public class WorkspaceFix35Tests
 {
     [Fact]

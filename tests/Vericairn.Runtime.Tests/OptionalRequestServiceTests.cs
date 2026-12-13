@@ -15,7 +15,6 @@ namespace Vericairn.Runtime.Tests;
 /// OPS-22 (0.9.4): recording a request refuses a pinned file the estate's objects do not hold, so its content is retrievable from any copy
 /// of the estate; an optional request is a possible todo that raises no required attention and closes whenever the operator chooses.
 /// </summary>
-[Collection("home")]
 public sealed class OptionalRequestServiceTests
 {
     [Fact]

@@ -20,7 +20,6 @@ namespace Vericairn.Runtime.Tests;
 /// flow-decision observation, outside § 10's allow-list; and the single writes of a sponsor's ask, an attention ask and an operator
 /// request. goal decide is outside the action vocabulary, and its records keep one check each.
 /// </summary>
-[Collection("home")]
 public class GoalStepPresenceTests
 {
     [Fact]

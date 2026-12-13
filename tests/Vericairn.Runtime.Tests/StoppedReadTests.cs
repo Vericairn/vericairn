@@ -13,7 +13,6 @@ namespace Vericairn.Runtime.Tests;
 /// was judging, here the judgment of the estate with the number of record files it judges; each operation reads only its own stage. The
 /// read is held inside its judgment by a signal and stopped by the runtime's operation clock, never by a real wait.
 /// </summary>
-[Collection("home")]
 public sealed class StoppedReadTests
 {
     [Fact]

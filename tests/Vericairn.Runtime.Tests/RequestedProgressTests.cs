@@ -13,7 +13,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RequestedProgressTests
 {
     public static TheoryData<string> Values => new()

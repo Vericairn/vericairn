@@ -10,10 +10,10 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Workers;
+using Xunit.Sdk;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class RunFileFailureTests
 {
     [Theory]
@@ -32,7 +32,7 @@ public sealed class RunFileFailureTests
             RetryWait = retryClock.Advance,
         }, "silent-ignore");
         run.Files.RequestStop(new StopRequest("2026-10-15T12:00:00Z", "test", "Keep this request."));
-        RunOutcome outcome = Assert.IsType<RunOutcome>(await run.Observe().WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        RunOutcome outcome = Assert.IsType<RunOutcome>(await TestTiming.WaitForParallelAsync(run.Observe(), cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal("worker", outcome.Stop!.RequestedBy);
         Assert.Contains("could not read the stop request", outcome.Stop.Reason, StringComparison.Ordinal);
@@ -77,7 +77,7 @@ public sealed class RunFileFailureTests
             if (++attentionAttempts == 1) throw new IOException("Synthetic attention failure.");
             return "01M4TRNE1GYEK4P8MXQAB3C8Q4";
         });
-        RunOutcome outcome = Assert.IsType<RunOutcome>(await run.Observe().WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken));
+        RunOutcome outcome = Assert.IsType<RunOutcome>(await TestTiming.WaitForParallelAsync(run.Observe(), cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Equal(0, outcome.ExitCode);
         Assert.Null(outcome.Stop);
@@ -93,6 +93,147 @@ public sealed class RunFileFailureTests
         Assert.True(run.Supervisor.NativeResourcesClosed);
         if (permanent) Assert.Null(run.Files.Read());
         else Assert.Equal(warning, Assert.Single(run.Files.Read()!.Signals));
+    }
+
+    [Fact]
+    public async Task ARunWaitStartsItsCeilingBeforeReadingWorkerState()
+    {
+        using var run = new RunEstate();
+        string id = UnsupervisedIntent(run);
+        var clock = new ClientClock();
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        TaskCompletionSource blocked = TestTiming.Signal();
+        TaskCompletionSource finished = TestTiming.Signal();
+        using var release = new ManualResetEventSlim();
+        int predicateEntered = 0;
+        run.Service.WorkerOptions = run.Service.WorkerOptions with
+        {
+            OpenRunDirectory = (estate, candidate) =>
+            {
+                Assert.True(Volatile.Read(ref predicateEntered) != 0, "Run state was read outside the wait predicate.");
+                return new RunDirectory(estate, candidate)
+                {
+                    BeforeReadOpen = () =>
+                    {
+                        blocked.TrySetResult();
+                        release.Wait(cancel);
+                    },
+                };
+            },
+        };
+
+        Task waiting = Task.Run(() => run.WaitUntil(() =>
+        {
+            Volatile.Write(ref predicateEntered, 1);
+            try { return run.Row(id).Observed; }
+            finally { finished.TrySetResult(); }
+        }, "the first run observation", clock), cancel);
+        try
+        {
+            Task reachedRead = await Task.WhenAny(blocked.Task, waiting).WaitAsync(TestTiming.HangTimeout, cancel);
+            if (reachedRead == waiting) await waiting;
+            Assert.Same(blocked.Task, reachedRead);
+            clock.Elapse(TestTiming.ParallelHangTimeout);
+            var failure = await Assert.ThrowsAnyAsync<XunitException>(() => waiting.WaitAsync(TestTiming.HangTimeout, cancel));
+            Assert.Contains("Timed out waiting for the first run observation", failure.Message, StringComparison.Ordinal);
+            Assert.False(finished.Task.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            if (blocked.Task.IsCompletedSuccessfully) await finished.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+        }
+    }
+
+    [Fact]
+    public async Task ARunEstateDisposalHasADeadlineWhileAnAbandonedReadHoldsTheStore()
+    {
+        var run = new RunEstate();
+        var clock = new ClientClock();
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        TaskCompletionSource holdingStore = TestTiming.Signal();
+        TaskCompletionSource reading = TestTiming.Signal();
+        TaskCompletionSource finished = TestTiming.Signal();
+        using var release = new ManualResetEventSlim();
+        // The existing metadata operation keeps the actual connection monitor held throughout its callback.
+        Task holding = Task.Run(() => run.Service.Session.Live.UpdateMeta("test-observation", previous =>
+        {
+            holdingStore.TrySetResult();
+            release.Wait(cancel);
+            return previous ?? "observed";
+        }), cancel);
+
+        try
+        {
+            await holdingStore.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+            Task waiting = Task.Run(() => run.WaitUntil(() =>
+            {
+                reading.TrySetResult();
+                try { return run.Service.Runs().Runs.Count == 0; }
+                catch (InvalidOperationException) when (release.IsSet) { return false; } // The store may close first after release.
+                finally { finished.TrySetResult(); }
+            }, "a status read holding the live store", clock), cancel);
+            await reading.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+            clock.Elapse(TestTiming.ParallelHangTimeout);
+            var failure = await Assert.ThrowsAnyAsync<XunitException>(() => waiting.WaitAsync(TestTiming.HangTimeout, cancel));
+            Assert.Contains("Timed out waiting for a status read holding the live store", failure.Message, StringComparison.Ordinal);
+
+            Task disposing = run.DisposeAsync(clock);
+            clock.Elapse(TestTiming.HangTimeout);
+            Assert.True(disposing.IsCompleted, "Fixture disposal waited for a read that the test had already abandoned.");
+            await Assert.ThrowsAsync<TimeoutException>(() => disposing);
+            Assert.False(finished.Task.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            try
+            {
+                await holding.WaitAsync(TestTiming.HangTimeout, cancel);
+                if (reading.Task.IsCompletedSuccessfully) await finished.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+            }
+            finally { await run.DisposeAsync(); }
+        }
+    }
+
+    [Fact]
+    public async Task ASupervisedRunDisposalHasADeadlineWhileItsObservationIsBlocked()
+    {
+        var clock = new ClientClock();
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        TaskCompletionSource blocked = TestTiming.Signal();
+        TaskCompletionSource interrupted = TestTiming.Signal();
+        using var release = new ManualResetEventSlim();
+        var run = new SupervisedRun((estate, id, _) => new RunDirectory(estate, id)
+        {
+            BeforeReadOpen = () =>
+            {
+                blocked.TrySetResult();
+                release.Wait(cancel);
+            },
+        }, "silent-ignore", afterInterrupt: interrupted.SetResult);
+
+        try
+        {
+            Task<RunOutcome?> observation = run.Observe();
+            Task<RunOutcome?> waiting = TestTiming.WaitForParallelAsync(observation, clock, cancel);
+            await blocked.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+            clock.Elapse(TestTiming.ParallelHangTimeout);
+            await Assert.ThrowsAsync<TimeoutException>(() => waiting.WaitAsync(TestTiming.HangTimeout, cancel));
+            Assert.True(waiting.IsFaulted, "The observation wait did not enforce its own deadline.");
+
+            Task disposing = run.DisposeAsync(clock);
+            await interrupted.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+            clock.Elapse(TestTiming.HangTimeout);
+            Assert.True(disposing.IsCompleted, "Fixture disposal joined the observation without a deadline.");
+            await Assert.ThrowsAsync<TimeoutException>(() => disposing);
+            Assert.False(observation.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            await run.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -244,31 +385,51 @@ public sealed class RunFileFailureTests
     {
         private readonly string scratch = Path.Combine(Path.GetTempPath(), "vericairn-file-failure-" + Ulid.NewUlid().Value);
         private readonly CancellationTokenSource abandon = new();
+        private readonly FileStream standInOwner;
+        private readonly Action? afterInterrupt;
         private Task<RunOutcome?>? observation;
+        private Task? cleanup;
 
-        internal SupervisedRun(Func<string, string, string, RunDirectory> directory, string scenario, Func<RunSignal, string?>? attention = null)
+        internal SupervisedRun(Func<string, string, string, RunDirectory> directory, string scenario,
+            Func<RunSignal, string?>? attention = null, Action? afterInterrupt = null)
         {
+            this.afterInterrupt = afterInterrupt;
             Directory.CreateDirectory(scratch);
             string estate = Ulid.NewUlid().Value;
             string id = Ulid.NewUlid().Value;
             string report = Path.Combine(scratch, "harness.jsonl");
             Files = new RunDirectory(estate, id);
             Files.Create();
-            Supervisor = RunSupervisor.Start(id, FakeHarness.Command(scenario, report), scratch,
-                new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names) { ["VERICAIRN_STOP_FILE"] = Files.StopFile },
-                new GenericLauncher(), directory(estate, id, report),
-                new WorkerOptions { Heartbeat = TimeSpan.FromMilliseconds(10), Grace = TimeSpan.Zero, Clock = new WorkerClock() },
-                60, null, signalAttention: attention);
-            using var changed = new FileSignal(scratch);
-            changed.Until(() => File.Exists(report), "the harness readiness barrier", TestContext.Current.CancellationToken);
+            standInOwner = FakeHarness.OwnStandIns(scratch);
+            try
+            {
+                Supervisor = RunSupervisor.Start(id, FakeHarness.Command(scenario, report), scratch,
+                    new Dictionary<string, string>(WorkerEnvironment.Current(), WorkerEnvironment.Names) { ["VERICAIRN_STOP_FILE"] = Files.StopFile },
+                    new GenericLauncher(), directory(estate, id, report),
+                    new WorkerOptions { Heartbeat = TimeSpan.FromMilliseconds(10), Grace = TimeSpan.Zero, Clock = new WorkerClock() },
+                    60, null, signalAttention: attention);
+                using var changed = new FileSignal(scratch);
+                changed.Until(() => File.Exists(report), "the harness readiness barrier", TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
+            }
+            catch
+            {
+                standInOwner.Dispose();
+                throw;
+            }
         }
 
         internal RunDirectory Files { get; }
         internal RunSupervisor Supervisor { get; }
         internal Task<RunOutcome?> Observe() => observation = Task.Run(() => Supervisor.Supervise(abandon.Token));
 
-        public void Dispose()
+        public void Dispose() => DisposeAsync().GetAwaiter().GetResult();
+
+        internal Task DisposeAsync(TimeProvider? clock = null) =>
+            TestTiming.WaitForCleanupAsync(cleanup ??= Task.Run(DisposeResourcesAsync), clock);
+
+        private async Task DisposeResourcesAsync()
         {
+            standInOwner.Dispose();
             abandon.Cancel();
             try
             {
@@ -276,7 +437,10 @@ public sealed class RunFileFailureTests
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
             }
             catch (Exception exception) when (exception is ArgumentException or InvalidOperationException) { }
-            try { observation?.GetAwaiter().GetResult(); }
+            afterInterrupt?.Invoke();
+            // The observation can still be in synchronous file code after its process exits.
+            // Keep its files until it lets go, without tying the test's disposal wait to that read.
+            try { if (observation is not null) await observation.ConfigureAwait(false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
             abandon.Dispose();
             Directory.Delete(Files.Path, recursive: true);

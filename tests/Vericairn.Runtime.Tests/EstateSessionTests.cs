@@ -16,7 +16,6 @@ using Vericairn.Protocol;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class EstateSessionTests
 {
     // FIX-184, after the Reviewer's review: the live store's own monitor, not only the session's load lock, keeps a file read and a

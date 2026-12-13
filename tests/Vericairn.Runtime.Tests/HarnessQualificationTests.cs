@@ -11,7 +11,6 @@ using Vericairn.Records.Model;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class HarnessQualificationTests
 {
     [Theory]

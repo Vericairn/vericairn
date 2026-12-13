@@ -9,7 +9,6 @@ using Vericairn.Records.Tests;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class GoalStepCheckTests
 {
     [Fact]

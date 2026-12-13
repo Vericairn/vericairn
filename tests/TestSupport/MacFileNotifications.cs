@@ -21,6 +21,8 @@ internal sealed class MacFileNotifications : IDisposable
     private const uint Changed = 0x7f;
     private const uint DeletedOrRenamed = 0x21;
     private const uint Trigger = 0x01000000;
+    private const int NoEntry = 2; // ENOENT
+    private const int NotSupportedOnSocket = 102; // EOPNOTSUPP on macOS
     private readonly string[] directories;
     private readonly Dictionary<string, int> files = new(StringComparer.Ordinal);
     private readonly int queue;
@@ -71,8 +73,13 @@ internal sealed class MacFileNotifications : IDisposable
         int descriptor = open(System.Text.Encoding.UTF8.GetBytes(path + "\0"), UnixFileOpenFlags.MacEventOnly | flags.NonBlock | flags.CloseOnExec);
         if (descriptor < 0)
         {
-            if (Marshal.GetLastPInvokeError() == 2) return; // An atomic replacement can remove the old path during enumeration.
-            throw new IOException("Could not observe a test-owned file.", new Win32Exception(Marshal.GetLastPInvokeError()));
+            int error = Marshal.GetLastPInvokeError();
+            if (error == NoEntry) return; // An atomic replacement can remove the old path during enumeration.
+            // A Unix socket cannot be opened, even for events only. A .NET process whose TMPDIR is in the watched tree creates its
+            // diagnostic socket there, as a fixture host does. The socket's directory is registered, and reports the socket's creation
+            // and removal, so the socket itself is left unwatched rather than failing the watch.
+            if (error == NotSupportedOnSocket) return;
+            throw new IOException("Could not observe a test-owned file.", new Win32Exception(error));
         }
 
         try

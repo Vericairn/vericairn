@@ -17,7 +17,6 @@ namespace Vericairn.Runtime.Tests;
 /// brief, a failed run backing off, a spent retry budget asked of the sponsor while the steps that do not depend on it go on, and the
 /// run's own required attention holding every dispatch until the sponsor answers. Every harness is the stand-in.
 /// </summary>
-[Collection("home")]
 public class FlowHandOffRoutingTests
 {
     [Fact]

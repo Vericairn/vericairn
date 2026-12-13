@@ -20,7 +20,6 @@ namespace Vericairn.Runtime.Tests;
 /// naming what raised it; the operator adopts one by work new --from-possibility and declines another, which is not raised again without
 /// naming it; the agent adopts nothing of its own, and its next occurrence's brief names what it declined. Every harness is the stand-in.
 /// </summary>
-[Collection("home")]
 public class StandingOutputJourneyTests
 {
     // Possibilities identify their run and occurrence, and disposition belongs to another principal.

@@ -12,7 +12,6 @@ namespace Vericairn.Runtime.Tests;
 /// A run's workspace prepared alone (FIX-86, issue 238): prepared and registered as a run would, nothing recorded and nothing started,
 /// for a person's inspection. The run that follows keeps the committed head and rebuilds the checkout.
 /// </summary>
-[Collection("home")]
 public sealed class PrepareOnlyWorkspaceTests
 {
     [Fact]

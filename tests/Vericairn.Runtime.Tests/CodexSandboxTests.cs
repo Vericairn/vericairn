@@ -8,7 +8,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class CodexSandboxTests
 {
     private const string Prefix = "sandbox_workspace_write={writable_roots=";

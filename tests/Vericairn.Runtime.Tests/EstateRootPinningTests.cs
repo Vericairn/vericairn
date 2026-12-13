@@ -15,7 +15,6 @@ using static Vericairn.Records.Tests.TemplateFixture;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public sealed class EstateRootPinningTests
 {
     [Theory]

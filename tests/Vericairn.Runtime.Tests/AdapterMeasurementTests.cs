@@ -15,7 +15,6 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class AdapterMeasurementTests
 {
     [Fact]

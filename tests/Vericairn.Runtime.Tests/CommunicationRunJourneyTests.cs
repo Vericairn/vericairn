@@ -7,14 +7,30 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("home")]
 public class CommunicationRunJourneyTests
 {
+    [Fact]
+    public void RefusedInspectionRestoresTheCommunicationFixtureKeys()
+    {
+        string keys = Directory.CreateDirectory(Path.Combine(VericairnHome.Path(), "keys")).FullName;
+        string[] before = Directory.GetFiles(keys, "*.p8").Order(StringComparer.Ordinal).ToArray();
+
+        var refusal = Assert.Throws<ProviderRefusedException>(() => new NativeRun("codex", keepOperatorKey: true, beforeInspection: probe =>
+        {
+            string configuration = Directory.CreateDirectory(Path.Combine(probe.Root, ".codex")).FullName;
+            File.WriteAllText(Path.Combine(configuration, "config.toml"), "# unadmitted fixture configuration");
+        }));
+
+        Assert.Contains("ancestor", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Directory.GetFiles(keys, "*.p8").Order(StringComparer.Ordinal));
+    }
+
     [Theory]
     [InlineData("codex", "short")]
     [InlineData("codex", "standard")]
