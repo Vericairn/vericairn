@@ -1582,7 +1582,7 @@ flight. Use `vericairn worker stop <run> --by <principal>` for each run that mus
 observed containment. In 0.8.3 `limits.deadline` (including `goal propose --deadline`) and `limits.consecutiveFailures`
 are stored and validated but not enforced by routing or the worker. The worker enforces its run thresholds and
 `stallSeconds`; operators must act on deadlines and consecutive failures themselves. From 0.9.2, `goal next` and `goal step` hold a run of a flow once it reaches `limits.consecutiveFailures`
-(PROC-10); a direct `worker start` is not held by it, and `limits.deadline` is still not enforced.
+(PROC-10); a direct `worker run` is not held by it, and `limits.deadline` is still not enforced.
 
 `RunStart` authors the run as its supplied recording caller. Every physical launch needs a new `agent-run` intent and
 fresh budget admission. A settled identity cannot reopen, change status or acquire another dispatch timestamp; its
@@ -1800,8 +1800,8 @@ dotnet vc doctor
 dotnet vc --estate <estate root> runtime start
 ```
 
-The command tables in this draft also show the archive spelling, `vericairn ...`; a NuGet installation
-uses `dotnet vc ...` with the same arguments. See the [installation draft](install.md) for local tool
+The command tables in this guide also show the archive spelling, `vericairn ...`; a NuGet installation
+uses `dotnet vc ...` with the same arguments. See the [installation guide](install.md) for local tool
 manifests and self-contained archives.
 
 `new VericairnClient(endpoint)` connects over the local socket; `VericairnClient.Loopback(endpoint, signer)`
