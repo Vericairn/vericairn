@@ -102,6 +102,26 @@ public class DocsTests
     }
 
     [Fact]
+    public void GeneratedApiReferencesNameWorkerRunInTheGoalProposalSummary()
+    {
+        string output = CliHarness.TempDirectory("docs-goal-proposal");
+        try
+        {
+            Assert.Equal(0, Tool(() => ReferenceSet.Generate(output, Declaration(output), json: false)).Code);
+
+            const string command = "a direct worker run is not held by it";
+            using JsonDocument input = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "inputs", "openapi.json")));
+            string? summary = input.RootElement.GetProperty("paths").GetProperty("/v1/goals")
+                .GetProperty("post").GetProperty("summary").GetString();
+            Assert.Contains(command, summary, StringComparison.Ordinal);
+
+            string reference = File.ReadAllText(Path.Combine(output, "api-reference.md"));
+            Assert.Contains(command, reference, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(output, recursive: true); }
+    }
+
+    [Fact]
     public void TheDocumentationToolGeneratesTheInterruptedRequestSectionAndItsExcerpt()
     {
         string output = CliHarness.TempDirectory("docs-interrupted");

@@ -1,11 +1,14 @@
 # Workbench
 
-`vericairn-workbench` is the desktop: a client of the daemon through the SDK and the runtime's manager, never its host. It opens no live store and evaluates no authority; estate state comes from the runtime's responses, rendered with the same state language as the command line (the golden file at `docs/state-language.json`, checked by tests against the presentation library and the runtime's own strings). The shell also shows separately labelled machine-local release information.
+`vericairn-workbench` is the desktop: a client of the daemon through the SDK and the runtime's manager, never its host. It opens no live store and evaluates no authority; estate state comes from the runtime's responses, rendered with the same state language as the command line (the golden file at `docs/state-language.json`, checked by tests against the presentation library and the runtime's own strings). The shell also shows separately labeled machine-local release information.
 
-This guide describes Workbench in 0.9.3: cancellable client commands, readable companion views
-and release submissions with an exact commit, expected product hash and visible policy holds, from 0.9.2 the
-stops of the estate's runs and its history line, and from 0.9.3 the presence prompts of what it sends and the
-work proposed for a goal. From 0.8.2
+This guide describes Workbench in 0.9.7. It covers cancelable client commands, readable companion views,
+and release submissions with an exact commit, expected product hash and visible policy holds. It covers the
+stops of the estate's runs and its history line from 0.9.2, plus presence prompts and work proposed for a goal
+from 0.9.3. In 0.9.4, Workbench added timed steps, decision steps, presence sessions and the operator act.
+In 0.9.5, it added run exposure in Goals, paired connections and desktop tasks from Remote. From 0.9.6 (FIX-204),
+the activity log shows which device the first presence prompt is waiting on, using the runtime's own words.
+From 0.8.2
 (FIX-39), a record stored while its companion publication was interrupted keeps its identity beside the
 recovery action in the assignment, review, acceptance and document-review views.
 From 0.9.7 (FIX-205) it also covers the target bar's record box kept in view, closable tabs and the flow revision on the Goals workspace, and gives every shortcut in its macOS form, with Cmd.
@@ -221,7 +224,7 @@ arrangement has one of these.
 
 Workbench continues to ship in self-contained archives with `vericairn` beside it. The `dotnet-vc` NuGet
 tool, available for a version after its publication workflow succeeds and invoked as `dotnet vc`, installs the command line only; it does not install Workbench or replace
-that companion executable. See the [installation draft](install.md).
+that companion executable. See the [installation guide](install.md).
 
 ```sh
 vericairn-workbench --estate <estate root> [--as <principal id>]
