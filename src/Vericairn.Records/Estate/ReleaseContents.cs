@@ -6,21 +6,23 @@ using Vericairn.Records.Model;
 namespace Vericairn.Records.Estate;
 
 /// <summary>
-/// What a release contained, derived from the records of its window: the one derivation that <c>vericairn docs notes</c> renders as a
-/// release's notes and the progress report lists for each published release. A window holds the records dated after its beginning and
-/// up to its end, so consecutive windows share no record and leave none out. A result of the window is part of what the release is known
-/// to contain when its exact revision or its work order's current revision is accepted. Superseded results are omitted;
-/// accepted work is grouped under its latest accepted result, with earlier attempts available through the work order's history.
+/// What <c>vericairn docs notes</c>, published-release progress, and the runtime documentation pass derive for a release.
+/// Work follows the release plan when the record format supports placement. Decisions and other dated context use the window,
+/// which holds records dated after its beginning and up to its end. Older record formats also select work from that window.
+/// Superseded results are omitted and accepted work is grouped under its latest accepted result.
 /// </summary>
 public static class ReleaseContents
 {
-    /// <summary>A current result of a window whose exact revision or current work order is accepted.</summary>
+    /// <summary>A current result whose exact revision or current work order is accepted.</summary>
     /// <param name="Result">The result.</param>
     /// <param name="Acceptance">The earliest current acceptance of its exact revision, or otherwise of its work order's current revision.</param>
     /// <param name="Order">The current revision of the work order it is toward; null when its attempt and assignment chain is broken.</param>
     public sealed record Accepted(RecordEnvelope Result, RecordEnvelope Acceptance, RecordEnvelope? Order);
 
-    /// <summary>A published release and the window of records it contains.</summary>
+    /// <summary>Results for the release, and the work orders placed in its plan when the record format supports placement.</summary>
+    internal sealed record Work(IReadOnlyList<Accepted> Accepted, IReadOnlyList<RecordEnvelope> NotAccepted, IReadOnlyList<RecordEnvelope>? PlacedOrders);
+
+    /// <summary>A published release and its window of dated records.</summary>
     /// <param name="Release">The published release record.</param>
     /// <param name="Previous">The publication before it of the same product, where its window begins; null for the product's first, whose window begins with the estate.</param>
     /// <param name="Window">The records of its window, by time and then by identifier.</param>
@@ -63,6 +65,59 @@ public static class ReleaseContents
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(window);
+        return ClassifyResults(model, window.Where(r => r.Type == "result" && model.IsCurrent(r))
+            .Select(r => (r, OrderOf(model, r) is { } order ? model.Latest(order) : null)));
+    }
+
+    /// <summary>
+    /// Select work by product, version, and carrier as of the release cutoff. A placed result recorded by the cutoff can
+    /// predate the window. Older record formats have no typed placement and use the historical window selection.
+    /// </summary>
+    internal static Work WorkFor(EstateModel model, IReadOnlyList<RecordEnvelope> window, string? product, string version, string upTo, long recordFormat)
+    {
+        if (recordFormat < 3)
+        {
+            var (accepted, notAccepted) = Results(model, window);
+            return new(accepted, notAccepted, null);
+        }
+
+        if (product is null) return new([], [], []);
+        string identity = LivingDocuments.ProductIdentity(model, product);
+        bool Matches(RecordEnvelope order, string field) =>
+            GoalPredicates.FieldString(order, field + ".version") == version
+            && GoalPredicates.FieldString(order, field + ".product") is string id
+            && LivingDocuments.ProductIdentity(model, id) == identity;
+
+        var orders = CurrentRevisions(model,
+            model.CountingRecords.Where(r => r.Type == "work-order" && string.CompareOrdinal(r.At, upTo) <= 0).ToList(), upTo);
+        var carriers = orders.Where(o => Matches(o, "releasePlan")).Select(o => model.Chain(o)[0]).ToHashSet(StringComparer.Ordinal);
+        if (carriers.Count == 0) return new([], [], []);
+
+        var placed = new List<RecordEnvelope>();
+        var byRevision = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
+        foreach (RecordEnvelope order in orders.OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal))
+        {
+            if (GoalPredicates.FieldString(order, "placement.kind") != "release" || !Matches(order, "placement")
+                || GoalPredicates.FieldString(order, "placement.carrier") is not string carrier) continue;
+            string carrierIdentity = LivingDocuments.ProductIdentity(model, carrier);
+            IReadOnlyList<string> revisions = model.Chain(order);
+            if (!carriers.Contains(carrierIdentity) || carrierIdentity == revisions[0]) continue;
+            placed.Add(order);
+            foreach (string revision in revisions)
+                byRevision.TryAdd(revision, order);
+        }
+
+        var results = model.Current("result").Where(r => string.CompareOrdinal(r.At, upTo) <= 0)
+            .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
+            .Select(r => (Result: r, Order: OrderOf(model, r) is { } order ? byRevision.GetValueOrDefault(order.Id) : null))
+            .Where(r => r.Order is not null);
+        var (placedAccepted, placedNotAccepted) = ClassifyResults(model, results);
+        return new(placedAccepted, placedNotAccepted, placed);
+    }
+
+    private static (IReadOnlyList<Accepted> Accepted, IReadOnlyList<RecordEnvelope> NotAccepted) ClassifyResults(EstateModel model,
+        IEnumerable<(RecordEnvelope Result, RecordEnvelope? Order)> results)
+    {
         var acceptances = new Dictionary<(string Id, string? Hash), RecordEnvelope>();
         foreach (RecordEnvelope acceptance in model.Current("acceptance").Where(a => a.Subject is { Type: "result" or "work-order" }).OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal))
         {
@@ -70,19 +125,18 @@ public static class ReleaseContents
         }
 
         var accepted = new List<Accepted>();
-        var notAccepted = new List<RecordEnvelope>();
-        foreach (RecordEnvelope result in window.Where(r => r.Type == "result" && model.IsCurrent(r)))
+        var notAccepted = new List<(RecordEnvelope Result, RecordEnvelope? Order)>();
+        foreach ((RecordEnvelope result, RecordEnvelope? order) in results)
         {
-            RecordEnvelope? order = OrderOf(model, result);
             RecordEnvelope? current = order is null ? null : model.Latest(order);
             if (acceptances.TryGetValue((result.Id, result.ComputedHash), out RecordEnvelope? acceptance) ||
                 (current is not null && acceptances.TryGetValue((current.Id, current.ComputedHash), out acceptance)))
             {
-                accepted.Add(new Accepted(result, acceptance, current));
+                accepted.Add(new Accepted(result, acceptance, order));
             }
             else
             {
-                notAccepted.Add(result);
+                notAccepted.Add((result, order));
             }
         }
 
@@ -90,9 +144,9 @@ public static class ReleaseContents
             .Select(g => g.OrderBy(a => a.Result.At, StringComparer.Ordinal).ThenBy(a => a.Result.Id, StringComparer.Ordinal).Last())
             .OrderBy(a => a.Result.At, StringComparer.Ordinal).ThenBy(a => a.Result.Id, StringComparer.Ordinal).ToList();
         Dictionary<string, RecordEnvelope> latestAccepted = grouped.Where(a => a.Order is not null).ToDictionary(a => a.Order!.Id, a => a.Result, StringComparer.Ordinal);
-        notAccepted.RemoveAll(result => OrderOf(model, result) is RecordEnvelope order && latestAccepted.TryGetValue(model.Latest(order).Id, out RecordEnvelope? latest) &&
-            (string.CompareOrdinal(result.At, latest.At) < 0 || (result.At == latest.At && string.CompareOrdinal(result.Id, latest.Id) < 0)));
-        return (grouped, notAccepted);
+        notAccepted.RemoveAll(r => r.Order is not null && latestAccepted.TryGetValue(r.Order.Id, out RecordEnvelope? latest) &&
+            (string.CompareOrdinal(r.Result.At, latest.At) < 0 || (r.Result.At == latest.At && string.CompareOrdinal(r.Result.Id, latest.Id) < 0)));
+        return (grouped, notAccepted.Select(r => r.Result).ToList());
     }
 
     /// <summary>The work order a result is toward, following its attempt and that attempt's assignment, at the revision they name; null when the chain is broken.</summary>
