@@ -258,7 +258,7 @@ principal other than the authors. A review in a role the flow marks `person` cou
 consequential independent default and routed reviews apply to work steps only. A failure route that returns to an `effect`
 or `exchange` step, and a failure route through a branch whose `returnTo` is a step after the failed one, are refused with
 the flow. `goal next` and `goal step` hold a failed step's route, its backoff and the run's `limits.consecutiveFailures`; a
-run started directly with `worker start` is not held by them. Record format remains 3; its addition, an assignment's
+run started directly with `worker run` is not held by them. Record format remains 3; its addition, an assignment's
 `step.review`, and these rules are in [record format 3](record-format-v3.md#hand-offs-reviews-and-failure-routes-092).
 
 The generic record reader advances its implementation identity to `vericairn.records/readers/8`: an assignment's `step` and

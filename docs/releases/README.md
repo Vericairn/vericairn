@@ -142,7 +142,7 @@ gives every current limit.
   absolute per-user state directory, but an explicit relative `VERICAIRN_HOME` is still resolved against the
   directory a command runs in, so a command run from an estate root can create the Vericairn home, with a new
   device's private key, inside the checkout, where git does not ignore it; set `VERICAIRN_HOME` only to an absolute
-  directory outside every repository and estate. FIX-211, placed in 0.9.6, refuses a relative home before anything
+  directory outside every repository and estate. FIX-211, placed in 0.9.7, refuses a relative home before anything
   is written. The upgrade to 0.9.5 could not be exercised with the shipped command line before publication, since
   it needs the published release; reads of an estate made by 0.9.4 are unchanged, so run
   `vericairn estate upgrade --to 0.9.5 --by <principal> --check` before applying the upgrade. The release notes'
@@ -184,7 +184,7 @@ gives every current limit.
   companion, is a developer build: the release carries no iOS or Android client and it is not distributed
   through the App Store or Google Play. Developer builds were exercised on an Android phone and an iPhone, as the
   [release notes](0.9.5/release-notes.md#remote-and-workbench) describe; Remote's qualification on real phones is
-  planned for 0.9.6. [Remote](0.9.5/remote.md) describes building it from source.
+  planned for 0.9.7. [Remote](0.9.5/remote.md) describes building it from source.
 - **NuGet.** All eight command-line and library packages are available at 0.9.5 on nuget.org, pushed by the
   release event's Trusted Publishing run
   ([run 48800616547](https://github.com/Vericairn/vericairn/actions/runs/48800616547)) with the symbol packages
@@ -253,7 +253,7 @@ gives every current limit.
   [efficiency adapter](../efficiency-adapter.md) is built and disabled by default: it runs only after the
   operator's machine configuration admits it for named launchers and a run selects it, and 0.9.0's release
   security review covers it. Standing agents and timed steps are carried one `goal step` at a time, by hand or
-  by the owner's script, until the carrier planned for 0.9.6. Context tokens remain unknown without a qualified
+  by the owner's script, until the carrier planned for 0.9.7. Context tokens remain unknown without a qualified
   local tokenizer. Remote is a developer build, as above. Community build guides and the proposed catalog
   repository are prepared locally only; publishing them and opening implementation requests remain the operator's separate decisions
   ([community build guides](../community-build-guides.md)). A disclosure hold is enforced only by Vericairn's
