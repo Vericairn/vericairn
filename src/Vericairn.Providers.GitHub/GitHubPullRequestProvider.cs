@@ -37,7 +37,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
     // The pull request's latest removal from a merge queue, with when it happened, read only when it has no entry; an unreadable
     // answer gives no removal.
     private const string RemovalQuery = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number)"
-        + "{timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{...on RemovedFromMergeQueueEvent{createdAt reason}}}}}}";
+        + "{number timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{...on RemovedFromMergeQueueEvent{createdAt reason}}}}}}";
 
     // The pushes a merge queue made to a branch, newest first, read to find the group that landed a commit; at most this many are read.
     private const int LandingPushes = 20;
@@ -87,6 +87,20 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
     /// <inheritdoc />
     public PullRequestObservation? Observe(string destination, string numberOrBranch)
     {
+        PullRequestObservation pull = ObserveOutcome(destination, numberOrBranch);
+        try
+        {
+            return pull with { Checks = CommitChecks(destination, pull.Head) };
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            throw new ProviderRefusedException("The pull-request check inventory was incomplete.");
+        }
+    }
+
+    /// <inheritdoc />
+    public PullRequestObservation ObserveOutcome(string destination, string numberOrBranch)
+    {
         Destination(destination);
         using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", destination, "--json",
             "number,headRefOid,headRefName,baseRefName,baseRefOid,state,mergeCommit,isCrossRepository,title,body");
@@ -95,10 +109,9 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
             JsonElement p = document.RootElement;
             string head = Text(p, "headRefOid");
             Commit(head);
-            List<ChangeCheck> checks = CommitChecks(destination, head);
             string? merged = p.TryGetProperty("mergeCommit", out JsonElement m) && m.ValueKind == JsonValueKind.Object ? Text(m, "oid") : null;
             return new(p.GetProperty("number").GetInt64().ToString(CultureInfo.InvariantCulture), Text(p, "headRefName"), Text(p, "baseRefName"),
-                head, Text(p, "state").ToLowerInvariant(), merged, checks, !p.GetProperty("isCrossRepository").GetBoolean())
+                head, Text(p, "state").ToLowerInvariant(), merged, [], !p.GetProperty("isCrossRepository").GetBoolean())
             {
                 TargetHead = p.TryGetProperty("baseRefOid", out JsonElement basis) && basis.ValueKind == JsonValueKind.String
                     && Patterns.Commit.IsMatch(basis.GetString()!) ? basis.GetString() : null,
@@ -140,9 +153,10 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
         Effect([.. arguments]);
         try
         {
-            PullRequestObservation? observed = Observe(destination, number);
-            return observed is { State: "merged", MergeCommit: not null, Complete: true } && observed.Head == head
-                ? new(number, observed.MergeCommit) : new(number);
+            PullRequestObservation observed = ObserveOutcome(destination, number);
+            return observed is { State: "merged", MergeCommit: { } commit, Complete: true }
+                && observed.Number == number && observed.Head == head && Patterns.Commit.IsMatch(commit)
+                && !string.IsNullOrWhiteSpace(observed.Target) ? new(number, commit) { Target = observed.Target } : new(number);
         }
         catch (ProviderRefusedException)
         {
@@ -186,7 +200,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
         using JsonDocument document = Read(Graph(destination, n, QueueQuery));
         try
         {
-            JsonElement pull = PullRequestNode(document);
+            JsonElement pull = PullRequestNode(document, n);
             bool required = pull.GetProperty("isMergeQueueEnabled").GetBoolean();
             // The place is the pull request's own: its head is read with the entry, never taken from the entry's group commit.
             string head = Text(pull, "headRefOid");
@@ -267,13 +281,16 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
         TargetObservation pushed = ObserveTarget(destination, branch, commit);
         if (!pushed.Complete) return pushed;
         List<ChangeCheck> checks = [.. pushed.Checks];
+        string queuePrefix = "gh-readonly-queue/" + branch + "/";
         using JsonDocument pages = Pages($"repos/{destination}/actions/runs?head_sha={commit}&event=merge_group&per_page=100");
         try
         {
             foreach (JsonElement workflow in Items(pages, "workflow_runs"))
             {
                 // A queue's group runs on its own read-only branch for the target branch, at the commit the queue moves the branch to.
-                if (Text(workflow, "event") != "merge_group" || !Text(workflow, "head_branch").StartsWith("gh-readonly-queue/" + branch + "/", StringComparison.Ordinal))
+                string groupBranch = Text(workflow, "head_branch");
+                if (Text(workflow, "event") != "merge_group" || !groupBranch.StartsWith(queuePrefix, StringComparison.Ordinal)
+                    || groupBranch.Length == queuePrefix.Length || groupBranch.AsSpan(queuePrefix.Length).Contains('/'))
                     return new(branch, commit, checks, false);
                 checks.Add(Check("workflow:" + Text(workflow, "name"), Text(workflow, "head_sha"), Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
@@ -295,7 +312,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
         try
         {
             using JsonDocument document = Read(Graph(destination, number, RemovalQuery));
-            JsonElement nodes = PullRequestNode(document).GetProperty("timelineItems").GetProperty("nodes");
+            JsonElement nodes = PullRequestNode(document, number).GetProperty("timelineItems").GetProperty("nodes");
             if (nodes.ValueKind != JsonValueKind.Array || nodes.GetArrayLength() == 0) return null;
             JsonElement latest = nodes[nodes.GetArrayLength() - 1];
             string reason = Text(latest, "reason").Trim().ToUpperInvariant().Replace(' ', '_').Replace('-', '_');
@@ -353,12 +370,15 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
         return ["api", "graphql", "-f", "query=" + query, "-f", "owner=" + parts[0], "-f", "name=" + parts[1], "-F", "number=" + number.ToString(CultureInfo.InvariantCulture)];
     }
 
-    private static JsonElement PullRequestNode(JsonDocument document)
+    private static JsonElement PullRequestNode(JsonDocument document, long? number = null)
     {
         if (document.RootElement.TryGetProperty("errors", out JsonElement errors) && errors.ValueKind != JsonValueKind.Null)
             throw new InvalidOperationException("The host reported errors.");
         JsonElement pull = document.RootElement.GetProperty("data").GetProperty("repository").GetProperty("pullRequest");
-        return pull.ValueKind == JsonValueKind.Object ? pull : throw new InvalidOperationException("The pull request is absent.");
+        if (pull.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("The pull request is absent.");
+        if (number is not null && pull.GetProperty("number").GetInt64() != number)
+            throw new InvalidOperationException("The host returned another pull request.");
+        return pull;
     }
 
     private static long Number(string number) => long.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out long n) && n > 0

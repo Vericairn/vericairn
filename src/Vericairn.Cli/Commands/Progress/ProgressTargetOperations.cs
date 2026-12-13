@@ -29,19 +29,23 @@ internal sealed class ProgressTargetOperations(CommandContext context)
     public int Set(string root, string name, string adapter, string[] settings, string form, string? title, string[]? refresh, string[]? comment, bool json)
     {
         if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
+        bool webhook = adapter == "webhook";
         var values = ImmutableSortedDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
         foreach (string setting in settings)
         {
             int equals = setting.IndexOf('=', StringComparison.Ordinal);
-            if (equals <= 0) return context.Fail($"--setting is name=value, not '{setting}'. Nothing was changed.");
-            if (!values.TryAdd(setting[..equals], setting[(equals + 1)..])) return context.Fail($"--setting names {setting[..equals]} once. Nothing was changed.");
+            if (equals <= 0) return context.Fail(webhook ? "--setting is name=value. Nothing was changed."
+                : $"--setting is name=value, not '{setting}'. Nothing was changed.");
+            if (!values.TryAdd(setting[..equals], setting[(equals + 1)..])) return context.Fail(webhook
+                ? "Give each webhook setting once. Nothing was changed." : $"--setting names {setting[..equals]} once. Nothing was changed.");
         }
 
+        IProgressTargetAdapter? implementation = ProviderRegistry.Current.ProgressTarget(adapter);
         ImmutableArray<ProgressTrigger> refreshing, commenting;
         try
         {
             refreshing = Triggers(refresh, ProgressTrigger.DefaultRefresh);
-            commenting = Triggers(comment, ProgressTrigger.DefaultComment);
+            commenting = Triggers(comment, implementation is ProgressSnapshotTarget ? [] : ProgressTrigger.DefaultComment);
         }
         catch (FormatException exception)
         {
@@ -49,7 +53,7 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         }
 
         var target = new ProgressTargetConfiguration(name, adapter, values.ToImmutable(), form, title, refreshing, commenting);
-        if (target.Problem(ProviderRegistry.Current.ProgressTarget(adapter)) is string problem) return context.Fail(problem + " Nothing was changed.");
+        if (target.Problem(implementation) is string problem) return context.Fail(problem + " Nothing was changed.");
         try
         {
             ProgressTargetStore store = ProgressTargetStore.Of(root);
@@ -150,8 +154,8 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         if (!IsEstate(root)) return context.Fail(NotAnEstate(root));
         try
         {
-            using EstateService? runtime = dryRun ? null : EstateService.Open(root);
-            ProgressOutcome outcome = Runner(root, runtime, by).Refresh(name, dryRun);
+            using EstateService runtime = dryRun ? EstateService.OpenReadOnly(root) : EstateService.Open(root);
+            ProgressOutcome outcome = Runner(root, runtime, by, dryRun).Refresh(name, dryRun);
             Write(outcome, json, dryRun);
             return Code(outcome);
         }
@@ -210,9 +214,9 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         return [.. given.Select(ProgressTrigger.Parse).Distinct()];
     }
 
-    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null)
+    private static ProgressTargetRunner Runner(string root, EstateService? runtime = null, string? by = null, bool dryRun = false)
     {
-        string? caller = runtime?.ResolveProgressEffectCaller(by);
+        string? caller = dryRun ? null : runtime?.ResolveProgressEffectCaller(by);
         return new ProgressTargetRunner(() =>
         {
             if (runtime is not null) return runtime.Session.Load();
@@ -220,7 +224,8 @@ internal sealed class ProgressTargetOperations(CommandContext context)
             return session.Load();
         }, ProviderRegistry.Current, ProgressTargetStore.Of(root))
         {
-            Dispatch = runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(caller!, effect, composed, send),
+            Dispatch = caller is null || runtime is null ? null : (effect, composed, send) => runtime.DispatchProgressEffect(caller, effect, composed, send),
+            SnapshotSource = runtime is null ? null : runtime.ProgressTargetSnapshot,
         };
     }
 
@@ -239,8 +244,8 @@ internal sealed class ProgressTargetOperations(CommandContext context)
             var list = new JsonArray();
             foreach (ProgressTargetConfiguration target in targets)
             {
-                JsonObject item = target.ToJson();
-                ProgressTargetState state = store.State(target.Name);
+                JsonObject item = target.ToJson(forDisplay: true);
+                ProgressTargetState state = DisplayState(store, target);
                 item["place"] = state.PlaceUrl is null ? null : new JsonObject { ["id"] = state.PlaceId, ["url"] = state.PlaceUrl };
                 var uncertain = new JsonArray();
                 foreach ((string key, ProgressTargetComment entry) in Uncertain(store, target.Name, state))
@@ -260,8 +265,9 @@ internal sealed class ProgressTargetOperations(CommandContext context)
 
         foreach (ProgressTargetConfiguration target in targets)
         {
-            ProgressTargetState state = store.State(target.Name);
-            context.Output.WriteLine($"{target.Name}: {target.Form} form through {target.Adapter}" + (target.Settings.Count == 0 ? string.Empty : " (" + string.Join(", ", target.Settings.Select(s => s.Key + "=" + s.Value)) + ")"));
+            ProgressTargetState state = DisplayState(store, target);
+            ImmutableSortedDictionary<string, string> settings = target.DisplaySettings;
+            context.Output.WriteLine($"{target.Name}: {target.Form} form through {target.Adapter}" + (settings.Count == 0 ? string.Empty : " (" + string.Join(", ", settings.Select(s => s.Key + "=" + s.Value)) + ")"));
             if (target.Title is not null) context.Output.WriteLine("  title: " + target.Title);
             context.Output.WriteLine("  refreshes on: " + (target.Refresh.IsEmpty ? "no event" : string.Join("; ", target.Refresh)));
             context.Output.WriteLine("  comments on: " + (target.Comment.IsEmpty ? "no event" : string.Join("; ", target.Comment)));
@@ -271,6 +277,12 @@ internal sealed class ProgressTargetOperations(CommandContext context)
         }
 
         return Clean;
+    }
+
+    private static ProgressTargetState DisplayState(ProgressTargetStore store, ProgressTargetConfiguration target)
+    {
+        ProgressTargetState state = store.State(target.Name);
+        return target.Adapter == "webhook" ? state.RedactWebhookPlace() : state;
     }
 
     private void Write(ProgressOutcome outcome, bool json, bool dryRun)

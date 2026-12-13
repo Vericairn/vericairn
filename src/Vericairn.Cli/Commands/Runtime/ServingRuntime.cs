@@ -81,15 +81,16 @@ internal sealed class ServingRuntime
     internal static EstateManifest? Pin(string root) => LoadManifest(root);
 
     /// <summary>Reads a daemon's health: what it said, or why it refused this user; both null when nothing answers at its address.</summary>
-    internal static (HealthResponse? Health, string? Refused) Probe(DaemonEndpoint endpoint, CancellationToken cancellationToken)
+    internal static (HealthResponse? Health, string? Refused) Probe(DaemonEndpoint endpoint, CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
         try
         {
-            using var client = new VericairnClient(endpoint) { OperationTimeout = _ => ProbeDeadline };
+            using var client = new VericairnClient(endpoint) { OperationTimeout = _ => timeout ?? ProbeDeadline };
             return (client.HealthAsync(cancellationToken).GetAwaiter().GetResult(), null);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested
-            && exception is HttpRequestException or IOException or SocketException or UnauthorizedAccessException or TimeoutException or JsonException)
+            && exception is HttpRequestException or IOException or SocketException or UnauthorizedAccessException or TimeoutException or JsonException
+                or ClientUnavailableException or ClientTimeoutException)
         {
             return (null, Denied(exception) ? Reason(exception) : null);
         }

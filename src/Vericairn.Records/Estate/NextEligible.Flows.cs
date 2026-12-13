@@ -242,11 +242,19 @@ public static partial class NextEligible
     private static Route ReviewRoute(EstateModel model, RecordEnvelope goal, string status, AgentRuns.Ledger ledger, FlowDefinition flow, FlowPosition.StepInstance instance,
         FlowPosition.PendingReview review, List<AgentRuns.Run> runs, IReadOnlyList<string> goals, Routing.Machine machine)
     {
-        var held = review.Assignments.SelectMany(a => model.Chain(a)).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<RecordEnvelope> assignments = Routing.HoldingAmong(model, review.Assignments);
+        if (assignments.Count > 0)
+        {
+            // An unsettled run of the displaced reviewer does not hold the replacement's route.
+            string? contributor = Routing.Identity(model, EstateModel.BodyString(assignments[^1], "contributor"));
+            assignments = assignments.Where(a => Routing.Identity(model, EstateModel.BodyString(a, "contributor")) == contributor).ToList();
+        }
+
+        var held = assignments.SelectMany(a => model.Chain(a)).ToHashSet(StringComparer.Ordinal);
         (IReadOnlyList<string> Principals, Routing.Source Source)? named = review.Requirement.Independence == "self"
             ? (review.Authors.Where(a => instance.Assignment is null || EstateModel.BodyString(instance.Assignment, "contributor") == a).ToList(), new Routing.Source(null, "the step's own holder, for a self review"))
             : null;
-        return RouteOf(model, goal, status, ledger, review.Role, null, review.Assignments, AsksNaming(model, goals, held), runs, machine, candidate =>
+        return RouteOf(model, goal, status, ledger, review.Role, null, assignments, AsksNaming(model, goals, held), runs, machine, candidate =>
             FlowRuns.ReviewerRefusals(model, flow, review.Requirement, review.Role, candidate.Principal, review.Authors) is { Count: > 0 } refusals
                 ? candidate with { Available = false, Reasons = [.. candidate.Reasons, .. refusals] }
                 : candidate, named);
@@ -387,7 +395,7 @@ public static partial class NextEligible
     private static JsonObject FlowStepJson(EstateModel model, FlowStepRoute step)
     {
         Route? route = step.Route;
-        RecordEnvelope? assignment = step.Review is null ? step.Step.Assignment : step.Review.Assignments.Count == 0 ? null : step.Review.Assignments[^1];
+        RecordEnvelope? assignment = step.Review is null ? step.Step.Assignment : route?.Assignment;
         string? contributor = assignment is null ? null : EstateModel.BodyString(assignment, "contributor");
         var json = new JsonObject
         {

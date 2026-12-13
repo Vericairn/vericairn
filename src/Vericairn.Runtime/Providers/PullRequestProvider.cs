@@ -6,7 +6,7 @@ namespace Vericairn.Runtime.Providers;
 /// <summary>A named check as the host observed it, bound to the commit it tested.</summary>
 public sealed record ChangeCheck(string Name, string Head, string Status, string? Conclusion);
 
-/// <summary>A pull request and its complete check inventory. Incomplete observations never authorize a merge.</summary>
+/// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>
 public sealed record PullRequestObservation(string Number, string Branch, string Target, string Head, string State,
     string? MergeCommit, IReadOnlyList<ChangeCheck> Checks, bool Complete = true)
 {
@@ -37,7 +37,11 @@ public sealed record TargetObservation(string Branch, string Head, IReadOnlyList
 }
 
 /// <summary>The provider's receipt. Missing identities remain uncertain until observed.</summary>
-public sealed record ChangeReceipt(string? PullRequest = null, string? MergeCommit = null);
+public sealed record ChangeReceipt(string? PullRequest = null, string? MergeCommit = null)
+{
+    /// <summary>The observed target branch of the merge commit, or null when the receipt does not confirm it.</summary>
+    public string? Target { get; init; }
+}
 
 /// <summary>
 /// Whether the target branch requires every merge to go through its merge queue, and the pull request's place in that queue, as the
@@ -88,6 +92,9 @@ public interface IPullRequestProvider
 
     /// <summary>Observes the pull request, or null when it is absent. A branch may be used to reconcile an unacknowledged opening.</summary>
     PullRequestObservation? Observe(string destination, string numberOrBranch);
+
+    /// <summary>Reads the pull request's facts to reconcile a merge already attempted. The check inventory may be omitted.</summary>
+    PullRequestObservation? ObserveOutcome(string destination, string numberOrBranch) => Observe(destination, numberOrBranch);
 
     /// <summary>Merges immediately only if the pull request still has this head; an ambiguous receipt throws uncertainty.</summary>
     ChangeReceipt Merge(string destination, string number, string head);
@@ -216,7 +223,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
                 throw new ProviderRefusedException("The pull request is absent, closed or its head moved.");
             pulls[destination + "#" + number] = pull with { State = "merged", MergeCommit = MergeCommit };
             Effects++;
-            return new(number, MergeCommit);
+            return new(number, MergeCommit) { Target = pull.Target };
         }
     }
 

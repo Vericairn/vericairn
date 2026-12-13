@@ -27,13 +27,13 @@ internal sealed class ProgressTargetCommand : Command
     {
         var command = new Command("set", "Configure a progress target on this machine, or replace its configuration: the adapter that places it, the adapter's settings, its form, its title and the events that refresh it and add a comment. Sends nothing.");
         var name = new Argument<string>("name") { Description = "The target's name, lower-case kebab-case." };
-        var adapter = new Option<string>("--adapter") { Description = "The adapter that places the target, by id, such as github-discussions; no other is ever selected.", Required = true };
+        var adapter = new Option<string>("--adapter") { Description = "The adapter that places the target, by id, such as github-discussions, file, or webhook.", Required = true };
         var setting = new Option<string[]>("--setting") { Description = "One of the adapter's settings as name=value, such as repository=owner/name or category=Announcements; repeatable.", AllowMultipleArgumentsPerToken = false };
         var form = new Option<string>("--form") { Description = "private (the report's sections as the records give them) or public (nothing a disclosure rule holds). A destination readable beyond its own members always takes the public form.", Required = true };
         form.AcceptOnlyFromAmong("public", "private");
         var title = new Option<string?>("--title") { Description = "The place's title. \"Progress of\" and the estate's name when omitted." };
         var refresh = new Option<string[]>("--refresh") { Description = "An event that refreshes the target: a named trigger (release-state, work-order-merged, result-or-acceptance, step-waiting-on-person, step-waiting-on-operator) or an event kind with filters, such as \"record type=decision\"; repeatable. The defaults when omitted; none for no event.", AllowMultipleArgumentsPerToken = false };
-        var comment = new Option<string[]>("--comment") { Description = "An event that adds a comment, which notifies the target's readers, written as for --refresh; repeatable. The defaults when omitted (a step waiting on the operator and a release's state change); none for no comment.", AllowMultipleArgumentsPerToken = false };
+        var comment = new Option<string[]>("--comment") { Description = "An event that adds a comment, which notifies the target's readers, written as for --refresh; repeatable. File and webhook targets take no comments. For other adapters, the defaults are a step waiting on the operator and a release's state change; none for no comment.", AllowMultipleArgumentsPerToken = false };
         command.Arguments.Add(name);
         foreach (Option option in new Option[] { adapter, setting, form, title, refresh, comment }) command.Options.Add(option);
         command.SetAction(p => operations.Set(p.GetValue(context.EstateOption)!, p.GetValue(name)!, p.GetValue(adapter)!, p.GetValue(setting) ?? [], p.GetValue(form)!,

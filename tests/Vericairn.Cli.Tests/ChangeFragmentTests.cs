@@ -74,6 +74,121 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void Fix192ScopesTheOrderingFindingToPinsThatWriteGeneratedRevisionHistories()
+    {
+        string root = RepositoryRoot();
+        const string release = "0.9.7";
+        string fragment = Path.Combine(root, "docs", "changes", release, "FIX-192.md");
+        Assert.False(File.Exists(Path.Combine(root, "docs", "changes", "0.9.6", "FIX-192.md")), "FIX-192 ships in 0.9.7.");
+
+        string path = Path.Combine(root, "docs", "operator-guide.md");
+        if (Frozen(root).Contains(release))
+            path = Path.Combine(root, "docs", "releases", release, "operator-guide.md");
+        else if (File.Exists(fragment))
+            path = fragment;
+
+        string text = File.ReadAllText(path).ReplaceLineEndings("\n");
+        string guidance = Assert.Single(text.Split("\n\n").Select(Unquote),
+            paragraph => paragraph.StartsWith($"From {release} (FIX-192),", StringComparison.Ordinal));
+        Assert.Contains("`record.id-order` finding when the pin would write a generated revision history", guidance, StringComparison.Ordinal);
+        Assert.Contains("`--convert-revisions`", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fix192DatesTheOrderingFindingInTheLivingDocumentsGuideToTheFeatureRelease()
+    {
+        string text = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "living-documents.md")).ReplaceLineEndings("\n");
+        string guidance = Assert.Single(text.Split("\n\n"),
+            paragraph => paragraph.Contains("`record.id-order` finding", StringComparison.Ordinal));
+        Assert.StartsWith("From 0.9.7, when a pin would write a generated revision history", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReviewHandOverIsDocumentedAsA097Change()
+    {
+        string root = RepositoryRoot();
+        string docs = Path.Combine(root, "docs");
+        string cli = File.ReadAllText(Path.Combine(docs, "cli.md"));
+        string events = File.ReadAllText(Path.Combine(docs, "events-and-presence.md"));
+        Assert.Contains("From 0.9.7 (`FIX-176`)", cli, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7 (`FIX-176`)", events, StringComparison.Ordinal);
+        Assert.Contains("Built in 0.9.7 (`FIX-176`)", events, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.9.6 (`FIX-176`)", cli, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.9.6 (`FIX-176`)", events, StringComparison.Ordinal);
+
+        string changes = Path.Combine(docs, "changes");
+        Assert.False(File.Exists(Path.Combine(changes, "0.9.6", "FIX-176.md")), "FIX-176 belongs to 0.9.7.");
+        string fragment = Path.Combine(changes, "0.9.7", "FIX-176.md");
+        string[]? sections = File.Exists(fragment) ? File.ReadAllText(fragment).ReplaceLineEndings("\n").Split("\n## ") : null;
+        foreach (string guide in HeldGuides)
+        {
+            string text = sections is null ? File.ReadAllText(Path.Combine(root, guide))
+                : Assert.Single(sections, section => section.StartsWith(guide + "\n", StringComparison.Ordinal));
+            Assert.Contains("From 0.9.7 (FIX-176)", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("0.9.6 (FIX-176)", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void RuntimeInstallFragmentShipsIn097()
+    {
+        string root = RepositoryRoot();
+        string changes = Path.Combine(root, "docs", "changes");
+        Assert.False(File.Exists(Path.Combine(changes, "0.9.6", "FIX-196.md")));
+
+        string fragment = Path.Combine(changes, "0.9.7", "FIX-196.md");
+        if (!File.Exists(fragment) && Frozen(root).Contains("0.9.7"))
+        {
+            string frozenCompatibility = File.ReadAllText(
+                Path.Combine(root, "docs", "releases", "0.9.7", "api-compatibility-0.9.7.md"));
+            Assert.Contains("From 0.9.7 (FIX-196)", frozenCompatibility, StringComparison.Ordinal);
+            return;
+        }
+
+        string text = File.ReadAllText(fragment);
+        Assert.Equal(3, text.Split("From 0.9.7 (FIX-196)", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", text, StringComparison.Ordinal);
+        Assert.Contains("## docs/api-compatibility-0.9.7.md", text, StringComparison.Ordinal);
+        Assert.Contains("### Under the 0.9.7 changes", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuntimeInstallGuidesUseThe097HeadingAndLinks()
+    {
+        string docs = Path.Combine(RepositoryRoot(), "docs");
+        string cli = File.ReadAllText(Path.Combine(docs, "cli.md"));
+        Assert.Contains("## `vericairn runtime install` (0.9.7)", cli, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7 (FIX-196)", cli, StringComparison.Ordinal);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", cli, StringComparison.Ordinal);
+
+        string install = File.ReadAllText(Path.Combine(docs, "install.md"));
+        Assert.Contains("From 0.9.7 (FIX-196)", install, StringComparison.Ordinal);
+        Assert.DoesNotContain("From 0.9.6 (FIX-196)", install, StringComparison.Ordinal);
+        Assert.Contains("(cli.md#vericairn-runtime-install-097)", install, StringComparison.Ordinal);
+        Assert.DoesNotContain("(cli.md#vericairn-runtime-install-096)", install, StringComparison.Ordinal);
+
+        string software = File.ReadAllText(Path.Combine(docs, "software.md"));
+        Assert.Contains("(cli.md#vericairn-runtime-install-097)", software, StringComparison.Ordinal);
+        Assert.DoesNotContain("(cli.md#vericairn-runtime-install-096)", software, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fix195DatesCheckedMergeRecoveryTo097()
+    {
+        string changes = Path.Combine(RepositoryRoot(), "docs", "changes");
+        Assert.False(File.Exists(Path.Combine(changes, "0.9.6", "FIX-195.md")), "FIX-195 ships in 0.9.7.");
+
+        string fragment = Path.Combine(changes, "0.9.7", "FIX-195.md");
+        if (File.Exists(fragment))
+        {
+            string text = File.ReadAllText(fragment);
+            Assert.Contains("From 0.9.7 (FIX-195)", text, StringComparison.Ordinal);
+            Assert.Contains("## docs/api-compatibility-0.9.7.md", text, StringComparison.Ordinal);
+            Assert.Contains("### Under the 0.9.7 changes", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void McpGuideShowsEveryCallbackOriginAndWarnsForHttpAndHttpsLoopback()
     {
         string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "mcp.md")).ReplaceLineEndings(" ");

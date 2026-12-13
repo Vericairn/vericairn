@@ -62,7 +62,7 @@ public sealed partial class ShellViewModel
                 (await TryAsync(async () => (await api.CommunicationAsync(recipient, view: new(Status: StatusViewDepth), cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true)) ?? communication with { Unavailable = "The one-view setting could not be read." };
             HumanStatus = CommunicationPresentation.Status(status, view);
             // Periodic attention must use the same renewed status, not the work state retained at the last full refresh.
-            estate = Presentation.EstateView.From(status, DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
+            estate = Presentation.EstateView.From(status, Clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
         }
     }
 

@@ -803,6 +803,25 @@ vericairn estate upgrade --to <published-version> --by <principal id>
 vericairn runtime status
 ```
 
+## `vericairn runtime install` (0.9.7)
+
+`runtime install --plan` previews the per-user service definition and manager commands for the selected estate and
+Vericairn home. The install adds its own invocation ID to the generated definition.
+
+From 0.9.7 (FIX-196), installation checks the selected estate's endpoint before changing service registration.
+If a daemon already serves the live store, the command reports its PID and prints recovery commands. For a detached
+or foreground daemon, stop the daemon with `runtime stop`. For a login-managed daemon, remove its registration with
+`runtime uninstall`. Use the serving root and home for recovery, then retry the install for the requested estate.
+
+Installation succeeds once the process owned by the service manager serves the requested estate identity, root and
+Vericairn home. With `--json`, a successful install reports its PID in `processId` and its home in `vericairnHome`.
+
+If startup fails after registration, the command reports the available service-manager diagnostics and leaves the
+registration for inspection. Before removing that registration through its manager, compare the effective action with the
+checkout, home and invocation printed by the failed install. Check the saved definition separately before removing it.
+If you cancel after the manager accepts the start request, the service may still start. Check `runtime status` using
+the same estate root and Vericairn home before retrying.
+
 ## `vericairn events watch` (0.9.2)
 
 Follows the event stream of the daemon serving this estate over the local socket (`WATCH-05`), one line per event, and
@@ -1835,6 +1854,10 @@ session` and reports the outcome `session`. `work takeover <assignment> --by <pe
 --basis <ask>` hands a step an agent holds to any principal the roster names for its role, citing the lapse ask;
 handing it to anyone but a person requires `--basis`. See [events and presence](events-and-presence.md#routing-and-reassignment-094).
 
+From 0.9.7 (`FIX-176`), for a flow's review step, `work takeover` checks the reviewer role. The roster
+must name the recipient for that role whether the recipient is a person or an agent. This also applies
+to a person taking over without `--basis`.
+
 ## `vericairn worker drill` (0.9.4)
 
 From 0.9.4 (OPS-21), `vericairn worker drill --by <principal> [--grace <seconds>] [--limit <seconds>]` measures how long stopping
@@ -1889,6 +1912,13 @@ vericairn observers declare ci-main --kind ci --interval PT1H --grace PT15M --by
 vericairn observers report ci-main --outcome not-observing --reason quota-exhausted --by <principal>
 vericairn status
 ```
+
+## Dashboard progress (0.9.7)
+
+`vericairn progress --release <version> --section <name>` writes selected members of `vericairn.progress/1`. Repeat
+`--section` to combine sections in JSON, or use `--format csv` with one section for a table. Use
+`vericairn progress metrics --from <utc> --to <utc>` for record counts over a stated window. The `file` and `webhook`
+progress-target adapters keep those selected sections current. See [Progress targets](progress-targets.md#dashboard-exports).
 
 ## `vericairn progress target` (0.9.4)
 

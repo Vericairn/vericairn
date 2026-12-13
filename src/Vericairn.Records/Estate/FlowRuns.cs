@@ -813,6 +813,41 @@ public static class FlowRuns
         return step.Kind == "work" && configuration.Value("review") is string option && FlowContract.Reviews.Contains(option) ? new FlowReview(option, null) : new FlowReview("none", null);
     }
 
+    /// <summary>The effective role of a flow assignment, including the reviewer role of the exact items it reviews.</summary>
+    internal static (string? Role, bool Review) AssignmentRole(EstateModel model, RecordEnvelope order, JsonElement body)
+    {
+        JsonElement step = TJson.Object(body, "step");
+        JsonElement review = TJson.Object(step, "review");
+        bool beforeHandOff = review.ValueKind == JsonValueKind.Object;
+        if (RunOf(model, order) is not RecordEnvelope run || Resolve(model, run).Flow is not FlowDefinition flow
+            || flow.Step(TJson.Text(step, "key")) is not FlowStep declared)
+        {
+            return (null, beforeHandOff);
+        }
+
+        if (!beforeHandOff)
+        {
+            return (declared.Role, declared.Kind == "review");
+        }
+
+        List<string> items = TJson.Strings(review, "items").ToList();
+        List<FlowOutput?> outputs = items.Select(name => declared.Outputs.FirstOrDefault(output => output.Name == name)).ToList();
+        if (outputs.Contains(null) || (items.Count == 0 && declared.Outputs.Count > 0) || declared.Kind == "review")
+        {
+            return (null, true);
+        }
+
+        List<FlowReview> requirements = AssignmentReviewRequirements(flow, Configure(model, run, flow), declared, outputs);
+        return (requirements.Count == 1 ? requirements[0].Role : null, true);
+    }
+
+    private static List<FlowReview> AssignmentReviewRequirements(FlowDefinition flow, Configuration configuration, FlowStep step, List<FlowOutput?> outputs)
+    {
+        IEnumerable<FlowReview> requirements = outputs.Count > 0 ? outputs.Select(output => ReviewRequirement(flow, configuration, step, output))
+            : [step.Decides ? step.Transition!.Review ?? new FlowReview("none", null) : ReviewRequirement(flow, configuration, step, null)];
+        return requirements.Select(requirement => requirement with { Role = requirement.Role ?? Roles.Reviewer }).Distinct().ToList();
+    }
+
     /// <summary>
     /// Why an item's review is independent by default (design/flow.md § 17, recommendation 2): the first step it reaches, through the
     /// steps that take it and theirs, that is a reserved act or leaves the estate (an effect or an exchange); null when it reaches none.
@@ -1094,7 +1129,7 @@ public static class FlowRuns
         }
 
         List<string> items = TJson.Strings(review, "items").ToList();
-        List<FlowOutput?> reviewed = items.Count == 0 ? [null] : items.Select(name => declared.Outputs.FirstOrDefault(o => o.Name == name)).ToList();
+        List<FlowOutput?> reviewed = items.Select(name => declared.Outputs.FirstOrDefault(o => o.Name == name)).ToList();
         if (items.Count == 0 && declared.Outputs.Count > 0)
         {
             context.Error("assignment.review", $"Step {declared.Key} declares items: its review names the items it reviews.");
@@ -1113,8 +1148,7 @@ public static class FlowRuns
         Configuration configuration = Configure(context.Model, run, flow, context.Record);
         // Requirements compare as routing groups them: a review that names no role is the estate's reviewer role's. From 0.9.4 (PROC-19) a
         // decision step's review is its transition's, of an agent's decision before it takes effect.
-        List<FlowReview> requirements = (declared.Decides && items.Count == 0 ? [declared.Transition!.Review ?? new FlowReview("none", null)] : reviewed.Select(o => ReviewRequirement(flow, configuration, declared, o)))
-            .Select(r => r with { Role = r.Role ?? Roles.Reviewer }).Distinct().ToList();
+        List<FlowReview> requirements = AssignmentReviewRequirements(flow, configuration, declared, reviewed);
         if (requirements.Count != 1)
         {
             context.Error("assignment.review", $"The items of one review take one review requirement; these take {string.Join(", ", requirements.Select(r => r.Independence + " in the " + r.Role + " role"))}.");
@@ -1133,7 +1167,7 @@ public static class FlowRuns
         {
             bool result = subject.Type == "result" && WorkView.AttemptOfResult(context.Model, subject) is RecordEnvelope attempt
                 && WorkView.AssignmentOfAttempt(context.Model, attempt) is RecordEnvelope holder && carried.Any(a => a.Id == holder.Id);
-            if (reviewed.Any(o => o is null || o.Kind == "file") ? !result : reviewed.Any(o => !(o!.Counts ?? string.Empty).Split('|').Contains(subject.Type, StringComparer.Ordinal)))
+            if (reviewed.Count == 0 || reviewed.Any(o => o!.Kind == "file") ? !result : reviewed.Any(o => !(o!.Counts ?? string.Empty).Split('|').Contains(subject.Type, StringComparer.Ordinal)))
             {
                 context.Error("assignment.review", $"A review of step {work} names the record that carries its items: a result of the step's own work for a file or its result, or a record of the type a record item is counted from; {subject.Type} {subject.Id} is neither.");
                 return;

@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Connections.Features;
@@ -39,6 +40,13 @@ namespace Vericairn.Daemon;
 /// <summary>How a daemon is started beyond its estate: the local-network profile, the custody of the runtime identity, the clock and the log.</summary>
 public sealed record DaemonOptions
 {
+    // Local endpoint metadata for the CLI to verify the service action it just installed.
+    internal string? ServiceInvocation { get; init; }
+
+    // Stand-in for the local socket or named pipe in tests that exercise the host without a socket bind.
+    internal (EndPoint Endpoint, IConnectionListenerFactory Factory)? LocalTransport { get; init; }
+    internal Func<DaemonEndpoint, CancellationToken, Task<HealthResponse?>>? ProbeLocalOwner { get; init; }
+
     /// <summary>
     /// The address the local-network profile listens on. When null, the runtime settings beside the live store say, and the profile
     /// is off unless the operator configured an address there with 'vericairn runtime configure'.
@@ -214,6 +222,24 @@ public sealed class DaemonHost : IAsyncDisposable
     /// <summary>The endpoint file of an estate on this machine, beside its live store.</summary>
     public static string EndpointFilePath(string root) => DaemonDiscovery.EndpointFilePath(root);
 
+    internal static DaemonEndpoint? DiscoverServiceAt(string file, string invocation)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using JsonDocument document = JsonDocument.Parse(stream);
+            JsonElement endpoint = document.RootElement;
+            return endpoint.ValueKind == JsonValueKind.Object
+                && endpoint.TryGetProperty(ServiceInstaller.ServiceInvocationProperty, out JsonElement published)
+                && published.ValueKind == JsonValueKind.String && published.GetString() == invocation
+                ? endpoint.Deserialize<DaemonEndpoint>(ProtocolJson.Options) : null;
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// The default local-socket endpoint for an estate on this machine, named by a hash of its live-store directory: a named pipe on
     /// Windows, otherwise a socket file in the user's runtime directory (XDG_RUNTIME_DIR, else TMPDIR, else /tmp/vericairn-user), which is
@@ -269,14 +295,17 @@ public sealed class DaemonHost : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
         options ??= new DaemonOptions();
-        DaemonEndpoint? existing = Discover(root);
-        if (existing is not null && VericairnClient.IsAlive(existing))
+        if (options.ServiceInvocation is not null)
+        {
+            await LocalRuntimeOwner.VerifyServiceStartAsync(root, options.ProbeLocalOwner, cancellationToken).ConfigureAwait(false);
+        }
+        else if (Discover(root) is { } existing && VericairnClient.IsAlive(existing))
         {
             throw new InvalidOperationException($"Daemon {existing.ProcessId} already serves {root}; one process owns an estate's live state. Stop it with 'vericairn runtime stop' first.");
         }
 
         EstateService service = EstateService.Open(root);
-        string address = endpoint ?? DefaultEndpoint(root);
+        string address = endpoint ?? options.LocalTransport?.Endpoint.ToString() ?? DefaultEndpoint(root);
         string file = EndpointFilePath(root);
         string directory = Path.GetDirectoryName(file)!;
 
@@ -357,13 +386,19 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         WebApplicationBuilder builder = host.CreateApplicationBuilder();
+        if (options.LocalTransport is { } localTransport)
+            builder.Services.AddSingleton(localTransport.Factory);
         if (host.Relay is { } relay)
         {
             builder.Services.AddSingleton<IConnectionListenerFactory>(relay.Listener);
         }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            if (pipe)
+            if (options.LocalTransport is { } transport)
+            {
+                kestrel.Listen(transport.Endpoint, listen => listen.Use(MarkLocalSocket));
+            }
+            else if (pipe)
             {
                 // Kestrel's named-pipe transport creates the pipe with CurrentUserOnly, its default, and no PipeSecurity: the pipe's
                 // access list allows only the owner of this process's token, the user that started the daemon (for an elevated
@@ -1344,10 +1379,54 @@ public sealed class DaemonHost : IAsyncDisposable
     {
         lock (gate)
         {
-            Endpoint = endpoint;
             if (stopping is null)
+                WriteEndpoint(endpointFile, endpoint, options);
+            Endpoint = endpoint;
+        }
+    }
+
+    internal static void WriteEndpoint(string endpointFile, DaemonEndpoint endpoint, DaemonOptions options)
+    {
+        byte[] bytes;
+        if (options.ServiceInvocation is { } invocation)
+        {
+            JsonObject local = JsonSerializer.SerializeToNode(endpoint, ProtocolJson.Options)!.AsObject();
+            local[ServiceInstaller.ServiceInvocationProperty] = invocation;
+            bytes = JsonSerializer.SerializeToUtf8Bytes(local, ProtocolJson.Options);
+        }
+        else
+        {
+            bytes = JsonSerializer.SerializeToUtf8Bytes(endpoint, ProtocolJson.Options);
+        }
+
+        string temporary = endpointFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            OwnerOnlyState.WriteAllBytes(temporary, bytes);
+            ReplaceEndpointFile(temporary, endpointFile);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private static void ReplaceEndpointFile(string temporary, string endpointFile)
+    {
+        const int accessDenied = unchecked((int)0x80070005);
+        const int sharingViolation = unchecked((int)0x80070020);
+        for (int retries = 0; ; retries++)
+        {
+            try
             {
-                File.WriteAllBytes(endpointFile, JsonSerializer.SerializeToUtf8Bytes(endpoint, ProtocolJson.Options));
+                File.Move(temporary, endpointFile, overwrite: true);
+                return;
+            }
+            catch (Exception exception) when (OperatingSystem.IsWindows() && retries < 20
+                && exception.HResult is accessDenied or sharingViolation)
+            {
+                // Windows can refuse to replace an open file even when the reader shares delete access.
+                Thread.Sleep(25);
             }
         }
     }

@@ -64,13 +64,17 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     /// <summary>Records and checks the intent before invoking the provider, then records its outcome.</summary>
     internal Func<ProgressEffect, ProgressOutcome, Func<ProgressOutcome>, ProgressOutcome>? Dispatch { get; init; }
 
+    /// <summary>Adds the runtime's operator duties and attention to a private snapshot when requested.</summary>
+    internal Func<EstateModel, bool, JsonElement>? SnapshotSource { get; init; }
+
     /// <summary>The configured target of a name with its adapter and settings, or why it cannot be used.</summary>
     internal (Target? Target, string? Problem) Resolve(string name)
     {
         ProgressTargetConfiguration? configuration = store.Find(name);
         if (configuration is null) return (null, $"No progress target is named '{name}' on this machine; set one with 'vericairn progress target set'.");
         IProgressTargetAdapter? adapter = registry.ProgressTarget(configuration.Adapter);
-        return configuration.Problem(adapter) is string problem ? (null, problem) : (new Target(configuration, adapter!), null);
+        if (configuration.Problem(adapter, out ProgressSnapshotOptions? snapshot) is string problem) return (null, problem);
+        return (new Target(configuration, adapter!, snapshot), null);
     }
 
     /// <summary>The event filter a follower of a target reads with: only the kinds its triggers name.</summary>
@@ -81,7 +85,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     internal ProgressOutcome Refresh(string name, bool dryRun = false)
     {
         (Target? target, string? problem) = Resolve(name);
-        return target is null ? new ProgressOutcome(name, "refused", null, null, [], problem) : Refresh(target, load(), dryRun);
+        return target is null ? new ProgressOutcome(name, "refused", null, null, [], problem) : Refresh(target, dryRun);
     }
 
     /// <summary>
@@ -142,7 +146,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
                     continue;
                 }
 
-                foreach (ProgressOutcome outcome in Take(current, events, first || reset, cursor)) told(outcome);
+                foreach (ProgressOutcome outcome in TakeBatch(current, events, first || reset, cursor, pumpStop.Token)) told(outcome);
                 first = false;
             }
         }
@@ -179,7 +183,11 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     /// records. With <paramref name="look"/> (the stream opened or was reset) the target is refreshed whatever the events, and the
     /// waits are compared with those last seen.
     /// </summary>
-    internal IReadOnlyList<ProgressOutcome> Take(Target target, IReadOnlyList<EventEnvelope> events, bool look, string? cursor = null)
+    internal IReadOnlyList<ProgressOutcome> Take(Target target, IReadOnlyList<EventEnvelope> events, bool look, string? cursor = null) =>
+        TakeBatch(target, events, look, cursor, CancellationToken.None);
+
+    private List<ProgressOutcome> TakeBatch(Target target, IReadOnlyList<EventEnvelope> events, bool look, string? cursor,
+        CancellationToken cancellationToken)
     {
         ProgressTargetConfiguration configuration = target.Configuration;
         List<(EventEnvelope Event, ProgressTrigger Trigger)> refreshing = [.. events.SelectMany(e => configuration.Refresh.Where(t => t.Admits(e)).Select(t => (e, t)))];
@@ -224,7 +232,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
 
         var outcomes = new List<ProgressOutcome>();
         // A refresh only where a refresh trigger fires; the text is replaced before any comment of the same batch is added.
-        if (refresh) outcomes.Add(Refresh(target, model, dryRun: false));
+        if (refresh) outcomes.Add(Refresh(target, dryRun: false, model, cancellationToken));
         // Waiting again under a key whose earlier comment is uncertain: nothing is sent while its entry is kept, and a person is told.
         foreach ((string key, ProgressTargetComment entry) in held)
             outcomes.Add(new ProgressOutcome(configuration.Name, "stopped", entry.PlaceUrl, entry.Form, [],
@@ -271,11 +279,18 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     private static bool IsWaitKey(string key) =>
         key.StartsWith("step:", StringComparison.Ordinal) || key.StartsWith("request:", StringComparison.Ordinal) || key.StartsWith("ask:", StringComparison.Ordinal);
 
-    private ProgressOutcome Refresh(Target target, EstateModel model, bool dryRun)
+    private ProgressOutcome Refresh(Target target, bool dryRun, EstateModel? eventModel = null, CancellationToken cancellationToken = default)
     {
         ProgressTargetConfiguration configuration = target.Configuration;
         string name = configuration.Name;
+        bool webhook = target.Adapter is ProgressWebhookTarget;
+        using FileStream? lease = webhook && !dryRun ? store.RefreshWebhook(name, cancellationToken) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        // A refresh that waited for another send must compose from the estate as it stands after that send.
+        EstateModel model = webhook ? load() : eventModel ?? load();
         ProgressTargetState state = store.State(name);
+        if (webhook && !dryRun && !ReferenceEquals(state, state.RedactWebhookPlace()))
+            state = store.Update(name, current => current.RedactWebhookPlace());
         ProgressTargetSpec spec = Spec(target, model, state.PlaceId);
         ProgressTargetDestination destination;
         try
@@ -289,16 +304,30 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
 
         (string form, string? note) = Form(configuration, destination);
         DateTimeOffset at = time.GetUtcNow();
-        // The text's heading is the place's title; the charter is charged when its name gives it.
-        ProgressPayload payload = ProgressReport.RenderTarget(model, form, configuration.Title, spec.Marker, at);
+        ProgressPayload payload;
+        string? reason;
+        if (target.Snapshot is { } snapshot)
+        {
+            try { (payload, reason) = ComposeSnapshot(model, form, snapshot, at); }
+            catch (ArgumentException invalid) { return new ProgressOutcome(name, "refused", destination.Place?.Url, form, [], invalid.Message); }
+        }
+        else
+        {
+            // The text's heading is the place's title; the charter is charged when its name gives it.
+            payload = ProgressReport.RenderTarget(model, form, configuration.Title, spec.Marker, at);
+            reason = ProgressReport.TargetRefusal(model, form, payload.Text, at);
+        }
         var composed = new ProgressOutcome(name, string.Empty, destination.Place?.Url, form, payload.Carried, note) { Text = payload.Text, LeftOut = payload.LeftOut };
-        if (ProgressReport.TargetRefusal(model, form, payload.Text, at) is string reason)
+        if (reason is not null)
             return composed with { Action = "refused", Detail = $"The {form} form would carry {reason}; nothing was sent." };
 
         ProgressTargetPlace? place = destination.Place;
-        if (place is not null && Same(place.Body, payload.Text))
+        string? webhookHash = webhook ? ProgressWebhookTarget.SnapshotHash(spec, payload.Text) : null;
+        if (webhookHash is not null && state.WebhookSnapshotHash == webhookHash)
+            return composed with { Action = "unchanged" };
+        if (place is not null && (target.Snapshot is null ? Same(place.Body, payload.Text) : place.Body == payload.Text))
         {
-            Keep(name, place);
+            if (!dryRun || target.Snapshot is null) Keep(name, place);
             return composed with { Action = "unchanged" };
         }
 
@@ -312,11 +341,26 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
 
         ProgressOutcome Send()
         {
+            if (webhook && state.WebhookSnapshotHash is not null)
+            {
+                // A changed POST could reach the receiver even if the client times out or exits before seeing the response.
+                try { store.Update(name, current => current with { WebhookSnapshotHash = null }); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    return composed with { Action = "refused", Detail = "The progress webhook state could not be updated. No snapshot was sent." };
+                }
+            }
             try
             {
                 ProgressTargetPlace placed = place is null ? target.Adapter.Create(spec, payload.Text) : target.Adapter.Replace(spec, place, payload.Text);
-                Keep(name, placed);
-                return composed with { Action = place is null ? "created" : "replaced", Url = placed.Url };
+                ProgressOutcome confirmed = composed with { Action = place is null ? "created" : "replaced", Url = placed.Url };
+                try { Keep(name, placed, webhookHash); }
+                catch (Exception exception) when (webhook && exception is (IOException or UnauthorizedAccessException or InvalidOperationException))
+                {
+                    string detail = "The webhook confirmed delivery, but its local state could not be saved. The next refresh may send it again.";
+                    return confirmed with { Detail = note is null ? detail : note + " " + detail };
+                }
+                return confirmed;
             }
             catch (ProviderRefusedException refused)
             {
@@ -341,9 +385,28 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
             }
             catch (ProviderUncertainException uncertain)
             {
-                return composed with { Action = "uncertain", Detail = uncertain.Message + " The next refresh compares the text and replaces it again." };
+                string detail = target.Adapter is ProgressWebhookTarget ? uncertain.Message
+                    : uncertain.Message + " The next refresh compares the text and replaces it again.";
+                return composed with { Action = "uncertain", Detail = detail };
             }
         }
+    }
+
+    private (ProgressPayload Payload, string? Refusal) ComposeSnapshot(EstateModel model, string form, ProgressSnapshotOptions snapshot, DateTimeOffset at)
+    {
+        bool attention = snapshot.Sections.Contains("attention", StringComparer.Ordinal);
+        bool enrich = form == ProgressReport.PrivateForm && (attention || snapshot.Sections.Contains("operator", StringComparer.Ordinal));
+        JsonElement progress = enrich && SnapshotSource is { } source
+            ? source(model, attention)
+            : JsonSerializer.Deserialize<JsonElement>(ProgressReport.RenderJson(model, null));
+        if (snapshot.Release is { } version)
+        {
+            progress = ProgressExport.FilterRelease(progress, version,
+                model.Current("work-order").Select(record => (record.Id, record.Body)),
+                model.Current("release").Select(record => EstateModel.BodyString(record, "version")),
+                id => WorkView.FindOrder(model, id)?.Id);
+        }
+        return ProgressReport.RenderTargetSnapshot(model, progress, form, snapshot.Sections, snapshot.Format, snapshot.Window, at);
     }
 
     private static ProgressOutcome MissingDispatcher(ProgressOutcome composed) => composed with
@@ -430,10 +493,11 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
             }, ProtocolJson.Options)),
         };
 
-    private void Keep(string name, ProgressTargetPlace place)
+    private void Keep(string name, ProgressTargetPlace place, string? webhookHash = null)
     {
         store.Update(name, state => state.PlaceId == place.Id && state.PlaceUrl == place.Url
-            ? state : state with { PlaceId = place.Id, PlaceUrl = place.Url });
+            && (webhookHash is null || state.WebhookSnapshotHash == webhookHash)
+            ? state : state with { PlaceId = place.Id, PlaceUrl = place.Url, WebhookSnapshotHash = webhookHash ?? state.WebhookSnapshotHash });
     }
 
     /// <summary>
@@ -572,7 +636,7 @@ internal sealed class ProgressTargetRunner(Func<EstateModel> load, ProviderRegis
     private sealed record Remark(string Text, IReadOnlyList<RecordReference> Carried, string Public, IReadOnlyList<RecordReference> PublicCarried);
 
     /// <summary>A configured target with the adapter its configuration chose.</summary>
-    internal sealed record Target(ProgressTargetConfiguration Configuration, IProgressTargetAdapter Adapter);
+    internal sealed record Target(ProgressTargetConfiguration Configuration, IProgressTargetAdapter Adapter, ProgressSnapshotOptions? Snapshot = null);
 
     /// <summary>Something that waits on a principal, by a key that stays the same while it waits.</summary>
     internal sealed record Wait(string Kind, string Key, string? Principal, RecordEnvelope Subject, RecordEnvelope? Delivered)
