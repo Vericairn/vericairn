@@ -535,7 +535,10 @@ A goal's pause or stop changes its recorded lifecycle and prevents new runs; it 
 flight. Use `vericairn worker stop <run> --by <principal>` for each run that must stop, then inspect `worker runs` for
 observed containment. In 0.8.3 `limits.deadline` (including `goal propose --deadline`) and `limits.consecutiveFailures`
 are stored and validated but not enforced by routing or the worker. The worker enforces its run thresholds and
-`stallSeconds`; operators must act on deadlines and consecutive failures themselves.
+`stallSeconds`; operators must act on deadlines and consecutive failures themselves. From 0.9.2, `goal next` and
+`goal step` hold a run of a flow once it reaches `limits.consecutiveFailures` (PROC-10), and from 0.9.4 a standing agent
+pauses with an ask after that many failed runs in a row, three when the goal sets none; a direct `worker run` is not held
+by it, and `limits.deadline` is still not enforced.
 
 A coding agent's run is an operation of action `agent-run` (the estate's `design/goals.md` §§ 7 and 9, decision
 01M4YBR5PGCPQD94BVNC547EBA). The worker, `vericairn worker run` ([software.md](software.md#coding-agents-the-worker-and-its-launchers)),
@@ -987,7 +990,7 @@ before dispatch, even when the assignment pins an earlier work-order revision.
 
 WATCH-01 `signals` additionally admit `execution` and `tool-inventory` codes. They record critical
 execution discrepancies or invocations outside the admitted tool inventory; existing command audit
-signals remain intact. Format-2 execution keeps the efficiency adapter disabled. Format 3 adds the built, disabled-by-default [local efficiency adapter](efficiency-adapter.md), refused until operator machine admission and not to be enabled before its security review.
+signals remain intact. Format-2 execution keeps the efficiency adapter disabled. Format 3 adds the built, disabled-by-default [local efficiency adapter](efficiency-adapter.md), refused until operator machine admission; 0.9.0's release security review covers it.
 A native launcher without complete inventory qualification cannot dispatch.
 
 ## Harness qualifications (RUN-03)

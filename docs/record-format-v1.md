@@ -98,7 +98,7 @@ device, before its admission, or from its revocation onward is an error. The est
 `optional` or `required`; when required, every record dated after the current charter revision must be signed (a later
 revision of the charter moves that point), so a clone without an admitted device key is read-only. Private keys are held
 by the device's custody on its machine, never in a repository: the Windows key storage provider (`windows-cng`), the
-Linux secret service (`linux-secret-service`), or a file in the per-user state directory (`file-owner-only`;
+macOS keychain (`macos-keychain`), the Linux secret service (`linux-secret-service`), or a file in the per-user state directory (`file-owner-only`;
 `VERICAIRN_HOME` overrides the directory); the CLI picks the signing device for the author automatically. From record
 format 2 a device keeps its identity across renames and key rotations
 ([record-format-v2.md](record-format-v2.md#a-device-keeps-its-identity)).

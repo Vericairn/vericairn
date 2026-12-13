@@ -3111,7 +3111,7 @@ and an evaluation that judges a condition impossible. `goal step` asks the spons
 decision answers the ask.
 
 `goal next` and `goal step` hold these stops, the backoff, a failed step's route and the run's own attention. A run started
-directly with `worker start` is the starter's explicit act and is not held by them; the record type still refuses one beyond the
+directly with `worker run` is the starter's explicit act and is not held by them; the record type still refuses one beyond the
 step's attempts per step or while an effect of its work is unreconciled.
 
 A role may name the estate's own copy of its brief, a file such as `docs/roles/writer.md`, in the flow's `document`. Each
