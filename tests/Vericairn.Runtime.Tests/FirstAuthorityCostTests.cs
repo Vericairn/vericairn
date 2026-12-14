@@ -9,7 +9,6 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("status-performance")]
 public sealed class FirstAuthorityCostTests(ITestOutputHelper output)
 {
     [Fact]
