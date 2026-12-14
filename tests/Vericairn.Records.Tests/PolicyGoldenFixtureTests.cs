@@ -36,6 +36,7 @@ public class PolicyGoldenFixtureTests
         DecisionActTests.AddAct(requests);
         // A stopped outward effect records its exposure and the request pins the exact intent.
         ExposureStopFixture.Record(requests);
+        AddRepositoryPublication(requests);
         EstateModel requestModel = requests.Estate.Load();
         Assert.False(requestModel.Findings.HasErrors, string.Join('\n', requestModel.Findings));
         using var turnover = new HistoryFixture();
@@ -198,6 +199,28 @@ public class PolicyGoldenFixtureTests
         Assert.True(SignatureChecks.IsAuthentic(model, readdressed));
         Assert.Equal(former.Reference, OperatorRequestType.ReaddressedStopRequest(model, operation, readdressed)?.Reference);
         return model;
+    }
+
+    private static void AddRepositoryPublication(PolicyFixture fixture)
+    {
+        const string destination = "Example/publication";
+        var repositoryBody = new JsonObject
+        {
+            ["kind"] = "repository", ["name"] = "Publication fixture", ["role"] = "Source repository.",
+            ["location"] = new JsonObject { ["github"] = destination }, ["visibility"] = "private",
+        };
+        RecordEnvelope repository = fixture.Add("resource", repositoryBody);
+        JsonObject requestBody = OperatorRequestTests.Body(fixture.Estate, 4);
+        requestBody["kind"] = "publication";
+        requestBody["destination"] = destination;
+        RecordEnvelope request = fixture.Add("operator-request", requestBody, builder: true, subject: repository.Reference);
+        repositoryBody["visibility"] = "public";
+        RecordEnvelope published = fixture.Add("resource", repositoryBody, supersedes: repository.Id);
+        fixture.Add("operator-request-close", new JsonObject
+        {
+            ["outcome"] = "done",
+            ["repositoryVisibility"] = new JsonObject { ["repository"] = published.Id, ["repositoryHash"] = published.ComputedHash },
+        }, subject: request.Reference);
     }
 
     [Theory]
