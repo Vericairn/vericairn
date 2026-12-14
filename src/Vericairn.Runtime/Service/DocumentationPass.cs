@@ -24,7 +24,8 @@ internal static class DocumentationPass
         RecordEnvelope release = publication.Release;
         string commit = EstateModel.BodyString(release, "commit")!;
         string? previousCommit = publication.Previous is null ? null : EstateModel.BodyString(publication.Previous, "commit");
-        RecordEnvelope[] records = [.. ReleaseContents.Results(model, publication.Window).Accepted.Select(a => a.Result)
+        ReleaseContents.Work work = ReleaseContents.WorkFor(model, publication.Window, release.Subject?.Id, version, release.At, release.Format);
+        RecordEnvelope[] records = [.. work.Accepted.Select(a => a.Result)
             .Concat(ReleaseContents.CurrentRevisions(model, publication.Window, release.At).Where(r => r.Type is "decision" or "document-revision"))
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)];
         var documents = new List<DocumentPassItem>();
