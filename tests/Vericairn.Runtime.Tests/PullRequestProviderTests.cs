@@ -63,6 +63,37 @@ public sealed class PullRequestProviderTests
     }
 
     [Theory]
+    [InlineData("PUBLIC", RepositoryVisibility.Public)]
+    [InlineData("PRIVATE", RepositoryVisibility.Private)]
+    [InlineData("INTERNAL", RepositoryVisibility.Internal)]
+    public void TheProviderReadsVisibilityForTheExactRepository(string reported, RepositoryVisibility expected)
+    {
+        int calls = 0;
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            calls++;
+            Assert.Equal(["repo", "view", "Example/widget", "--json", "visibility"], info.ArgumentList);
+            return Success(JsonSerializer.Serialize(new { visibility = reported }));
+        });
+        Assert.Equal(expected, provider.ObserveRepositoryVisibility("Example/widget"));
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("[]", 0)]
+    [InlineData("{}", 0)]
+    [InlineData("{\"visibility\":true}", 0)]
+    [InlineData("{\"visibility\":\"UNKNOWN\"}", 0)]
+    [InlineData("{\"visibility\":\"PUBLIC\",\"visibility\":\"PRIVATE\"}", 0)]
+    [InlineData("{\"visibility\":\"PUBLIC\"}", 1)]
+    public void TheProviderRefusesAnIncompleteVisibilityObservation(string response, int exit)
+    {
+        var provider = new GitHubPullRequestProvider(_ => new(ProcessOutcome.Exited, true, exit, response, "untrusted diagnostics"));
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => provider.ObserveRepositoryVisibility("Example/widget"));
+        Assert.DoesNotContain("untrusted", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("NotStarted", false)]
     [InlineData("TimedOut", true)]
     [InlineData("OutputLimitExceeded", true)]

@@ -76,6 +76,9 @@ public static class OperatorRequests
         return item;
     }
 
+    internal static bool RequiresObservedLink(RecordEnvelope request) => EstateModel.BodyString(request, "kind") == "publication"
+        && !RepositoryPublication.IsRequest(request);
+
     /// <summary>
     /// All outcomes pinned to any revision of this request, including observed effects. From 0.9.4 (FIX-155), of a standing agent's
     /// publication request only those an operator who is a person recorded, neither its author nor its askedBy, close it, as the estate
@@ -89,11 +92,14 @@ public static class OperatorRequests
         RecordEnvelope first = StandingOutputs.FirstOf(model, request);
         bool standing = StandingOutputs.Of(first) is not null;
         bool instructionUpgrade = InstructionReviewUpgrade.IsRequest(first);
+        bool repositoryPublication = RepositoryPublication.IsRequest(first);
         return model.CountingRecords.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
             (r.Type == "operator-request-close" || r.Type == "observation" && EstateModel.BodyString(r, "kind") == "operator-request")
             && model.RecordedCutCounts(r, request)
-            && (!instructionUpgrade || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
+            && (!(instructionUpgrade || repositoryPublication) || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
                 && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r) && SignatureChecks.IsAuthentic(model, r)))
+            && (!repositoryPublication || model.ById.TryGetValue(subject.Id, out RecordEnvelope? revision)
+                && RepositoryPublication.Closes(model, revision, r))
             && (!standing || (r.By != first.By && r.By != EstateModel.BodyString(first, "askedBy") && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r))));
     }
 
@@ -371,7 +377,7 @@ public static class OperatorRequests
                 .Append("  Inspect exact content: vericairn records show ").Append(request.Id).Append('\n')
                 .Append("  Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(EstateModel.BodyString(request, "to"))
                 .Append(" --expected ").Append(request.ComputedHash)
-                .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+                .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
                 .Append("  Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(EstateModel.BodyString(request, "to"))
                 .Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n");
         }
@@ -435,7 +441,7 @@ public static class OperatorRequests
                 text.Append(indent).Append("  File: ").Append(TJson.Text(item, "name")).Append(" at ").Append(TJson.Text(item, "hash")).Append('\n');
             text.Append(indent).Append("  Fetch its files and guide: vericairn operator fetch ").Append(request.Id).Append(" --to <folder>\n")
                 .Append(indent).Append("  Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash)
-                .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+                .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
                 .Append(indent).Append("  Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n");
         }
     }
@@ -476,7 +482,7 @@ public static class OperatorRequests
         }
         return text.Append("\n## Finishing it\n\n")
             .Append("Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash)
-            .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+            .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
             .Append("Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n")
             .ToString();
     }

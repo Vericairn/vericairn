@@ -213,6 +213,69 @@ public sealed class OperatorRequestTests
     }
 
     [Theory]
+    [InlineData("matching")]
+    [InlineData("revised-request")]
+    [InlineData("wrong-hash")]
+    [InlineData("unrelated-resource")]
+    [InlineData("generic-observation")]
+    public void RepositoryPublicationClosesWithAnExactPublicResourceProof(string proof)
+    {
+        using var f = new PolicyFixture();
+        var resourceBody = JsonNode.Parse("""
+            {"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}
+            """)!.AsObject();
+        RecordEnvelope repository = f.Add("resource", resourceBody);
+        JsonObject body = Body(f.Estate);
+        body["kind"] = "publication";
+        body["destination"] = "Example/widget";
+        RecordEnvelope request = f.Add("operator-request", body, builder: true, subject: repository.Reference);
+        EstateModel model = f.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.DoesNotContain("--link", OperatorRequests.RenderText(model), StringComparison.Ordinal);
+        Assert.DoesNotContain("--link", OperatorActions.RenderText(OperatorActions.Derive(model)), StringComparison.Ordinal);
+
+        resourceBody["visibility"] = "public";
+        RecordEnvelope published = f.Add("resource", resourceBody, supersedes: proof == "unrelated-resource" ? null : repository.Id);
+        if (proof == "revised-request")
+        {
+            body["why"] = "Clarify the publication request after recording the public resource.";
+            request = f.Add("operator-request", body, builder: true, subject: repository.Reference, supersedes: request.Id);
+            Assert.True(request.AtTime > published.AtTime);
+        }
+        if (proof == "generic-observation")
+        {
+            JsonObject observation = Observation(f.Estate);
+            observation["facts"]!["destination"] = "Example/widget";
+            f.Add("observation", observation, subject: request.Reference);
+        }
+        else
+        {
+            var close = new JsonObject
+            {
+                ["outcome"] = "done",
+                ["repositoryVisibility"] = new JsonObject
+                {
+                    ["repository"] = published.Id,
+                    ["repositoryHash"] = proof == "wrong-hash" ? repository.ComputedHash : published.ComputedHash,
+                },
+            };
+            f.Add("operator-request-close", close, subject: request.Reference);
+        }
+
+        model = f.Estate.Load();
+        if (proof is "matching" or "revised-request")
+        {
+            Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+            Assert.Single(OperatorRequests.Closures(model, request));
+        }
+        else
+        {
+            Assert.Contains(model.Findings, finding => finding.Code == "operator-request.repository-publication");
+            Assert.Empty(OperatorRequests.Closures(model, request));
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void CarryPinsTheAskThatWasCurrentWhenTheRequestWasRecorded(bool revisedBeforeCarry)

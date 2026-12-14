@@ -353,18 +353,11 @@ public class RetrievalRunTests
         int probes = 0;
         // The launcher's probes run before the intent and again before dispatch; a hook after each changes the records between them.
         var fixture = new NativeRun(harness, recordFormat: 3, brief: PermittingBrief, retrieval: harness == "claude",
-            afterProbe: afterProbe is null ? null : () => afterProbe(self!, ++probes));
+            afterProbe: afterProbe is null ? null : () => afterProbe(self!, ++probes),
+            workspaceVisibility: workspacePublic ? "public" : "private");
         self = fixture;
         RunEstate run = fixture.Run;
         if (estate != "unobserved") run.Service.Providers.Register(new GitCommandAdapter());
-        if (workspacePublic)
-        {
-            RecordEnvelope widget = run.Estate.Load().ById[run.Resource];
-            JsonObject body = JsonNode.Parse(widget.Body.GetRawText())!.AsObject();
-            body["visibility"] = "public";
-            RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", run.Estate.OperatorId, JsonSerializer.SerializeToElement(body), Supersedes: run.Resource)));
-        }
-
         RunEstate.Git(run.Estate.Root, "init", "-q", "-b", "main");
         RunEstate.Git(run.Estate.Root, "commit", "-q", "--allow-empty", "-m", "The estate's first commit");
         string root = RunEstate.Git(run.Estate.Root, "rev-parse", "HEAD");

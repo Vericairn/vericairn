@@ -77,7 +77,8 @@ public sealed class SdkOperationsTests
         var audit = new ChangesAuditRequest("product", "operator") { Repository = "tools", From = baseline };
         Assert.True(client.ChangesAudit(audit).Ok);
         Assert.True((await client.ChangesAuditAsync(audit, token)).Ok);
-        Assert.Equal(["push", "open", "merge", "audit", "audit"], calls);
+        Assert.True((await client.ChangesScanAsync(new("product", "operator", "tools"), token)).Ok);
+        Assert.Equal(["push", "open", "merge", "audit", "audit", "scan"], calls);
     }
 
     [Fact]
@@ -296,7 +297,7 @@ public sealed class SdkOperationsTests
     public void EverySynchronousApiOperationHasATypedCancellableCounterpart()
     {
         MethodInfo[] synchronous = typeof(IEstateApi).GetMethods().Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(182, synchronous.Length);
+        Assert.Equal(183, synchronous.Length);
         // From 0.9.4 (ID-11) presence leases, each with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.PresenceRegister), nameof(IEstateApi.PresenceHeartbeat), nameof(IEstateApi.PresenceRelease), nameof(IEstateApi.Presence) })
         {

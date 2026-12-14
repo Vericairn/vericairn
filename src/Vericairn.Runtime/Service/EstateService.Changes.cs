@@ -25,8 +25,9 @@ public sealed partial class EstateService
     private readonly HashSet<(string Repository, string Action, string Name)> preparingHeldChanges = [];
     internal Action<string>? ChangeLog { get; set; }
 
-    internal sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
-        string Destination, ProductChangeDeclaration Declaration, IReadOnlyList<string> ProviderLocations)
+    internal sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, RecordEnvelope EffectiveRepository,
+        IPullRequestProvider Provider, string Destination, ProductChangeDeclaration Declaration, IReadOnlyList<string> ProviderLocations,
+        IReadOnlyList<string> CloneResources)
     {
         internal string Target => Declaration.Target;
         internal IReadOnlyList<string> Required => Declaration.RequiredChecks;
@@ -69,6 +70,11 @@ public sealed partial class EstateService
     private sealed class ChangeExposureStopException(ChangeResponse response) : Exception(response.Message)
     {
         internal ChangeResponse Response { get; } = response;
+    }
+
+    private sealed class ChangeVisibilityException(Problem problem) : Exception(problem.Message)
+    {
+        internal Problem Problem { get; } = problem;
     }
 
     /// <summary>Records and renders an exact standalone push intent, which remains held.</summary>
@@ -153,10 +159,19 @@ public sealed partial class EstateService
             RequirePassingScan(scan, plan);
             BeforeDispatch(claim, "checking the push's commit messages and disclosures");
             string? warned = CheckPushedMessages(claim, adapter, directory, plan);
+            BeforeDispatch(claim, "observing the repository's visibility");
+            ChangeVisibility visibility = ChangeVisibility.Observe(claim.Configuration.Provider, claim.Configuration.Destination,
+                EstateModel.BodyString(claim.Configuration.EffectiveRepository, "visibility") == "public");
+            if (visibility.Host == RepositoryVisibility.Unavailable)
+                throw new ChangeVisibilityException(new(ChangeVisibility.UnavailableCode,
+                    "The repository's visibility could not be observed completely. Nothing was pushed.", []));
+            if (visibility.Mismatch is { } mismatch) throw new ChangeVisibilityException(mismatch);
             EstateModel disclosures;
             lock (gate) disclosures = session.Load();
-            RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
-            RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
+            RefuseHeldDisclosure(disclosures, claim.Configuration.EffectiveRepository, claim.Configuration.Product.Id, adapter, directory,
+                plan, treatAsPublic: visibility.ApplyPublicHold);
+            RefusePublicOutsideRecords(claim.Configuration.EffectiveRepository, adapter, directory, plan,
+                treatAsPublic: visibility.ApplyPublicHold);
             RecordCheckedPushRelaxation(claim);
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
@@ -266,9 +281,9 @@ public sealed partial class EstateService
             + " The change was " + effect + ".";
 
     private void RefusePublicOutsideRecords(RecordEnvelope repository, IPushAdapter adapter, string directory, PushPlan plan,
-        (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null)
+        (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null, bool treatAsPublic = false)
     {
-        if (EstateModel.BodyString(repository, "visibility") != "public") return;
+        if (!treatAsPublic && EstateModel.BodyString(repository, "visibility") != "public") return;
         lock (gate)
         {
             (EstateModel model, IReadOnlyList<RecordFile> files) = snapshot ?? session.LoadWithFiles();
@@ -298,13 +313,14 @@ public sealed partial class EstateService
     }
 
     // A held work order's key and distinctive text stay out of a public repository until the release carrying it is published,
-    // whoever wrote the commits. A repository whose visibility is not recorded as public is not held to this check. Before then, one
+    // whoever wrote the commits. Either the host or the record can make the push public. Before then, one
     // push may carry them (FIX-137): the carrying release's documentation set, with the held fixes it carries, once the operator has
     // approved that release's Security section (DisclosureHolds.DocumentationSetRelease); the push must carry that set and nothing else
     // but the release's held fixes.
-    private static void RefuseHeldDisclosure(EstateModel model, RecordEnvelope repository, string? product, IPushAdapter adapter, string directory, PushPlan plan)
+    private static void RefuseHeldDisclosure(EstateModel model, RecordEnvelope repository, string? product, IPushAdapter adapter,
+        string directory, PushPlan plan, bool treatAsPublic = false)
     {
-        if (EstateModel.BodyString(repository, "visibility") != "public") return;
+        if (!treatAsPublic && EstateModel.BodyString(repository, "visibility") != "public") return;
         List<(DisclosureHolds.Hold Hold, string? Release)> holds = [.. DisclosureHolds.Active(model)
             .Select(h => (h, product is null ? null : DisclosureHolds.DocumentationSetRelease(model, h, product)))];
         if (holds.Count == 0) return;
@@ -1161,6 +1177,12 @@ public sealed partial class EstateService
         }
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
         catch (ChangeDeadlineException stop) { return DeadlineStop(claim!, stop.Stage); }
+        catch (ChangeVisibilityException exception)
+        {
+            if (claim is null) return ChangeProblem(exception.Problem.Code, exception.Message);
+            ChangeResponse refusal = TryFinishChange(claim, "known-failure", exception.Message);
+            return refusal.Status == "known-failure" ? refusal with { Problem = exception.Problem } : refusal;
+        }
         catch (ProviderRefusedException exception)
         {
             // The detailed checkout refusal belongs to this machine. The operation receipt can be read by a remote caller too.
@@ -1272,8 +1294,12 @@ public sealed partial class EstateService
         ProductChangeDeclaration declaration = key is null ? declarations[0] : declarations.SingleOrDefault(entry => entry.Key == key)
             ?? throw new ProviderRefusedException("The selected repository declaration key is unavailable.");
         if (!model.ById.TryGetValue(declaration.Repository, out RecordEnvelope? resource) || resource.Type != "resource"
-            || EstateModel.BodyString(resource, "kind") != "repository" || currentDeclaration && !model.IsCurrent(resource))
-            throw new ProviderRefusedException("The declared repository resource is unavailable or superseded.");
+            || EstateModel.BodyString(resource, "kind") != "repository")
+            throw new ProviderRefusedException("The declared repository resource is unavailable.");
+        RecordEnvelope? current = CurrentChangeResource(model, resource);
+        if (currentDeclaration && current is null)
+            throw new ProviderRefusedException("The declared repository changed its kind or location. Update the declaration before requesting an effect.");
+        RecordEnvelope effective = current ?? resource;
         IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException("The declared pull-request provider is unavailable.");
         if (admitted is not null && !ReferenceEquals(provider, admitted.Provider))
             throw new ProviderRefusedException("The declared provider changed before the effect.");
@@ -1281,8 +1307,22 @@ public sealed partial class EstateService
         JsonElement location = resource.Body.GetProperty("location");
         string[] destinations = locations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         if (destinations.Length != 1) throw new ProviderRefusedException("The declared provider cannot identify exactly one destination from this repository resource.");
-        return new(record, resource, provider, destinations[0], declaration, locations);
+        return new(record, resource, effective, provider, destinations[0], declaration, locations, ChangeCloneResources(model, effective));
     }
+
+    // A visibility revision keeps the declaration's original pin and identity. A moved repository needs its own declaration.
+    private static RecordEnvelope? CurrentChangeResource(EstateModel model, RecordEnvelope resource)
+    {
+        RecordEnvelope current = model.Latest(resource);
+        return model.IsCurrent(current) && SameChangeRepositoryLocation(resource, current) ? current : null;
+    }
+
+    private static bool SameChangeRepositoryLocation(RecordEnvelope pinned, RecordEnvelope candidate) => candidate.Type == "resource"
+        && EstateModel.BodyString(candidate, "kind") == "repository"
+        && RepositoryPublication.SameLocation(pinned, candidate);
+
+    private static string[] ChangeCloneResources(EstateModel model, RecordEnvelope resource) =>
+        [.. model.Chain(resource).Reverse().TakeWhile(id => SameChangeRepositoryLocation(resource, model.ById[id]))];
 
     private ChangeConfiguration ChangeConfigurationForOperation(EstateModel model, RecordEnvelope operation, ChangeConfiguration? admitted = null)
     {
@@ -1304,6 +1344,7 @@ public sealed partial class EstateService
         ChangeConfiguration current = ChangeConfigurationFor(model, currentProduct.Id, original.Declaration.Key, currentDeclaration: true,
             keepAdmittedProvider ? original : null);
         if (current.Declaration.Hash != original.Declaration.Hash || current.Repository.Reference != original.Repository.Reference
+            || current.EffectiveRepository.Reference != original.EffectiveRepository.Reference
             || current.Destination != original.Destination)
             throw new ProviderRefusedException("The repository declaration changed before the effect.");
     }
@@ -1326,27 +1367,32 @@ public sealed partial class EstateService
     }
 
     internal string ChangeClone(ChangeConfiguration configuration) =>
-        RepositoryClones.Find(session.Manifest.Estate, configuration.Repository.Id)
+        RegisteredChangeClone(configuration.CloneResources)
         ?? throw ProviderRefusedException.WithSharedReason("No local clone is registered for the declared repository. "
             + "Register the clone, then prepare this held change again.");
 
     private string? RegisteredGuardIdentity(ChangeConfiguration configuration, string directory)
     {
-        RepositoryClones.KnownClone? registered = RepositoryClones.Known(session.Manifest.Estate).FirstOrDefault(clone =>
-            clone.Registered && clone.Repository == configuration.Repository.Id);
+        IReadOnlyList<RepositoryClones.KnownClone> clones = RepositoryClones.Known(session.Manifest.Estate);
+        RepositoryClones.KnownClone? registered = configuration.CloneResources
+            .Select(id => clones.FirstOrDefault(clone => clone.Registered && clone.Repository == id))
+            .FirstOrDefault(clone => clone is not null);
         if (registered is null || registered.Path != directory)
             throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
         return registered.Identity;
+    }
+
+    private string? RegisteredChangeClone(IReadOnlyList<string> resources)
+    {
+        IReadOnlyDictionary<string, string> clones = RepositoryClones.All(session.Manifest.Estate);
+        return resources.Select(id => clones.GetValueOrDefault(id)).FirstOrDefault(path => path is not null);
     }
 
     private static JsonObject ChangeIntent(ChangeConfiguration configuration, string action, string identity, string head) => new()
     {
         ["provider"] = configuration.Provider.Provider, ["action"] = action, ["identity"] = identity,
         ["intent"] = $"{action} at the pinned head, with the declared repository and checks.", ["status"] = "not-started",
-        ["target"] = new JsonObject { ["product"] = configuration.Product.Id, ["productHash"] = configuration.Product.ComputedHash,
-            ["repository"] = configuration.Repository.Id, ["repositoryHash"] = configuration.Repository.ComputedHash,
-            ["destination"] = configuration.Destination, ["target"] = configuration.Target, ["head"] = head,
-            ["declaration"] = configuration.Declaration.Key, ["declarationHash"] = configuration.Declaration.Hash },
+        ["target"] = ChangeTarget(configuration, head),
         ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()), ["evidence"] = new JsonArray(),
     };
 

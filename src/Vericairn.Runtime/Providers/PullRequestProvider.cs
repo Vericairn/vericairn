@@ -32,6 +32,19 @@ public sealed record TargetHistoryCommit(string Commit, bool QueueWorkflowChange
 /// <summary>A pinned first-parent interval, oldest first, with the baseline excluded and <see cref="Head"/> included.</summary>
 public sealed record TargetHistoryObservation(string Head, IReadOnlyList<TargetHistoryCommit> Commits, bool Complete = true);
 
+/// <summary>The repository host's observed visibility, or an incomplete observation.</summary>
+public enum RepositoryVisibility
+{
+    /// <summary>The provider could not establish visibility.</summary>
+    Unavailable,
+    /// <summary>The host reports a private repository.</summary>
+    Private,
+    /// <summary>The host restricts access to its organization or enterprise.</summary>
+    Internal,
+    /// <summary>The host reports a public repository.</summary>
+    Public,
+}
+
 /// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>
 public sealed record PullRequestObservation(string Number, string Branch, string Target, string Head, string State,
     string? MergeCommit, IReadOnlyList<ChangeCheck> Checks, bool Complete = true)
@@ -112,6 +125,9 @@ public interface IPullRequestProvider
 
     /// <summary>The credential-free git transport address for the declared destination.</summary>
     string PushRemote(string destination);
+
+    /// <summary>Reads the host's visibility. An unsupported or incomplete observation never permits a checked push.</summary>
+    RepositoryVisibility ObserveRepositoryVisibility(string destination) => RepositoryVisibility.Unavailable;
 
     /// <summary>Opens a pull request from an already pushed branch at the expected head.</summary>
     ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body);
@@ -201,7 +217,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("memory-pull-requests", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history"],
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history", "observe-visibility"],
         ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
 
     private readonly Dictionary<string, MergeQueueObservation> queue = new(StringComparer.Ordinal);
@@ -215,6 +231,9 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <summary>The current target head reported in pull request observations, when known.</summary>
     public string? TargetHead { get; set; }
+
+    /// <summary>The visibility reported by this stand-in.</summary>
+    public RepositoryVisibility HostVisibility { get; set; } = RepositoryVisibility.Private;
 
     /// <summary>The commit produced by the next merge.</summary>
     public string MergeCommit { get; set; } = new('b', 40);
@@ -236,6 +255,9 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public string PushRemote(string destination) => "https://example.invalid/" + destination;
+
+    /// <inheritdoc />
+    public RepositoryVisibility ObserveRepositoryVisibility(string destination) => HostVisibility;
 
     /// <inheritdoc />
     public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)

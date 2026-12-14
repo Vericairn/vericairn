@@ -618,6 +618,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public ChangeResponse ChangesMerge(ChangesMergeRequest request) => Post<ChangesMergeRequest, ChangeResponse>("/v1/changes/merge", request)!;
 
     /// <inheritdoc />
+    public ChangeResponse ChangesScan(ChangesScanRequest request) => Post<ChangesScanRequest, ChangeResponse>("/v1/changes/scan", request)!;
+
+    /// <inheritdoc />
     public ChangeResponse ChangesObserve(ChangesObserveRequest request) => Post<ChangesObserveRequest, ChangeResponse>("/v1/changes/observe", request)!;
 
     /// <inheritdoc />

@@ -76,6 +76,7 @@
     "POST /v1/changes/observe": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/open": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/push": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
+    "POST /v1/changes/scan": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/communication": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "built", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/communication/delegations": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/context/brief": {"cli": "built", "api": "built", "sdk": "built", "mcp": "built", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
@@ -272,7 +273,8 @@
         "POST /v1/changes/merge",
         "POST /v1/changes/observe",
         "POST /v1/changes/open",
-        "POST /v1/changes/push"
+        "POST /v1/changes/push",
+        "POST /v1/changes/scan"
       ],
       "surfaces": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"}
     },

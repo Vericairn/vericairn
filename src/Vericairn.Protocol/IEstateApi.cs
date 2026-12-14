@@ -367,6 +367,11 @@ public partial interface IEstateApi
     /// <summary>Merge in the selected repository only with every declared check successful at the pinned head.</summary>
     ChangeResponse ChangesMerge(ChangesMergeRequest request);
 
+    /// <summary>Scan and record the advertised history of the selected repository.</summary>
+    ChangeResponse ChangesScan(ChangesScanRequest request) =>
+        new("changes", "not-started", "This API implementation does not support repository history scans.", false,
+            Problem: new("unsupported", "Repository history scanning is unavailable.", []));
+
     /// <summary>Record an observation of an original change, including the target run.</summary>
     ChangeResponse ChangesObserve(ChangesObserveRequest request);
 

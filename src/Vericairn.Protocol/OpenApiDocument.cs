@@ -176,6 +176,7 @@ public static class OpenApiDocument
         ("POST", "/v1/changes/push"),
         ("POST", "/v1/changes/open"),
         ("POST", "/v1/changes/merge"),
+        ("POST", "/v1/changes/scan"),
         ("POST", "/v1/changes/observe"),
         ("POST", "/v1/changes/audit"),
         ("POST", "/v1/packages/observe"),
@@ -774,7 +775,10 @@ public static class OpenApiDocument
         }
         else if (method == "POST" && path.StartsWith("/v1/changes/", StringComparison.Ordinal))
         {
-            responses["200"] = new JsonObject { ["description"] = "ChangeResponse: recorded intent, observed effect and exact-head evidence; uncertainty never authorizes retry.",
+            string description = path == "/v1/changes/scan"
+                ? "ChangeResponse with the whole-history scan verdict, coverage gaps, and any signed aggregate observation."
+                : "ChangeResponse: recorded intent, observed effect and exact-head evidence; uncertainty never authorizes retry.";
+            responses["200"] = new JsonObject { ["description"] = description,
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/ChangeResponse" } } } };
         }
         else if (path == "/v1/releases/{version}/review-brief")
@@ -1371,6 +1375,7 @@ public static class OpenApiDocument
             ["OperatorRecordResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("nextStep", "string"), ("record", "object"), ("branch", "string"), ("head", "string"), ("change", "object"), ("problem", "object")),
             ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
+            ["ChangesScanRequest"] = Object(("product", "string"), ("by", "string"), ("repository", "string")),
             ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
             ["ChangesAuditRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string"), ("from", "string")), "product", "by"),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
@@ -1554,6 +1559,7 @@ public static class OpenApiDocument
         "/v1/operator/act" => "OperatorActRequest",
         "/v1/changes/open" => "ChangesOpenRequest",
         "/v1/changes/merge" => "ChangesMergeRequest",
+        "/v1/changes/scan" => "ChangesScanRequest",
         "/v1/changes/observe" => "ChangesObserveRequest",
         "/v1/changes/audit" => "ChangesAuditRequest",
         "/v1/packages/observe" => "PackagesObserveRequest",
@@ -1734,6 +1740,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
         ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push. Repository is required for products with multiple entries.",
         ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. Repository is required for products with multiple entries. A failed target run raises an operator ask.",
+        ("POST", "/v1/changes/scan") => "Record an aggregate whole-history scan of every advertised ref. Repository is required for products with multiple entries. Requires repository-write authority.",
         ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, cancel its intent, or resume a stopped intent with a rendered operator approval.",
         ("POST", "/v1/changes/audit") => "Record the declared target's first-parent history against checked merges and raise an operator ask for discrepancies. The operator can name the exact starting commit.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",

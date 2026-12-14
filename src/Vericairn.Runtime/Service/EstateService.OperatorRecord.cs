@@ -906,7 +906,9 @@ public sealed partial class EstateService
         var candidates = (from record in model.Current("product")
                           where product is null || record.Id == product
                           from declaration in ProductChanges.Read(record.Body) ?? []
-                          let clone = RepositoryClones.Find(session.Manifest.Estate, declaration.Repository)
+                          let pinned = model.ById.GetValueOrDefault(declaration.Repository)
+                          let resource = pinned is null ? null : CurrentChangeResource(model, pinned)
+                          let clone = resource is null ? null : RegisteredChangeClone(ChangeCloneResources(model, resource))
                           where clone is not null && SameOperatorRoot(clone)
                           select (Product: record.Id, declaration.Key)).ToArray();
         if (candidates.Length != 1)

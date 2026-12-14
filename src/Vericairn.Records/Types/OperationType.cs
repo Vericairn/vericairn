@@ -57,7 +57,7 @@ public sealed class OperationType : IRecordType
         new("checks", "object[]", false, "For repository changes: name, head, status and optional conclusion for every reported check. A merge admits only successful checks of its exact head.", 3),
         new("requiredChecks", "string[]", false, "The exact check names from the pinned product declaration; none guessed.", 3),
         new("exposure", "object", false, "For an outward effect's intent: its holds, reads and sends with their sources, verdict pass or stop, and the refusal code when stopped.", 3),
-        new("scan", "object", false, "For a push: tool, version, range, verdict and optional findingCount. Only aggregate scan facts; never matched text, findings or process output.", 3),
+        new("scan", "object", false, "For a push or whole-history scan: tool, version, range (push) or refsDigest (history), verdict and optional findingCount. Only aggregate scan facts.", 3),
         new("cap", "object", false, "For an agent-run: what the run may spend, recorded before it starts and kept in every revision; wallMinutes is required. A run that names its goal starts only while the goal is active, with the units its budget grants, within what remains of them, its concurrency and its attempts per step. Units: " + Caps.Units + ".", 2),
         new("usage", "object", false, "For an agent-run once settled: what it spent as the harness reported it, and the units its cap states that were not reported (unreported), which are charged at the cap.", 2),
         new("commits", "object", false, "For a settled agent run with verified commit observations: the workspace's exact base and final audited head. Absence establishes no reviewed commit coverage.", 3),
@@ -430,7 +430,8 @@ public sealed class OperationType : IRecordType
 
         string? status = body.Enum("status", true, Statuses);
         bool accountAction = PackageRecordRules.IsAction(context.Record);
-        string? dispatchedAt = body.Timestamp("dispatchedAt", !accountAction && status is "dispatched" or "observed-success" or "uncertain");
+        bool historyScan = EstateModel.BodyString(context.Record, "action") == ChangeOperationRules.HistoryScan;
+        string? dispatchedAt = body.Timestamp("dispatchedAt", !accountAction && !historyScan && status is "dispatched" or "observed-success" or "uncertain");
         BodyReader? observed = body.Nested("observed", status is "observed-success" or "known-failure");
         if (observed is not null)
         {
@@ -607,7 +608,7 @@ public sealed class OperationType : IRecordType
         RecordEnvelope? previous = context.Record.Supersedes is null ? null : context.Find(context.Record.Supersedes);
         if (previous is null)
         {
-            if (status != "not-started")
+            if (status != "not-started" && !historyScan)
             {
                 context.Error("operation.intent-first", "An operation starts as not-started: the intent is recorded before anything is dispatched; later states supersede it.");
             }

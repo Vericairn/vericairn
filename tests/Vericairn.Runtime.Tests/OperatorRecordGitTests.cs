@@ -1132,6 +1132,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         public string Provider => Memory.Provider;
         public ProviderDescriptor Descriptor => Memory.Descriptor;
         public string PushRemote(string destination) => Memory.PushRemote(destination);
+        public RepositoryVisibility ObserveVisibility(string destination) => Memory.ObserveVisibility(destination);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
         public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
         public ChangeReceipt Merge(string destination, string number, string head) => Memory.Merge(destination, number, head);

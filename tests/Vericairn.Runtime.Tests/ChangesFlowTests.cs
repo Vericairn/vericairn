@@ -1474,8 +1474,25 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushGuardAdapter
+    internal sealed class TestPushAdapter : IPushGuardAdapter, IRepositoryHistoryAdapter
     {
+        internal RepositoryHistoryScan? HistorySnapshot { get; set; }
+        internal string? ObservedHistory { get; set; }
+        internal List<string> HistoryScans { get; } = [];
+        internal List<string> HistoryObservations { get; } = [];
+
+        public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner)
+        {
+            HistoryScans.Add(remote);
+            return HistorySnapshot ?? throw new ProviderRefusedException("No advertised-history snapshot is available.");
+        }
+
+        public string ObserveHistory(string remote)
+        {
+            HistoryObservations.Add(remote);
+            return ObservedHistory ?? throw new ProviderRefusedException("The remote advertisement is unavailable.");
+        }
+
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
         internal bool Uncertain { get; set; }
@@ -1642,6 +1659,14 @@ public sealed class ChangesFlowTests
         }
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
             CheckedPushRules ?? new(false, [], false);
+        internal List<string> VisibilityReads { get; } = [];
+        internal bool VisibilityReadFails { get; set; }
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination)
+        {
+            VisibilityReads.Add(destination);
+            if (VisibilityReadFails) throw new ProviderRefusedException("Visibility observation unavailable.");
+            return Memory.ObserveRepositoryVisibility(destination);
+        }
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
