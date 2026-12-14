@@ -104,7 +104,7 @@ The protection boundaries are explicit:
 | Agent wording, frequency and refresh | Instructions in the captured brief; compliance by an external agent is not enforced or certified |
 | Remote | The developer build displays effective communication settings read-only. Its supported interventions are described in the [Remote guide](remote.md). |
 
-This document describes 0.9.5 and identifies when earlier behavior was introduced. It covers 0.8.0's
+This document describes 0.9.6 and identifies when earlier behavior was introduced. It covers 0.8.0's
 estate policies and duties, readable companions,
 checked changes, operator actions and cancellable client operations, with the corrections and additions of every release since 0.8.2
 described with their owning flows below; 0.8.4's templates, saved prompts, operator close and operator requests, 0.9.0's [Remote](remote.md), [community build guides](community-build-guides.md) and [efficiency adapter](efficiency-adapter.md), the [flows](templates.md#flows-092) and [large private artifacts](large-artifacts.md) added in 0.9.2, the [enrollment troubleshooting](enrollment-troubleshooting.md) added in 0.9.3, and the guides from 0.9.4 on [events and presence](events-and-presence.md), [presence session qualification](presence-session-qualification.md), [automated observers](observers.md) and [progress targets](progress-targets.md), have their own guides. FIX-23 through FIX-28 are described there too. It retains FIX-19's independent workspace
@@ -517,9 +517,9 @@ The "Milestone and release acceptances" section includes each operator acceptanc
 window, including one labeled `self` because the operator recorded the candidate. Other self acceptances,
 including a builder's acceptance of its own ordinary work, stay out of that section.
 
-To render the 0.9.5 notes from the estate's records, use
-`vericairn docs notes --from 0.9.4 --to 0.9.5 --out docs/releases/0.9.5`.
-The exclusive start follows 0.9.4's recorded end at `2026-11-23T14:17:47Z`.
+To render the 0.9.6 notes from the estate's records, use
+`vericairn docs notes --from 0.9.5 --to 0.9.6 --out docs/releases/0.9.6`.
+The exclusive start follows 0.9.5's recorded end at `2026-12-08T03:26:06Z`.
 The command writes its exact window to the manifest.
 
 The product's CLI test suite checks every file of each frozen set against
@@ -1020,11 +1020,16 @@ checks full output bytes, selected inputs, digests and membership as well as the
 Hashing a hand-edited output or keeping its headings does not make it current.
 Both the candidate and retained build pins must be available locally; a shallow clone missing either is unavailable.
 
-For a serialized release, `generate --artifacts dist` additionally retains the SBOM, lock files, frozen index,
-documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. It writes the
+For a packaged build, `generate --artifacts dist` additionally retains the SBOM, lock files, frozen index,
+documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. The companion
+manifest names the source of the retained documentation manifest. For a version in the build commit's frozen
+index, the tool requires the exact Git manifest and checks its digest against the index. For a version without
+a frozen set, it retains the manifest from the build's documentation ZIP, which packages the provisional set
+when release preparation has yet to assemble the version's set. It writes the
 readable reports outside frozen directories and packages the exact report inventory as
 `vericairn-<version>-companions.zip`. Comparison replays the build's parser over the retained originals and, with
-`--artifacts dist`, checks the payload observations and archive bytes. ZIP entries are stored in ordinal order with
+`--artifacts dist`, checks the payload observations, the packaged documentation manifest for an unfrozen version,
+and the companion archive bytes. ZIP entries are stored in ordinal order with
 fixed metadata. The report's checksum table describes the payload before the report archive, final `SHA256SUMS`
 and release notes are added; it has no checksum cycle and claims no integrity acceptance. The release workflow
 then includes the report archive in its final checksums and retained CI artifact. From 0.9.4 (FIX-140) it also
@@ -1401,7 +1406,7 @@ runtime use in each non-default home once to register it, including one undernea
 registry entry fails open when that entry was the only way the inventory knew the home. Use device-identity
 filenames with the supported key extensions for file keys. A key or registry directory with more than 4,096
 entries, or an unreadable directory, refuses launch and names the path. Decision `01M8HDV1386NCP79AC5W42RZPK`
-accepts these discovery limits for 0.9.5. If the worker names an unreadable key directory or store, restore
+accepts these discovery limits, as recorded in 0.9.5's release; 0.9.6 keeps them unchanged. If the worker names an unreadable key directory or store, restore
 read access to that path or use an operating-system account whose custody stores it can inventory.
 Move the worker to an operating-system user who cannot use those keys or rotate a person's key into custody that enforces
 presence for signing, such as `vericairn devices rotate <device> --custody secure-enclave --presence`.
@@ -1465,7 +1470,7 @@ Create it with `vericairn devices create` and make sure it is unlisted by every 
 
 The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
 for batch and individual run reconciliation. Use the SDK or the desktop command line for these operations.
-Remote's 0.9.5 review screen covers the rendered actions it can display in full.
+In 0.9.5 and later, Remote's review screen covers the rendered actions it can display in full.
 
 A damaged or incorrectly permissioned exposure receipt clock blocks every record write for the estate,
 including writes by a person. The refusal names the attempted record. Stop the estate's daemon with
@@ -2750,7 +2755,7 @@ by a flag. Codex refuses `.codex` project configuration and `.agents` customizat
 100,000 entries, 128 instruction files or 30 seconds also refuse. A customization directory containing only recognized
 instruction files is allowed by the launcher inventory. Recognized instruction files are hashed as `configuration`
 components with version `content`. Refusals name discovered configuration using logical relative locations.
-The 0.9.5 worker's separate RUN-08 audit covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
+From 0.9.5 the worker's separate RUN-08 audit covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`,
 `CLAUDE.local.md` and `GEMINI.md` and refuses links with those names. Commit each instruction file as a
 regular file at an exact reviewed path. A repository review covers the bytes under those names at their
 pinned commits. [Instruction review procedure](holds-reads-sends.md#review-later-commits-and-instruction-files)

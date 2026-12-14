@@ -7,6 +7,7 @@ using Vericairn.Cli;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Cli.Tests;
@@ -194,16 +195,28 @@ public class SoftwareJourneyTests
             Assert.Contains("would upgrade", CliHarness.Ok("--estate", root, "estate", "upgrade", "--to", "0.2.0", "--check").Out, StringComparison.Ordinal);
             Assert.Contains("is published", CliHarness.Ok("--estate", root, "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder).Out, StringComparison.Ordinal);
 
-            // The release notes since 0.2.0 list a result as accepted only when its exact revision is accepted.
-            // Explicit record times put the notes' work after the publication without depending on wall-clock delays.
-            DateTimeOffset notesTime = EstateLoader.Load(root).Current("release").Single(r => EstateModel.BodyString(r, "version") == "0.2.0").AtTime.AddSeconds(1);
+            // The 0.3.0 release notes classify the results of work placed in that release's plan.
+            string NotesOrder(string key, string fields)
+            {
+                string body = $$"""{"key":"{{key}}","kind":"ordinary","title":"Work {{key}}","intent":"Exercise the notes.","scope":["notes"],"exitQuestion":"Done?","inputs":[],"deliverables":["notes"],{{fields}}}""";
+                using JsonDocument document = JsonDocument.Parse(body);
+                return CliHarness.Ok("--estate", root, "--json", "records", "new", "work-order", "--by", op,
+                    "--expected", PolicyBasis.Hash(document.RootElement), "--body", CliHarness.WriteJson(scratch, key + ".json", body)).Id;
+            }
+
+            string plan = NotesOrder("REL-030", $$""" "releasePlan":{"product":"{{product}}","version":"0.3.0"}""");
+            string placement = $$""" "placement":{"kind":"release","carrier":"{{plan}}","product":"{{product}}","version":"0.3.0"}""";
+            string[] keys = ["W-8", "W-9"];
+            foreach (string key in keys) NotesOrder(key, placement);
+
+            // Explicit result times keep the notes' work in order without depending on wall-clock delays.
+            DateTimeOffset notesTime = EstateLoader.Load(root).Records.Max(r => r.AtTime).AddSeconds(1);
             string brief = CliHarness.WriteJson(scratch, "notes-brief.json", """{"outcome":"Notes.","sources":[],"permittedChanges":["notes"],"prohibitedEffects":["none"],"workspace":["here"],"limits":["none"],"expectedOutputs":["notes"],"reviewCriteria":["read"],"recovery":"Read the brief."}""");
             string done = CliHarness.WriteJson(scratch, "notes-result.json", """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""");
             var noted = new List<string>();
             var earlierResults = new List<string>();
-            foreach (string key in new[] { "W-8", "W-9" })
+            foreach (string key in keys)
             {
-                CliHarness.Ok("--estate", root, "--json", "records", "new", "work-order", "--by", builder, "--body", CliHarness.WriteJson(scratch, key + ".json", $$"""{"key":"{{key}}","kind":"ordinary","title":"Work {{key}}","intent":"Exercise the notes.","scope":["notes"],"exitQuestion":"Done?","inputs":[],"deliverables":["notes"]}"""));
                 string assignment = CliHarness.Ok("--estate", root, "--json", "work", "assign", key, "--contributor", builder, "--by", builder, "--repository", "estate", "--brief", brief).Id;
                 for (int i = 0; i < (key == "W-8" ? 3 : 1); i++)
                 {

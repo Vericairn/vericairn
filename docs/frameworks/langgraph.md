@@ -135,6 +135,6 @@ The agent sees only what its principal may do: the estate's reads and the five c
 ## What was run, and what was not
 
 - **Run:** connecting over stdio, listing the tools, reading a brief, and recording an attempt and a result signed by the agent's admitted device, on macOS against Vericairn 0.8.4 and the 0.9.0 development build.
-- **0.9.5 walkthrough:** local stdio on Windows, and the signed bridge on Ubuntu, both through the LangGraph adapter.
+- **Walkthrough in 0.9.5:** local stdio on Windows, and the signed bridge on Ubuntu, both through the LangGraph adapter.
 - **Still unqualified:** a model driving the tools and multi-step agent loops. The agent matrix remains a non-claim until an estate records a qualification of `LangGraph over MCP`.
 - **Not a launcher:** Vericairn's worker does not start LangGraph agents; your code does. The worker's command audit, budget and settlement apply only to its own runs.

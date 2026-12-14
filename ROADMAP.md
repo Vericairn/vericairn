@@ -4,7 +4,7 @@ This page shows where Vericairn is headed, release by release. Everything after 
 release is planned, not promised, and has no dates. Each release's notes and documentation set are the
 record of what shipped.
 
-## 0.9.5 — current published release
+## 0.9.5 — published
 
 0.9.5 follows 0.9.4. It extends Remote and network MCP and checks what a worker can hold, read and send before
 dispatch. On a paired phone, Remote reviews eligible goal and run interventions against the exact current subject:
@@ -31,7 +31,7 @@ qualification on real phones, move to 0.9.7. Everything 0.9.4 brought remains, w
 you make from source. Its [release notes](docs/releases/0.9.5/release-notes.md) and [documentation
 set](docs/releases/0.9.5/README.md) describe what shipped and its limits.
 
-## 0.9.6 — planned
+## 0.9.6 — current published release
 
 0.9.6 is a patch release of 0.9.5, built from the 0.9.5 release branch, and carries three fixes. A checked change or
 an operator action past its deadline stops only at a safe point, waits for a slow presence prompt, which names the

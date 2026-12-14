@@ -8,6 +8,8 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -34,6 +36,72 @@ public sealed class DocumentPassTests
         Assert.DoesNotContain(pass.Documents, d => d.Declaration.Id == f.Cleared.Id || d.Declaration.Id == f.Unrelated.Id);
         Assert.Equal("due", Assert.Single(f.Service.Documents(), d => d.Declaration == f.Unrelated.Id).State);
         Assert.Empty(f.Service.DocumentPass("0.1.0").Documents);
+    }
+
+    [Fact]
+    public void PassUsesReleasePlacementForWorkAndKeepsTheDecisionWindow()
+    {
+        using var fixture = new PolicyFixture();
+        RecordEnvelope product = fixture.Add("product", ReleaseLineFixture.ProductBody());
+        RecordEnvelope priorPlan = Carrier("REL-096", "0.9.6");
+        RecordEnvelope targetPlan = Carrier("REL-097", "0.9.7");
+        RecordEnvelope priorAttempt = fixture.BeginAttempt(order: Placed("WORK-1", priorPlan, "0.9.6"));
+        RecordEnvelope targetAttempt = fixture.BeginAttempt(order: Placed("WORK-2", targetPlan, "0.9.7"));
+        RecordEnvelope earlyTargetResult = AcceptResult(targetAttempt);
+
+        RecordEnvelope previous = Publish("0.9.6");
+        RecordEnvelope latePriorResult = AcceptResult(priorAttempt);
+        RecordEnvelope windowDecision = fixture.Add("decision", fixture.DecisionBody());
+        RecordEnvelope publication = Publish("0.9.7");
+        fixture.Add("decision", fixture.DecisionBody());
+        fixture.AssertValid();
+
+        using var service = EstateService.Open(fixture.Estate.Root);
+        DocumentPassResponse pass = service.DocumentPass("0.9.7");
+
+        Assert.True(pass.Ok, pass.Problem?.Message);
+        Assert.Equal(previous.Id, pass.Previous!.Id);
+        Assert.Equal(publication.Id, pass.Release!.Id);
+        Assert.DoesNotContain(pass.Records, record => record.Record.Id == latePriorResult.Id);
+        Assert.Equal([earlyTargetResult.Id, windowDecision.Id], pass.Records.Select(record => record.Record.Id));
+
+        RecordEnvelope Carrier(string key, string version)
+        {
+            JsonObject body = OrderBody(key);
+            body["releasePlan"] = new JsonObject { ["product"] = product.Id, ["version"] = version };
+            return fixture.Add("work-order", body);
+        }
+
+        RecordEnvelope Placed(string key, RecordEnvelope carrier, string version)
+        {
+            JsonObject body = OrderBody(key);
+            body["placement"] = new JsonObject { ["kind"] = "release", ["carrier"] = carrier.Id, ["product"] = product.Id, ["version"] = version };
+            return fixture.Add("work-order", body);
+        }
+
+        static JsonObject OrderBody(string key) => new()
+        {
+            ["key"] = key, ["kind"] = "ordinary", ["title"] = "Fixture release work", ["intent"] = "Exercise the publication pass.",
+            ["scope"] = new JsonArray("fixture"), ["exitQuestion"] = "Is the work complete?", ["inputs"] = new JsonArray(), ["deliverables"] = new JsonArray("fixture result"),
+        };
+
+        RecordEnvelope AcceptResult(RecordEnvelope attempt)
+        {
+            RecordEnvelope result = fixture.Add("result", PolicyFixture.ResultBody(), builder: true, subject: attempt.Reference);
+            fixture.Add("acceptance", new JsonObject { ["statement"] = "Accepted the result.", ["basis"] = new JsonArray(), ["self"] = false }, subject: result.Reference);
+            return result;
+        }
+
+        RecordEnvelope Publish(string version)
+        {
+            JsonObject body = ReleaseLineFixture.Body(version);
+            RecordEnvelope candidate = fixture.Add("release", body, subject: product.Reference);
+            fixture.Add("acceptance", new JsonObject { ["statement"] = "Accepted the release.", ["basis"] = new JsonArray(), ["self"] = true }, subject: candidate.Reference);
+            body["status"] = "published";
+            body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+            body["url"] = "https://example.invalid/releases/" + version;
+            return fixture.Add("release", body, subject: product.Reference, supersedes: candidate.Id);
+        }
     }
 
     [Theory]

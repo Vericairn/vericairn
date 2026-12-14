@@ -53,6 +53,225 @@ public sealed class OperatorRecordTests
     }
 
     [Theory]
+    [InlineData("original operator")]
+    [InlineData("other operator")]
+    [InlineData("reconciled push")]
+    public void OneReviewedOperatorActionResumesItsPushOpeningAndMergeAfterReopen(string scenario)
+    {
+        using var f = new Fixture();
+        if (scenario == "other operator")
+        {
+            f.Actor = f.Estate.Add("principal", f.Estate.OperatorId,
+                """{"kind":"human","name":"Fixture Additional Operator","roles":["operator"]}""").Id;
+            WriteOutcome device = f.Service.DeviceCreate(new(f.Actor, "Additional operator device", "file"));
+            Assert.True(device.Ok, device.Problem?.Message);
+            WriteOutcome admission = f.Service.DeviceAdmit(new(device.Written!.Id, f.Estate.OperatorId, "Admit the additional operator's device."));
+            Assert.True(admission.Ok, admission.Problem?.Message);
+            f.Reopen();
+        }
+        (OperatorRecordResponse stopped, RecordEnvelope request) = HoldOperatorPush(f);
+        Assert.Contains(f.Service.AttentionGet(f.Estate.OperatorId).Items, item => item.SubjectId == request.Id);
+        Assert.Contains("opening", request.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("merge", request.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+
+        OperatorRecordResponse unreviewed = f.Run();
+        Assert.False(unreviewed.Ok);
+        Assert.Equal(stopped.Change!.Operation, unreviewed.Change!.Operation);
+        Assert.Equal(0, f.Remote.Pushes);
+        Assert.Equal(0, f.Remote.Memory.Effects);
+
+        ApproveOperatorAction(f, request, verifyRendering: true);
+        f.Reopen();
+        ChangeResponse independent = f.Service.ChangesObserve(new(stopped.Change.Operation!.Id, f.Estate.OperatorId) { Resume = true });
+        Assert.False(independent.Ok);
+        Assert.Equal(0, f.Remote.Pushes);
+
+        string? reconciliation = null;
+        if (scenario == "reconciled push")
+        {
+            f.Fail = "push";
+            OperatorRecordResponse refused = f.Run();
+            Assert.Equal("known-failure", refused.Change?.Status);
+            Assert.Equal(0, f.Remote.Pushes);
+            Assert.Equal(0, f.Remote.Memory.Effects);
+            f.Events.Remove("push");
+            f.Fail = null;
+            reconciliation = "The provider refused the earlier push before changing the branch.";
+        }
+        OperatorRecordResponse resumed = f.Run(reconciliation);
+
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
+        Assert.Equal("completed", resumed.Status);
+        Assert.Equal((stopped.Identity, stopped.Record, stopped.Branch, stopped.Head),
+            (resumed.Identity, resumed.Record, resumed.Branch, resumed.Head));
+        Assert.Equal(["push", "open", "merge"], f.Events.Where(step => step is "push" or "open" or "merge"));
+        Assert.Equal(1, f.Local.Commits);
+        Assert.Equal(1, f.Remote.Pushes);
+        Assert.Equal(2, f.Remote.Memory.Effects);
+        Assert.Single(f.Service.Session.Load().OfType("operator-request"));
+        Assert.Single(f.Service.Session.Load().OfType("operator-request-close"));
+        Assert.DoesNotContain(f.Service.AttentionGet(f.Estate.OperatorId).Items, item => item.SubjectId == request.Id);
+        Assert.Equal(0, f.Service.Validate().Errors);
+
+        f.Reopen();
+        OperatorRecordResponse repeated = f.Run();
+        Assert.True(repeated.Ok, repeated.Message);
+        Assert.Equal(resumed.Record, repeated.Record);
+        Assert.Equal((1, 1, 2), (f.Local.Commits, f.Remote.Pushes, f.Remote.Memory.Effects));
+    }
+
+    [Theory]
+    [InlineData("head")]
+    [InlineData("opening")]
+    [InlineData("unobserved target")]
+    public void ReviewedOperatorActionStopsBeforeMergingAChangedPullRequest(string change)
+    {
+        using var f = new Fixture();
+        (OperatorRecordResponse held, RecordEnvelope request) = HoldOperatorPush(f);
+        ApproveOperatorAction(f, request);
+        f.Reopen();
+        int reads = 0;
+        f.Remote.Read = pull => ++reads == 1 ? pull : change switch
+        {
+            "head" => pull with { Head = Next },
+            "opening" => pull with { Body = "A different pull request message." },
+            _ => pull with { TargetHead = null },
+        };
+
+        OperatorRecordResponse stopped = f.Run();
+
+        Assert.False(stopped.Ok);
+        Assert.Equal(held.Head, stopped.Head);
+        Assert.Equal(held.Record, stopped.Record);
+        Assert.True(reads >= 2);
+        if (change == "unobserved target") Assert.Equal("operation.range-review", stopped.Change?.Problem?.Code);
+        Assert.Equal(["push", "open"], f.Events.Where(step => step is "push" or "open" or "merge"));
+        Assert.Equal(1, f.Remote.Pushes);
+        Assert.Equal(1, f.Remote.Memory.Effects);
+        Assert.Single(f.Service.Session.Load().OfType("operator-request-close"));
+    }
+
+    [Theory]
+    [InlineData("local head")]
+    [InlineData("action body")]
+    public void AnOperatorReviewCannotAuthorizeChangedLocalActionInput(string change)
+    {
+        using var f = new Fixture();
+        (OperatorRecordResponse held, RecordEnvelope request) = HoldOperatorPush(f);
+        ApproveOperatorAction(f, request);
+        f.Reopen();
+        if (change == "local head") f.Local.Switch(held.Branch!, Next);
+        OperatorRecordRequest changed = change == "action body" ? f.Request with
+        {
+            Body = JsonSerializer.SerializeToElement(new { statement = "I changed the acceptance.", basis = Array.Empty<string>(), self = true }),
+        } : f.Request;
+
+        OperatorRecordResponse stopped = f.Service.OperatorRecord(changed, TestContext.Current.CancellationToken);
+
+        Assert.False(stopped.Ok);
+        Assert.Equal(0, f.Remote.Pushes);
+        Assert.Equal(0, f.Remote.Memory.Effects);
+        Assert.Equal(held.Record!.Id, Assert.Single(f.Service.Session.Load().OfType("acceptance")).Id);
+        Assert.Equal(held.Record.Id, f.Service.OperatorUnfinished().Action!.Record!.Id);
+
+        f.Local.Switch(held.Branch!, held.Head!);
+        OperatorRecordResponse resumed = f.Run();
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
+        Assert.Equal(held.Record, resumed.Record);
+        Assert.Equal((1, 1, 2), (f.Local.Commits, f.Remote.Pushes, f.Remote.Memory.Effects));
+        Assert.Single(f.Service.Session.Load().OfType("operator-request-close"));
+    }
+
+    [Fact]
+    public void NewExposureAtOpeningNeedsItsOwnReviewBeforeTheSameActionContinues()
+    {
+        using var f = new Fixture();
+        (OperatorRecordResponse held, RecordEnvelope request) = HoldOperatorPush(f);
+        ApproveOperatorAction(f, request);
+        f.OnStep = step =>
+        {
+            if (step != "push") return;
+            f.OnStep = null;
+            AddOperatorExposure(f, "A newly observed source for the acceptance");
+        };
+
+        OperatorRecordResponse stopped = f.Run();
+
+        Assert.False(stopped.Ok);
+        Assert.Equal("operation.exposure", stopped.Change?.Problem?.Code);
+        Assert.Equal(held.Head, stopped.Head);
+        Assert.Equal(["push"], f.Events.Where(step => step is "push" or "open" or "merge"));
+        RecordEnvelope next = Assert.Single(f.Service.Session.Load().OfType("operator-request"),
+            candidate => candidate.Id != request.Id);
+        Assert.Equal(stopped.Change!.Operation!.Id, next.Subject!.Id);
+        ApproveOperatorAction(f, next);
+        f.Reopen();
+
+        OperatorRecordResponse resumed = f.Run();
+
+        Assert.True(resumed.Ok, resumed.Message + " " + resumed.NextStep);
+        Assert.Equal(held.Record, resumed.Record);
+        Assert.Equal(["push", "open", "merge"], f.Events.Where(step => step is "push" or "open" or "merge"));
+        Assert.Equal(2, f.Service.Session.Load().OfType("operator-request-close").Count());
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    private static (OperatorRecordResponse Response, RecordEnvelope Request) HoldOperatorPush(Fixture f)
+    {
+        // Discover the outside provenance of the exact committed acceptance during preparation, before any dispatch.
+        f.OnStep = step =>
+        {
+            if (step != "scan") return;
+            f.OnStep = null;
+            AddOperatorExposure(f, "Fixture acceptance provenance");
+        };
+        OperatorRecordResponse stopped = f.Run();
+        Assert.False(stopped.Ok);
+        Assert.True(stopped.Change?.Problem?.Code == "operation.exposure", stopped.Message + " " + stopped.NextStep);
+        RecordWritten operation = Assert.IsType<RecordWritten>(stopped.Change!.Operation);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope request = Assert.Single(model.OfType("operator-request"));
+        Assert.Equal(model.ById[operation.Id].Reference, request.Subject);
+        Assert.Equal(Head, stopped.Head);
+        Assert.Equal(0, f.Remote.Pushes);
+        Assert.Equal(0, f.Remote.Memory.Effects);
+        return (stopped, request);
+    }
+
+    private static void AddOperatorExposure(Fixture f, string source)
+    {
+        RecordEnvelope record = Assert.Single(f.Service.Session.Load().OfType("acceptance"));
+        string home = f.Service.Session.Home;
+        string estate = f.Service.Session.Manifest.Estate;
+        ExposureWriteReceipts.Receipt receipt = Assert.IsType<ExposureWriteReceipts.Receipt>(ExposureWriteReceipts.Read(home, estate, record));
+        var evidence = new ExposureOrigins.Evidence(source, Holds: true, Reads: true, Unknown: false);
+        string path = ExposureReceiptFiles.PathFor(home, estate, record)!;
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(receipt with { Evidence = [.. receipt.Evidence, evidence] }, ProtocolJson.Options));
+    }
+
+    private static void ApproveOperatorAction(Fixture f, RecordEnvelope request, bool verifyRendering = false)
+    {
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        f.Service.RenderedCutReview = (device, rendering) =>
+        {
+            if (!verifyRendering) return device == signer.Device;
+            using JsonDocument cut = JsonDocument.Parse(rendering);
+            JsonElement.ArrayEnumerator records = cut.RootElement.GetProperty("records").EnumerateArray();
+            Assert.Contains(records, record => record.GetProperty("type").ValueEquals("acceptance")
+                && record.GetProperty("body").GetProperty("statement").ValueEquals("I accept the pinned evidence."));
+            Assert.Contains(records, record => record.GetProperty("type").ValueEquals("operation")
+                && record.GetProperty("body").GetProperty("target").GetProperty("head").ValueEquals(Head)
+                && record.GetProperty("body").GetProperty("intent").GetString()!.Contains("Record operator acceptance", StringComparison.Ordinal));
+            return device == signer.Device;
+        };
+        WriteOutcome closed = f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash));
+        Assert.True(closed.Ok, closed.Problem?.Message);
+        RecordEnvelope approval = f.Service.Session.Load().ById[closed.Written!.Id];
+        Assert.Equal(request.Reference, approval.Subject);
+        Assert.NotNull(EstateModel.BodyString(approval, "renderedHash"));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -1278,11 +1497,13 @@ public sealed class OperatorRecordTests
         internal string Product { get; }
         internal string? Device { get; }
         internal RecordEnvelope Subject { get; }
-        internal OperatorRecordRequest Request => new("acceptance", Estate.OperatorId, JsonSerializer.SerializeToElement(new
-        { statement = "I accept the pinned evidence.", basis = Array.Empty<string>(), self = true }), $"{Subject.Type}:{Subject.Id}:{Subject.ComputedHash}", WaitSeconds: 0);
+        internal string Actor { get; set; }
+        internal OperatorRecordRequest Request => new("acceptance", Actor, JsonSerializer.SerializeToElement(new
+        { statement = "I accept the pinned evidence.", basis = Array.Empty<string>(), self = Actor == Subject.By }), $"{Subject.Type}:{Subject.Id}:{Subject.ComputedHash}", WaitSeconds: 0);
 
         internal Fixture(IReadOnlyList<string>? required = null, bool device = true, bool release = false, bool multipleRepositories = false)
         {
+            Actor = Estate.OperatorId;
             Repository = Estate.Add("resource", Estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
             string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} }""";
             if (multipleRepositories)
@@ -1437,7 +1658,8 @@ public sealed class OperatorRecordTests
         internal string ParentOf(string head) => committed.Values.Single(c => c.Head == head).Basis;
         // The operator returns the clone to another branch, for example main after the pull request merged.
         internal void Switch(string name, string head) { branch = name; Head = head; }
-        private IEnumerable<string> Receipts() => fixture.Service.Session.Load().Records.Where(r => r.Type is "operation" or "ask").Select(r => r.ExpectedPath);
+        private IEnumerable<string> Receipts() => fixture.Service.Session.Load().Records
+            .Where(r => r.Type is "operation" or "ask" or "operator-request" or "operator-request-close").Select(r => r.ExpectedPath);
         private void Clean() { if (Dirty) throw new ProviderRefusedException("Other changes remain."); }
     }
 
