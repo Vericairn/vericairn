@@ -18,7 +18,7 @@ namespace Vericairn.Adapters.Git;
 /// hooks cannot change where or how a checked push goes. Only the declared remote's protocol is allowed, and the user's own
 /// configuration contributes only its credential helpers and the installation's TLS trust settings.
 /// </remarks>
-public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffProvider<IPushAdapter>
+public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffProvider<IPushAdapter>, IWorkflowPushSource
 {
     // Canonical names, as git config --get-regexp matches them: section and variable names in lower case.
     private const string Carried = @"^credential\.|^http\.(sslbackend|sslcainfo|sslcapath|schannelcheckrevoke|schannelusesslcainfo)$";

@@ -7,18 +7,17 @@ require 'psych'
 require 'set'
 require 'uri'
 
-# Parse YAML's syntax tree, not lines: quoted keys, flow mappings, folded values and reusable jobs
-# must receive the same check. Script bodies and comments are scalars, never workflow instructions.
+# The shared checked-push policy validates workflow YAML, allowed references and pins. CI-08 separately verifies
+# GitHub action identities and pins against the host. The documentation companion uses this script to capture
+# the workflow references and allow list retained with a build.
 module WorkflowActions
-  PIN = /\A[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-fA-F]{40}\z/
+  DOCKER = /\Adocker:\/\/[A-Za-z0-9][A-Za-z0-9.\/:_-]*@sha256:[0-9a-fA-F]{64}\z/
   OWNER = /\A(?:actions\/|github\/|NuGet\/login@)/
-  # CI-08: each entry records its owner's and repository's GitHub ids beside the action, so a repository deleted and
-  # re-created under the same name by another account, or a renamed or transferred one, no longer matches its entry.
-  ENTRY = /\A(?<action>\S+)(?:\s+owner=(?<owner_id>[1-9][0-9]{0,18})\s+repository=(?<repository_id>[1-9][0-9]{0,18}))?\z/
-  # A reusable workflow in this repository is checked like every other workflow here, so it needs no pin of its own.
-  LOCAL_WORKFLOW = /\A\.\/\.github\/workflows\/([A-Za-z0-9_-]+\.ya?ml)\z/
+  ENTRY = /\A(?<action>[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@(?<commit>[0-9a-fA-F]{40}))\s+owner=(?<owner_id>[1-9][0-9]{0,18})\s+repository=(?<repository_id>[1-9][0-9]{0,18})\z/
+  LOCAL_WORKFLOW = /\A\.\/\.github\/workflows\/([A-Za-z0-9_.-]*\.ya?ml)\z/
+  LOCAL_ACTION = /\A\.\/\.github\/actions\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\z/
 
-  # Every entry of actions.allow with its line, owner, repository, commit and recorded ids; errors for malformed ones.
+  # GitHub entries carry their line, owner, repository, commit and ids. Digest-only container entries have no GitHub ids.
   def self.entries(list, errors)
     allowed = Set.new
     owners = {}
@@ -28,13 +27,19 @@ module WorkflowActions
       text = line.split('#', 2).first.to_s.strip
       next if text.empty?
       entry = ENTRY.match(text)
-      action = entry ? entry[:action] : text.split(/\s+/).first
-      if !PIN.match?(action) || !allowed.add?(action)
-        errors << "actions.allow:#{index + 1}: invalid or duplicate full-SHA action: #{action}"
-      elsif !OWNER.match?(action)
+      action = DOCKER.match?(text) ? text : entry&.[](:action)
+      if action.nil?
+        errors << "actions.allow:#{index + 1}: record a full-SHA GitHub action with its ids or a container with a full SHA-256 digest."
+        next
+      end
+      unless allowed.add?(action)
+        errors << "actions.allow:#{index + 1}: duplicate pin: #{action}"
+        next
+      end
+      next if entry.nil?
+
+      if !OWNER.match?(action)
         errors << "actions.allow:#{index + 1}: action owner is not permitted: #{action}"
-      elsif entry.nil? || entry[:owner_id].nil?
-        errors << "actions.allow:#{index + 1}: record the owner and repository ids after the action as owner=<id> repository=<id>: #{action}"
       else
         owner, repository = action.split('@', 2).first.split('/', 3)
         name = "#{owner}/#{repository}".downcase
@@ -43,14 +48,14 @@ module WorkflowActions
         end
         owners[owner.downcase] = entry[:owner_id]
         repositories[name] = entry[:repository_id]
-        entries << { line: index + 1, action: action, owner: owner, repository: repository, commit: action.split('@', 2).last,
+        entries << { line: index + 1, owner: owner, repository: repository, commit: entry[:commit],
                      owner_id: Integer(entry[:owner_id], 10), repository_id: Integer(entry[:repository_id], 10) }
       end
     end
     [allowed, entries]
   end
 
-  def self.check(directory)
+  def self.check(directory, &observe)
     errors = []
     list = File.join(directory, 'actions.allow')
     return ['Missing actions.allow beside the workflows.'] unless File.file?(list)
@@ -59,31 +64,62 @@ module WorkflowActions
     files = Dir.glob(File.join(directory, '*.{yml,yaml}')).sort
     errors << 'No workflows found.' if files.empty?
     files.each do |path|
+      file = File.basename(path)
       begin
-        visit(Psych.parse_stream(File.read(path)), File.basename(path), allowed, errors, directory)
+        Psych.parse_stream(File.read(path)).children.each do |document|
+          visit(document, file, allowed, errors, directory, &observe)
+        end
       rescue Psych::Exception => e
-        errors << "#{File.basename(path)}: invalid YAML: #{e.message}"
+        errors << "#{file}: invalid YAML: #{e.message}"
       end
     end
     errors
   end
 
-  def self.visit(node, file, allowed, errors, directory)
-    if node.is_a?(Psych::Nodes::Mapping)
-      node.children.each_slice(2) do |key, value|
-        next unless key.is_a?(Psych::Nodes::Scalar) && key.value == 'uses'
-        action = value.is_a?(Psych::Nodes::Scalar) ? value.value : nil
-        local = action && LOCAL_WORKFLOW.match(action)
-        if local
-          errors << "#{file}:#{key.start_line + 1}: no workflow #{local[1]} beside this one." unless File.file?(File.join(directory, local[1]))
-        elsif action.nil? || !PIN.match?(action)
-          errors << "#{file}:#{key.start_line + 1}: uses must name an action pinned to a full commit SHA."
-        elsif !allowed.include?(action)
-          errors << "#{file}:#{key.start_line + 1}: action is not in actions.allow: #{action}"
-        end
+  def self.resolve(node, anchors)
+    node.is_a?(Psych::Nodes::Alias) ? anchors[node.anchor] : node
+  end
+
+  def self.fields(node, anchors)
+    mapping = resolve(node, anchors)
+    return {} unless mapping.is_a?(Psych::Nodes::Mapping)
+
+    mapping.children.each_slice(2).each_with_object({}) do |(key, value), fields|
+      name = resolve(key, anchors)
+      fields[name.value] = [key, resolve(value, anchors)] if name.is_a?(Psych::Nodes::Scalar)
+    end
+  end
+
+  def self.visit(document, file, allowed, errors, directory, &observe)
+    anchors = document.each_with_object({}) do |node, table|
+      table[node.anchor] = node if node.respond_to?(:anchor) && node.anchor && !node.is_a?(Psych::Nodes::Alias)
+    end
+    uses = []
+    step_lists = Set.new
+    _, jobs = fields(document.root, anchors)['jobs']
+    fields(jobs, anchors).values.map(&:last).uniq.each do |job|
+      definition = fields(job, anchors)
+      uses << definition['uses']
+      _, steps = definition['steps']
+      step_lists.add(steps) if steps.is_a?(Psych::Nodes::Sequence)
+    end
+    step_lists.each do |steps|
+      steps.children.each { |step| uses << fields(step, anchors)['uses'] }
+    end
+
+    uses.compact.uniq.each do |key, value|
+      action = value.is_a?(Psych::Nodes::Scalar) ? value.value : nil
+      line = key.start_line + 1
+      observe&.call(file, line, action) if action
+      workflow = action && LOCAL_WORKFLOW.match(action)
+      # The committed-tree policy checks local action manifests. The companion captures the workflow's reference.
+      local_action = action && LOCAL_ACTION.match?(action) && action.split('/').drop(1).none? { |part| part == '.' || part == '..' }
+      if workflow && !File.file?(File.join(directory, workflow[1]))
+        errors << "#{file}:#{line}: no workflow #{workflow[1]} beside this one."
+      elsif !workflow && !local_action && !allowed.include?(action)
+        errors << "#{file}:#{line}: uses must name an allowed pin or a local workflow or action."
       end
     end
-    (node.children || []).each { |child| visit(child, file, allowed, errors, directory) }
   end
 
   # CI-08: each entry's recorded ids against the repository GitHub serves under its name, and its pinned commit in that
@@ -140,10 +176,10 @@ if $PROGRAM_NAME == __FILE__
   if identities
     errors = WorkflowActions.check_identities(directory, WorkflowActions.method(:github))
     abort errors.join("\n") unless errors.empty?
-    puts "Every allowed action names the repository and owner GitHub serves under its recorded ids, and its pinned commit."
+    puts 'Every allowed GitHub action names the repository and owner served under its recorded ids, and its pinned commit.'
   else
     errors = WorkflowActions.check(directory)
     abort errors.join("\n") unless errors.empty?
-    puts 'Every workflow action is allowed and pinned to its declared full commit SHA.'
+    puts 'Every workflow reference names an allowed pin or a local workflow or action.'
   end
 end

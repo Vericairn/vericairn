@@ -167,21 +167,22 @@
       "vericairn.adapters.git": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Records": "[0.9.3-dev, )",
-          "Vericairn.Runtime": "[0.9.3-dev, )"
+          "Vericairn.Records": "[0.9.7-dev, )",
+          "Vericairn.Runtime": "[0.9.7-dev, )",
+          "YamlDotNet": "[16.3.0, )"
         }
       },
       "vericairn.mcp": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Protocol": "[0.9.3-dev, )"
+          "Vericairn.Protocol": "[0.9.7-dev, )"
         }
       },
       "vericairn.packs.software": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Records": "[0.9.3-dev, )",
-          "Vericairn.Runtime": "[0.9.3-dev, )"
+          "Vericairn.Records": "[0.9.7-dev, )",
+          "Vericairn.Runtime": "[0.9.7-dev, )"
         }
       },
       "vericairn.protocol": {
@@ -190,21 +191,21 @@
       "vericairn.providers.github": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Providers.GitHub.Releases": "[0.9.3-dev, )",
-          "Vericairn.Records": "[0.9.3-dev, )",
-          "Vericairn.Runtime": "[0.9.3-dev, )"
+          "Vericairn.Providers.GitHub.Releases": "[0.9.7-dev, )",
+          "Vericairn.Records": "[0.9.7-dev, )",
+          "Vericairn.Runtime": "[0.9.7-dev, )"
         }
       },
       "vericairn.providers.github.releases": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Records": "[0.9.3-dev, )"
+          "Vericairn.Records": "[0.9.7-dev, )"
         }
       },
       "vericairn.providers.nuget": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Runtime": "[0.9.3-dev, )"
+          "Vericairn.Runtime": "[0.9.7-dev, )"
         }
       },
       "vericairn.records": {
@@ -213,7 +214,7 @@
       "vericairn.records.tests": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Records": "[0.9.3-dev, )",
+          "Vericairn.Records": "[0.9.7-dev, )",
           "xunit.v3": "[4.0.3, )"
         }
       },
@@ -221,15 +222,15 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite": "[10.0.14, )",
-          "Vericairn.Protocol": "[0.9.3-dev, )",
-          "Vericairn.Records": "[0.9.3-dev, )"
+          "Vericairn.Protocol": "[0.9.7-dev, )",
+          "Vericairn.Records": "[0.9.7-dev, )"
         }
       },
       "vericairn.sdk": {
         "type": "Project",
         "dependencies": {
-          "Vericairn.Protocol": "[0.9.3-dev, )",
-          "Vericairn.Records": "[0.9.3-dev, )"
+          "Vericairn.Protocol": "[0.9.7-dev, )",
+          "Vericairn.Records": "[0.9.7-dev, )"
         }
       },
       "Microsoft.Data.Sqlite": {
@@ -242,6 +243,12 @@
           "SQLitePCLRaw.bundle_e_sqlite3": "2.1.13",
           "SQLitePCLRaw.core": "2.1.13"
         }
+      },
+      "YamlDotNet": {
+        "type": "CentralTransitive",
+        "requested": "[16.3.0, )",
+        "resolved": "16.3.0",
+        "contentHash": "SgMOdxbz8X65z8hraIs6hOEdnkH6hESTAIUa7viEngHOYaH+6q5XJmwr1+yb9vJpNQ19hCQY69xbFsLtXpobQA=="
       }
     }
   }

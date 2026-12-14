@@ -14,10 +14,13 @@ newer run of its branch exists, since a re-run joins the pull request's concurre
 It re-runs the failed jobs and the jobs that need them (ci-gate among them), so nothing a test decided is retried.
 
 Exit status: 0 when every job of the attempt that neither passed nor was skipped, ci-gate apart, is a runner failure (with
---rerun, re-run), 3 when not or when the run may not be re-run, 1 when GitHub could not be read.
+--rerun, re-run), 3 when not or when the run may not be re-run, 1 when GitHub could not be read. With --discover,
+judge recent completed failed first attempts of ci.yml, leaving merge queue groups to the queue script. This mode
+returns 0 after checking the candidates, or 1 if any candidate or the run list could not be read or a re-run failed.
 """
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import subprocess
@@ -29,6 +32,7 @@ SETUP_STEPS = frozenset({
     "Set up job",
     "Require the runner's .NET 11 runtime",
     "Restore (locked)",
+    "Restore the workflow policy tests (locked)",
     "Install a secret service",
     "Install gitleaks for the scanner's tests",
     "Install the pinned workflow linter",
@@ -44,6 +48,9 @@ RUNNER_ENDED = re.compile(r"exit code 137\b|lost communication with the server|r
 GATE = "ci-gate"
 SETTLED = ("success", "skipped")
 NOT_RETRYABLE = 3
+DISCOVERY_LIMIT = 20
+DISCOVERY_WINDOW = timedelta(minutes=30)
+RETRY_EVENTS = ("pull_request", "push", "workflow_dispatch")
 
 
 def is_setup(step):
@@ -126,16 +133,27 @@ def read_jobs(repository, run, attempt):
         page += 1
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repository", required=True, help="owner/name")
-    parser.add_argument("--run", required=True, type=int, help="The ci.yml run's id.")
-    parser.add_argument("--attempt", type=int, default=1, help="The attempt to judge; only a first attempt is ever re-run.")
-    parser.add_argument("--rerun", action="store_true", help="Re-run the failed jobs when every job that did not pass is a runner failure.")
-    args = parser.parse_args()
+def recent_failures(repository, now):
+    """Read one page of failures and take each eligible run ID at most once."""
+    runs = gh(f"repos/{repository}/actions/workflows/ci.yml/runs?status=failure&per_page={DISCOVERY_LIMIT}")
+    earliest = now - DISCOVERY_WINDOW
+    selected = {}
+    for run in runs["workflow_runs"][:DISCOVERY_LIMIT]:
+        identifier = run.get("id")
+        if type(identifier) is not int or identifier <= 0 or run.get("event") not in RETRY_EVENTS:
+            continue
+        if run.get("status") != "completed" or run.get("conclusion") != "failure" or run.get("run_attempt") != 1:
+            continue
+        updated = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
+        if earliest <= updated <= now:
+            selected[identifier] = None
+    return selected.keys()
+
+
+def judge(repository, run, attempt, rerun):
     try:
-        jobs = read_jobs(args.repository, args.run, args.attempt)
-        annotations = {job["id"]: [item.get("message") or "" for item in gh(f"repos/{args.repository}/check-runs/{job['id']}/annotations") or []]
+        jobs = read_jobs(repository, run, attempt)
+        annotations = {job["id"]: [item.get("message") or "" for item in gh(f"repos/{repository}/check-runs/{job['id']}/annotations") or []]
                        for job in jobs if job.get("conclusion") == "failure" and job.get("name") != GATE}
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         print(f"Not re-run: {error}")
@@ -146,12 +164,12 @@ def main():
     if not retry:
         print("Not re-run: a job that did not pass is not a runner failure.")
         return NOT_RETRYABLE
-    if args.attempt != 1:
-        print(f"Not re-run: attempt {args.attempt} is already the re-run.")
+    if attempt != 1:
+        print(f"Not re-run: attempt {attempt} is already the re-run.")
         return NOT_RETRYABLE
-    if args.rerun:
+    if rerun:
         try:
-            refused = still_current(args.repository, args.run, args.attempt)
+            refused = still_current(repository, run, attempt)
         except (RuntimeError, KeyError, TypeError, ValueError, IndexError) as error:
             print(f"Not re-run: {error}")
             return 1
@@ -159,15 +177,40 @@ def main():
             print(f"Not re-run: {refused}.")
             return NOT_RETRYABLE
         try:
-            subprocess.run(["gh", "api", "--method", "POST", f"repos/{args.repository}/actions/runs/{args.run}/rerun-failed-jobs"],
+            subprocess.run(["gh", "api", "--method", "POST", f"repos/{repository}/actions/runs/{run}/rerun-failed-jobs"],
                            check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as error:
             print(f"The re-run was refused: {error.stderr.strip()}")
             return 1
-        print(f"Re-ran the failed jobs of run {args.run} once.")
+        print(f"Re-ran the failed jobs of run {run} once.")
     else:
         print("Every job that neither passed nor was skipped, ci-gate apart, is a runner failure.")
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repository", required=True, help="owner/name")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--run", type=int, help="The ci.yml run's id.")
+    selection.add_argument("--discover", action="store_true", help="Check recent failed first attempts of ci.yml.")
+    parser.add_argument("--attempt", type=int, default=1, help="The attempt to judge; only a first attempt is ever re-run.")
+    parser.add_argument("--rerun", action="store_true", help="Re-run the failed jobs when every job that did not pass is a runner failure.")
+    args = parser.parse_args()
+    if not args.discover:
+        return judge(args.repository, args.run, args.attempt, args.rerun)
+
+    try:
+        runs = recent_failures(args.repository, datetime.now(timezone.utc))
+    except (RuntimeError, KeyError, AttributeError, TypeError, ValueError) as error:
+        print(f"Could not discover recent failed runs: {error}")
+        return 1
+    result = 0
+    for run in runs:
+        print(f"Checking ci.yml run {run}.")
+        if judge(args.repository, run, 1, args.rerun) == 1:
+            result = 1
+    return result
 
 
 if __name__ == "__main__":

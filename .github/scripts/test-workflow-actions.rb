@@ -2,51 +2,22 @@
 # Copyright (c) 2026 Jason Furr
 
 require 'tmpdir'
+require 'psych'
 require_relative 'check-workflow-actions'
 
 pin = 'actions/checkout@' + 'a' * 40
 ids = ' owner=44036562 repository=197814629'
+container = 'docker://registry.example.com/tools/image@sha256:' + 'b' * 64
+no_fetch = ->(_) { raise 'no GitHub lookup expected' }
 Dir.mktmpdir('workflow-actions') do |directory|
-  File.write(File.join(directory, 'actions.allow'), "# Approved exact revisions\n#{pin}#{ids} # v1.0.0\n")
-  path = File.join(directory, 'test.yaml')
-  cases = {
-    'block step' => ["jobs:\n  test:\n    steps:\n      - uses: #{pin}\n", true],
-    'flow and quoted key' => ["jobs: {test: {steps: [{'uses': '#{pin}'}]}}\n", true],
-    'folded value' => ["jobs:\n  test:\n    uses: >-\n      #{pin}\n", true],
-    'script is data' => ["jobs:\n  test:\n    steps:\n      - run: |\n          echo 'uses: unapproved/action@v1'\n# uses: ignored@v1\n", true],
-    'unlisted revision' => ["jobs: {test: {uses: 'actions/checkout@#{'b' * 40}'}}", false],
-    'unlisted action' => ["jobs: {test: {uses: 'other/action@#{'a' * 40}'}}", false],
-    'version tag' => ["jobs: {test: {uses: actions/checkout@v5}}", false],
-    'short hash' => ["jobs: {test: {uses: actions/checkout@aaaaaaa}}", false],
-    'expression' => ['jobs: {test: {uses: "${{ inputs.action }}"}}', false],
-    'local action' => ['jobs: {test: {uses: ./local}}', false],
-    'reusable workflow beside it' => ['jobs: {test: {uses: ./.github/workflows/test.yaml}}', true],
-    'missing reusable workflow' => ['jobs: {test: {uses: ./.github/workflows/other.yml}}', false],
-    'reusable workflow elsewhere' => ['jobs: {test: {uses: ./.github/workflows/../test.yaml}}', false],
-    'remote reusable workflow by tag' => ['jobs: {test: {uses: other/repo/.github/workflows/x.yml@v1}}', false],
-    'container action' => ['jobs: {test: {uses: "docker://image:latest"}}', false],
-    'alias value' => ["pin: &pin #{pin}\njobs: {test: {uses: *pin}}", false],
-    'hidden unlisted anchor' => ['steps: &steps [{uses: unapproved/action@v1}]' + "\njobs: {test: {steps: *steps}}", false],
-    'duplicate uses key' => ["jobs: {test: {uses: '#{pin}', uses: unapproved/action@v1}}", false],
-    'invalid YAML' => ['jobs: [', false],
-  }
-  cases.each do |name, (yaml, passes)|
-    File.write(path, yaml)
-    errors = WorkflowActions.check(directory)
-    raise "#{name}: expected #{passes ? 'pass' : 'failure'}, got #{errors.inspect}" unless errors.empty? == passes
-    puts "PASS #{name}"
-  end
-  File.write(path, "jobs: {test: {uses: '#{pin}'}}")
+  list_path = File.join(directory, 'actions.allow')
   ['other/action', 'actions-lookalike/checkout', 'NuGet/other', 'NuGet/login/other'].each do |action|
-    File.write(File.join(directory, 'actions.allow'), "#{pin}#{ids}\n#{action}@#{'a' * 40} owner=1 repository=2\n")
-    raise "Unpermitted owner passed: #{action}" if WorkflowActions.check(directory).empty?
+    File.write(list_path, "#{pin}#{ids}\n#{action}@#{'a' * 40} owner=1 repository=2\n")
+    raise "Unpermitted owner passed: #{action}" if WorkflowActions.check_identities(directory, no_fetch).empty?
+    puts "PASS unpermitted action #{action}"
   end
-  File.write(File.join(directory, 'actions.allow'), "#{pin}#{ids}\ngithub/codeql-action/init@#{'a' * 40} owner=9919 repository=3\nNuGet/login@#{'b' * 40} owner=968310 repository=4\n")
-  raise 'Permitted owners failed' unless WorkflowActions.check(directory).empty?
-  File.write(File.join(directory, 'actions.allow'), "actions/checkout@v5#{ids}\n")
-  raise 'Unpinned allow-list entry passed' if WorkflowActions.check(directory).empty?
 
-  # CI-08: every entry records its owner's and repository's ids, positive integers, the same for every entry of a repository.
+  # CI-08: every GitHub entry records its owner's and repository's ids, positive integers consistent across entries.
   {
     'ids missing' => "#{pin}\n",
     'repository id missing' => "#{pin} owner=44036562\n",
@@ -55,18 +26,25 @@ Dir.mktmpdir('workflow-actions') do |directory|
     'id not a number' => "#{pin} owner=actions repository=197814629\n",
     'ids only in a comment' => "#{pin} # owner=44036562 repository=197814629\n",
     'trailing text' => "#{pin}#{ids} extra\n",
+    'unpinned GitHub action' => "actions/checkout@v5#{ids}\n",
+    'unpinned container' => "docker://registry.example.com/tools/image:latest\n",
+    'container with GitHub ids' => "#{container}#{ids}\n",
+    'duplicate container digest' => "#{container}\n#{container}\n",
+    'duplicate GitHub pin' => "#{pin}#{ids}\n#{pin}#{ids}\n",
     'another revision with other repository id' => "#{pin}#{ids}\nactions/checkout@#{'c' * 40} owner=44036562 repository=5\n",
     'another action with other owner id' => "#{pin}#{ids}\nactions/cache@#{'c' * 40} owner=6 repository=7\n",
   }.each do |name, list|
-    File.write(File.join(directory, 'actions.allow'), list)
-    raise "#{name}: passed" if WorkflowActions.check(directory).empty?
+    File.write(list_path, list)
+    raise "#{name}: passed" if WorkflowActions.check_identities(directory, no_fetch).empty?
     puts "PASS #{name}"
   end
-  File.write(File.join(directory, 'actions.allow'), "#{pin}#{ids}\nactions/checkout@#{'c' * 40}#{ids}\nactions/cache@#{'d' * 40} owner=44036562 repository=8\n")
-  raise 'Consistent ids failed' unless WorkflowActions.check(directory).empty?
+
+  File.write(list_path, "#{container} # review an exact digest\n")
+  raise 'A digest-only container should need no GitHub lookup' unless WorkflowActions.check_identities(directory, no_fetch).empty?
+  puts 'PASS container digest needs no GitHub identity'
 
   # The live check compares the recorded ids with the repository GitHub serves under the name, then finds the pinned commit there.
-  File.write(File.join(directory, 'actions.allow'), "#{pin}#{ids}\n")
+  File.write(list_path, "#{container}\n#{pin}#{ids}\n")
   served = { 'full_name' => 'actions/checkout', 'id' => 197814629, 'owner' => { 'id' => 44036562 } }
   identity_cases = {
     'served as recorded' => [served, { 'sha' => 'a' * 40 }, true],
@@ -84,19 +62,33 @@ Dir.mktmpdir('workflow-actions') do |directory|
     end
     errors = WorkflowActions.check_identities(directory, fetch)
     raise "#{name}: expected #{passes ? 'pass' : 'failure'}, got #{errors.inspect}" unless errors.empty? == passes
-    raise "#{name}: asked #{asked.inspect}" unless asked.first == 'repos/actions/checkout'
+    expected = ['repos/actions/checkout']
+    expected << "repos/actions/checkout/commits/#{'a' * 40}" if repository == served
+    raise "#{name}: asked #{asked.inspect}" unless asked == expected
     puts "PASS identity #{name}"
   end
-  File.write(File.join(directory, 'actions.allow'), "#{pin}\n")
-  raise 'Identity check without ids passed' if WorkflowActions.check_identities(directory, ->(_) { raise 'no fetch expected' }).empty?
 
-  File.delete(File.join(directory, 'actions.allow'))
-  raise 'Missing allow-list passed' if WorkflowActions.check(directory).empty?
+  File.write(list_path, <<~LIST)
+    #{pin}#{ids}
+    actions/checkout@#{'c' * 40}#{ids}
+    actions/cache@#{'d' * 40} owner=44036562 repository=8
+    github/codeql-action/init@#{'e' * 40} owner=9919 repository=3
+    NuGet/login@#{'f' * 40} owner=968310 repository=4
+  LIST
+  repositories = {
+    'actions/checkout' => served,
+    'actions/cache' => { 'full_name' => 'actions/cache', 'id' => 8, 'owner' => { 'id' => 44036562 } },
+    'github/codeql-action' => { 'full_name' => 'github/codeql-action', 'id' => 3, 'owner' => { 'id' => 9919 } },
+    'NuGet/login' => { 'full_name' => 'NuGet/login', 'id' => 4, 'owner' => { 'id' => 968310 } },
+  }
+  fetch = ->(api) { api.include?('/commits/') ? { 'sha' => api.split('/').last } : repositories.fetch(api.delete_prefix('repos/')) }
+  raise 'Permitted GitHub owners with consistent ids failed' unless WorkflowActions.check_identities(directory, fetch).empty?
+  puts 'PASS permitted GitHub owners with consistent ids'
+
+  File.delete(list_path)
+  raise 'Missing allow-list passed' if WorkflowActions.check_identities(directory, no_fetch).empty?
+  puts 'PASS missing allow list'
 end
-
-errors = WorkflowActions.check(File.expand_path('../workflows', __dir__))
-raise errors.join("\n") unless errors.empty?
-puts 'PASS repository workflows'
 
 package = Psych.safe_load(File.read(File.expand_path('../workflows/package.yml', __dir__)))
 steps = package.fetch('jobs').fetch('package').fetch('steps')

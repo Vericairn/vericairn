@@ -1096,7 +1096,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, IPullRequestProvider
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, IPullRequestProvider, IWorkflowPushSource
     {
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();
@@ -1122,6 +1122,8 @@ public sealed class OperatorRecordGitTests : IDisposable
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
         public string? Observe(string directory, string remote, string branch) => pushed;
+        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) =>
+            ((IWorkflowPushSource)git).CheckWorkflowPolicy(directory, plan, allowList);
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
         public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);

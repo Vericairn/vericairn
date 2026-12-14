@@ -7,7 +7,7 @@ require 'json'
 STDOUT.binmode # Preserve LF bytes on every platform, including the Windows text-mode default.
 STDERR.set_encoding(Encoding::UTF_8)
 
-# Build adapter, not a second policy checker. Load FIX-13 unchanged and observe the visits it performs.
+# Load the build's retained parser and capture each workflow reference it observes.
 root, commit = ARGV
 abort 'An exact lowercase build commit is required.' unless commit&.match?(/\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/)
 # Dir.glob treats backslashes as escapes, including on Windows. Normalize before the checker and our own glob.
@@ -15,27 +15,14 @@ root = root.tr('\\', '/')
 parser = '.github/scripts/check-workflow-actions.rb'
 load File.join(root, parser)
 
-module CaptureWorkflowUses
-  attr_accessor :uses
-
-  # The checker's own further arguments pass through unchanged.
-  def visit(node, file, allowed, errors, *rest)
-    if node.is_a?(Psych::Nodes::Mapping)
-      node.children.each_slice(2) do |key, value|
-        next unless key.is_a?(Psych::Nodes::Scalar) && key.value == 'uses'
-        uses << { path: ".github/workflows/#{file}", line: key.start_line + 1, action: value.value } if value.is_a?(Psych::Nodes::Scalar)
-      end
-    end
-    super
-  end
-end
-WorkflowActions.singleton_class.prepend(CaptureWorkflowUses)
-WorkflowActions.uses = []
+uses = []
 directory = File.join(root, '.github/workflows')
-errors = WorkflowActions.check(directory)
+errors = WorkflowActions.check(directory) do |file, line, action|
+  uses << { path: ".github/workflows/#{file}", line: line, action: action }
+end
 abort errors.join("\n") unless errors.empty?
 allow_path = '.github/workflows/actions.allow'
-# From CI-08 an entry records its owner and repository ids after the action; the report lists the actions at their commits.
+# The report lists each pin. GitHub entries also record owner and repository ids in the allow list.
 allowed = File.readlines(File.join(root, allow_path)).map { |line| line.split('#', 2).first.to_s.strip.split(/\s+/).first }.compact
 paths = [parser, allow_path] + Dir.glob(File.join(directory, '*.{yml,yaml}')).map { |p| ".github/workflows/#{File.basename(p)}" }
 sources = paths.sort.map do |path|
@@ -44,4 +31,4 @@ sources = paths.sort.map do |path|
   { path: path, hash: "sha256:#{Digest::SHA256.file(full).hexdigest}" }
 end
 puts JSON.pretty_generate({ format: 'vericairn.workflow-inputs/1', commit: commit, sources: sources,
-                            allowed: allowed.sort, uses: WorkflowActions.uses.sort_by { |u| [u[:path], u[:line]] } })
+                            allowed: allowed.sort, uses: uses.sort_by { |u| [u[:path], u[:line]] } })

@@ -339,7 +339,7 @@ public sealed class ChangesDeadlineCommandTests
         }
     }
 
-    private sealed class StandInPushAdapter : IPushAdapter
+    private sealed class StandInPushAdapter : IPushAdapter, IWorkflowPushSource
     {
         private static readonly string Basis = new('b', 40);
         private string? remoteHead;
@@ -354,5 +354,7 @@ public sealed class ChangesDeadlineCommandTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) => remoteHead = plan.Head;
 
         public string? Observe(string directory, string remote, string branch) => remoteHead;
+
+        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) => null;
     }
 }

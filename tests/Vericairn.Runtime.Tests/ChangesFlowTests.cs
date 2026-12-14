@@ -125,6 +125,92 @@ public sealed class ChangesFlowTests
     }
 
     [Fact]
+    public void WorkflowPolicyFailureStopsTheExactPushBeforeDispatch()
+    {
+        using var f = new Fixture();
+        f.Adapter.WorkflowCheck = () => "The workflow declares write-all permissions.";
+
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Equal("change.workflow-policy", refused.Problem?.Code);
+        Assert.Contains("write-all", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Null(f.Adapter.RemoteHead);
+        (string directory, PushPlan plan, string allowList) = Assert.Single(f.Adapter.WorkflowChecks);
+        Assert.Equal(f.Estate.Root, directory);
+        Assert.Equal(Head, plan.Head);
+        Assert.Equal(Basis + ".." + Head, plan.Range);
+        Assert.Equal(".github/workflows/actions.allow", allowList);
+        RecordEnvelope operation = f.Current("change-push");
+        Assert.Equal("known-failure", EstateModel.BodyString(operation, "status"));
+        Assert.False(operation.Body.TryGetProperty("dispatchedAt", out _));
+        Assert.Equal("The workflow policy did not pass. Nothing was pushed.", operation.Body.GetProperty("observed").GetProperty("summary").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, ".github/workflows/actions.allow")]
+    [InlineData(".github/policy/allowed-actions", ".github/policy/allowed-actions")]
+    public void CheckedPushUsesTheSelectedDeclarationWorkflowAllowList(string? configured, string expected)
+    {
+        using var f = new Fixture();
+        JsonObject selected = f.OtherEntry();
+        if (configured is not null)
+            selected["settings"] = new JsonObject { ["workflows"] = new JsonObject { ["allowList"] = configured } };
+        string product = f.Declare(f.Product, f.Entry("code"), selected);
+
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "tools" });
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(expected, Assert.Single(f.Adapter.WorkflowChecks).AllowList);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void CheckedPushHonorsAWorkflowOptOutWithARecordedDecision()
+    {
+        using var f = new Fixture();
+        f.Adapter.WorkflowCheck = () => "The workflow policy would refuse the push.";
+        Assert.Equal("change.workflow-policy", f.Service.ExerciseCheckedPush(f.Push).Problem?.Code);
+        RecordEnvelope decision = f.Estate.Add("decision", f.Estate.OperatorId, $$"""
+            {"title":"Workflow exception","statement":"Allow pushes without workflow checks.","summary":"Recorded opt-out.",
+             "synthesis":"Use a separately checked CI service.","effects":["Allow the workflow policy opt-out."],"affects":[],
+             "decidedBy":"{{f.Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":[]}
+            """);
+        JsonObject entry = f.Entry("code");
+        entry["settings"] = new JsonObject { ["workflows"] = "none" };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "workflows", ["reason"] = "A separate CI service checks the workflows.", ["decision"] = decision.Id,
+        });
+        string product = f.Declare(f.Product, entry);
+
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Single(f.Adapter.WorkflowChecks);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckedPushRefusesWhenTheWorkflowPolicyCannotReadTheRange(bool supported)
+    {
+        using var f = new Fixture();
+        if (supported) f.Adapter.WorkflowCheck = () => throw new ProviderRefusedException("The workflow tree is unavailable.");
+        else f.Service.Providers.PushAdapter = new PushWithoutWorkflowSource(f.Adapter);
+
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.False(result.Ok);
+        Assert.Equal("change.workflow-policy", result.Problem?.Code);
+        Assert.Contains("exact push range and committed head", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
     public void EveryMutationRequiresAnExplicitSelectionWhenThereAreTwoEntries()
     {
         using var f = new Fixture();
@@ -1474,7 +1560,7 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushGuardAdapter
+    internal sealed class TestPushAdapter : IPushGuardAdapter, IWorkflowPushSource
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
@@ -1578,6 +1664,25 @@ public sealed class ChangesFlowTests
             Assert.True(commit == plan.Head || commit == plan.TargetHead);
             return Files.TryGetValue((commit, path), out string? text) ? text : null;
         }
+        internal Func<string?>? WorkflowCheck { get; set; }
+        internal List<(string Directory, PushPlan Plan, string AllowList)> WorkflowChecks { get; } = [];
+        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList)
+        {
+            WorkflowChecks.Add((directory, plan, allowList));
+            return WorkflowCheck?.Invoke();
+        }
+    }
+
+    private sealed class PushWithoutWorkflowSource(TestPushAdapter adapter) : IPushAdapter
+    {
+        public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
+            adapter.Prepare(directory, remote, branch, target, head);
+        public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded) =>
+            adapter.Prepare(directory, remote, branch, target, head, recorded);
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => adapter.Push(directory, remote, plan, scan);
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) =>
+            adapter.Push(directory, remote, plan, scan, recorded);
+        public string? Observe(string directory, string remote, string branch) => adapter.Observe(directory, remote, branch);
     }
 
     internal sealed class ControlledProvider : IPullRequestProvider

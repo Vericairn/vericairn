@@ -157,6 +157,15 @@ public sealed partial class EstateService
             lock (gate) disclosures = session.Load();
             RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
             RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
+            BeforeDispatch(claim, "checking the push's workflow policy");
+            if (WorkflowPushPolicy.Check(adapter, directory, plan, claim.Configuration.Declaration) is string workflowFailure)
+            {
+                const string summary = "The workflow policy did not pass. Nothing was pushed.";
+                ChangeResponse refused = TryFinishChange(claim, "known-failure", summary, $"{workflowFailure} Nothing was pushed.");
+                return refused.Status == "known-failure"
+                    ? refused with { Problem = new("change.workflow-policy", refused.Message, []) }
+                    : refused;
+            }
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
 

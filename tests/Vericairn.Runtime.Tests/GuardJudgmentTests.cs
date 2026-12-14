@@ -48,6 +48,29 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void TheGuardChecksTheExactUpdateUsingTheSelectedWorkflowAllowList()
+    {
+        using var f = new Fixture();
+        JsonObject tools = f.OtherEntry();
+        const string allowList = "policy/workflow-actions";
+        tools["settings"] = new JsonObject { ["workflows"] = new JsonObject { ["allowList"] = allowList } };
+        f.Declare(f.Product, f.Entry("code"), tools);
+        string repository = tools["repository"]!.GetValue<string>();
+        string remote = f.Provider.PushRemote("Example/tools");
+        f.Adapter.WorkflowCheck = () => "The declared allow list does not include an action.";
+
+        var refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"), repository, remote));
+
+        Assert.Equal("guard.workflow", refusal.Code);
+        Assert.Contains(Head, refusal.Message, StringComparison.Ordinal);
+        var check = Assert.Single(f.Adapter.WorkflowChecks);
+        Assert.Equal(allowList, check.AllowList);
+        Assert.Equal(Head, check.Plan.Head);
+        Assert.Equal(Basis + ".." + Head, check.Plan.Range);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
     public void AnUndeclaredRepositoryUsesTheDefaultBranchObservedAtItsRemote()
     {
         using var f = new Fixture();

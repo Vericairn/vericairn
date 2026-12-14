@@ -94,8 +94,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the workflow action allow-list and full commit pins
-        run: ruby .github/scripts/check-workflow-actions.rb
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        timeout-minutes: 10
+        with:
+          global-json-file: global.json
+      - name: Restore the workflow policy tests (locked)
+        timeout-minutes: 10
+        run: dotnet restore tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --locked-mode
+      - name: Check workflows with the checked-push policy
+        run: >-
+          dotnet test --project tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --configuration Release --no-restore
+          -- --filter-class Vericairn.Runtime.Tests.WorkflowPolicyCheckoutTests
       - name: Check the surface coverage declarations
         run: python3 tools/surface_coverage.py --declarations-only
       - name: Check each allowed action's owner and repository ids and its pinned commit at GitHub
@@ -104,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ruby .github/scripts/check-workflow-actions.rb --identities
-      - name: Test workflow policy and package verification
+      - name: Test action identity and package verification
         run: |
           ruby .github/scripts/test-workflow-actions.rb
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'

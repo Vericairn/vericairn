@@ -42,13 +42,16 @@ internal sealed class GitBlobBatch : IDisposable
     }
 
     /// <summary>Starts the reader in the clone, or returns null when git cannot start there.</summary>
-    internal static GitBlobBatch? Start(string clone, GitHardening? view = null)
+    internal static GitBlobBatch? Start(string clone, GitHardening? view = null, bool forPush = false)
     {
         GitHardening? owned = null;
         try
         {
             view ??= owned = GitHardening.Create();
-            ProcessStartInfo info = GitFileSource.StartInfo(clone, view, ["cat-file", "--batch"]);
+            // Pushes already resolve the exact commit through these arguments, including from linked worktrees.
+            // Use the same object store for their blobs. Other readers still use the isolated acquisition view.
+            ProcessStartInfo info = forPush ? GitPushAdapter.Local(clone, view, ["cat-file", "--batch"])
+                : GitFileSource.StartInfo(clone, view, ["cat-file", "--batch"]);
             info.RedirectStandardInput = true;
             return new(GitFileSource.Start(info), owned);
         }

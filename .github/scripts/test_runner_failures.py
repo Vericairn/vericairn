@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jason Furr
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -133,13 +134,15 @@ FAKE = textwrap.dedent('''\
     if scenario.get("broken"):
         sys.stderr.write("HTTP 502"); sys.exit(1)
     if "/jobs?" in route:
+        open(os.path.join(state, "judged"), "a").write(route + "\\n")
         print(json.dumps({"total_count": len(scenario["jobs"]), "jobs": scenario["jobs"]})); sys.exit(0)
     if "/check-runs/" in route:
         identifier = route.split("/check-runs/")[1].split("/")[0]
         print(json.dumps([{"message": message} for message in scenario["annotations"].get(identifier, [])])); sys.exit(0)
     if "/actions/workflows/" in route:
         open(os.path.join(state, "listed"), "a").write(route + "\\n")
-        print(json.dumps({"workflow_runs": [{"id": scenario.get("newest", 42)}]})); sys.exit(0)
+        runs = scenario["discover"] if "/workflows/ci.yml/" in route else [{"id": scenario.get("newest", 42)}]
+        print(json.dumps({"workflow_runs": runs})); sys.exit(0)
     run = {"id": 42, "status": "completed", "run_attempt": 1, "event": "push", "head_branch": "main", "workflow_id": 7}
     run.update(scenario.get("run", {}))
     print(json.dumps(run))
@@ -159,10 +162,11 @@ class ScriptTests(unittest.TestCase):
     def run_script(self, scenario, *arguments):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
         reruns = self.root / "reruns"
-        if reruns.exists():
-            reruns.unlink()
+        for name in ("reruns", "judged", "listed"):
+            (self.root / name).unlink(missing_ok=True)
+        selection = [] if "--discover" in arguments else ["--run", "42"]
         env = dict(os.environ, FAKE_STATE=str(self.root), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"])
-        result = subprocess.run([sys.executable, str(SCRIPT), "--repository", "example/repo", "--run", "42", *arguments],
+        result = subprocess.run([sys.executable, str(SCRIPT), "--repository", "example/repo", *selection, *arguments],
                                 env=env, capture_output=True, text=True)
         return result.returncode, result.stdout, reruns.read_text().splitlines() if reruns.exists() else []
 
@@ -211,6 +215,52 @@ class ScriptTests(unittest.TestCase):
         code, out, reruns = self.run_script({"broken": True}, "--rerun")
         self.assertEqual((1, []), (code, reruns))
         self.assertIn("Not re-run", out)
+
+
+    def test_discovery_judges_only_recent_failed_first_attempts_of_ci(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        recent = {"status": "completed", "conclusion": "failure", "run_attempt": 1, "event": "push", "updated_at": stamp}
+        old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        scenario = {"jobs": [job(7, "remote-ios", build_test("Restore (locked)"))], "annotations": {"7": [LOST]},
+                    "discover": [
+                        dict(recent, id=42), dict(recent, id=42), dict(recent, id=43, event="workflow_dispatch"),
+                        dict(recent, id=44, run_attempt=2), dict(recent, id=45, event="merge_group"),
+                        dict(recent, id=46, updated_at=old), dict(recent, id=47, status="in_progress"),
+                        dict(recent, id=48, conclusion="success"), dict(recent, id="49"),
+                    ]}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun")
+        self.assertEqual(0, code, out)
+        self.assertEqual([f"repos/example/repo/actions/runs/{run}/rerun-failed-jobs" for run in (42, 43)], reruns)
+        self.assertEqual([f"repos/example/repo/actions/runs/{run}/attempts/1/jobs?per_page=100&page=1" for run in (42, 43)],
+                         (self.root / "judged").read_text().splitlines())
+        self.assertEqual(["repos/example/repo/actions/workflows/ci.yml/runs?status=failure&per_page=20"],
+                         (self.root / "listed").read_text().splitlines())
+
+    def test_discovery_is_bounded(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        next_run = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1, "event": "push", "updated_at": stamp}
+        scenario = {"discover": [dict(next_run, event="merge_group")] * 20 + [next_run]}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun")
+        self.assertEqual((0, []), (code, reruns), out)
+        self.assertFalse((self.root / "judged").exists())
+
+    def test_discovery_keeps_the_verdict_and_newer_pull_request_check(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        discovered = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                      "event": "pull_request", "updated_at": stamp}
+        scenario = {"annotations": {"7": [LOST]}, "discover": [discovered],
+                    "run": {"event": "pull_request", "head_branch": "work/newer"}, "newest": 43}
+        for ended, reason in (("Build", "not a runner failure"), ("Restore (locked)", "run 43 is newer")):
+            with self.subTest(ended=ended):
+                code, out, reruns = self.run_script(dict(scenario, jobs=[job(7, "build-test", build_test(ended))]),
+                                                    "--discover", "--rerun")
+                self.assertEqual((0, []), (code, reruns), out)
+                self.assertIn(reason, out)
+
+    def test_an_unreadable_discovery_reruns_nothing(self):
+        code, out, reruns = self.run_script({"broken": True}, "--discover", "--rerun")
+        self.assertEqual((1, []), (code, reruns))
+        self.assertIn("Could not discover recent failed runs", out)
 
 
 if __name__ == "__main__":

@@ -4,10 +4,12 @@
 using System.Diagnostics;
 using System.Text;
 using Vericairn.Adapters.Git;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -386,6 +388,69 @@ public sealed partial class LocalPushTests
         Assert.False(scanned);
         Assert.Equal("known-failure", result.Status);
         Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Theory]
+    [InlineData("pull_request_target", "forbidden trigger")]
+    [InlineData("push", "full commit SHA")]
+    public void TheGuardCheckedPushAndCiJudgeTheSameCommittedWorkflow(string trigger, string diagnostic)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        const string relativeAllowList = ".github/workflows/actions.allow";
+        const string relativeWorkflow = ".github/workflows/build.yml";
+        string workflow = Path.Combine(repository, relativeWorkflow);
+        Directory.CreateDirectory(Path.GetDirectoryName(workflow)!);
+        string pin = new('a', 40);
+        File.WriteAllText(Path.Combine(repository, relativeAllowList), $"example/action@{pin}\n");
+        Git(repository, "add", "--", relativeAllowList);
+        Git(repository, "commit", "-m", "Approve one action");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        string badPin = trigger == "push" ? "v1" : pin;
+        File.WriteAllText(workflow, Workflow(trigger, badPin));
+        Git(repository, "add", "--", relativeWorkflow);
+        Git(repository, "commit", "-m", "Add a workflow that does not pass policy");
+        string bad = Git(repository, "rev-parse", "HEAD");
+        File.WriteAllText(workflow, Workflow("push", pin));
+
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        fixture.Provider.Remote = remote;
+        var adapter = Adapter();
+        fixture.Service.Providers.PushAdapter = adapter;
+        string resource = fixture.Entry("code")["repository"]!.GetValue<string>();
+        using EstateService guard = EstateService.OpenReadOnly(fixture.Estate.Root);
+        guard.Providers = fixture.Service.Providers;
+
+        ChangeResponse refused = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = bad });
+        Assert.Equal("change.workflow-policy", refused.Problem?.Code);
+        Assert.Contains(diagnostic, refused.Message, StringComparison.OrdinalIgnoreCase);
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() =>
+            guard.ChangesGuard(resource, repository, remote, [RefUpdate("refs/heads/work/change", bad, null)],
+                TestContext.Current.CancellationToken));
+        Assert.Equal("guard.workflow", refusal.Code);
+        Assert.Contains(diagnostic, refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(diagnostic, adapter.CheckWorkflowTree(repository, bad, relativeAllowList), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        Git(repository, "add", "--", relativeWorkflow);
+        Git(repository, "commit", "-m", "Use a permitted trigger and exact allowed pin");
+        string good = Git(repository, "rev-parse", "HEAD");
+        Assert.Null(adapter.CheckWorkflowTree(repository, good, relativeAllowList));
+        Assert.Empty(guard.ChangesGuard(resource, repository, remote, [RefUpdate("refs/heads/work/change", good, null)],
+            TestContext.Current.CancellationToken));
+        ChangeResponse accepted = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = good });
+        Assert.True(accepted.Ok, accepted.Message);
+        Assert.Equal(good, Git(remote, "rev-parse", "refs/heads/work/change"));
+
+        static string Workflow(string workflowTrigger, string actionPin) => $$"""
+            on: {{workflowTrigger}}
+            permissions: {}
+            jobs:
+              check:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: example/action@{{actionPin}}
+            """;
     }
 
     private (string Basis, string First, string Second) GuardHistory()

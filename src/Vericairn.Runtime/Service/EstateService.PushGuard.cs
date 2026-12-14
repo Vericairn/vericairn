@@ -99,6 +99,10 @@ public sealed partial class EstateService
             {
                 throw new GuardRefusedException("guard.disclosure", $"Commit `{plan.Head}`. {error.Message}");
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (WorkflowPushPolicy.Check(adapter, directory, plan, declaration?.Entry) is string workflowFailure)
+                throw new GuardRefusedException("guard.workflow", $"Commit `{plan.Head}`. {workflowFailure}");
         }
         cancellationToken.ThrowIfCancellationRequested();
         return warnings;

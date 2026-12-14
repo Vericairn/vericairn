@@ -41,23 +41,30 @@ class CompanionWorkflowTests < Minitest::Test
       FileUtils.cp(File.expand_path('../.github/scripts/check-workflow-actions.rb', __dir__), File.join(root, '.github/scripts'))
       commit = 'a' * 40
       action = "actions/example@#{commit}"
-      File.write(File.join(workflows, 'actions.allow'), "#{action} owner=1 repository=2 # fixture\n")
+      container = 'docker://registry.example.com/example@sha256:' + 'b' * 64
+      local = './.github/actions/example'
+      File.write(File.join(workflows, 'actions.allow'), "#{action} owner=1 repository=2 # fixture\n#{container}\n")
       File.write(File.join(workflows, 'ci.yml'), <<~YAML)
         jobs:
           build:
             steps:
               - {'uses': '#{action}'}
-              - uses: >-
+              - uses: &pin >-
                   #{action}
               - run: |
                   uses: fake/action@main
+              - uses: *pin
+              - uses: #{container}
+              - uses: #{local}
+                with:
+                  uses: an application input
       YAML
       output, error, status = Open3.capture3('ruby', File.expand_path('../tools/Vericairn.DocsTool/workflow-inputs.rb', __dir__), root, commit)
       assert status.success?, error
       document = JSON.parse(output)
-      assert_equal [action], document.fetch('allowed')
-      assert_equal [4, 5], document.fetch('uses').map { |u| u.fetch('line') }
-      assert_equal [action, action], document.fetch('uses').map { |u| u.fetch('action') }
+      assert_equal [action, container], document.fetch('allowed')
+      assert_equal [4, 5, 9, 10, 11], document.fetch('uses').map { |u| u.fetch('line') }
+      assert_equal [action, action, action, container, local], document.fetch('uses').map { |u| u.fetch('action') }
       document.fetch('sources').each do |source|
         assert_equal "sha256:#{Digest::SHA256.file(File.join(root, source.fetch('path'))).hexdigest}", source.fetch('hash')
       end

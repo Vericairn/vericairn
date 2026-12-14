@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class WorkflowPolicyCheckoutTests
+{
+    private const string AllowList = ".github/workflows/actions.allow";
+    private const string WorkflowFile = ".github/workflows/check.yml";
+    private const string LocalWorkflowFile = ".github/workflows/reusable.yaml";
+    private const string CompositeFile = ".github/actions/prepare/action.yml";
+    private const string ValidWorkflow = "on: push\npermissions: {}\njobs: {}\n";
+    private const string ForbiddenWorkflow = "on: workflow_run\npermissions: {}\njobs: {}\n";
+
+    [Fact]
+    public void ProductCheckoutUsesTheSamePolicyAsAPush()
+    {
+        string? checkout = AppContext.BaseDirectory;
+        while (checkout is not null && !File.Exists(Path.Combine(checkout, "Vericairn.slnx")))
+            checkout = Path.GetDirectoryName(checkout);
+        Assert.NotNull(checkout);
+        string head = GitHistory.Run(checkout, "rev-parse", "--verify", "HEAD^{commit}").Trim();
+        string policyJob = GitHistory.Run(checkout, "show", head + ":.github/workflows/ci.yml");
+        Assert.Contains("  workflow-policy:", policyJob, StringComparison.Ordinal);
+        string? finding = new GitPushAdapter().CheckWorkflowTree(checkout, head, AllowList);
+        Assert.True(finding is null, finding);
+    }
+
+    [Theory]
+    [InlineData("pull_request_target")]
+    [InlineData("workflow_run")]
+    [InlineData("[push, pull_request_target]")]
+    [InlineData("[push, 'workflow_run']")]
+    [InlineData("{push: {}, pull_request_target: {}}")]
+    [InlineData("\n  push: {}\n  'workflow_run': {workflows: [Build]}")]
+    public void EveryTriggerSyntaxRefusesForbiddenEvents(string events)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Safe triggers", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Forbidden trigger", Blob(WorkflowFile, $"'on': {events}\npermissions: {{}}\njobs: {{}}\n"));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains("forbidden trigger", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(repo.Tree(1), repo.Push(0, 1));
+    }
+
+    [Theory]
+    [InlineData("on: push\njobs: {}\n", "top-level permissions")]
+    [InlineData("on: push\npermissions: 'write-all'\njobs: {}\n", "write-all")]
+    [InlineData("on: push\npermissions: read-all\njobs: {build: {permissions: write-all}}\n", "write-all")]
+    public void WorkflowPermissionsMustBeExplicitAndCannotGrantWriteAll(string workflow, string diagnostic)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Explicit permissions", Blob(AllowList, ""), Blob(WorkflowFile, "on: push\npermissions: {contents: write}\njobs: {}\n"));
+            history.Commit("Forbidden permissions", Blob(WorkflowFile, workflow));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains(diagnostic, repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("on: [push\npermissions: {}\n")]
+    [InlineData("on: push\non: workflow_run\npermissions: {}\n")]
+    [InlineData("on: push\npermissions: {}\npermissions: write-all\n")]
+    [InlineData("on: push\npermissions: {}\njobs: {build: {uses: first, uses: second}}\n")]
+    [InlineData("on: *missing\npermissions: {}\n")]
+    [InlineData("on: &loop [*loop]\npermissions: {}\n")]
+    [InlineData("on: push\npermissions: {}\n---\non: workflow_run\npermissions: {}\n")]
+    public void MalformedOrAmbiguousYamlRefusesThePush(string workflow)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Unambiguous workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Ambiguous workflow", Blob(WorkflowFile, workflow));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.NotNull(repo.Push(0, 1));
+    }
+
+    [Fact]
+    public void AliasedValuesReceiveTheSameCheckAndScriptTextIsIgnored()
+    {
+        const string safe = """
+            name: &event push
+            on: *event
+            permissions: read-all
+            jobs:
+              run:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: |
+                      echo 'uses: example/action@main'
+                      echo 'permissions: write-all'
+                      echo 'on: workflow_run'
+            # uses: example/action@main
+            """;
+        string sha = new('a', 40);
+        string action = "example/action@" + sha;
+        string safeAction = "name: &action " + action + "\n" + ActionWorkflow("*action");
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Alias of a safe trigger", Blob(AllowList, action + "\n"), Blob(WorkflowFile, safe));
+            history.Commit("Alias of a forbidden trigger", Blob(WorkflowFile, safe.Replace("&event push", "&event workflow_run", StringComparison.Ordinal)));
+            history.Commit("Alias of a pinned action", Blob(WorkflowFile, safeAction));
+            history.Commit("Alias of an unpinned action", Blob(WorkflowFile, safeAction.Replace(sha, "main", StringComparison.Ordinal)));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains("forbidden trigger", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(repo.Push(1, 2));
+        Assert.Contains("full commit SHA", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ActionsAndReusableWorkflowsRequireTheirExactAllowListedFullCommit()
+    {
+        string sha = new('a', 40);
+        string other = new('b', 40);
+        string action = "example/actions/build@" + sha;
+        string reusable = "example/workflows/.github/workflows/check.yml@" + sha;
+        string list = action + " # first-party fixture\n" + reusable + "\n";
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Pinned step", Blob(AllowList, list), Blob(WorkflowFile, ActionWorkflow(action)));
+            history.Commit("Pinned reusable workflow", Blob(WorkflowFile, ReusableWorkflow(reusable)));
+            history.Commit("Short commit", Blob(WorkflowFile, ActionWorkflow("example/actions/build@" + sha[..39])));
+            history.Commit("Unlisted commit", Blob(WorkflowFile, ActionWorkflow("example/actions/build@" + other)));
+            history.Commit("Unlisted reusable workflow", Blob(WorkflowFile, ReusableWorkflow(reusable.Replace(sha, other, StringComparison.Ordinal))));
+            history.Commit("Different action path", Blob(WorkflowFile, ActionWorkflow(action.Replace("/build@", "/release@", StringComparison.Ordinal))));
+            history.Commit("Expressions do not name one commit", Blob(WorkflowFile, ActionWorkflow("'example/actions/build@${{ inputs.ref }}'")));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Null(repo.Push(0, 1));
+        Assert.Contains("full commit SHA", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("allow list", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("allow list", repo.Push(3, 4), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("allow list", repo.Push(4, 5), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("full commit SHA", repo.Push(5, 6), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QuotedFlowAndFoldedUsesReceiveTheSamePinCheck()
+    {
+        string allowed = "example/action@" + new string('a', 40);
+        string folded = "on: [push]\npermissions: {}\njobs:\n  build:\n    uses: >-\n      " + allowed + "\n";
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Allowed quoted uses in a flow mapping", Blob(AllowList, allowed + "\n"), Blob(WorkflowFile, ReusableWorkflow(allowed)));
+            history.Commit("Allowed folded uses", Blob(WorkflowFile, folded));
+            history.Commit("Unlisted folded uses", Blob(WorkflowFile, folded.Replace("example/action", "example/other", StringComparison.Ordinal)));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Null(repo.Push(0, 1));
+        Assert.Contains("allow list", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AContainerActionRequiresAnExactAllowListedDigest()
+    {
+        const string image = "docker://registry.example.invalid/team/tool";
+        string pin = "@sha256:" + new string('a', 64);
+        string exact = image + pin;
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Pinned image", Blob(AllowList, exact + "\n"), Blob(WorkflowFile, ActionWorkflow(exact)));
+            history.Commit("Tagged image", Blob(WorkflowFile, ActionWorkflow(image + ":stable")));
+            history.Commit("Short digest", Blob(WorkflowFile, ActionWorkflow(exact[..^1])));
+            history.Commit("Different registry image", Blob(WorkflowFile, ActionWorkflow(image + "-other" + pin)));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains("digest", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("digest", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("allow list", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void LocalReusableWorkflowsAndCompositeActionsAreCheckedTransitively()
+    {
+        string action = "example/action@" + new string('a', 40);
+        string validReusable = ActionWorkflow("./.github/actions/prepare").Replace("on: push", "on: workflow_call", StringComparison.Ordinal);
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Local workflow calls local action", Blob(AllowList, action + "\n"),
+                Blob(WorkflowFile, ReusableWorkflow("./" + LocalWorkflowFile)), Blob(LocalWorkflowFile, validReusable), Blob(CompositeFile, Composite(action)));
+            history.Commit("Composite references an unlisted action", Blob(CompositeFile, Composite(action.Replace("example/action", "example/other", StringComparison.Ordinal))));
+            history.Commit("Reusable workflow changes its trigger", Blob(CompositeFile, Composite(action)),
+                Blob(LocalWorkflowFile, validReusable.Replace("workflow_call", "workflow_run", StringComparison.Ordinal)));
+            history.Commit("Referenced action is missing", [CompositeFile], Blob(LocalWorkflowFile, validReusable));
+            history.Commit("Referenced workflow is missing", [LocalWorkflowFile], Blob(CompositeFile, Composite(action)));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains("allow list", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("forbidden trigger", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("local", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("local", repo.Push(3, 4), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("./elsewhere")]
+    [InlineData("./.github/workflows/../workflows/reusable.yaml")]
+    [InlineData("./.github/actions/prepare/../prepare")]
+    public void ALocalReferenceCannotLeaveOrTraverseItsPolicyDirectory(string reference)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Local policy files", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow),
+                Blob(LocalWorkflowFile, "on: workflow_call\npermissions: {}\njobs: {}\n"),
+                Blob(CompositeFile, "runs: {using: composite, steps: [{run: 'echo safe', shell: bash}]}\n"),
+                Blob("elsewhere/action.yml", "runs: {using: composite, steps: [{run: 'echo safe', shell: bash}]}\n"));
+            history.Commit("Unsupported local path", Blob(WorkflowFile, ActionWorkflow(reference)));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Contains("local", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void OnlyActionReferencesAreCheckedAndLocalNonCompositeActionsAreAllowed()
+    {
+        const string workflow = """
+            on:
+              workflow_dispatch:
+                inputs:
+                  uses:
+                    type: string
+            permissions: {}
+            jobs:
+              prepare:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: ./.github/actions/script
+                    with:
+                      uses: plain text
+                  - uses: ./.github/actions/container
+            """;
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Valid input names and local actions", Blob(AllowList, ""), Blob(WorkflowFile, workflow),
+                Blob(".github/actions/script/action.yml", "runs: {using: node24, main: index.js}"),
+                Blob(".github/actions/container/action.yml", "runs: {using: docker, image: Dockerfile}"));
+        });
+        Assert.Null(repo.Tree(0));
+    }
+
+    [Fact]
+    public void AnActionOnlyHeadNeedsNoAllowListUnlessTheActionHasExternalReferences()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("No workflows", Blob("README.md", "Documentation\n"));
+            history.Commit("Local code only", Blob(CompositeFile, "runs: {using: composite, steps: [{run: 'echo safe', shell: bash}]}"));
+            history.Commit("Uses external code", Blob(CompositeFile, Composite("example/action@" + new string('a', 40))));
+        });
+        Assert.Null(repo.Push(0, 1));
+        Assert.Contains("allow list", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AnAllowListOnlyChangeRechecksTheCommittedWorkflows()
+    {
+        const string custom = "configuration/action-approvals";
+        string action = "example/action@" + new string('a', 40);
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Two allow lists", Blob(WorkflowFile, ActionWorkflow(action)), Blob(AllowList, action + "\n"), Blob(custom, action + "\n"));
+            history.Commit("Remove the default approval", Blob(AllowList, "# no approved actions\n"));
+            history.Commit("Remove the custom approval", Blob(custom, "# no approved actions\n"));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Null(repo.Tree(0, custom));
+        Assert.Contains("allow list", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(repo.Push(0, 1, custom));
+        Assert.Contains("allow list", repo.Push(1, 2, custom), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AnUnrelatedRangeSkipsPolicyButARevertedWorkflowChangeChecksItsHead()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Existing workflow", Blob(AllowList, ""), Blob(WorkflowFile, ForbiddenWorkflow));
+            history.Commit("Update an unrelated file", Blob("README.md", "Documentation\n"));
+            history.Commit("Update the workflow", Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Restore the workflow", Blob(WorkflowFile, ForbiddenWorkflow));
+            history.Commit("Remove the last workflow", [WorkflowFile]);
+        });
+        Assert.NotNull(repo.Tree(0));
+        Assert.Null(repo.Push(0, 1));
+        Assert.Null(repo.Push(1, 2));
+        Assert.Contains("forbidden trigger", repo.Push(1, 3), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(repo.Push(3, 4));
+    }
+
+    [Fact]
+    public void ARepositoryWithoutWorkflowsNeedsNoAllowListButAddingAWorkflowDoes()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("No workflows", Blob("README.md", "Documentation\n"));
+            history.Commit("Workflow directory documentation", Blob(".github/workflows/README.md", "Instructions\n"));
+            history.Commit("First workflow without an allow list", Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Declare an empty allow list", Blob(AllowList, "# Workflow uses no external actions.\n"));
+            history.Commit("Remove the allow list", [AllowList]);
+        });
+        Assert.Null(repo.Push(0, 1));
+        Assert.Contains("allow list", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(repo.Push(2, 3));
+        Assert.Contains("allow list", repo.Push(3, 4), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void NeitherAnUncommittedFixNorAnUncommittedAllowListCanAdmitAHead()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("No workflows", Blob("README.md", "Documentation\n"));
+            history.Commit("Add a forbidden workflow", Blob(AllowList, ""), Blob(WorkflowFile, ForbiddenWorkflow));
+            history.Commit("Add safe workflow without an allow list", [AllowList], Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Add a committed allow list", Blob(AllowList, ""));
+        });
+        GitHistory.Run(repo.Root, "checkout", "--quiet", "--detach", repo.Commits[3]);
+        File.WriteAllText(Path.Combine(repo.Root, WorkflowFile), ForbiddenWorkflow);
+        Assert.Contains("forbidden trigger", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("allow list", repo.Push(0, 2), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(repo.Push(0, 3));
+    }
+
+    [Theory]
+    [InlineData(AllowList)]
+    [InlineData(WorkflowFile)]
+    [InlineData(CompositeFile)]
+    public void AWorkflowPolicyInputMustBeARegularGitBlob(string path)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Regular sources", Blob(AllowList, ""), Blob(WorkflowFile, ActionWorkflow("./.github/actions/prepare")),
+                Blob(CompositeFile, "runs: {using: composite, steps: [{run: 'echo safe', shell: bash}]}\n"));
+            history.Commit("Replace policy input with a symlink", Blob(path, "README.md", "120000"));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.NotNull(repo.Push(0, 1));
+    }
+
+    [Fact]
+    public void UnreadableCommitPathsFailClosed()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Initial files", Blob("README.md", "Documentation\n"));
+            history.Commit("Add a safe workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+        });
+        string missing = new('0', 40);
+        var adapter = new GitPushAdapter();
+        Assert.Null(repo.Push(0, 1));
+        Assert.NotNull(adapter.CheckWorkflowPolicy(repo.Root, new("fixture", "target", repo.Commits[1], missing, null, repo.Commits[0]), AllowList));
+        Assert.NotNull(adapter.CheckWorkflowTree(repo.Root, missing, AllowList));
+    }
+
+    [Fact]
+    public void ALinkedWorktreeChecksItsExactCommittedWorkflow()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Start without workflows", Blob("README.md", "Documentation\n"));
+            history.Commit("Add an allowed workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Change to a forbidden trigger", Blob(WorkflowFile, ForbiddenWorkflow));
+        });
+        string worktree = Path.Combine(repo.Root, "linked worktree");
+        GitHistory.Run(repo.Root, "worktree", "add", "--detach", worktree, repo.Commits[1]);
+        string path = Path.Combine(worktree, WorkflowFile);
+        var adapter = new GitPushAdapter();
+        File.WriteAllText(path, ForbiddenWorkflow);
+
+        Assert.Null(adapter.CheckWorkflowTree(worktree, repo.Commits[1], AllowList));
+        Assert.Contains("forbidden trigger", adapter.CheckWorkflowTree(worktree, repo.Commits[2], AllowList), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AWorkflowFromOneMergeParentIsCheckedAtThePushedHead()
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Recorded branch head", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Target branch changed its workflow", Blob(WorkflowFile, ForbiddenWorkflow));
+        });
+        string tree = GitHistory.Run(repo.Root, "rev-parse", repo.Commits[1] + "^{tree}").Trim();
+        string merged = GitHistory.Run(repo.Root, "-c", "user.name=Workflow fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", repo.Commits[0], "-p", repo.Commits[1], "-m", "Combine branch and target").Trim();
+        var plan = new PushPlan("fixture", "target", merged, repo.Commits[0], repo.Commits[0], repo.Commits[1]);
+        Assert.Contains("forbidden trigger", new GitPushAdapter().CheckWorkflowPolicy(repo.Root, plan, AllowList), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (string Mode, string Path, byte[] Bytes) Blob(string path, string text, string mode = "100644") =>
+        ExactCommitReadTests.File(path, text, mode);
+
+    private static string ActionWorkflow(string action) => $$"""
+        on: push
+        permissions: read-all
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - uses: {{action}}
+        """;
+
+    private static string ReusableWorkflow(string action) => $$"""
+        on: push
+        permissions: {}
+        jobs: { call: { 'uses': '{{action}}' } }
+        """;
+
+    private static string Composite(string action) => $$"""
+        name: prepare
+        runs:
+          using: composite
+          steps:
+            - uses: {{action}}
+        """;
+
+    private sealed class Repository : IDisposable
+    {
+        private readonly GitPushAdapter adapter = new();
+
+        internal Repository(Action<GitHistory> build)
+        {
+            Root = Directory.CreateTempSubdirectory("vc-workflow-policy-").FullName;
+            try
+            {
+                GitHistory.Run(Root, "init", "--quiet");
+                GitHistory.Run(Root, "config", "core.autocrlf", "false");
+                GitHistory.Import(Root, build);
+                Commits = GitHistory.Commits(Root);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal string Root { get; }
+        internal string[] Commits { get; }
+        internal string? Tree(int head, string allowList = AllowList) => adapter.CheckWorkflowTree(Root, Commits[head], allowList);
+
+        internal string? Push(int start, int head, string allowList = AllowList) =>
+            adapter.CheckWorkflowPolicy(Root, new("fixture", "target", Commits[head], Commits[start], null, Commits[start]), allowList);
+
+        public void Dispose() => TestDirectoryCleanup.Delete(Root);
+    }
+}

@@ -1751,7 +1751,7 @@ public sealed class OperatorRecordTests
         private void Clean() { if (Dirty) throw new ProviderRefusedException("Other changes remain."); }
     }
 
-    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, IPullRequestProvider
+    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, IPullRequestProvider, IWorkflowPushSource
     {
         private readonly Fixture fixture;
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = Checks(Head) };
@@ -1787,6 +1787,7 @@ public sealed class OperatorRecordTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded)
         { fixture.Step("push"); Assert.True(scan.Passed(plan)); Pushes++; RemoteHead = plan.Head; Receipt("push"); }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) => null;
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { fixture.Step("open"); ChangeReceipt receipt = Memory.Open(destination, branch, target, head, title, body); Receipt("open"); return receipt; }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

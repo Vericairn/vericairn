@@ -246,7 +246,7 @@ public sealed class ChangesApiTests
         estate.Add("operation", estate.OperatorId, body.ToJsonString(), product.Reference, supersedes: dispatched.Id);
     }
 
-    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
+    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner, IWorkflowPushSource
     {
         private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
         private string? remoteHead;
@@ -305,5 +305,7 @@ public sealed class ChangesApiTests
         public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
         public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
             throw new NotSupportedException();
+
+        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) => null;
     }
 }

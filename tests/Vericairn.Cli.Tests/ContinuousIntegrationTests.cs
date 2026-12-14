@@ -100,13 +100,20 @@ public class ContinuousIntegrationTests
     }
 
     [Fact]
-    public void PullRequestsCheckAllowedActionsAndTheirFullCommitPins()
+    public void PullRequestsUseTheCheckedPushWorkflowPolicy()
     {
         string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
         Assert.True(File.Exists(Path.Combine(workflows, "actions.allow")));
         string ci = Read(Path.Combine(workflows, "ci.yml"));
         string policy = Block(ci, "workflow-policy:", 2);
-        Assert.Contains("ruby .github/scripts/check-workflow-actions.rb", policy, StringComparison.Ordinal);
+        string check = Block(policy, "- name: Check workflows with the checked-push policy", 6);
+        Assert.Contains("dotnet test --project tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --configuration Release --no-restore", check, StringComparison.Ordinal);
+        Assert.Contains("-- --filter-class Vericairn.Runtime.Tests.WorkflowPolicyCheckoutTests\n", check, StringComparison.Ordinal);
+        Assert.DoesNotContain("if:", check, StringComparison.Ordinal);
+        string restore = Block(policy, "- name: Restore the workflow policy tests (locked)", 6);
+        Assert.Contains("dotnet restore tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --locked-mode", restore, StringComparison.Ordinal);
+        Assert.Contains("global-json-file: global.json", Assert.Single(Steps(policy), step => step.Contains("uses: actions/setup-dotnet@", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("workflow-policy", Block(ci, "ci-gate:", 2), StringComparison.Ordinal);
         Assert.Contains("ruby .github/scripts/test-workflow-actions.rb", policy, StringComparison.Ordinal);
         Assert.Contains("python3 -m unittest discover", policy, StringComparison.Ordinal);
         Assert.DoesNotContain("continue-on-error", policy, StringComparison.Ordinal);
@@ -145,13 +152,13 @@ public class ContinuousIntegrationTests
     }
 
     [Fact]
-    public void TheAllowListRecordsEachActionsOwnerAndRepositoryIdsAndCiChecksThemAtGitHub()
+    public void TheAllowListRecordsEachGitHubActionsOwnerAndRepositoryIdsAndCiChecksThem()
     {
         string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
         string[] entries = Read(Path.Combine(workflows, "actions.allow")).Split('\n').Where(line => line.Length > 0 && !line.StartsWith('#')).ToArray();
         Assert.NotEmpty(entries);
-        foreach (string entry in entries)
-            Assert.Matches(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} owner=[1-9][0-9]* repository=[1-9][0-9]* # v[0-9.]+$", entry);
+        foreach (string entry in entries.Where(entry => !entry.StartsWith("docker://", StringComparison.Ordinal)))
+            Assert.Matches(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40} owner=[1-9][0-9]* repository=[1-9][0-9]*(?: #.*)?$", entry);
         Assert.Contains("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 owner=44036562 repository=197814629 # v7.0.1", entries);
         Assert.Contains("NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 owner=968310 repository=1037624552 # v1.2.0", entries);
 
@@ -531,7 +538,6 @@ public class ContinuousIntegrationTests
             + "    groups:\n      nuget:\n        patterns: ['*']\n    open-pull-requests-limit: 1\n", Read(Path.Combine(github, "dependabot.yml")));
         string policy = Read(Path.Combine(github, "scripts", "check-workflow-actions.rb"));
         Assert.Contains("!OWNER.match?(action)", policy, StringComparison.Ordinal);
-        Assert.Contains("!allowed.include?(action)", policy, StringComparison.Ordinal);
         Assert.Contains("{40}", policy, StringComparison.Ordinal);
     }
 
@@ -1093,30 +1099,30 @@ public class ContinuousIntegrationTests
     [Fact]
     public void ARunThatOnlyItsRunnersFailedIsRerunOnceAndNeverATestFailure()
     {
-        // CI-12: GitHub has no job-level retry. retry.yml runs from the default branch when a ci.yml run fails, and re-runs a
-        // first attempt's failed jobs once when every job that did not pass is a runner failure in setup (runner-failures.py).
-        // A queue group's run is not re-run: its pull request has already left the queue, and the builder's queue script
-        // queues it again.
+        // CI-12: a default-branch poll re-runs a first attempt's failed jobs once when every job that did not pass is
+        // a runner failure in setup. The builder's queue script handles merge queue groups separately.
         string workflow = Read(Path.Combine(RepositoryRoot(), ".github", "workflows", "retry.yml"));
-        Assert.Equal("on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\n\n", Block(workflow, "on:", 0));
+        Assert.Equal("on:\n  schedule:\n    - cron: '2-57/5 * * * *'\n\n", Block(workflow, "on:", 0));
         Assert.Contains("\npermissions:\n  contents: read\n", workflow, StringComparison.Ordinal);
-        string job = Block(workflow, "runner-failures:", 2);
-        Assert.Contains("\n    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.event != 'merge_group'\n", job, StringComparison.Ordinal);
+        Assert.Contains("\nconcurrency:\n  group: retry-ci-runner-failures\n  cancel-in-progress: false\n", workflow, StringComparison.Ordinal);
+        string job = Assert.Single(Jobs(workflow));
+        Assert.Equal("runner-failures", JobName(job));
         Assert.Contains("\n    permissions:\n      actions: write\n      checks: read\n      contents: read\n    steps:\n", job, StringComparison.Ordinal);
-        // Only the default branch's own scripts run: the checkout names no other ref or repository.
+        // The scheduled run checks out the default branch's own scripts.
         string checkout = Assert.Single(Steps(job), step => step.Contains("uses: actions/checkout@", StringComparison.Ordinal));
         Assert.DoesNotContain("ref:", checkout, StringComparison.Ordinal);
         Assert.DoesNotContain("repository:", checkout, StringComparison.Ordinal);
-        Assert.Contains("RUN: ${{ github.event.workflow_run.id }}\n", job, StringComparison.Ordinal);
-        Assert.Contains("run: python3 .github/scripts/runner-failures.py --repository \"$REPOSITORY\" --run \"$RUN\" --attempt 1 --rerun || test $? -eq 3\n", job, StringComparison.Ordinal);
+        Assert.Contains("persist-credentials: false\n", checkout, StringComparison.Ordinal);
+        Assert.Contains("          sparse-checkout: .github/scripts", checkout.Split('\n'));
+        Assert.Contains("run: python3 .github/scripts/runner-failures.py --repository \"$REPOSITORY\" --discover --rerun\n", job, StringComparison.Ordinal);
         string script = Read(Path.Combine(RepositoryRoot(), ".github", "scripts", "runner-failures.py"));
         Assert.Contains("rerun-failed-jobs", script, StringComparison.Ordinal);
-        Assert.Contains("if args.attempt != 1:", script, StringComparison.Ordinal);
+        Assert.Contains("if attempt != 1:", script, StringComparison.Ordinal);
         // A cancelled or timed-out job, which GitHub's re-run of failed jobs also takes, refuses the re-run; so does a newer
         // attempt or, for a pull request, a newer run of its branch.
         Assert.Contains("SETTLED = (\"success\", \"skipped\")", script, StringComparison.Ordinal);
         Assert.Contains("unsettled = [job for job in jobs if job.get(\"name\") != GATE and job.get(\"conclusion\") not in SETTLED]", script, StringComparison.Ordinal);
-        Assert.Contains("refused = still_current(args.repository, args.run, args.attempt)", script, StringComparison.Ordinal);
+        Assert.Contains("refused = still_current(repository, run, attempt)", script, StringComparison.Ordinal);
         Assert.Contains("    if not all(is_setup(step) for step in reached):\n        return None\n", script, StringComparison.Ordinal);
     }
 
@@ -1178,9 +1184,8 @@ public class ContinuousIntegrationTests
             Assert.Single(workflow.Split('\n'), line => line.Contains("cancel-in-progress", StringComparison.Ordinal));
         }
 
-        // A release run, a publication, the packaging path a release shares and a runner-failure re-run hold no concurrency group,
-        // so none is ever cancelled.
-        foreach (string file in new[] { "release.yml", "package.yml", "nuget.yml", "mcp-registry.yml", "retry.yml" })
+        // Release, packaging and publication workflows run independently. The retry polls serialize without canceling an active poll.
+        foreach (string file in new[] { "release.yml", "package.yml", "nuget.yml", "mcp-registry.yml" })
         {
             string workflow = Read(Path.Combine(workflows, file));
             Assert.DoesNotContain(workflow.Split('\n'), line => line.TrimStart().StartsWith("concurrency:", StringComparison.Ordinal));
