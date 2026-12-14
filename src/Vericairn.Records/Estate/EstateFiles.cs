@@ -146,6 +146,18 @@ internal static partial class EstateFiles
         }, skipEntry: skipEntry, reportLink: reportLink);
     }
 
+    // Each entry is classified in the pinned directory without following links. Open a data handle only when its bytes are needed.
+    internal static void VisitFileMetadata(string root, string path, Action<string, long, long> visit) =>
+        Walk(root, path, recursive: true, (relative, _, entry) => visit(relative, entry.Length, entry.LastWriteTicks));
+
+    internal static void ReadChangedFiles(string root, string path, Func<string, long, long, bool> changed, Action<string, FileStream> read) =>
+        Walk(root, path, recursive: true, (relative, parent, entry) =>
+        {
+            if (!changed(relative, entry.Length, entry.LastWriteTicks)) return;
+            using FileStream stream = parent.OpenSharedRead(Path.GetFileName(relative), entry, out _);
+            read(relative, stream);
+        });
+
     internal static FileStream? TryOpen(string root, string path, bool exactCase = false, bool missingForDirectory = false, bool singleLink = false) =>
         Visit(root, path, (parent, leaf, entry) => missingForDirectory && entry.Type == DirectoryMode
             ? null : parent.OpenSharedRead(leaf, entry, out _, singleLink), exactCase);

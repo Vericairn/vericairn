@@ -21,11 +21,13 @@ public sealed partial class EstateService
         if (request.Repository is not null && !Ulid.IsValid(request.Repository))
             return Failed(InspectionProblem("The repository is named by a ULID."));
 
+        using IDisposable stage = ClientOperationActivity.Stage("waiting to check the goal proposal");
         lock (gate)
         {
             if (McpActive)
                 return Failed(new Problem("mcp.record-reach", "Goal proposal checks are available through the local runtime API.", []));
 
+            ClientOperationActivity.Report("validating the proposed goal");
             EstateModel model = session.Load();
             var proposal = new GoalProposeRequest(request.By, request.Body, request.Supersedes) { FromRun = request.FromRun };
             (RecordDraft? draft, Problem? problem) = GoalProposalDraft(model, proposal);
@@ -38,8 +40,11 @@ public sealed partial class EstateService
             var check = new GoalStepRequest(request.By, request.Repository, Branch: request.Branch,
                 Base: request.Base, Configuration: request.Configuration) { Check = true };
             var custody = new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
+            Lazy<RecordEnvelope?> estateRepository = runAdmission.PreviewEstateRepository(model);
+            ClientOperationActivity.Report("checking the proposed goal's reachable steps and their exposure");
             GoalStepResponse[] steps = ProposalSteps(model, goal, Machine(model, custody)).Select(Inspect).ToArray();
-            RunExposure inputs = runAdmission.ProposalInputs(model, goal);
+            ClientOperationActivity.Report("checking the proposed goal's input exposure");
+            RunExposure inputs = runAdmission.ProposalInputs(model, goal, estateRepository.Value);
             problem = inputs.Refusal ?? steps.Select(step => step.Problem).FirstOrDefault(refusal => refusal is not null);
             string message = steps.Length == 0
                 ? "Checked the proposal's inputs. It has no reachable steps to check now. Nothing was recorded or dispatched."
@@ -52,7 +57,7 @@ public sealed partial class EstateService
                 IReadOnlyList<string>? permitted = null;
                 Problem? refusal = declaration is not null && step.Route.State is "agent" or "person" or "reserved"
                     ? StepPathProblem(model, goal, step, declaration, out permitted) : null;
-                StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, custody: custody, proposal: true);
+                StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, custody: custody, proposal: true, previewEstateRepository: estateRepository);
                 refusal ??= inspection.Problem;
                 return inspection.Report(new GoalStepResponse(goal.Id, "check", refusal?.Message ?? step.Route.Reason,
                     refusal is null, step.Key, step.Route.State, step.Route.Principal, Problem: refusal), permitted);

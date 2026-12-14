@@ -22,11 +22,17 @@ public sealed partial class EstateService
     /// <inheritdoc />
     public TemplatesResponse Templates()
     {
+        using IDisposable stage = ClientOperationActivity.Stage("reading the available templates");
         lock (gate)
         {
-            EstateModel model = session.Load();
-            if (RequestDeviceRefusal(model) is { } denied) return new([], denied);
-            try { return new(TemplateCatalog.All(model).Select(d => new TemplateDto(new(d.Id, d.Version, d.Hash), d.Content)).ToArray()); }
+            // The catalog uses shipped definitions and docs/templates. Only a device-scoped request needs record judgment here.
+            if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is { } denied)
+                return new([], denied);
+            try
+            {
+                return new(TemplateCatalog.All(session.Root, includeRetired: false, new FindingList())
+                    .Select(d => new TemplateDto(new(d.Id, d.Version, d.Hash), d.Content)).ToArray());
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
             { return new([], new Problem("unavailable", "The template catalogue contains unavailable or invalid content or primitives.", [])); }
         }

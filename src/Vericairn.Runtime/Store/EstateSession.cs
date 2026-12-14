@@ -336,6 +336,39 @@ public sealed class EstateSession : IDisposable
         AttachLocalVerification(EstateLoader.Load(Root, files, null, manifestBytes, ObjectReader, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency));
 
+    /// <summary>Judges proposed records against current files, reusing the original bytes and their parsed envelopes.</summary>
+    internal EstateModel LoadWithProposed(IReadOnlyList<AuthoredRecord> records)
+    {
+        lock (loadSync)
+        {
+            using IDisposable pin = EstateFiles.Pin(Root);
+            using IDisposable stage = ClientOperationActivity.Stage("judging proposed records: reading current record files");
+            IEnumerable<RecordFile> proposed = records.Select(record => new RecordFile(record.RelativePath, record.Bytes));
+            if (readOnly)
+            {
+                IReadOnlyList<RecordFile> files = [.. ReadFiles(), .. proposed];
+                ClientOperationActivity.Report(JudgingStage(files.Count));
+                return LoadFiles(files);
+            }
+
+            if (Profile == "repository-synced") Live.SyncFromDirectory(Root);
+            LiveStore.FileSnapshot snapshot = Live.Snapshot();
+            if (!ReferenceEquals(snapshot, loadedFiles)) parseCache.Retain(snapshot.ByPath);
+            IReadOnlyList<RecordFile> combined = [.. snapshot.Files, .. proposed];
+            ClientOperationActivity.Report(JudgingStage(combined.Count));
+            try
+            {
+                // Reuse parsing only. Validation, signatures and admission still judge the proposal and its current estate together.
+                return AttachLocalVerification(EstateLoader.Load(Root, combined, parseCache, objects: ObjectReader, context: Judgments));
+            }
+            finally
+            {
+                // Proposed buffers and any findings from them must leave the cache before it can service another load.
+                foreach (AuthoredRecord record in records) parseCache.Forget(record.RelativePath);
+            }
+        }
+    }
+
     /// <summary>A file set judged with every record's roles and grants read at its own time, for adoption's check alone (design/signed-history.md § 10).</summary>
     internal EstateModel LoadFilesAtRecordTime(IReadOnlyList<RecordFile> files) => EstateLoader.LoadAtRecordTime(Root, files, ObjectReader, Judgments);
 
@@ -404,8 +437,8 @@ public sealed class EstateSession : IDisposable
         try
         {
             var files = new List<(string Path, long Length, long Written)>();
-            EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
-                files.Add((path, file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks)));
+            EstateFiles.VisitFileMetadata(root, EstateLayout.RecordsDirectory, (relative, length, written) =>
+                files.Add((relative, length, written)));
 
             files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -536,6 +569,8 @@ public sealed class EstateSession : IDisposable
         Loads++;
         if (readOnly) return ReadOnlyJudgment();
 
+        using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
+
         // Read before the lock is asked of: a writer that takes the lock after this raises the generation once it holds it, so either
         // this load finds the lock held or its keeping finds the generation changed.
         long started;
@@ -568,8 +603,6 @@ public sealed class EstateSession : IDisposable
 
         lock (keptSync) kept = null;
         if (writeLock?.Entered == true) LockedJudgments++;
-        // What a client operation stopped at its request limit names as being judged (FIX-152).
-        using IDisposable stage = ClientOperationActivity.Stage(ReadingStage);
         if (Profile == "repository-synced")
         {
             Live.SyncFromDirectory(Root);

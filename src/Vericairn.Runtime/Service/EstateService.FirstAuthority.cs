@@ -29,6 +29,8 @@ public sealed partial class EstateService
     {
         ArgumentNullException.ThrowIfNull(request);
         bool names = request.Device is not null || request.Admission is not null;
+        bool read = request.Check || !names;
+        using IDisposable stage = ClientOperationActivity.Stage(read ? "waiting to judge the estate's first authority" : null);
         lock (gate)
         {
             // The manifest is no record and nothing signs it, so the act is the root operator's at the runtime's local socket, where the
@@ -40,13 +42,14 @@ public sealed partial class EstateService
             if (!names && request.ExpectPlan is not null)
                 return Refused("--expect-plan names a change: pass it with the --device or --admission its check was shown for.");
             // The root operator and the first authority are read from the manifest, so one that does not read cleanly lists and names nothing.
+            if (read) ClientOperationActivity.Report("reading the estate manifest for its first authority");
             if (ManifestRefusal(ReadManifest(), out byte[] manifest) is { } unread) return Refused(unread);
 
+            if (read) ClientOperationActivity.Report("judging the estate's first authority and candidate self-admissions");
             FirstAuthorityReading reading = EstateTrust.ReadFirstAuthority(session.Root, session.Files(), manifest, session.ObjectReader, session.Judgments);
             if (!names) return (Response(reading, null, null, applied: false, []), null);
 
-            EstateModel model = session.Load();
-            (FirstAuthorityEvidence? target, string? refusal) = Target(model, reading, request);
+            (FirstAuthorityEvidence? target, string? refusal) = Target(reading, request);
             if (target is null) return Refused(refusal!);
             if (Refusal(reading, target) is { } settled) return Refused(settled);
 
@@ -69,7 +72,7 @@ public sealed partial class EstateService
                 // Judged again under the working tree's write lock, from the files and the manifest as they are now.
                 if (ManifestRefusal(ReadManifest(), out byte[] current) is { } changed) return Refused(changed);
                 FirstAuthorityReading now = EstateTrust.ReadFirstAuthority(session.Root, session.Files(), current, session.ObjectReader, session.Judgments);
-                (FirstAuthorityEvidence? again, string? refused) = Target(session.Load(), now, request);
+                (FirstAuthorityEvidence? again, string? refused) = Target(now, request);
                 if (again is null) return Refused(refused!);
                 if (Refusal(now, again) is { } stopped) return Refused(stopped);
                 if (!SamePlan(request.ExpectPlan, PlanHash(current, now, again)))
@@ -146,9 +149,10 @@ public sealed partial class EstateService
     /// <summary>
     /// The candidate a request names, or why it names none: an admission that is no self-admission of the root operator's device that
     /// could be the first authority, a device with no such admission or with more than one, or a copy that reads no first charter or
-    /// reads unsettled, where naming a first authority cannot settle which history belongs.
+    /// reads unsettled, where naming a first authority cannot settle which history belongs. Resolve the target from the same
+    /// records and trust judgment that produced the candidate evidence.
     /// </summary>
-    private static (FirstAuthorityEvidence? Target, string? Refusal) Target(EstateModel model, FirstAuthorityReading reading, FirstAuthorityRequest request)
+    private static (FirstAuthorityEvidence? Target, string? Refusal) Target(FirstAuthorityReading reading, FirstAuthorityRequest request)
     {
         if (reading.RootOperator is null)
             return (null, "This copy reads no first charter, so it has no root operator whose device could be named. " + (reading.Unsettled ? Unsettled : "Its manifest names no charter that is here.") + " Nothing was changed.");
@@ -157,26 +161,26 @@ public sealed partial class EstateService
         if (request.Admission is { } id)
         {
             if (reading.Candidates.FirstOrDefault(c => c.Admission.Id == id) is { } named) return (named, null);
-            if (!model.ById.TryGetValue(id, out RecordEnvelope? record)) return (null, $"No record {id} is in this copy; {candidates}. Nothing was changed.");
+            if (!reading.RecordsById.TryGetValue(id, out RecordEnvelope? record)) return (null, $"No record {id} is in this copy; {candidates}. Nothing was changed.");
             string why = record.Type != "admission" ? $"{id} is a {record.Type} record, not an admission"
                 : record.By != reading.RootOperator ? $"admission {id} is by {record.By}, not by the root operator {reading.RootOperator}"
                 : EstateModel.BodyString(record, "status") != "admitted" ? $"admission {id} records a revocation"
-                : record.Subject?.Id is { } subject && model.Trust.Recovers(subject) ? $"admission {id} admits a recovery device, which is never the first authority"
+                : record.Subject?.Id is { } subject && reading.Trust.Recovers(subject) ? $"admission {id} admits a recovery device, which is never the first authority"
                 : $"admission {id} is not signed by the device it admits";
             return (null, $"The first authority is the root operator's admission of its own device, signed by that device, and {why}; {candidates}. Nothing was changed.");
         }
 
         string device = request.Device!;
-        if (!model.ById.TryGetValue(device, out RecordEnvelope? deviceRecord) || deviceRecord.Type != "device")
+        if (!reading.RecordsById.TryGetValue(device, out RecordEnvelope? deviceRecord) || deviceRecord.Type != "device")
             return (null, $"No device record {device} is in this copy; {candidates}. Nothing was changed.");
-        string identity = model.Trust.IdentityOf(deviceRecord);
+        string identity = reading.Trust.IdentityOf(deviceRecord);
         List<FirstAuthorityEvidence> matches = [.. reading.Candidates.Where(c => c.Identity == identity)];
         if (matches.Count == 1) return (matches[0], null);
         if (matches.Count > 1)
             return (null, $"Device {identity} admitted itself more than once ({string.Join(", ", matches.Select(c => c.Admission.Id))}); name one with --admission. Nothing was changed.");
         string principal = EstateModel.BodyString(deviceRecord, "principal") ?? "no principal";
         string reason = principal != reading.RootOperator ? $"device {identity} is a device of {principal}, not of the root operator {reading.RootOperator}"
-            : model.Trust.Recovers(deviceRecord.Id) ? $"device {identity} is a recovery device, which is never the first authority"
+            : reading.Trust.Recovers(deviceRecord.Id) ? $"device {identity} is a recovery device, which is never the first authority"
             : $"device {identity} has no admission of itself by the root operator, signed by itself";
         return (null, $"The first authority is the root operator's admission of its own device, signed by that device, and {reason}; {candidates}. Nothing was changed.");
     }

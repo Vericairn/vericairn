@@ -47,20 +47,25 @@ public static class TemplateCatalog
     internal static TemplateDefinition[] All(EstateModel model, bool includeRetired, FindingList linkFindings)
     {
         ArgumentNullException.ThrowIfNull(model);
+        return All(model.Root, includeRetired, linkFindings);
+    }
+
+    internal static TemplateDefinition[] All(string root, bool includeRetired, FindingList linkFindings)
+    {
         Dictionary<(string Id, string Version), TemplateDefinition> definitions;
         lock (Installed) definitions = new(Installed);
         // A records-only snapshot, such as a policy basis, has no root: its retained content is read from the snapshot, never from the
         // process's working directory.
-        if (!string.IsNullOrEmpty(model.Root))
+        if (!string.IsNullOrEmpty(root))
         {
-            using IDisposable pin = EstateFiles.Pin(model.Root);
+            using IDisposable pin = EstateFiles.Pin(root);
             StringComparison extensionComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            foreach (string relative in EstateFiles.EnumerateFiles(model.Root, "docs/templates", exactCase: true, reportLink: ReportLink))
+            foreach (string relative in EstateFiles.EnumerateFiles(root, "docs/templates", exactCase: true, reportLink: ReportLink))
             {
                 if (!relative.StartsWith("docs/templates/", StringComparison.Ordinal) || !relative.EndsWith(".json", extensionComparison)) continue;
                 if (!DocumentPatterns.IsSafePath(relative)) throw new InvalidOperationException("An output path is not a safe document destination.");
                 byte[]? bytes;
-                try { bytes = EstateFiles.TryReadAllBytes(model.Root, relative, exactCase: true); }
+                try { bytes = EstateFiles.TryReadAllBytes(root, relative, exactCase: true); }
                 catch (EstatePathRefusedException refused) when (ReportLink(refused)) { continue; }
                 if (bytes is null) continue;
                 TemplateDefinition definition;
@@ -81,7 +86,7 @@ public static class TemplateCatalog
                 .OrderBy(d => d.Id, StringComparer.Ordinal).ThenBy(d => d.Version, StringComparer.Ordinal).ToArray();
 
         bool ReportLink(EstatePathRefusedException refused) =>
-            EstateFiles.ReportInCloneLoadLink(model.Root, refused, linkFindings);
+            EstateFiles.ReportInCloneLoadLink(root, refused, linkFindings);
     }
 
     /// <summary>Resolves an exact retained pin, including a retired version, or refuses a missing or changed contract.</summary>

@@ -38,6 +38,14 @@ public sealed record RepositoryObservation(string Commit, string? Branch, string
     public IReadOnlyList<string> GitRedirections { get; init; } = [];
 }
 
+internal sealed record RepositoryIdentityObservation(string? Remote, string RootCommit);
+
+// A goal preview needs the identity of the estate's repository to read its recorded visibility.
+internal interface ISourceRepositoryIdentity
+{
+    RepositoryIdentityObservation InspectIdentity(string path);
+}
+
 /// <summary>A local observation used by release admission, never proof of a remote's current state.</summary>
 /// <param name="Clean">Whether staged, tracked and untracked changes are absent.</param>
 /// <param name="DefaultBranch">Default branch named by the clone's origin HEAD, or null when unknown.</param>

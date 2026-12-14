@@ -162,11 +162,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     // The observer measures disjoint phases for the performance fixture without changing the response contract.
     internal StatusResponse Status(Action<string, TimeSpan>? observe, bool includeRunHistory = false)
     {
+        using IDisposable stage = ClientOperationActivity.Stage("waiting to derive estate status");
         lock (gate)
         {
+            ClientOperationActivity.Report("deriving status");
             using ViewRead view = BeginView();
             using IDisposable pin = EstateFiles.Pin(session.Root);
-            using IDisposable stage = ClientOperationActivity.Stage("deriving status");
             EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
             EstateModel model = McpReadView(judged);
             PolicySections sections = SharedPolicySections(model, observe);
@@ -324,8 +325,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <inheritdoc />
     public FindingsResponse Check()
     {
+        using IDisposable stage = ClientOperationActivity.Stage("waiting to check the estate");
         lock (gate)
         {
+            ClientOperationActivity.Report("checking the estate's records and working tree");
             using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateFiles.ValidateTree(session.Root);
             EstateModel judged = session.Load();
@@ -338,6 +341,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             ReleasePinWarning.Add(model, all, new ReleaseUpdateStore().CachedRelease(), Version, PolicyClock.GetUtcNow());
+            ClientOperationActivity.Report("checking the estate's record history");
             foreach (Finding finding in DeletedInGit(model))
             {
                 all.Add(finding);
@@ -3854,16 +3858,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             : DocumentRecordChanges.Prepare(current, LoadWith(records), [.. records.Select(r => r.Envelope)]);
 
     /// <summary>The estate as it would be with records added that are not stored yet; as it is without any. Caller holds the gate.</summary>
-    private EstateModel LoadWith(IReadOnlyList<AuthoredRecord> records)
-    {
-        if (records.Count == 0)
-        {
-            return session.Load();
-        }
-
-        List<RecordFile> files = session.Files().Concat(records.Select(r => new RecordFile(r.RelativePath, r.Bytes))).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
-        return session.LoadFiles(files);
-    }
+    private EstateModel LoadWith(IReadOnlyList<AuthoredRecord> records) => records.Count == 0 ? session.Load() : session.LoadWithProposed(records);
 
     /// <summary>
     /// The errors that keep records out of an estate: every error the estate has with them, the checks' errors about the records

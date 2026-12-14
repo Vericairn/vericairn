@@ -18,6 +18,26 @@ public sealed class TemplateJourneyTests
     private static readonly DesignIndex Generator = InstallGenerator();
 
     [Fact]
+    public void LocalCatalogReadsTemplatesWithoutJudgingRecordsAndDeviceRequestsRecheckAdmission()
+    {
+        using var fixture = new HistoryFixture();
+        TemplateDefinition definition = Install(fixture.Estate, Contract(Section("answer")));
+        using EstateService service = EstateService.OpenReadOnly(fixture.Root);
+
+        TemplatesResponse catalog = service.Templates();
+        Assert.Null(catalog.Problem);
+        Assert.Contains(catalog.Templates, template => template.Pin.Hash == definition.Hash);
+        Assert.Equal(0, service.Session.Judgments.Judgments);
+
+        string publicKey = EstateModel.BodyString(fixture.BuilderDevice, "publicKey")!;
+        using var request = service.ForDeviceRequest(fixture.BuilderDevice.Id, publicKey, profile: "embedded");
+        Assert.Null(service.Templates().Problem);
+        fixture.Revoke(fixture.BuilderDevice, fixture.BuilderAdmission);
+        Assert.Equal("denied", service.Templates().Problem?.Code);
+        Assert.Equal(2, service.Session.Judgments.Judgments);
+    }
+
+    [Fact]
     [Trait("Journey", "J57")]
     public void J57DesignSectionsAreSynthesizedQuotedCheckedAndReviewedWithoutAcceptance()
     {

@@ -26,6 +26,7 @@ public sealed class LiveStore : IDisposable
     private FileSnapshot? snapshot;
     private long snapshotVersion;
     private long filesRead;
+    private long recordFilesOpened;
     private long recordContentRowsRead;
     private bool recordContentStorageCurrent;
     // Numbers every snapshot taken in this process, so a snapshot's number says which records it holds whichever store took it.
@@ -35,6 +36,11 @@ public sealed class LiveStore : IDisposable
     internal long FilesRead
     {
         get { lock (connectionSync) return filesRead; }
+    }
+
+    internal long RecordFilesOpened
+    {
+        get { lock (connectionSync) return recordFilesOpened; }
     }
 
     internal long RecordContentRowsRead
@@ -448,18 +454,22 @@ public sealed class LiveStore : IDisposable
 
         int read = 0;
         using SqliteTransaction transaction = connection.BeginTransaction();
-        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, file) =>
-        {
-            long size = file.Length;
-            long mtime = File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks;
-            if (held.Remove(path, out (long Size, long Mtime) entry) && entry.Size == size && entry.Mtime == mtime)
+        EstateFiles.ReadChangedFiles(root, EstateLayout.RecordsDirectory,
+            (path, size, mtime) =>
             {
-                return;
-            }
-
-            Put(path, EstateFiles.ReadAllBytes(file), mtime);
-            read++;
-        });
+                if (!held.TryGetValue(path, out (long Size, long Mtime) entry) || entry.Size != size || entry.Mtime != mtime) return true;
+                held.Remove(path);
+                return false;
+            },
+            (path, file) =>
+            {
+                recordFilesOpened++;
+                // Use the metadata of the handle actually read if the path changed between classification and opening.
+                long mtime = File.GetLastWriteTimeUtc(file.SafeFileHandle).Ticks;
+                Put(path, EstateFiles.ReadAllBytes(file), mtime);
+                held.Remove(path);
+                read++;
+            });
 
         foreach (string path in held.Keys)
         {
