@@ -59,6 +59,27 @@ class CompanionBuildTests(unittest.TestCase):
     def snapshot(self):
         return {p.relative_to(self.output).as_posix(): p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
 
+    def artifact_fixture(self):
+        self.generate()
+        manifest = (self.output / "manifest.json").read_bytes()
+        version = json.loads(manifest)["version"]
+        artifacts = self.root / "payload"
+        artifacts.mkdir()
+        (artifacts / f"vericairn-{version}-sbom.cdx.json").write_text(
+            '{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"Fixture","version":"1"}],"dependencies":[]}\n', encoding="utf-8")
+        package = artifacts / f"vericairn-{version}-docs.zip"
+        self.write_documentation_package(package, version, manifest)
+        frozen = json.loads((ROOT / "docs/releases/frozen-sha256.json").read_bytes())["sets"]
+        return artifacts, package, version, manifest, version in frozen
+
+    @staticmethod
+    def write_documentation_package(package, version, manifest):
+        with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f"{version}/manifest.json", manifest)
+
+    def generate_artifacts(self, artifacts):
+        self.tool("generate", "--out", self.output, "--documents", self.declaration, "--artifacts", artifacts)
+
     def test_client_outcomes_retain_recovery_and_checks_refuse_its_removal(self):
         self.generate()
         path = self.output / "cli-client-outcomes.md"
@@ -174,15 +195,9 @@ class CompanionBuildTests(unittest.TestCase):
         self.tool("compare", self.output)
 
     def test_serial_release_retains_exact_inputs_and_reproducible_archive_without_a_checksum_cycle(self):
-        self.generate()
-        version = json.loads((self.output / "manifest.json").read_bytes())["version"]
-        artifacts = self.root / "payload"
-        artifacts.mkdir()
+        artifacts, _, version, _, _ = self.artifact_fixture()
         (artifacts / "fixture.bin").write_bytes(b"Exact payload bytes.\n")
-        (artifacts / f"vericairn-{version}-sbom.cdx.json").write_text(
-            '{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"Fixture","version":"1"}],"dependencies":[]}\n', encoding="utf-8")
-        args = ["generate", "--out", self.output, "--documents", self.declaration, "--artifacts", artifacts]
-        self.tool(*args)
+        self.generate_artifacts(artifacts)
         snapshot = self.snapshot()
         archive = artifacts / f"vericairn-{version}-companions.zip"
         before = archive.read_bytes()
@@ -196,7 +211,7 @@ class CompanionBuildTests(unittest.TestCase):
                 self.assertEqual(0, item.create_system)
                 self.assertEqual(zipfile.ZIP_STORED, item.compress_type)
                 self.assertEqual(snapshot[item.filename], package.read(item))
-        self.tool(*args)
+        self.generate_artifacts(artifacts)
         self.assertEqual(snapshot, self.snapshot())
         self.assertEqual(before, archive.read_bytes())
         self.tool("compare", self.output, "--artifacts", artifacts)
@@ -218,6 +233,45 @@ class CompanionBuildTests(unittest.TestCase):
         (artifacts / "fixture.bin").write_bytes(b"Different payload.\n")
         self.assertIn("payload bytes differ", self.tool("compare", self.output, "--artifacts", artifacts, expected=1))
 
+    def test_development_artifacts_retain_the_packaged_documentation_manifest(self):
+        artifacts, package, version, provisional, frozen = self.artifact_fixture()
+        if frozen:
+            self.skipTest("Run with a build version that has no frozen documentation set.")
+        self.generate_artifacts(artifacts)
+        snapshot = self.snapshot()
+        self.assertEqual(provisional, snapshot["inputs/documentation-manifest.json"])
+        self.assertEqual(package.name, json.loads(snapshot["manifest.json"])["companions"]["documentationManifestSource"])
+        self.tool("compare", self.output)
+        self.tool("compare", self.output, "--artifacts", artifacts)
+        self.write_documentation_package(package, version, provisional + b"\n")
+        self.assertIn("payload bytes differ", self.tool("compare", self.output, "--artifacts", artifacts, expected=1))
+        duplicate = provisional.replace(b'"format":', b'"format": "vericairn.docs/1", "format":', 1)
+        self.write_documentation_package(package, version, duplicate)
+        self.assertIn("error:", self.tool("generate", "--out", self.output, "--documents", self.declaration,
+                                         "--artifacts", artifacts, expected=2))
+
+    def test_frozen_release_artifacts_require_the_exact_git_manifest(self):
+        artifacts, _, version, provisional, frozen = self.artifact_fixture()
+        if not frozen:
+            self.skipTest("Run with a build version that has a frozen documentation set.")
+        source = f"docs/releases/{version}/manifest.json"
+        exact = subprocess.check_output(["git", "show", f"HEAD:{source}"], cwd=ROOT, timeout=120)
+        self.assertNotEqual(exact, provisional)
+        self.generate_artifacts(artifacts)
+        snapshot = self.snapshot()
+        self.assertEqual(exact, snapshot["inputs/documentation-manifest.json"])
+        manifest = json.loads(snapshot["manifest.json"])
+        self.assertEqual(source, manifest["companions"]["documentationManifestSource"])
+        self.tool("compare", self.output, "--artifacts", artifacts)
+
+        path = "inputs/documentation-manifest.json"
+        (self.output / path).write_bytes(provisional)
+        entry = next(i for i in manifest["companions"]["artifactInputs"] if i["path"] == path)
+        entry["hash"] = "sha256:" + hashlib.sha256(provisional).hexdigest()
+        entry["bytes"] = len(provisional)
+        (self.output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertIn("differs from the exact build commit", self.tool("compare", self.output, expected=1))
+
     def test_index_links_selected_register_snapshot_and_preserves_it_on_regeneration(self):
         register = self.root / "register.md"
         register.write_text("# Vocabulary\n\n## Generated reference coverage\n\n| Category | Reference | Term |\n|---|---|---|\n| command | vericairn status | Estate state |\n", encoding="utf-8")
@@ -230,10 +284,7 @@ class CompanionBuildTests(unittest.TestCase):
         self.tool("compare", self.output)
 
     def test_workflow_refusal_keeps_bounded_stderr_without_machine_paths(self):
-        self.generate()
-        version = json.loads((self.output / "manifest.json").read_bytes())["version"]
-        artifacts = self.root / "payload"
-        artifacts.mkdir()
+        artifacts, _, version, _, _ = self.artifact_fixture()
         (artifacts / f"vericairn-{version}-sbom.cdx.json").write_bytes(b'{"components":[],"dependencies":[]}\n')
         adapter = TOOL.with_name("workflow-inputs.rb")
         original = adapter.read_bytes()

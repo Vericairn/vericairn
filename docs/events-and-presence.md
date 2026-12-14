@@ -393,8 +393,8 @@ delivery only: views and attention show everything, and routing is unaffected.
 The rule that decides delivery is built: a notification of a category that does not break through, due
 inside a window, is held until the window ends, and a reminder due inside a window arrives at its start.
 `communication show --recipient <person>` says whether the person's quiet hours hold notifications now and until when. A zone
-this machine does not know holds nothing, so a notification is never lost to an unknown zone. From
-0.9.5, phone notifications and persistent supervised-window reminders use these rules.
+this machine does not know holds nothing, so a notification is never lost to an unknown zone.
+From 0.9.5, phone notifications and persistent supervised-window reminders use these rules.
 
 Both fields are additive in record format 3 and belong to a person's own scope only, never to estate
 defaults or an assignment override. A format-2 record cannot carry them, and a release before 0.9.4 refuses

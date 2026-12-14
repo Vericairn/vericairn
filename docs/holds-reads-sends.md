@@ -133,7 +133,7 @@ A public estate push checks the range it carries and refuses when it contains ou
 records. Keep the refused records out of the published range. In 0.9.5 the runtime records exposure at intent
 and stops checked pushes, pull request openings and merges, release dispatch, package intents, and progress
 refreshes and comments when they hold private material and read outside text. The exposure stop applies in
-every operating mode. 0.9.5 has no autonomy setting. A direct Git or provider operation is outside these
+every operating mode. 0.9.6 has no autonomy setting. A direct Git or provider operation is outside these
 runtime checks.
 
 Conversation provider writes are planned in OPS-10, advisory publication in CODE-67, CODE-68 and PROC-17,
@@ -311,7 +311,7 @@ Repeat the command with that commit as `--head`.
 
 A machine can cut a baseline only if it captured the head. A clone registered before 0.9.5 can lack a
 capture if its machine received the upgraded estate by sync. For an already registered clone with no
-capture, 0.9.5 provides no way to establish the baseline on that machine. Use a runtime that captured
+capture, 0.9.6 provides no way to establish the baseline on that machine. Use a runtime that captured
 the head for work that needs the baseline, and record the review there. The review needs local write
 evidence, so syncing it cannot clear the history on the machine that lacks the capture. A `--base`
 range review leaves the base and its ancestors uncovered by that review.
@@ -355,7 +355,7 @@ unreviewed pushes, merges, sessions or other agent runs remain reads until cover
 credit to the exact commit it creates at settlement for a qualified clean edit run. The run reads nothing,
 has no sends of its own, and has qualified confined reads. Scope audit, prepared head and the local settlement
 observation must qualify. Commits already in the workspace need their own evidence. No shipped launcher in
-0.9.5 can qualify for this path.
+0.9.6 can qualify for this path.
 
 Review the repository's instruction files separately. The gate recognizes `AGENTS.md`, `AGENTS.override.md`,
 `CLAUDE.md`, `CLAUDE.local.md` and `GEMINI.md` by leaf name at any depth. It applies Unicode normalization,
@@ -388,8 +388,8 @@ instruction file and 8 MiB in total. Correct the path, link, folded-name collisi
 refusal. Where checkout conversions change reviewed bytes, remove the conversion from `.gitattributes`
 and commit the repair. External workspace providers need both instruction inventory and prepared-check support.
 
-For a format-2 estate, preview `vericairn estate upgrade --to 0.9.5 --check` with the target command line and
-apply with `vericairn estate upgrade --to 0.9.5 --by <operator-id>` and add `--one-way` if
+For a format-2 estate, preview `vericairn estate upgrade --to 0.9.6 --check` with the target command line and
+apply with `vericairn estate upgrade --to 0.9.6 --by <operator-id>` and add `--one-way` if
 the plan requires it. Inspect the single upgrade request covering the committed HEADs of the registered clones.
 The migration author signs the first request, including on resumption and for an empty inventory. The runtime
 verifies the initial inventory against those committed HEADs. Replacing it requires the migration author's
