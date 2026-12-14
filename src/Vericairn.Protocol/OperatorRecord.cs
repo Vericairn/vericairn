@@ -16,6 +16,9 @@ public sealed record OperatorRecordResponse(string Identity, string Status, stri
 /// <summary>Finish this clone's unfinished operator action from its own records: its merge is recorded and its target checks pass. Nothing is signed, branched or committed.</summary>
 public sealed record OperatorFinishRequest(string By, int WaitSeconds = 120);
 
+/// <summary>End the unfinished action with the exact identity shown by OperatorUnfinished and a reason recorded in this clone.</summary>
+public sealed record OperatorAbandonRequest(string By, string Expected, string Reason);
+
 /// <summary>This clone's unfinished operator action, or none; a missing local checkpoint is a problem.</summary>
 public sealed record OperatorUnfinishedResponse(OperatorUnfinishedAction? Action, Problem? Problem = null);
 

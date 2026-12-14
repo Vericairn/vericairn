@@ -58,6 +58,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     private bool reviewed;
     private bool current;
     private string note = "Refresh to read the ready items.";
+    private string unfinishedActionStatus = string.Empty;
 
     /// <summary>The ready items and the choices made for them.</summary>
     public ObservableCollection<OperatorActRow> Rows { get; } = [];
@@ -79,6 +80,9 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
 
     /// <summary>The complete outcome or refusal of the last action.</summary>
     public string Note { get => note; internal set => Set(ref note, value); }
+
+    /// <summary>The unfinished operator action as last reported by the runtime, when present.</summary>
+    public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
 
     /// <summary>The act as it will be signed: what is signed, dismissed and left waiting, each by its exact subject.</summary>
     public string Review
@@ -107,12 +111,25 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     /// <summary>Reads the ready items for the acting principal. Reading signs nothing.</summary>
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
+        UnfinishedActionStatus = string.Empty;
         await ReadAsync(async estate =>
         {
             OperatorActListResponse listing = await estate.OperatorActItemsAsync(author(), cancellationToken).ConfigureAwait(true);
             Show(listing);
             Note = !listing.Ok ? listing.Problem!.Code + ": " + listing.Problem.Message
                 : Rows.Count == 0 ? "No operator item is ready." : "Unselect any item to leave it waiting, or dismiss a request with your reason; review the act, confirm it, then sign.";
+
+            try
+            {
+                OperatorUnfinishedResponse unfinished = await estate.OperatorUnfinishedAsync(cancellationToken).ConfigureAwait(true);
+                UnfinishedActionStatus = unfinished.Problem is { } problem ? "Unfinished operator action unavailable. " + problem.Message
+                    : unfinished.Action is { } action ? $"Unfinished operator action. {action.Summary}.\n{action.NextStep}" : string.Empty;
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                (ClientFailure.FromException(exception) is not null || exception is IOException or InvalidOperationException or HttpRequestException or JsonException or ArgumentException))
+            {
+                UnfinishedActionStatus = "The runtime's unfinished operator action could not be read.";
+            }
         }).ConfigureAwait(true);
     }
 

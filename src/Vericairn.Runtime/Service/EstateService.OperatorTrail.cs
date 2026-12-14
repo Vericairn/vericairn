@@ -12,14 +12,14 @@ namespace Vericairn.Runtime.Service;
 /// <summary>
 /// An operator action's push and merge trail (FIX-126): the operation records of its push, opening and merge with every revision, and
 /// the observations and asks that point to them. They are written after the action's commit, so they stay untracked in the clone that
-/// ran it; once the action is complete its trail is settled, and the next operator action in that clone carries whatever of it is still
+/// ran it; once the action ends its trail is settled, and the next operator action in that clone carries whatever of it is still
 /// untracked into its own commit. Status and the estate check report a clone that holds such a trail, naming the action.
 /// </summary>
 public sealed partial class EstateService
 {
     private const string OperatorKeyPrefix = "operator-record:";
 
-    /// <summary>The finding that names a completed operator action whose settled trail this clone still holds untracked.</summary>
+    /// <summary>The finding that names an ended operator action whose settled trail this clone still holds untracked.</summary>
     internal const string TrailUncommittedCode = "operator.trail-uncommitted";
 
     // An action's receipts: its own push, opening and merge operations with every revision, and the observations and asks that point
@@ -89,33 +89,32 @@ public sealed partial class EstateService
         }
     }
 
-    // Every operator action this clone's runtime completed, by its local checkpoint, in key order. A checkpoint that cannot be read names
+    // Every completed or ended operator action in this clone, by its local checkpoint, in key order. A checkpoint that cannot be read names
     // no action. Caller holds the gate.
-    private List<(string Identity, OperatorCheckpoint Checkpoint)> CompletedActionsLocked()
+    private List<OperatorCheckpoint> SettledActionsLocked()
     {
-        List<(string, OperatorCheckpoint)> completed = [];
+        List<OperatorCheckpoint> settled = [];
         foreach (string key in session.Live.MetaKeys(OperatorKeyPrefix))
         {
-            string suffix = key[OperatorKeyPrefix.Length..];
-            if (suffix.Length != 64 || !suffix.All(char.IsAsciiHexDigitLower)) continue;
+            if (!ValidOperatorIdentity(key)) continue;
             OperatorCheckpoint? checkpoint;
             try { checkpoint = OperatorCheckpointLocked(key); }
             catch (JsonException) { continue; }
-            if (checkpoint?.Completed is not null) completed.Add((key, checkpoint));
+            if (checkpoint is not null && (checkpoint.Completed is not null || checkpoint.Disposition is not null)) settled.Add(checkpoint);
         }
-        return completed;
+        return settled;
     }
 
-    // The settled trails of this clone's completed actions, each with the paths the working tree still holds untracked; empty when there
+    // The settled trails of this clone's completed or ended actions, each with the paths the working tree still holds untracked; empty when there
     // are none or the adapter cannot say which are untracked. It reads the model the caller already loaded, never loading another, since a
     // load reads and judges every record. Caller holds the gate.
     private List<(OperatorCheckpoint Checkpoint, IReadOnlyList<string> Untracked)> UntrackedTrailsLocked(IRecordCommitAdapter adapter, EstateModel model)
     {
         List<(OperatorCheckpoint, IReadOnlyList<string>)> trails = [];
-        List<(string Identity, OperatorCheckpoint Checkpoint)> completed = CompletedActionsLocked();
-        if (completed.Count == 0) return trails;
+        List<OperatorCheckpoint> ended = SettledActionsLocked();
+        if (ended.Count == 0) return trails;
         var index = new TrailIndex(model);
-        List<(OperatorCheckpoint Checkpoint, HashSet<string> Paths)> settled = [.. completed.Select(c => (c.Checkpoint, OperatorTrail(model, index, c.Checkpoint))).Where(t => t.Item2.Count > 0)];
+        List<(OperatorCheckpoint Checkpoint, HashSet<string> Paths)> settled = [.. ended.Select(checkpoint => (checkpoint, OperatorTrail(model, index, checkpoint))).Where(t => t.Item2.Count > 0)];
         HashSet<string> all = [.. settled.SelectMany(t => t.Paths)];
         if (all.Count == 0 || adapter.Untracked(Root, all) is not { Count: > 0 } untracked) return trails;
         foreach ((OperatorCheckpoint checkpoint, HashSet<string> paths) in settled)
@@ -142,7 +141,7 @@ public sealed partial class EstateService
     }
 
     /// <summary>
-    /// One warning for each completed operator action whose settled push and merge trail this clone still holds untracked, naming the
+    /// One warning for each ended operator action whose settled push and merge trail this clone still holds untracked, naming the
     /// action and how many of its records wait. It depends on the clone, like an interrupted batch, so a fresh clone reports none.
     /// Caller holds the gate.
     /// </summary>

@@ -20,12 +20,14 @@ internal static class StandingView
     public const string DueFormat = "vericairn.due/1";
 
     /// <summary>goal due in words: the agent, its triggers and when each is next due, its period, and each occurrence with its state.</summary>
-    public static string RenderText(EstateModel model, StandingAgents.Agent agent)
+    public static string RenderText(EstateModel model, StandingAgents.Agent agent, Func<string?, string>? displayProse = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(agent);
+        string? Prose(string? value) => displayProse is null ? value : displayProse(value);
+
         var text = new StringBuilder();
-        text.Append("Standing agent ").Append(EstateModel.BodyString(agent.Goal, "title")).Append(" [goal ").Append(agent.Goal.Id).Append("], as of ").Append(Time(agent.AsOf)).Append('\n');
+        text.Append("Standing agent ").Append(Prose(EstateModel.BodyString(agent.Goal, "title"))).Append(" [goal ").Append(agent.Goal.Id).Append("], as of ").Append(Time(agent.AsOf)).Append('\n');
         text.Append("  State: ").Append(agent.State).Append(": ").Append(agent.Reason).Append('\n');
         string? pathRefusal = PathRefusal(model, agent);
         if (pathRefusal is not null)
@@ -74,7 +76,7 @@ internal static class StandingView
 
         foreach (StandingAgents.OccurrenceState occurrence in agent.Occurrences)
         {
-            text.Append("  ").Append(occurrence.State).Append("  ").Append(occurrence.Occurrence.Key).Append(" (").Append(occurrence.Occurrence.Kind).Append(", due ").Append(Time(occurrence.Occurrence.DueAt)).Append("): ").Append(occurrence.Reason).Append('\n');
+            text.Append("  ").Append(occurrence.State).Append("  ").Append(occurrence.Occurrence.Key).Append(" (").Append(occurrence.Occurrence.Kind).Append(", due ").Append(Time(occurrence.Occurrence.DueAt)).Append("): ").Append(Prose(occurrence.Reason)).Append('\n');
         }
 
         if (agent.Due.FirstOrDefault() is { } first)

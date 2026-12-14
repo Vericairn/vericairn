@@ -1161,6 +1161,92 @@ public sealed class OperatorRecordTests
     }
 
     [Fact]
+    public void EndingAnActionRequiresItsIdentityAnOperatorAndAReasonAndWaitsForTheRunningCommand()
+    {
+        const string reason = "The operator will handle this action separately.";
+        using var f = new Fixture();
+        f.Fail = "scan";
+        OperatorRecordResponse? busy = null;
+        f.OnStep = step =>
+        {
+            if (step != "scan") return;
+            OperatorUnfinishedAction running = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+            var cancellation = new OperatorAbandonRequest(f.Estate.OperatorId, running.Identity, reason);
+            busy = f.Service.OperatorAbandon(cancellation);
+            using EstateService otherRuntime = EstateService.Open(f.Estate.Root);
+            Assert.Equal("busy", otherRuntime.OperatorAbandon(cancellation).Status);
+            Assert.Equal(running.Identity, otherRuntime.OperatorUnfinished().Action?.Identity);
+        };
+        Assert.False(f.Run().Ok);
+        Assert.False(Assert.IsType<OperatorRecordResponse>(busy).Ok);
+        OperatorUnfinishedAction stopped = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+        var request = new OperatorAbandonRequest(f.Estate.OperatorId, stopped.Identity, reason);
+        int events = f.Events.Count;
+
+        Assert.False(f.Service.OperatorAbandon(request with { Reason = " \t " }).Ok);
+        Assert.False(f.Service.OperatorAbandon(request with { Expected = "operator-record:" + new string('0', 64) }).Ok);
+        Assert.False(f.Service.OperatorAbandon(request with { By = f.Estate.BuilderId }).Ok);
+        using (f.Service.ForMcpRequest(principal: f.Estate.OperatorId))
+            Assert.False(f.Service.OperatorAbandon(request).Ok);
+        Assert.Equal(stopped, f.Service.OperatorUnfinished().Action);
+
+        OperatorRecordResponse canceled = f.Service.OperatorAbandon(request);
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Equal("canceled", canceled.Status);
+        Assert.Equal(new OperatorUnfinishedResponse(null), f.Service.OperatorUnfinished());
+        Assert.Empty(f.Events.Skip(events));
+    }
+
+    [Fact]
+    public void AReconciledRetryStoppedBeforeDispatchCanStillBeCanceled()
+    {
+        using var f = new Fixture();
+        f.Fail = "scan";
+        Assert.Equal("known-failure", f.Run().Change?.Status);
+        Assert.Equal("known-failure", f.Run("The first scan failure was inspected.").Change?.Status);
+        RecordEnvelope[] revisions = f.Service.Session.Load().OfType("operation").ToArray();
+        Assert.Contains(revisions, operation => EstateModel.BodyString(operation, "status") == "uncertain"
+            && operation.Body.TryGetProperty("dispatchedAt", out _));
+        Assert.DoesNotContain(revisions, operation => EstateModel.BodyString(operation, "status") == "dispatched");
+        OperatorUnfinishedAction stopped = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+
+        OperatorRecordResponse ended = f.Service.OperatorAbandon(new(f.Estate.OperatorId, stopped.Identity, "The second scan failed too."));
+
+        Assert.True(ended.Ok, ended.Message);
+        Assert.Equal("canceled", ended.Status);
+        Assert.Equal(new OperatorUnfinishedResponse(null), f.Service.OperatorUnfinished());
+        Assert.Equal(0, f.Remote.Pushes);
+    }
+
+    [Fact]
+    public void AnUnconfirmedDispatchedPushIsAbandonedWithoutRewritingItsEvidenceOrSendingItAgain()
+    {
+        const string reason = "The push outcome needs a separate investigation.";
+        using var f = new Fixture();
+        f.Remote.LoseReceipt = "push";
+        OperatorRecordResponse stopped = f.Run();
+        Assert.False(stopped.Ok);
+        Assert.Equal("uncertain", stopped.Change?.Status);
+        Assert.Equal(1, f.Remote.Pushes);
+        OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+        Assert.Equal("committed", unfinished.Stage);
+        int events = f.Events.Count;
+        RecordWritten receipt = Assert.IsType<RecordWritten>(stopped.Change?.Operation);
+        byte[] receiptBytes = File.ReadAllBytes(Path.Combine(f.Estate.Root, receipt.Path));
+
+        OperatorRecordResponse abandoned = f.Service.OperatorAbandon(new(f.Estate.OperatorId, unfinished.Identity, reason));
+
+        Assert.True(abandoned.Ok, abandoned.Message);
+        Assert.Equal("abandoned", abandoned.Status);
+        Assert.Equal(new OperatorUnfinishedResponse(null), f.Service.OperatorUnfinished());
+        Assert.Equal(receiptBytes, File.ReadAllBytes(Path.Combine(f.Estate.Root, receipt.Path)));
+        Assert.Equal("uncertain", EstateModel.BodyString(f.Service.Session.Load().Current("operation").Single(), "status"));
+        Assert.False(f.Run().Ok);
+        Assert.Empty(f.Events.Skip(events));
+        Assert.Equal((1, 0), (f.Remote.Pushes, f.Remote.Memory.Effects));
+    }
+
+    [Fact]
     public void ADeviceRequestCannotNameAnotherPrincipalEvenInsideTheRuntime()
     {
         using var f = new Fixture();

@@ -2,8 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Workbench.Tests;
 
@@ -11,6 +16,54 @@ namespace Vericairn.Workbench.Tests;
 [Collection("workbench")]
 public class OperatorActSurfaceTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task RefreshShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
+    {
+        string root = Seed.Temp("wb-unfinished-action");
+        string person = Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-unfinished-action-prefs"))) { ActingOverride = person };
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            EstateService runtime = Assert.IsType<EstateService>(shell.Api);
+            string id = Ulid.NewUlid().Value;
+            const string active = "operator-record:active";
+            const string identity = "operator-record:prepared-test";
+            string hash = "sha256:" + new string('a', 64);
+            // Seed the local checkpoint of an action stopped before the runtime published its record.
+            runtime.Session.Live.SetMeta(identity, JsonSerializer.Serialize(new
+            {
+                id, hash, at = "2026-12-13T00:00:00Z", type = "decision", by = person,
+                product = id, productHash = hash, repositoryHash = hash, branch = "operator/" + id,
+                basis = new { branch = "main", head = new string('a', 40) },
+            }));
+            runtime.Session.Live.SetMeta(active, identity);
+            OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(runtime.OperatorUnfinished().Action);
+
+            OperatorActDocument page = Assert.IsType<OperatorActDocument>(await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken)));
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                SelectableTextBlock status = Status();
+                Assert.True(status.IsEffectivelyVisible);
+                Assert.Contains(unfinished.Summary, status.Text, StringComparison.Ordinal);
+                Assert.Contains(unfinished.NextStep, status.Text, StringComparison.Ordinal);
+            });
+
+            runtime.Session.Live.SetMeta(active, string.Empty);
+            await fixture.UiAsync(() => shell.RefreshOperatorActAsync(page, TestContext.Current.CancellationToken));
+            await fixture.Ui(() => Assert.False(Status().IsEffectivelyVisible));
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+
+        SelectableTextBlock Status() => Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
+            t => AutomationProperties.GetName(t) == "Unfinished operator action status");
+    }
+
     [Fact]
     public async Task TheReviewedListSignsTheChosenItemsAndLeavesTheRestWaiting()
     {
