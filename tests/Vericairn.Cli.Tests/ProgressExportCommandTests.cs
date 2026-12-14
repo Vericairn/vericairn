@@ -48,12 +48,15 @@ public sealed class ProgressExportCommandTests
         var revised = JsonNode.Parse(moved.Body.GetRawText())!.AsObject();
         revised["placement"] = Placement(other, product, "0.9.8");
         estate.Add("work-order", estate.OperatorId, revised.ToJsonString(), supersedes: moved.Id);
-        RecordEnvelope published = AddOrder(estate, "W-PUBLISHED");
+        RecordEnvelope publishedPlan = AddOrder(estate, "REL-096", "releasePlan", Plan(product, "0.9.6"));
+        RecordEnvelope published = AddOrder(estate, "W-PUBLISHED", "placement", Placement(publishedPlan, product, "0.9.6"));
         AddResult(estate, published);
+        estate.Add("acceptance", estate.OperatorId, """{"statement":"Accepted.","basis":[],"self":true}""", publishedPlan.Reference);
         RecordEnvelope release = AddRelease(estate, product, "0.9.6", publish: true);
         AddRelease(estate, product, "0.9.8", publish: false);
         var publishedRevision = JsonNode.Parse(published.Body.GetRawText())!.AsObject();
         publishedRevision["title"] = "Revised after publication";
+        publishedRevision["placement"] = Placement(other, product, "0.9.8");
         RecordEnvelope revisedPublished = estate.Add("work-order", estate.OperatorId, publishedRevision.ToJsonString(), supersedes: published.Id);
         RecordEnvelope ask = AddAsk(estate);
 
