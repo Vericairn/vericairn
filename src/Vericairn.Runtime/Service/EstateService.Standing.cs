@@ -32,6 +32,11 @@ public sealed partial class EstateService
     public GoalDueResponse? GoalDue(string goal, string? asOf = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
+        DateTimeOffset? named = StandingAgents.Time(asOf);
+        string? timeProblem = asOf is not null && named is null
+            ? $"'{asOf}' is not a UTC timestamp such as 2026-12-01T00:00:00Z; nothing was read."
+            : null;
+
         lock (gate)
         {
             EstateModel model = session.Load();
@@ -49,30 +54,133 @@ public sealed partial class EstateService
                 return null;
             }
 
-            RefuseMcpView(model, [current]);
-            model = McpReadView(model);
-            DateTimeOffset at = FlowClock.GetUtcNow();
-            if (asOf is not null && StandingAgents.Time(asOf) is not { } named)
+            if (timeProblem is not null)
             {
-                return DueProblem(current, $"'{asOf}' is not a UTC timestamp such as 2026-12-01T00:00:00Z; nothing was read.");
-            }
-            else if (asOf is not null)
-            {
-                at = StandingAgents.Time(asOf)!.Value;
+                // Before accounting for any MCP read, answer with only the requested id.
+                return McpActive ? DueProblem(goal, timeProblem) : DueProblem(current.Id, timeProblem, EstateModel.BodyString(current, "title"));
             }
 
+            RefuseMcpView(model, [current]);
             if (!StandingAgents.IsStanding(current))
             {
-                return DueProblem(current, $"Goal {current.Id} is not a standing agent: its plan carries no standing, so no trigger makes anything due.");
+                return DueProblem(current.Id, $"Goal {current.Id} is not a standing agent: its plan carries no standing, so no trigger makes anything due.",
+                    EstateModel.BodyString(current, "title"));
             }
 
-            StandingAgents.Agent agent = StandingAgents.Derive(model, current, at, Duties(model, current, at));
-            return new GoalDueResponse(StandingView.RenderText(model, agent), Element(StandingView.Json(model, agent)));
+            EstateModel view = McpReadView(model);
+            DateTimeOffset now = FlowClock.GetUtcNow();
+            DateTimeOffset at = named ?? now;
+            StandingAgents.Agent agent = StandingAgents.Derive(view, current, at, Duties(view, current, at));
+            bool proposed = agent.Status == "proposed";
+            string text = StandingView.RenderText(view, agent, proposed ? DisplayText.SingleLinePreservingSpaces : null);
+            JsonObject json = StandingView.Json(view, agent);
+            if (proposed)
+            {
+                StandingProposalNeed[] needs = StandingProposalNeeds(view, model, agent, () => Machine(view, attributePresenceWrites: false) with { Now = now }, now);
+                json["needs"] = JsonSerializer.SerializeToNode(needs, ProtocolJson.Options);
+                if (needs.Length > 0)
+                    text += "Needs\n" + string.Concat(needs.Select(need => "  " + need.RenderText() + "\n"));
+            }
+
+            return new GoalDueResponse(text, Element(json));
         }
     }
 
-    private static GoalDueResponse DueProblem(RecordEnvelope goal, string message) =>
-        new(message + "\n", Element(new JsonObject { ["format"] = StandingView.DueFormat, ["goal"] = new JsonObject { ["id"] = goal.Id, ["title"] = EstateModel.BodyString(goal, "title") }, ["standing"] = false, ["problem"] = message }));
+    private static StandingProposalNeed[] StandingProposalNeeds(EstateModel view, EstateModel authority, StandingAgents.Agent agent,
+        Func<Routing.Machine> machine, DateTimeOffset now)
+    {
+        if (agent.Flow is not { Needs.Count: > 0 } flow || agent.Step is null) return [];
+        if (flow.Needs.All(need => need.Grant is null))
+            return flow.Needs.Select(need => new StandingProposalNeed(need.Effect, null, null, need.OperatorRequest)).ToArray();
+
+        string at = RecordParser.FormatTimestamp(now);
+        HashSet<string> closed = authority.Trust.Closings.Where(closing => closing.Kind == "grant")
+            .SelectMany(closing => closing.Closed ?? []).Select(grant => grant.Id).ToHashSet(StringComparer.Ordinal);
+        // A withheld revision cannot restore an older grant's scope. Replay the judged history
+        // first and then limit the preview to revisions readable through this connection.
+        RecordEnvelope[] grants = authority.Authority.GrantLines.Select(line => authority.Authority.At(line, at)).OfType<RecordEnvelope>()
+            .Where(Applicable).ToArray();
+
+        string? holder = flow.Needs.Any(need => need.Grant is not (null or Scopes.Dispatch or Scopes.Spending))
+            ? RoutedHolder() : null;
+        GoalRules.Accepter? decider = flow.Needs.Any(need => need.Grant == Scopes.Spending)
+            ? GoalRules.AccepterOf(authority, agent.Goal) : null;
+        string[] dispatchers = [.. grants
+            .Where(grant => Strings(grant.Body, "scope").Contains(Scopes.Dispatch, StringComparer.Ordinal))
+            .Select(grant => EstateModel.BodyString(grant, "grantee")).OfType<string>().Distinct(StringComparer.Ordinal)];
+        bool canDispatch = flow.Role(agent.Step.Role)?.Holder != "person"
+            && (agent.Step.Reserved ?? Routing.ReservedAction(agent.Step.Role)) is null;
+
+        return flow.Needs.Select(need =>
+        {
+            bool inForce = need.Grant switch
+            {
+                null => false,
+                Scopes.Dispatch => DispatchGrant(reassign: need.DispatchAction != "assign"),
+                Scopes.Spending => grants.Any(SpendingGrant),
+                string scope => OrdinaryGrant(scope),
+            };
+            string? availability = need.Grant is null ? null : inForce ? "in-force" : "missing";
+            return new StandingProposalNeed(need.Effect, need.Grant, availability, inForce ? null : need.OperatorRequest);
+        }).ToArray();
+
+        bool DispatchGrant(bool reassign) => canDispatch
+            && DispatchAuthority.ProposalRosterAllows(authority, view, agent.Goal, agent.Step.Role, at, reassign)
+            && dispatchers.Any(principal => view.CurrentPrincipal(principal) is not null
+                && DispatchAuthority.ProposalGrant(authority, principal, agent.Goal, at, now, closed, reassign) is { } grant
+                && Applicable(grant) && PermitsScope(grant, Scopes.Dispatch));
+
+        bool SpendingGrant(RecordEnvelope grant)
+        {
+            string? grantee = EstateModel.BodyString(grant, "grantee");
+            return view.CurrentPrincipal(grantee) is not null && decider!.Decides(authority, grantee)
+                && PermitsScope(grant, Scopes.Spending);
+        }
+
+        bool OrdinaryGrant(string scope)
+        {
+            if (holder is null || !Scopes.Known.Contains(scope) || scope is Scopes.ManageEstatePolicies or Scopes.GrantPolicyExceptions)
+                return false;
+
+            if (scope == Scopes.Qualify && EstateModel.BodyString(authority.CurrentPrincipal(holder)!, "kind") != "human")
+                return false;
+
+            return grants.Any(grant => EstateModel.BodyString(grant, "grantee") == holder && PermitsScope(grant, scope) && (scope switch
+            {
+                Scopes.ManagePrompts => PolicyAuthority.OperatorAt(authority, grant) && SignatureChecks.IsAuthentic(authority, grant),
+                Scopes.ManageWritingExceptions => PolicyAuthority.CoversWritingNeeds(authority, grant),
+                _ => true,
+            }));
+        }
+
+        string? RoutedHolder()
+        {
+            Routing.Machine routing = machine();
+            string? candidate = NextEligible.StandingProposalHolder(view, agent, routing);
+            // A withheld first candidate cannot make a visible second candidate's grant applicable.
+            return candidate is null || ReferenceEquals(view, authority)
+                || candidate == NextEligible.StandingProposalHolder(authority, agent, routing) ? candidate : null;
+        }
+
+        bool Applicable(RecordEnvelope grant) => view.ById.ContainsKey(grant.Id) && !EstateModel.Expired(grant, now) && !closed.Contains(grant.Id)
+            && Strings(grant.Body, "conditions").Count == 0 && !EstateLoader.CheckRecordBody(authority, grant).HasErrors;
+
+        // The authority record names credentials as a reserved action alongside checked scopes.
+        // An exclusion in unstructured prose cannot establish coverage for the declared effect.
+        static bool PermitsScope(RecordEnvelope grant, string scope) =>
+            Strings(grant.Body, "scope").Contains(scope, StringComparer.Ordinal)
+            && Strings(grant.Body, "reserved").All(exclusion => exclusion != scope && (exclusion == "credentials" || Scopes.Known.Contains(exclusion)));
+    }
+
+    private static GoalDueResponse DueProblem(string goal, string message, string? title = null)
+    {
+        var subject = new JsonObject { ["id"] = goal };
+        if (title is not null) subject["title"] = title;
+        return new(message + "\n", Element(new JsonObject
+        {
+            ["format"] = StandingView.DueFormat, ["goal"] = subject, ["standing"] = false, ["problem"] = message,
+        }));
+    }
 
     /// <summary>
     /// The duty occurrences a standing agent's duty triggers carry, as the policy evaluation owes them at a time: each occurrence of the

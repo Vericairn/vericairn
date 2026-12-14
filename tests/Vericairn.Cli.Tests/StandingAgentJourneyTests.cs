@@ -363,6 +363,9 @@ public class StandingAgentJourneyTests
                     "--work-order", order, "--budget", "wallMinutes=30", "--budget", "attemptsPerStep=2", "--kind", "stewardship", "--standing", $"vericairn.software/{role}@1.0.0", "--subject", "topic=the widget",
                     "--trigger", """{"key":"asked","kind":"request"}""", "--period", "runs=4", "--period", "wallMinutes=120");
                 Assert.Contains($"Flow: vericairn.software/{role} 1.0.0", proposed.Out, StringComparison.Ordinal);
+                if (role == "researcher")
+                    Assert.Contains("\"Publish words outside the estate\" — operator request: \"Ask the operator to approve the exact words as a publication request.\"",
+                        proposed.Out, StringComparison.Ordinal);
                 string goal = proposed.Out.Split('\n')[0].Split("  ")[1];
                 CliHarness.Ok("--estate", root, "--json", "goal", "activate", goal, "--by", op);
                 JsonElement step = CliHarness.Ok("--estate", root, "--json", "goal", "step", goal, "--by", op, "--occurrence", "request").Json.GetProperty("step");

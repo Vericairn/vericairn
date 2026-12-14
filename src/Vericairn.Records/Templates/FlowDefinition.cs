@@ -213,7 +213,7 @@ public sealed class FlowDefinition
 
     private FlowDefinition(TemplateDefinition definition, IReadOnlyList<TemplatePin> chain, JsonElement subject, IReadOnlyList<FlowRole> roles, IReadOnlyList<FlowStep> steps,
         IReadOnlyList<FlowBranch> branches, IReadOnlyList<string> never, IReadOnlyList<JsonElement> triggers, IReadOnlyDictionary<string, TemplatePin> turnedOff,
-        IReadOnlyDictionary<string, TemplatePin> turnedOffItems, IReadOnlyDictionary<string, JsonElement> options)
+        IReadOnlyDictionary<string, TemplatePin> turnedOffItems, IReadOnlyDictionary<string, JsonElement> options, IReadOnlyList<FlowNeed> needs)
     {
         Definition = definition;
         Chain = chain;
@@ -226,6 +226,7 @@ public sealed class FlowDefinition
         TurnedOff = turnedOff;
         TurnedOffItems = turnedOffItems;
         Options = options;
+        Needs = needs;
         byKey = steps.ToDictionary(s => s.Key, StringComparer.Ordinal);
         SubjectFields = TJson.Array(subject, "fields").ToDictionary(f => TJson.Text(f, "name")!, f => TJson.Text(f, "type")!, StringComparer.Ordinal);
     }
@@ -259,6 +260,8 @@ public sealed class FlowDefinition
 
     /// <summary>The triggers, each with its kind and summary.</summary>
     public IReadOnlyList<JsonElement> Triggers { get; }
+
+    internal IReadOnlyList<FlowNeed> Needs { get; }
 
     /// <summary>The optional base steps an extension turns off, each with the extension that does.</summary>
     public IReadOnlyDictionary<string, TemplatePin> TurnedOff { get; }
@@ -383,6 +386,7 @@ public sealed class FlowDefinition
         var branches = new List<FlowBranch>();
         var never = new List<string>();
         var triggers = new List<JsonElement>();
+        var needs = new List<FlowNeed>();
         var options = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var turnedOff = new Dictionary<string, TemplatePin>(StringComparer.Ordinal);
         var turnedOffItems = new Dictionary<string, TemplatePin>(StringComparer.Ordinal);
@@ -412,6 +416,10 @@ public sealed class FlowDefinition
             }
 
             never.AddRange(TJson.Strings(flow.Content, "never"));
+            needs.AddRange(StandingRoleFlows.LegacyNeeds(pin));
+            needs.AddRange(TJson.Array(flow.Content, "needs").Select(need =>
+                new FlowNeed(TJson.Text(need, "effect")!, TJson.Text(need, "grant"), TJson.Text(need, "operatorRequest"),
+                    TJson.Text(need, "dispatchAction"))));
             foreach (JsonElement trigger in TJson.Array(flow.Content, "triggers"))
             {
                 if (triggers.Any(t => TJson.Text(t, "kind") == TJson.Text(trigger, "kind")))
@@ -643,7 +651,7 @@ public sealed class FlowDefinition
             }
         }
 
-        return new FlowDefinition(definition, chain.Select(d => new TemplatePin(d.Id, d.Version, d.Hash)).ToList(), subject, roles, steps, branches, never, triggers, turnedOff, turnedOffItems, options);
+        return new FlowDefinition(definition, chain.Select(d => new TemplatePin(d.Id, d.Version, d.Hash)).ToList(), subject, roles, steps, branches, never, triggers, turnedOff, turnedOffItems, options, needs);
     }
 
     private static JsonElement Choice(string id, IReadOnlyList<string> values, string chosen)
@@ -774,3 +782,5 @@ public sealed class FlowDefinition
         _ => null,
     };
 }
+
+internal sealed record FlowNeed(string Effect, string? Grant, string? OperatorRequest, string? DispatchAction = null);
