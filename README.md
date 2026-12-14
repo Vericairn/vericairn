@@ -10,8 +10,8 @@ and history kept as records you own: by default in a git repository beside your 
 machine, with hosted options planned. People and agents do the work, and nothing is released until you
 accept it. Software is its first domain, and the one that ships today.
 
-**Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.5, from
-December 11, 2026.
+**Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.6, from
+December 13, 2026.
 
 ## Quick start for 0.9.5
 
@@ -34,7 +34,7 @@ December 11, 2026.
    dotnet vc status
    ```
 
-For supported platforms and prerequisites, see the [0.9.5 install guide](docs/releases/0.9.5/install.md).
+For the published 0.9.6 archives, supported platforms, and prerequisites, see the [0.9.6 install guide](docs/releases/0.9.6/install.md).
 
 [Latest release](https://github.com/Vericairn/vericairn/releases/latest) ·
 [NuGet](https://www.nuget.org/packages/dotnet-vc) · [Install](docs/install.md) ·
@@ -180,8 +180,11 @@ release and pins the one it runs on.
 
 ## What is here
 
-This source tree describes 0.9.5. It adds Remote interventions, paired relay access and private notices,
-an opt-in OAuth listener for network MCP, and run admission and outward-effect checks.
+This source tree is the 0.9.7 feature line. In the 0.9.6 patch, a checked change or an operator action keeps
+going while it progresses and stops only at a safe point, and a presence prompt names the device that asks (FIX-204);
+one command reads each pinned commit of a registered clone once (FIX-212); and the Windows bootstrap unpacks a
+release without `unzip` (FIX-213). In 0.9.5 Vericairn added Remote interventions, paired relay access and private
+notices, an opt-in OAuth listener for network MCP, and run admission and outward-effect checks.
 See the [operator guide](docs/operator-guide.md) and [platform limits](docs/limitations-and-platforms.md).
 
 - `Vericairn.Records`: record formats 1, 2 and 3 (canonical JSON, ULIDs, content hashes, signed records, devices

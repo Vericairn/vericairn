@@ -145,11 +145,12 @@ public static partial class ProgressReport
             .OrderBy(g => vocabulary.IndexOf(g.Key) is int rank && rank >= 0 ? rank : vocabulary.Count).ThenBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => new StateGroup(g.Key, g.ToList())).ToList();
 
-        // Each published release and what it contained: the release notes' derivation over the window from the publication before it.
+        // Each published release uses the same work selection as the release notes.
         var releases = ReleaseContents.PublishedReleases(model).Select(p =>
         {
-            (IReadOnlyList<ReleaseContents.Accepted> accepted, IReadOnlyList<RecordEnvelope> notAccepted) = ReleaseContents.Results(model, p.Window);
-            return new ReleaseLine(p, accepted, notAccepted.Select(r => (r, ReleaseContents.OrderOf(model, r))).ToList());
+            ReleaseContents.Work work = ReleaseContents.WorkFor(model, p.Window, p.Release.Subject?.Id,
+                EstateModel.BodyString(p.Release, "version")!, p.Release.At, p.Release.Format);
+            return new ReleaseLine(p, work.Accepted, work.NotAccepted.Select(r => (r, ReleaseContents.OrderOf(model, r))).ToList());
         }).ToList();
 
         // What comes next: each release work order not yet accepted, and the work orders placed in it, or for a carrier in which none is
@@ -306,7 +307,7 @@ public static partial class ProgressReport
     {
         text.Append("\nPublished releases and what each contained: ").Append(report.Releases.Count.ToString(CultureInfo.InvariantCulture)).Append(" published of ")
             .Append(Count(report.Recorded, "release")).Append(" recorded\n");
-        text.Append("  What a release contained is what vericairn docs notes derives from its window, the records after the publication before it up to its own: the work whose result an acceptance of its exact revision accepts.\n");
+        text.Append("  Work follows its release plan. For releases recorded before typed placement, work follows the publication window.\n");
         string? product = null;
         foreach (ReleaseLine line in report.Releases)
         {

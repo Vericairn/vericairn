@@ -39,7 +39,13 @@ public sealed partial class EstateService
         }
 
         var exposure = new RunExposure();
-        exposure.Send("outward effect", body["action"]!.GetValue<string>());
+        if (inputs?.OperatorActionReview == true)
+        {
+            exposure.Send("outward effect", "change-push");
+            exposure.Send("outward effect", "change-open");
+            exposure.Send("outward effect", "change-merge");
+        }
+        else exposure.Send("outward effect", body["action"]!.GetValue<string>());
         var bound = runMcpTicket.Value is string ticket ? RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) : null;
         ExposureOrigins origins = runAdmission.Origins(model);
         foreach (ExposureOrigins.Origin origin in origins.OfNote(by, device is null ? [] : [device], null, bound?.Binding.Run, writing: true))
@@ -80,17 +86,19 @@ public sealed partial class EstateService
             return new(code, stopped.Message + " A current human operator is needed to record its request.", []);
 
         string action = EstateModel.BodyString(intent, "action")!;
-        string text = $"Review {action} at {intent.Reference}.";
+        bool operatorAction = OperatorReviewStop(intent);
+        string review = operatorAction ? "the operator action's push, opening and merge" : $"the stopped {action} effect";
+        string text = $"Review {review} at {intent.Reference}.";
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
             to = addressed,
             askedBy = intent.By,
-            action = $"Review the stopped {action} effect",
+            action = $"Review {review}",
             why = stopped.Message,
             recommendation = code == "operation.range-review"
                 ? "Render and review the incoming commits by exact range before retrying the held merge."
                 : "Inspect the exact operation and its exposure facts before deciding how to proceed.",
-            consequence = "The outward effect waits for a person.",
+            consequence = operatorAction ? "This operator action waits for a person to approve its exact head and effects." : "The outward effect waits for a person.",
             kind = "action",
             destination,
             content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },

@@ -111,7 +111,7 @@ Preparing these files does not establish that either public listing exists.
 With the .NET 10 or .NET 11 SDK and published package version, the client's stdio command is:
 
 ```sh
-dnx dotnet-vc@0.9.5 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
+dnx dotnet-vc@0.9.6 --verbosity quiet -- --estate "<estate-root>" --as "<principal-id>" mcp serve
 ```
 
 The registry manifest requires `estate_root` (the existing estate's root directory) and
@@ -528,10 +528,10 @@ contracts; a companion does not replace required original evidence.
 
 ## Running it
 
-0.9.5 is published and its NuGet publication workflow published `dotnet-vc` at 0.9.5. Install it with the .NET 10 or .NET 11 SDK:
+After the 0.9.6 `dotnet-vc` package is published, install it with the .NET 10 or .NET 11 SDK:
 
 ```sh
-dotnet tool install --global dotnet-vc --version 0.9.5
+dotnet tool install --global dotnet-vc --version 0.9.6
 dotnet vc --estate <estate root> mcp serve --as <principal id>
 ```
 
@@ -953,7 +953,7 @@ an approved client and any model it uses able to receive the tool results its sc
 
 ### Live compatibility observations (MCP-04)
 
-Every row records an observation on the 0.9.5 release fixes as merged.
+Every row records an observation on the release fixes merged in 0.9.5.
 See [MCP client and route qualification](limitations-and-platforms.md#mcp-client-and-route-qualification) for what these
 observations cover and when they will be rechecked.
 

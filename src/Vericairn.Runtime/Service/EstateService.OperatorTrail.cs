@@ -42,15 +42,23 @@ public sealed partial class EstateService
             && (ChangeText(t, "branch") == checkpoint.Branch
                 || EstateModel.BodyString(o, "action") == "change-merge" && pulls.Contains(ChangeText(t, "pullRequest") ?? string.Empty))
             && EstateModel.BodyString(o, "action") is "change-push" or "change-open" or "change-merge").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
-        // Include every revision and the observations and asks that point to those original operation records, by the same author.
+        // Include the action's revisions, observations, asks and review request, plus the addressed operator's closure.
         var pending = new Queue<string>(owned);
         while (pending.TryDequeue(out string? id))
         {
             if (!index.Followers.TryGetValue(id, out List<RecordEnvelope>? followers)) continue;
             foreach (RecordEnvelope record in followers)
-                if (record.By == by && owned.Add(record.Id)) pending.Enqueue(record.Id);
+                if (IsActionReceipt(record, model.ById[id]) && owned.Add(record.Id)) pending.Enqueue(record.Id);
         }
         return owned.Select(id => model.ById[id].ExpectedPath).ToHashSet(StringComparer.Ordinal);
+
+        bool IsActionReceipt(RecordEnvelope receipt, RecordEnvelope parent) => receipt.Type switch
+        {
+            "operator-request" => receipt.By == by && receipt.Subject == parent.Reference && OperatorReviewStop(parent),
+            "operator-request-close" => parent.Type == "operator-request" && receipt.Subject == parent.Reference
+                && EstateModel.BodyString(parent, "to") == receipt.By,
+            _ => receipt.By == by,
+        };
     }
 
     /// <summary>
@@ -70,7 +78,7 @@ public sealed partial class EstateService
             foreach (RecordEnvelope record in model.Records)
             {
                 if (record.Supersedes is not null) Add(Followers, record.Supersedes, record);
-                if (record.Subject is not null && record.Subject.Id != record.Supersedes && record.Type is "operation" or "ask") Add(Followers, record.Subject.Id, record);
+                if (record.Subject is not null && record.Subject.Id != record.Supersedes && record.Type is "operation" or "ask" or "operator-request" or "operator-request-close") Add(Followers, record.Subject.Id, record);
             }
         }
 
