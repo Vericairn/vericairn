@@ -10,7 +10,8 @@
 > guard coverage for registered and additional guarded clones. Use
 > `doctor --repair-guard` after moving or upgrading the command line if the
 > shim is stale. A checked push from a worktree requires the executable guard
-> of the current contract, bound to the same estate and repository.
+> of the current contract, bound to the same estate and repository. A linked
+> worktree shares the guard installed in the selected repository's registered clone.
 > See [The pre-push guard](changes.md#the-pre-push-guard-097).
 
 ## docs/api-compatibility-0.9.7.md
