@@ -15,7 +15,8 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     private sealed record PolicySections(PolicyEvaluation Evaluation, WritingEvaluation Writing,
-        PolicyResponse Policies, WritingExceptionsResponse Exceptions, IReadOnlyList<OperatorDutyDto> Operator);
+        PolicyResponse Policies, WritingExceptionsResponse Exceptions, IReadOnlyList<OperatorDutyDto> Operator,
+        IReadOnlyList<CheckedChangeRelaxationRow> CheckedChangeRelaxations);
 
     private PolicySections ReadPolicySections(EstateModel model, Action<string, TimeSpan>? observe = null)
     {
@@ -26,7 +27,8 @@ public sealed partial class EstateService
         return MeasureStatus("policy-views", () =>
         {
             PolicyResponse view = PolicyView(model, basis, policies);
-            return new PolicySections(policies, writing, view, WritingView(model, basis, writing), OperatorDuties(model, view));
+            return new PolicySections(policies, writing, view, WritingView(model, basis, writing), OperatorDuties(model, view),
+                ReadCheckedChangeRelaxations(model, PolicyClock.GetUtcNow()));
         }, observe);
     }
 
@@ -66,6 +68,7 @@ public sealed partial class EstateService
     {
         json["policies"] = JsonSerializer.SerializeToNode(sections.Policies, ProtocolJson.Options);
         json["writingExceptions"] = JsonSerializer.SerializeToNode(sections.Exceptions, ProtocolJson.Options);
+        AddCheckedChangeRelaxations(json, sections.CheckedChangeRelaxations);
         if (json["operator"] is not JsonObject operatorView) json["operator"] = operatorView = new();
         operatorView["duties"] = JsonSerializer.SerializeToNode(sections.Operator, ProtocolJson.Options);
         if (sections.Policies.ReleaseCadences is { Count: > 0 } cadences)

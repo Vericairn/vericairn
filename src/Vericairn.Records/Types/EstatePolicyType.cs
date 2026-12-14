@@ -60,6 +60,18 @@ public sealed class EstatePolicyType : IRecordType
             long? version = rule.Number("version", true, 1, int.MaxValue);
             BodyReader? parameters = rule.Nested("parameters", true);
             if (kind == DutyRecords.Kind && version == 1 && parameters is not null) DutyRecords.Parameters(context, parameters, selection);
+            if (kind == CommitMessages.Kind && version == 2 && parameters is not null)
+            {
+                rule.Allow(CommitMessages.ReaderMarker);
+                if (selection is not null && PolicyRecords.Text(selection.Element, "kind") != "estate")
+                    parameters.Error("policy.commit-messages", "trailer", "Commit-message rules select the estate.");
+                if (CommitMessages.Validate(parameters.Element, 2) is string problem)
+                    parameters.Error("policy.commit-messages", "trailer", problem);
+                else if (CommitMessages.ValidateVersionTwoReader(rule.Element, parameters.Element) is string marker)
+                    rule.Error("policy.commit-messages", CommitMessages.ReaderMarker, marker);
+                else if (CommitMessages.ValidateVersionTwoReferences(context.Model, context.Record, parameters.Element) is string missing)
+                    parameters.RelationshipError("policy.commit-messages", "trailer", missing);
+            }
             // An unknown contribution remains intact for the evaluator to report unavailable; it is never an empty pass.
             rule.NoOtherKeys();
         }

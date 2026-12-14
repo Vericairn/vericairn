@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class CheckedChangeMessageSettingsTests
+{
+    private const string ApprovalReason = "Allow the transition to the new repository.";
+    private const string Trailer = "Reviewed-by: Repository Reviewer <review@example.invalid>";
+    private const string Term = "Tern";
+
+    [Fact]
+    public void OnlyTheSelectedRepositoryWarnsAndRecordsTheApprovalAtDispatch()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        JsonObject code = f.Entry("code");
+        SetMessage(code, "blockedTerms", "warn", decision);
+        string product = f.Declare(f.Product, code, f.OtherEntry());
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "tools" });
+        Assert.False(refused.Ok);
+        Assert.Contains("carries a term", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "code" });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Contains(decision, pushed.Message, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, pushed.Message, StringComparison.Ordinal);
+        RecordEnvelope dispatch = Assert.Single(f.Service.Session.Load().OfType("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-push" && EstateModel.BodyString(operation, "status") == "dispatched");
+        AssertApproval(dispatch, "messages.blockedTerms", decision);
+        AssertApproval(f.Current("change-push"), "messages.blockedTerms", decision);
+    }
+
+    [Fact]
+    public void AnEstateVersionTwoWarningRecordsTheOperatorsReasonOnALegacyDeclaration()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        JsonObject rule = CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        });
+        rule["version"] = 2;
+        CommitMessageTests.Declare(f.Estate, signing, "message-level", rule);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Contains(ApprovalReason, pushed.Message, StringComparison.Ordinal);
+        AssertApproval(f.Current("change-push"), "messages.blockedTerms", decision);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectAndQueuedMergesUseTheRepositoryWarnLevel(bool queued)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        JsonObject entry = f.Entry("code");
+        SetMessage(entry, "blockedTerms", "warn", decision);
+        string product = f.Declare(f.Product, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
+        Assert.DoesNotContain(Evidence(f.Current("change-push")), line => line.Contains(decision, StringComparison.Ordinal));
+
+        f.Provider.Memory.QueueRequired = queued;
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))
+        {
+            Title = queued ? "Add the widget" : "Add the " + Term + " widget",
+            Body = queued ? "Changes to the " + Term + " widget." : "Further details.",
+        });
+
+        ChangeResponse merged = f.Service.ChangesMerge(f.Merge with { Product = product });
+        Assert.Equal(ChangesFlowTests.Head, queued ? f.Provider.EnqueuedHead : f.Provider.MergedHead);
+        Assert.Contains(decision, merged.Message, StringComparison.Ordinal);
+        AssertApproval(f.Current("change-merge"), "messages.blockedTerms", decision);
+    }
+
+    [Fact]
+    public void ARepositoryCanRefuseAnEstateWarning()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        CommitMessageTests.Declare(f.Estate, signing, "message-level",
+            CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "warn" }));
+        JsonObject entry = f.Entry("code");
+        SetMessage(entry, "blockedTerms", "refuse");
+        string product = f.Declare(f.Product, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+        Assert.False(refused.Ok);
+        Assert.Contains("carries a term", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void TheRepositoryCanRequireItsOwnTrailer()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        JsonObject entry = f.Entry("code");
+        SetMessage(entry, "trailer", Trailer);
+        string product = f.Declare(f.Product, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+        Assert.False(refused.Ok);
+        Assert.Contains("trailer", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void ARemovedTrailerIsReportedWhenNeededAndStillNeedsACompleteRead()
+    {
+        Check("missing", pushed: true, used: true);
+        Check("present", pushed: true, used: false);
+        Check("unreadable", pushed: false, used: false);
+
+        static void Check(string commit, bool pushed, bool used)
+        {
+            using var f = new ChangesFlowTests.Fixture();
+            using var signing = new CommitMessageTests.Signing(f.Estate);
+            CommitMessageTests.Declare(f.Estate, signing, "trailers",
+                CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
+            string decision = Approval(f, signing);
+            JsonObject entry = f.Entry("code");
+            SetMessage(entry, "trailer", "none", decision);
+            string product = f.Declare(f.Product, entry);
+            f.Adapter.Commits = commit == "unreadable" ? null :
+                [new(ChangesFlowTests.Head, "Add the widget" + (commit == "present" ? "\n\n" + Trailer : string.Empty))];
+
+            ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+            Assert.Equal(pushed, result.Ok);
+            Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
+            Assert.Equal(used, result.Message.Contains(decision, StringComparison.Ordinal));
+            if (used) AssertApproval(f.Current("change-push"), "messages.trailer", decision);
+            else Assert.DoesNotContain(Evidence(f.Current("change-push")), line => line.Contains(decision, StringComparison.Ordinal));
+        }
+    }
+
+    private static void DeclareTerms(ChangesFlowTests.Fixture f, CommitMessageTests.Signing signing) =>
+        CommitMessageTests.Declare(f.Estate, signing, "message-terms",
+            CommitMessageTests.Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray(Term) }));
+
+    private static string Approval(ChangesFlowTests.Fixture f, CommitMessageTests.Signing signing) =>
+        f.Estate.Add("decision", f.Estate.OperatorId, $$"""
+            {"title":"Repository transition","statement":"Approve the entry's exception.","summary":"Approve the change.",
+             "synthesis":"The exception applies to this entry.","effects":["Allow the declared message setting."],"affects":[],
+             "decidedBy":"{{f.Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}
+            """, signer: signing.Signer).Id;
+
+    private static void SetMessage(JsonObject entry, string setting, string value, string? decision = null)
+    {
+        var settings = new JsonObject { ["messages"] = new JsonObject { [setting] = value } };
+        if (value == "refuse" || setting == "trailer" && value != "none") settings["requiresReader"] = true;
+        entry["settings"] = settings;
+        if (decision is not null)
+            entry["relaxations"] = new JsonArray(new JsonObject
+            {
+                ["setting"] = "messages." + setting, ["reason"] = ApprovalReason, ["decision"] = decision,
+            });
+    }
+
+    private static string[] Evidence(RecordEnvelope operation) =>
+        [.. operation.Body.GetProperty("evidence").EnumerateArray().Select(item => item.GetProperty("summary").GetString()!)];
+
+    private static void AssertApproval(RecordEnvelope operation, string setting, string decision)
+    {
+        string[] evidence = Evidence(operation);
+        Assert.Contains(evidence, line => line.Contains(setting, StringComparison.Ordinal) && line.Contains(decision, StringComparison.Ordinal));
+        Assert.Contains(ApprovalReason, evidence);
+        Assert.DoesNotContain(Term, operation.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+}

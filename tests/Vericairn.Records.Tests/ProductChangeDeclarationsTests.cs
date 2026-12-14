@@ -168,6 +168,7 @@ public sealed class ProductChangeDeclarationsTests
         entry["settings"] = new JsonObject
         {
             ["messages"] = new JsonObject { ["blockedTerms"] = "warn", ["trailer"] = "Signed-off-by: An Operator" },
+            ["requiresReader"] = true,
             ["guard"] = new JsonObject { ["state"] = "on", ["exemptBranches"] = new JsonArray(scenario == "target" ? "**" : "scratch/**") },
             ["workflows"] = new JsonObject { ["allowList"] = ".github/workflows/actions.allow" },
             ["hostStatus"] = "required",

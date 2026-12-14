@@ -791,6 +791,7 @@ public sealed class OperatorRecordGitTests : IDisposable
     [InlineData("register source")]
     [InlineData("register declaration")]
     [InlineData("trailer policy")]
+    [InlineData("repository trailer")]
     public void OperatorRecordRequiresCleanExactContentAtMergeDispatch(string input)
     {
         const string trailer = "Signed-off-by: Estate Operator <operator@example.invalid>";
@@ -798,10 +799,26 @@ public sealed class OperatorRecordGitTests : IDisposable
         RecordEnvelope repository = estate.Add("resource", estate.OperatorId, $$"""
             {"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate","rootCommit":"{{basis.Head}}"},"visibility":"public"}
             """);
-        estate.Add("product", estate.OperatorId, $$"""
-            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]} }
-            """);
+        JsonObject entry = JsonNode.Parse($$"""
+            {"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}
+            """)!.AsObject();
+        JsonObject productBody = JsonNode.Parse("""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],
+             "surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}]}
+            """)!.AsObject();
+        if (input == "repository trailer")
+        {
+            entry["key"] = "estate";
+            entry["role"] = "estate";
+            entry["settings"] = new JsonObject
+            {
+                ["messages"] = new JsonObject { ["trailer"] = trailer },
+                ["requiresReader"] = true,
+            };
+            productBody["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
+        }
+        else productBody["changes"] = entry;
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, productBody.ToJsonString());
         using var policySigning = new CommitMessageTests.Signing(estate);
         RecordEnvelope policy = CommitMessageTests.Declare(estate, policySigning, "commit-messages",
             CommitMessageTests.Rule("trailer", CommitMessages.Kind, new JsonObject { ["trailer"] = trailer }));
@@ -854,6 +871,7 @@ public sealed class OperatorRecordGitTests : IDisposable
                 "register source" => model.ById[previous.Written!.Id],
                 "register declaration" => model.ById[declaration.Written!.Id],
                 "trailer policy" => model.ById[policy.Id],
+                "repository trailer" => model.ById[product.Id],
                 _ => signed,
             };
             // Model a read-only provenance receipt arriving before merge dispatch. On the public estate it adds no holds,

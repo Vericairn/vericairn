@@ -77,7 +77,7 @@ internal sealed class ChangesGuardCommand : Command
                     using EstateService service = EstateService.OpenReadOnly(root);
                     using var input = new StreamReader(kept?.Refs ?? stdin, new UTF8Encoding(false, true),
                         detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-                    return service.ChangesGuard(resource, directory, kept?.RemoteAddress ?? address!, GitPrePushUpdates.Read(input), token);
+                    return service.ChangesGuard(resource, directory, kept?.RemoteAddress ?? address!, GitPrePushUpdates.Read(input, includeTags: true), token);
                 });
                 return verdict == CommandContext.Clean && kept is not null
                     ? Chain(context, json, directory, kept, root, resource)

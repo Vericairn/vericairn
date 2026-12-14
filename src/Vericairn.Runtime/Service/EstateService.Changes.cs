@@ -214,34 +214,52 @@ public sealed partial class EstateService
         if (scan?.Passed(plan) != true) throw new ProviderRefusedException("The scan of exactly the push's commits did not pass.");
     }
 
-    // CODE-81: every commit message the push carries, trailers included, is matched against the estate's blocked terms before anything
-    // is pushed, and each carries every trailer line the estate requires. A blocked term refuses, or warns where the estate configures
-    // it; a missing or altered trailer refuses. The refusal and the recorded evidence name the commit and the policy, never the matched
-    // text or the trailer. Returns the warning, if any.
-    private string? CheckPushedMessages(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
+    // Read the estate and repository message settings together because an override's approval is relative to the estate's defaults.
+    private (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations)
+        ChangeMessageSettings(ChangeConfiguration configuration)
     {
-        CommitMessages.Settings settings;
-        lock (gate) settings = CommitMessages.In(session.Load(), DateTimeOffset.UtcNow);
-        if (!settings.Checks) return null;
-        (int count, string? warned) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
-        string checkedWhat = (settings.Lists.IsEmpty ? string.Empty : "the estate's blocked terms") + (settings.Lists.IsEmpty || settings.Trailers.IsEmpty ? string.Empty : " and ")
-            + (settings.Trailers.IsEmpty ? string.Empty : "the trailer lines it requires");
-        claim.Body["evidence"]!.AsArray().Add(new JsonObject
-        {
-            ["summary"] = $"The messages of the {count} {(count == 1 ? "commit" : "commits")} the push carries that the target branch does not hold were checked against {checkedWhat}" + (warned is null ? "; none was refused." : ". " + warned),
-        });
-        return warned;
+        CommitMessages.Settings estate;
+        lock (gate) estate = CommitMessages.In(session.Load(), DateTimeOffset.UtcNow);
+        return (estate, configuration.Declaration.Settings.Messages(estate, configuration.Declaration.Key),
+            configuration.Declaration.Settings.EffectiveRelaxations(estate));
     }
 
-    private static (int Count, string? Warning) CheckPushMessages(CommitMessages.Settings settings, IPushAdapter adapter, string directory,
-        PushPlan plan, bool guarded)
+    private string? CheckPushedMessages(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
     {
-        if (!settings.Checks) return (0, null);
+        var (estate, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
+        CheckedChangeRelaxation? trailer = relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.TrailerSetting);
+        if (!settings.Checks && trailer is null) return null;
+
+        var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
+        string? trailerNotice = null;
+        if (trailer is not null && RequiresWaivedTrailer(estate, messages))
+            trailerNotice = RecordChangeRelaxation(claim, trailer.Setting, trailer.Reason, trailer.Decision);
+        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings, "pushed");
+        if (settings.Checks)
+        {
+            string checkedWhat = (settings.Lists.IsEmpty ? string.Empty : "the estate's blocked terms")
+                + (settings.Lists.IsEmpty || !settings.RequiresTrailers ? string.Empty : " and ")
+                + (settings.RequiresTrailers ? "the applicable trailer requirements" : string.Empty);
+            claim.Body["evidence"]!.AsArray().Add(new JsonObject
+            {
+                ["summary"] = $"The messages of the {messages.Length} {(messages.Length == 1 ? "commit" : "commits")} the push carries that the target branch does not hold were checked against {checkedWhat}"
+                    + (warned is null ? "; none was refused." : ". " + warned),
+            });
+        }
+        warned = RecordWarningRelaxations(claim, settings, relaxations, warned);
+        return warned is null ? trailerNotice : trailerNotice is null ? warned : warned + " " + trailerNotice;
+    }
+
+    private static ((string Commit, string Message)[] Messages, IReadOnlyList<CommitMessages.Finding> Warnings)
+        CheckPushMessages(CommitMessages.Settings settings, IPushAdapter adapter, string directory, PushPlan plan, bool guarded)
+    {
         IReadOnlyList<PushedCommit> commits = adapter.CommitMessages(directory, plan)
-            ?? throw new ProviderRefusedException("The estate checks commit messages, and the push's messages could not be read to check them; nothing was pushed.");
+            ?? throw new ProviderRefusedException("The push's commit messages could not be read; nothing was pushed.");
         if (commits.Any(c => c is null || !Patterns.Commit.IsMatch(c.Commit) || c.Message is null))
-            throw new ProviderRefusedException("The push's commit messages could not be read completely to check them; nothing was pushed.");
-        (CommitMessages.Finding? refusal, IReadOnlyList<CommitMessages.Finding> warnings) = CommitMessages.Check(settings, commits.Select(c => ("Commit `" + c.Commit + "`", c.Message)));
+            throw new ProviderRefusedException("The push's commit messages could not be read completely; nothing was pushed.");
+
+        (string Commit, string Message)[] messages = [.. commits.Select(c => ("Commit `" + c.Commit + "`", c.Message))];
+        var (refusal, warnings) = CommitMessages.Check(settings, messages);
         if (refusal is not null)
         {
             string remedy = guarded
@@ -250,14 +268,58 @@ public sealed partial class EstateService
                 : " Nothing was pushed; reword the commit and push again.";
             throw new ProviderRefusedException(CommitMessages.Describe(refusal) + remedy);
         }
-        return (commits.Count, MessageWarning(settings, warnings, guarded ? "permitted by the guard" : "pushed"));
+        return (messages, warnings);
     }
 
-    // The warning a blocked term at the warn level gives: each commit and its list, and the policies that set the level.
-    private static string? MessageWarning(CommitMessages.Settings settings, IReadOnlyList<CommitMessages.Finding> warnings, string effect) => warnings.Count == 0 ? null
-        : "Warned, not refused, as estate policy " + string.Join(" and ", settings.LevelPolicies) + " sets blocked terms in commit messages to warn: "
-            + string.Join(" ", warnings.Take(5).Select(CommitMessages.Describe)) + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty)
+    private static bool RequiresWaivedTrailer(CommitMessages.Settings estate, (string Commit, string Message)[] messages) =>
+        CommitMessages.Check(estate with { Lists = [] }, messages).Refusal is not null;
+
+    // The warning names the relevant approval and never repeats the text that matched a list.
+    private static string? MessageWarning(string? declaration, CommitMessages.Settings settings,
+        IReadOnlyList<CheckedChangeRelaxation> relaxations, IReadOnlyList<CommitMessages.Finding> warnings, string effect)
+    {
+        if (warnings.Count == 0) return null;
+        CheckedChangeRelaxation? repositoryLevel = relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting);
+        string level = repositoryLevel is null
+            ? "estate policy " + string.Join(" and ", settings.LevelPolicies)
+            : "the checked-change declaration " + declaration;
+        return "Warned, not refused, as " + level + " sets blocked terms in commit messages to warn: "
+            + string.Join(" ", warnings.Take(5).Select(CommitMessages.Describe))
+            + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty)
             + " The change was " + effect + ".";
+    }
+
+    private static string RecordChangeRelaxation(ChangeClaim claim, string setting, string? reason, string? decision, string? policy = null)
+    {
+        string summary = ChangeRelaxationSummary(setting, decision, policy);
+        JsonArray evidence = claim.Body["evidence"]!.AsArray();
+        // The reason can be as long as an evidence summary by itself.
+        evidence.Add(new JsonObject { ["summary"] = summary });
+        if (reason is not null) evidence.Add(new JsonObject { ["summary"] = reason });
+        return reason is null ? summary : summary + " " + reason;
+    }
+
+    private static string ChangeRelaxationSummary(string setting, string? decision, string? policy = null) =>
+        "Checked-change relaxation " + setting + " applied"
+        + (policy is null ? string.Empty : " under estate policy " + policy)
+        + (decision is null ? " (legacy policy without a recorded decision)." : " under decision " + decision + ".");
+
+    private static IEnumerable<(string? Reason, string? Decision, string? Policy)> WarningApprovals(CommitMessages.Settings settings,
+        IReadOnlyList<CheckedChangeRelaxation> relaxations)
+    {
+        if (relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting) is { } repository)
+            return [(repository.Reason, repository.Decision, null)];
+        return settings.WarningRelaxations.Select(approval => (approval.Reason, approval.Decision, (string?)approval.Policy));
+    }
+
+    private static string? RecordWarningRelaxations(ChangeClaim claim, CommitMessages.Settings settings,
+        IReadOnlyList<CheckedChangeRelaxation> relaxations, string? warning)
+    {
+        if (warning is null) return null;
+        foreach (var (reason, decision, policy) in WarningApprovals(settings, relaxations))
+            warning += " " + RecordChangeRelaxation(claim, CheckedChangeSettings.BlockedTermsSetting, reason, decision, policy);
+        return warning;
+    }
 
     private void RefusePublicOutsideRecords(RecordEnvelope repository, IPushAdapter adapter, string directory, PushPlan plan,
         (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null)
@@ -560,8 +622,7 @@ public sealed partial class EstateService
     // the host creates. Returns the message to merge with, null where the estate checks no commit message, and the warning, if any.
     private (string? Message, string? Warned) CheckMergeMessage(ChangeClaim claim, PullRequestObservation pull, bool queued)
     {
-        CommitMessages.Settings settings;
-        lock (gate) settings = CommitMessages.In(session.Load(), DateTimeOffset.UtcNow);
+        var (_, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
         if (settings.Lists.IsEmpty) return (null, null);
         if (queued && (pull.Title is null || pull.Body is null))
             throw new ProviderRefusedException("The estate checks commit messages, and the pull request's title and description, which the merge queue's merge commit may carry, could not be observed; nothing was merged.");
@@ -575,13 +636,13 @@ public sealed partial class EstateService
             CommitMessages.Check(settings, [("The merge commit of pull request " + pull.Number, checkedText)], trailers: false);
         if (refusal is not null)
             throw new ProviderRefusedException(CommitMessages.Describe(refusal) + (queued ? " Nothing was merged; reword the pull request's title or description and merge again." : " Nothing was merged; retitle the pull request and merge again."));
-        string? warned = MessageWarning(settings, warnings, queued ? "enqueued" : "merged");
+        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings, queued ? "enqueued" : "merged");
         claim.Body["evidence"]!.AsArray().Add(new JsonObject
         {
             ["summary"] = (queued ? "The message the merge queue composes for this change's merge commit, with the pull request's description it may add, was checked" : "The merge commit's message was checked, and the merge sets it exactly,")
                 + " against the estate's blocked terms" + (warned is null ? "; none was refused." : ". " + warned),
         });
-        return (message, warned);
+        return (message, RecordWarningRelaxations(claim, settings, relaxations, warned));
     }
 
     /// <summary>
@@ -1379,10 +1440,10 @@ public sealed partial class EstateService
             bool verified = commit.RuntimeMetadata && commit.Records.All(entry => OutwardEffectInputs.Exact(model, entry.Key) is not null
                 && session.LoadedFile(entry.Value.Path) is { } file && ContentHash.Sha256(file.Bytes) == entry.Value.Hash);
             bool dependenciesClean = verified && commit.Records.Keys.Where(pin => pin != commit.Record).All(pin => Clean(pin, requireReceipt: true))
-                && commit.RegisterSources.Concat(commit.TrailerPolicies).All(pin => Clean(pin, requireReceipt: false));
+                && commit.RegisterSources.Concat(commit.TrailerSources).All(pin => Clean(pin, requireReceipt: false));
             inputs = (inputs ?? new()) with
             {
-                Records = [.. commit.Records.Keys, .. commit.RegisterSources, .. commit.TrailerPolicies],
+                Records = [.. commit.Records.Keys, .. commit.RegisterSources, .. commit.TrailerSources],
                 RuntimeAuthoredCommit = dependenciesClean && Clean(commit.Record, requireReceipt: true) ? commit.Head : null,
             };
             if (inputs.ExactOperatorCommitDelta && dependenciesClean

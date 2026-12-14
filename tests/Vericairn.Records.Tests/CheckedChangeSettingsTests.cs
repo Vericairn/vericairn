@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json.Nodes;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+
+namespace Vericairn.Records.Tests;
+
+public sealed class CheckedChangeSettingsTests
+{
+    [Fact]
+    public void EntriesKeepIndependentValuesAndRecordAllLooserSettings()
+    {
+        using var fixture = new PolicyFixture();
+        DeclareMessages(fixture, new() { ["trailer"] = "Reviewed-by: Test Reviewer" });
+        JsonObject code = Entry(fixture, "code");
+        code["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["blockedTerms"] = "warn", ["trailer"] = "none" },
+            ["guard"] = new JsonObject { ["state"] = "off", ["exemptBranches"] = new JsonArray("scratch/**"), ["tags"] = "allowed" },
+            ["workflows"] = "none",
+            ["hostStatus"] = "none",
+        };
+        string[] settings = ["messages.blockedTerms", "messages.trailer", "guard.state", "guard.exemptBranches", "guard.tags", "workflows", "hostStatus"];
+        code["relaxations"] = new JsonArray(settings.Select(setting => Approval(fixture, setting)).ToArray());
+        JsonObject site = Entry(fixture, "site");
+        site["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["trailer"] = "Reviewed-by: Site Maintainer" },
+            ["requiresReader"] = true,
+            ["workflows"] = new JsonObject { ["allowList"] = "checks/actions.allow" },
+        };
+        JsonObject docs = Entry(fixture, "docs");
+        RecordEnvelope product = Product(fixture, code, site, docs);
+        EstateModel model = fixture.Estate.Load();
+        Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error);
+
+        CommitMessages.Settings estate = CommitMessages.In(model, fixture.Estate.Clock);
+        IReadOnlyList<ProductChangeDeclaration> declarations = ProductChanges.Read(product.Body)!;
+        CheckedChangeSettings codeSettings = declarations[0].Settings;
+        CommitMessages.Settings codeMessages = codeSettings.Messages(estate, "code");
+        Assert.Equal(CommitMessages.Warn, codeMessages.Level);
+        Assert.False(codeMessages.RequiresTrailers);
+        Assert.False(codeSettings.GuardEnabled);
+        Assert.True(codeSettings.GuardTagsAllowed);
+        Assert.False(codeSettings.HostStatusRequired);
+        Assert.Null(codeSettings.WorkflowAllowList);
+        Assert.Equal(settings, codeSettings.EffectiveRelaxations(estate).Select(item => item.Setting));
+        Assert.All(codeSettings.Relaxations, item =>
+        {
+            Assert.Equal(fixture.Decision.Id, item.Decision);
+            Assert.Equal("Use the approved repository setting.", item.Reason);
+        });
+
+        CheckedChangeSettings siteSettings = declarations[1].Settings;
+        CommitMessages.Settings siteMessages = siteSettings.Messages(estate, "site");
+        Assert.Equal(CommitMessages.Refuse, siteMessages.Level);
+        Assert.Equal("Reviewed-by: Site Maintainer", Assert.Single(siteMessages.Trailers).Line);
+        Assert.Equal("checks/actions.allow", siteSettings.WorkflowAllowList);
+        Assert.Empty(siteSettings.EffectiveRelaxations(estate));
+
+        CheckedChangeSettings docsSettings = declarations[2].Settings;
+        Assert.Equal(estate, docsSettings.Messages(estate, "docs"));
+        Assert.True(docsSettings.GuardEnabled);
+        Assert.False(docsSettings.GuardTagsAllowed);
+        Assert.Empty(docsSettings.GuardExemptBranches);
+        Assert.True(docsSettings.HostStatusRequired);
+        Assert.Equal(".github/workflows/actions.allow", docsSettings.WorkflowAllowList);
+        Assert.Empty(docsSettings.EffectiveRelaxations(estate));
+    }
+
+    [Theory]
+    [InlineData("messages.blockedTerms")]
+    [InlineData("messages.trailer")]
+    public void ASettingThatEqualsTheEstateDefaultCannotCarryRelaxationApproval(string setting)
+    {
+        using var fixture = new PolicyFixture();
+        DeclareMessages(fixture, new() { ["blockedTerms"] = "warn" });
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["blockedTerms"] = "warn", ["trailer"] = "none" },
+        };
+        entry["relaxations"] = new JsonArray(Approval(fixture, setting));
+        Product(fixture, entry);
+
+        Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "product.changes-relaxation"
+            && finding.Location.EndsWith(".relaxations[0].setting", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EqualSettingsNeedNoApprovalAndDoNotWeakenChangedPolicy()
+    {
+        using var fixture = new PolicyFixture();
+        RecordEnvelope warning = DeclareMessages(fixture, new() { ["blockedTerms"] = "warn" });
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["blockedTerms"] = "warn", ["trailer"] = "none" },
+        };
+        RecordEnvelope product = Product(fixture, entry);
+        EstateModel first = fixture.Estate.Load();
+        Assert.DoesNotContain(first.Findings, finding => finding.Severity == Severity.Error);
+        CheckedChangeSettings settings = Assert.Single(ProductChanges.Read(product.Body)!).Settings;
+        CommitMessages.Settings before = CommitMessages.In(first, fixture.Estate.Clock);
+        Assert.Equal(CommitMessages.Warn, settings.Messages(before, "code").Level);
+
+        DeclareMessages(fixture, new() { ["blockedTerms"] = "refuse", ["trailer"] = "Reviewed-by: Test Reviewer" }, warning);
+        EstateModel current = fixture.Estate.Load();
+        Assert.DoesNotContain(current.Findings, finding => finding.Severity == Severity.Error);
+        CommitMessages.Settings after = CommitMessages.In(current, fixture.Estate.Clock);
+        CommitMessages.Settings messages = settings.Messages(after, "code");
+        Assert.Equal(CommitMessages.Refuse, messages.Level);
+        Assert.Equal("Reviewed-by: Test Reviewer", Assert.Single(messages.Trailers).Line);
+        Assert.Empty(settings.EffectiveRelaxations(after));
+    }
+
+    [Fact]
+    public void AnApprovalThatNoLongerWeakensTheEstateIsNotInForce()
+    {
+        using var fixture = new PolicyFixture();
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject { ["messages"] = new JsonObject { ["blockedTerms"] = "warn" } };
+        entry["relaxations"] = new JsonArray(Approval(fixture, "messages.blockedTerms"));
+        RecordEnvelope product = Product(fixture, entry);
+        CheckedChangeSettings settings = Assert.Single(ProductChanges.Read(product.Body)!).Settings;
+        Assert.Single(settings.EffectiveRelaxations(CommitMessages.In(fixture.Estate.Load(), fixture.Estate.Clock)));
+
+        DeclareMessages(fixture, new() { ["blockedTerms"] = "warn" });
+        EstateModel current = fixture.Estate.Load();
+        Assert.DoesNotContain(current.Findings, finding => finding.Severity == Severity.Error);
+        Assert.Empty(settings.EffectiveRelaxations(CommitMessages.In(current, fixture.Estate.Clock)));
+    }
+
+    [Fact]
+    public void ARepositoryTrailerCannotContainAWholeBlockedTerm()
+    {
+        using var fixture = new PolicyFixture();
+        DeclareRule(fixture, "terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("internal label") });
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["trailer"] = "Reviewed-by: Internal Label" },
+            ["requiresReader"] = true,
+        };
+        Product(fixture, entry);
+
+        Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "product.changes-trailer");
+    }
+
+    [Theory]
+    [InlineData("scratch/*", "scratch/notes", "main", true)]
+    [InlineData("scratch/*", "scratch/team/notes", "main", false)]
+    [InlineData("scratch/**", "scratch/team/notes", "main", true)]
+    [InlineData("scratch", "scratch/team", "main", false)]
+    [InlineData("**", "main", "main", false)]
+    public void BranchPatternsMatchWholeRefsAndNeverExemptTheTarget(string pattern, string branch, string target, bool expected)
+    {
+        var settings = new CheckedChangeSettings { GuardExemptBranches = [pattern] };
+        Assert.Equal(expected, settings.ExemptsBranch(branch, target));
+    }
+
+    [Theory]
+    [InlineData("blockedTerms", "refuse", null, false)]
+    [InlineData("blockedTerms", "refuse", false, false)]
+    [InlineData("blockedTerms", "refuse", true, true)]
+    [InlineData("trailer", "Reviewed-by: Test Reviewer", null, false)]
+    [InlineData("trailer", "Reviewed-by: Test Reviewer", true, true)]
+    [InlineData("trailer", "none", true, false)]
+    [InlineData("trailer", "none", false, false)]
+    [InlineData("trailer", "none", null, true)]
+    public void StrengtheningMessagesFencesAReaderThatWouldIgnoreTheRequirement(string setting, string value, bool? marker, bool accepted)
+    {
+        using var fixture = new PolicyFixture();
+        JsonObject entry = Entry(fixture, "code");
+        var settings = new JsonObject { ["messages"] = new JsonObject { [setting] = value } };
+        if (marker is bool flag) settings["requiresReader"] = flag;
+        entry["settings"] = settings;
+        RecordEnvelope product = Product(fixture, entry);
+        EstateModel model = fixture.Estate.Load();
+
+        if (accepted)
+        {
+            Assert.NotNull(ProductChanges.Read(product.Body));
+            Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error);
+        }
+        else
+        {
+            Assert.Null(ProductChanges.Read(product.Body));
+            Assert.Contains(model.Findings, finding => finding.Code == "product.changes-reader");
+        }
+    }
+
+    [Fact]
+    public void ADecisionRecordedAfterTheDeclarationCannotApproveIt()
+    {
+        using var fixture = new PolicyFixture();
+        DateTimeOffset earlier = fixture.Estate.Clock;
+        RecordEnvelope decision = fixture.Add("decision", fixture.DecisionBody());
+        fixture.Estate.SetClock(earlier.AddSeconds(-10));
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        JsonObject approval = Approval(fixture, "hostStatus");
+        approval["decision"] = decision.Id;
+        entry["relaxations"] = new JsonArray(approval);
+        Product(fixture, entry);
+
+        Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Code == "product.changes-relaxation"
+            && finding.Location.EndsWith(".relaxations[0].decision", StringComparison.Ordinal));
+    }
+
+    private static JsonObject Approval(PolicyFixture fixture, string setting) => new()
+    {
+        ["setting"] = setting, ["reason"] = "Use the approved repository setting.", ["decision"] = fixture.Decision.Id,
+    };
+
+    private static RecordEnvelope DeclareMessages(PolicyFixture fixture, JsonObject parameters, RecordEnvelope? previous = null) =>
+        DeclareRule(fixture, "messages", CommitMessages.Kind, parameters, previous);
+
+    private static RecordEnvelope DeclareRule(PolicyFixture fixture, string key, string kind, JsonObject parameters, RecordEnvelope? previous = null)
+    {
+        JsonObject policy = fixture.PolicyBody(key, duty: false);
+        policy["startsAt"] = previous is null ? RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(2))
+            : previous.Body.GetProperty("startsAt").GetString();
+        policy["rules"] = new JsonArray(new JsonObject { ["key"] = key, ["kind"] = kind, ["version"] = 1, ["parameters"] = parameters });
+        return fixture.Policy(policy, previous);
+    }
+
+    private static JsonObject Entry(PolicyFixture fixture, string key)
+    {
+        RecordEnvelope repository = fixture.Add("resource", new JsonObject
+        {
+            ["kind"] = "repository", ["name"] = key, ["role"] = "Source",
+            ["location"] = new JsonObject { ["github"] = "Example/" + key }, ["visibility"] = "private",
+        });
+        return new()
+        {
+            ["key"] = key, ["role"] = key, ["repository"] = repository.Id,
+            ["provider"] = "example", ["target"] = "main", ["requiredChecks"] = new JsonArray("tests"),
+        };
+    }
+
+    private static RecordEnvelope Product(PolicyFixture fixture, params JsonObject[] entries) => fixture.Add("product", new JsonObject
+    {
+        ["name"] = "Widget", ["slug"] = "widget", ["summary"] = "A widget.",
+        ["editions"] = new JsonArray(new JsonObject { ["name"] = "Community", ["slug"] = "community", ["summary"] = "Free." }),
+        ["surfaces"] = new JsonArray(new JsonObject { ["name"] = "CLI", ["slug"] = "cli", ["summary"] = "Commands." }),
+        ["changes"] = new JsonObject { ["repositories"] = new JsonArray(entries) },
+    });
+}

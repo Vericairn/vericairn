@@ -11,4 +11,8 @@ internal sealed class GuardRefusedException(string code, string message, Excepti
 }
 
 /// <summary>An intended change to a destination and the revision the caller observed there.</summary>
-internal sealed record GuardUpdate(string Destination, string? Head, string? RemoteHead);
+internal sealed record GuardUpdate(string Destination, string? Head, string? RemoteHead)
+{
+    /// <summary>Whether this update uses a tag instead of the provider's ordinary destination.</summary>
+    public bool IsTag { get; init; }
+}

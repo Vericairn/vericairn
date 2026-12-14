@@ -42,7 +42,7 @@ public sealed partial class EstateService
     // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
     private sealed record OperatorCommit(string RepositoryHash, string Branch, string Head, string Parent,
         string Title, string Body, bool RuntimeMetadata, RecordReference Record, IReadOnlyDictionary<RecordReference, (string Path, string Hash)> Records,
-        IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerPolicies);
+        IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerSources);
 
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
@@ -276,17 +276,20 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             adapter.Branch(Root, checkpoint.Basis, checkpoint.Branch, files, Receipts());
             stage = "commit";
-            // The commit carries the trailer lines the estate requires on every pushed commit, so its checked push finds them (CODE-81).
+            // The commit carries the trailers required by the checked declaration, choosing a line from each group of alternatives.
             IReadOnlyList<CommitMessages.Trailer> trailers;
-            RecordReference[] trailerPolicies;
+            RecordReference[] trailerSources;
             lock (gate)
             {
                 EstateModel model = session.Load();
-                trailers = CommitMessages.In(model, DateTimeOffset.UtcNow).Trailers;
-                trailerPolicies = [.. model.Current("estate-policy").Where(policy => trailers.Any(t => t.Policy == model.Chain(policy)[0]))
+                CommitMessages.Settings estate = CommitMessages.In(model, DateTimeOffset.UtcNow);
+                trailers = configuration.Declaration.Settings.Messages(estate, configuration.Declaration.Key).RequiredTrailers;
+                trailerSources = [.. model.Current("estate-policy")
+                    .Where(policy => trailers.Any(t => !t.Repository && t.Policy == model.Chain(policy)[0]))
                     .Select(policy => policy.Reference)];
+                if (trailers.Any(t => t.Repository)) trailerSources = [.. trailerSources, configuration.Product.Reference];
             }
-            string[] trailerLines = [.. trailers.Select(t => t.Line)];
+            string[] trailerLines = [.. trailers.Select(t => t.Line).Distinct(StringComparer.Ordinal)];
             string head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailerLines);
             bool runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written!.Path, checkpoint.CarriedFiles.Count, trailerLines);
             if (checkpoint.Head is not null && checkpoint.Head != head) throw new ProviderRefusedException("The recorded commit changed; reconcile it before continuing.");
@@ -307,7 +310,7 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("A carried operation record is unavailable.");
                 operatorCommit = new(checkpoint.RepositoryHash, checkpoint.Branch, head, checkpoint.Basis.Head,
                     "Record operator " + request.Type, "Signed record " + written.Id + " at " + written.Hash + ".",
-                    runtimeMetadata, recordPin, pins, registerSources, trailerPolicies);
+                    runtimeMetadata, recordPin, pins, registerSources, trailerSources);
             }
 
             stage = "push";

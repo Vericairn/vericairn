@@ -27,34 +27,55 @@ public sealed partial class GitPushAdapter
     }
 
     /// <inheritdoc />
-    PushPlan? IPushGuardAdapter.PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+    (PushPlan? Plan, bool ExemptionUsed) IPushGuardAdapter.PrepareGuard(string directory, string remote,
+        GuardUpdate update, string target, IReadOnlyList<string> recorded, bool allowNonFastForward)
     {
         ArgumentNullException.ThrowIfNull(update);
         ArgumentNullException.ThrowIfNull(recorded);
-        if (update.Destination == target)
+        if (!update.IsTag && update.Destination == target)
             throw new GuardRefusedException("guard.target", "The push guard protects the target branch. Push a topic branch and use checked merge.");
         try
         {
-            bool? valid = CheckBranch(directory, update.Destination);
-            if (valid is null) throw new ProviderRefusedException("Git could not verify the destination branch.");
+            string reference = (update.IsTag ? "refs/tags/" : "refs/heads/") + update.Destination;
+            bool? valid = CheckReference(directory, reference, update.Destination);
+            if (valid is null) throw new ProviderRefusedException("Git could not verify the destination ref.");
             if (valid == false)
-                throw new GuardRefusedException("guard.ref", "The destination is not a valid branch. Specify a branch under refs/heads/.");
-            string? remoteHead = ObserveReference(remote, "refs/heads/" + update.Destination, allowSsh: true);
+                throw new GuardRefusedException("guard.ref", update.IsTag
+                    ? "The destination is not a valid tag. Specify a tag under refs/tags/."
+                    : "The destination is not a valid branch. Specify a branch under refs/heads/.");
+            string? remoteHead = ObserveReference(remote, reference, allowSsh: true, isTag: update.IsTag);
             string targetHead = ObserveBranch(directory, remote, target, allowSsh: true)
                 ?? throw new ProviderRefusedException("The remote target branch does not exist.");
             if (remoteHead != update.RemoteHead)
-                throw new GuardRefusedException("guard.unavailable", "The remote branch moved after Git advertised its head. Fetch and try again.");
-            if (update.Head is not { } head) return null;
+                throw new GuardRefusedException("guard.unavailable", "The remote ref moved after Git advertised its head. Fetch and try again.");
+            if (update.Head is not { } head) return (null, false);
 
             RequireCompleteHistory(directory);
+            if (update.IsTag && Read(directory, "cat-file", "-t", head).Trim() != "commit")
+                throw new GuardRefusedException("guard.tag", $"The guard.tags setting cannot scan tag object `{head}`. Use a lightweight tag pointing to a commit.");
             if (Read(directory, "rev-parse", "--verify", head + "^{commit}").Trim() != head)
                 throw new ProviderRefusedException("The proposed branch head is not an exact commit in this clone.");
-            return PrepareRange(directory, remote, update.Destination, target, head, recorded, remoteHead, targetHead, guarded: true);
+            RequireLocalTarget(directory, remote, target, targetHead);
+            bool exempt = !update.IsTag && remoteHead is not null
+                && RequireGuardAncestry(directory, remoteHead, head, allowNonFastForward);
+            // A tag never inherits a branch's recorded basis, even when both refs have the same name.
+            return (PrepareRange(directory, update.Destination, target, head, update.IsTag ? [] : recorded, remoteHead, targetHead), exempt);
         }
         catch (ProviderRefusedException error)
         {
             throw new GuardRefusedException("guard.unavailable", error.Message, error);
         }
+    }
+
+    private bool RequireGuardAncestry(string directory, string remoteHead, string head, bool allowNonFastForward)
+    {
+        bool? ancestor = ReadAncestry(directory, remoteHead, head);
+        if (ancestor == true) return false;
+        if (allowNonFastForward && ancestor is null)
+            throw new ProviderRefusedException("The remote branch ancestry could not be established. Fetch its head and try again.");
+        if (allowNonFastForward) return true;
+        throw new GuardRefusedException("guard.non-fast-forward",
+            $"The remote branch is not a known ancestor of {head}. Fetch and reconcile with its current head, or push a new branch.");
     }
 
     /// <inheritdoc />

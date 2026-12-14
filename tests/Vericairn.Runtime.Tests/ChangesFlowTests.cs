@@ -1500,13 +1500,16 @@ public sealed class ChangesFlowTests
             return GuardDefaultBranch;
         }
 
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+        internal bool GuardNonFastForward { get; set; }
+
+        public (PushPlan? Plan, bool ExemptionUsed) PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, IReadOnlyList<string> recorded, bool allowNonFastForward)
         {
-            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
-            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
-            {
-                RemoteHead = update.RemoteHead,
-            };
+            if (!update.IsTag && update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
+            if (update.Head is null) return (null, false);
+            bool exempt = !update.IsTag && GuardNonFastForward;
+            if (exempt && !allowNonFastForward) throw new GuardRefusedException("guard.non-fast-forward", "The update is not a fast-forward.");
+            return (Prepare(directory, remote, update.Destination, target, update.Head, recorded) with { RemoteHead = update.RemoteHead }, exempt);
         }
 
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
