@@ -66,7 +66,7 @@ public sealed partial class GitWorktreeWorkspaces
             bool catalogued = registered is not null && Same(registered.Path, directory);
             OwnRepository(directory, branch, catalogued);
             (AcquisitionGitView existing, AcquisitionConfiguration workspaceSettings) = adapter.Acquire(workspaceScope, directory, null);
-            if (configurationReviews is not null) Reviewed(workspaceSettings, configurationReviews);
+            if (configurationReviews is not null) Reviewed(workspaceSettings, configurationReviews, workspace: true);
             view = existing.Directory;
             head = CloneHead(view, branch);
             if (catalogued && registered!.CloneHead != expected && expected != head)

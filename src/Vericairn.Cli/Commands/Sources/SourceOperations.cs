@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -87,9 +88,10 @@ internal sealed class SourceOperations(CommandContext context)
     }
 
     /// <summary>Registers this machine's clone of an adopted repository, for the sources that read it, such as living documents of other repositories; nothing is recorded.</summary>
-    public int SourcesClone(string root, string resourceId, string path, string? boundary, bool json)
+    public int SourcesClone(string root, string resourceId, string path, string? boundary, bool keepExisting, bool json)
     {
         RepositoryObservation observation;
+        GitPushGuardHooks.Location location;
         try
         {
             ISourceAdapter adapter = CommandProviders.Git(context, out int failure)
@@ -103,6 +105,7 @@ internal sealed class SourceOperations(CommandContext context)
                     return context.Fail("The clone could not be registered: later reads use the repository root as their boundary. " + exception.Message);
                 }
             }
+            location = GitPushGuardHooks.Locate(path);
         }
         catch (ProviderRefusedException exception)
         {
@@ -117,20 +120,25 @@ internal sealed class SourceOperations(CommandContext context)
                 return context.Fail($"No current resource has id {resourceId}.");
             }
 
-            // The clone is the repository the resource names: by its root commit where recorded, else by its GitHub remote.
-            JsonElement location = resource.Envelope.GetProperty("body").GetProperty("location");
-            string? rootCommit = location.TryGetProperty("rootCommit", out JsonElement r) ? r.GetString() : null;
-            string? github = location.TryGetProperty("github", out JsonElement g) ? g.GetString() : null;
-            bool matches = rootCommit is not null ? rootCommit == observation.RootCommit : github is not null && string.Equals(SourceAdoption.GitHubRepository(observation.Remote), github, StringComparison.OrdinalIgnoreCase);
-            if (!matches)
-            {
-                return context.Fail($"That working tree is not the repository of resource {resource.Id}: its {(rootCommit is not null ? "root commit" : "GitHub remote")} differs.");
-            }
+            if (!GuardManagement.Matches(resource, observation))
+                return context.Fail($"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs.");
 
             string estate = api.Health().Estate;
-            if (RepositoryClones.Find(estate, resource.Id) is null)
-                RepositoryBaselines.Remember(estate, observation);
-            RepositoryClones.Register(estate, resource.Id, path);
+            string original = GuardManagement.Original(api, resource);
+            try
+            {
+                IReadOnlyList<string> command = GuardManagement.CommandLine();
+                GitPushGuardHooks.CheckInstall(location, root, original, keepExisting);
+                if (RepositoryClones.Find(estate, resource.Id) is null)
+                    RepositoryBaselines.Remember(estate, observation);
+                RepositoryClones.Register(estate, resource.Id, location.Root, original);
+                GitPushGuardHooks.Install(location, root, original, command, keepExisting);
+            }
+            catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }
+            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+            {
+                return context.Fail("guard.unavailable: the clone inventory or pre-push hook could not be written.");
+            }
             if (json)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new { resource = resource.Id, commit = observation.Commit,
@@ -138,11 +146,11 @@ internal sealed class SourceOperations(CommandContext context)
             }
             else
             {
-                context.Output.WriteLine($"Registered this machine's clone of resource {resource.Id} at {observation.Commit[..12]}; the path stays in this machine's configuration, never in a record.");
+                context.Output.WriteLine($"Registered this machine's clone of resource {resource.Id} at {observation.Commit[..12]} and installed its pre-push guard; the path stays in this machine's configuration, never in a record.");
                 PrintAcquisition(observation);
             }
             return Clean;
-        });
+        }, readOnly: true);
     }
 
     public int SourcesObserve(string root, string path, string resourceId, string by, string? boundary, bool json)

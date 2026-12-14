@@ -19,6 +19,9 @@ public sealed partial class GitCommandAdapter : ISourceAdapter
     {
     }
 
+    internal GitCommandAdapter(IWorkspaceProvider workspaces)
+        : this(info => BoundedProcess.Run(info, TimeSpan.FromSeconds(30)), workspaces) { }
+
     internal GitCommandAdapter(Func<ProcessStartInfo, ProcessResult> run, IWorkspaceProvider? workspaces = null)
     {
         this.run = run;

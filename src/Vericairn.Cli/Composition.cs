@@ -31,7 +31,7 @@ internal static class Composition
         registry.PushAdapter ??= new GitPushAdapter();
         registry.SecretScanner ??= new GitleaksScanner();
         registry.RecordCommitAdapter ??= new GitRecordCommitAdapter();
-        registry.RegisterIfAbsent(new GitCommandAdapter());
+        registry.RegisterIfAbsent(new GitCommandAdapter(new GitWorktreeWorkspaces(() => GitPushGuardShim.CommandLine(typeof(Composition).Assembly))));
         registry.RegisterIfAbsent(new ClaudeCodeLauncher());
         registry.RegisterIfAbsent(new CodexLauncher());
         registry.RegisterIfAbsent(new GenericLauncher());

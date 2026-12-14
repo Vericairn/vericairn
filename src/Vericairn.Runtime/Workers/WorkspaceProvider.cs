@@ -51,6 +51,10 @@ public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files
     [System.Text.Json.Serialization.JsonInclude]
     internal string? InstructionProblem { get; init; }
 
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? GuardHash { get; init; }
+
     /// <summary>The exact run-branch head inspected by the committed scope audit, local only.</summary>
     public string? Head { get; init; }
 
@@ -62,6 +66,12 @@ public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files
 
     /// <summary>At settlement, the ignore files that differ from the run's starting rules; settlement never applies them.</summary>
     public IReadOnlyList<string>? IgnoreChanges { get; init; }
+}
+
+// The built-in Git adapter keeps this observation separate from the assigned-path audit.
+internal interface IWorkspaceGuardObservation
+{
+    bool GuardChanged(PreparedWorkspace workspace);
 }
 
 /// <summary>The exact repository configuration bytes a person's signed review covers.</summary>

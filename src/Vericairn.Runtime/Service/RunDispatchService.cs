@@ -704,6 +704,12 @@ internal sealed partial class RunDispatchService(
                 $"The worker's final scope audit found {scope.OutsideCount.ToString(CultureInfo.InvariantCulture)} paths outside the brief{(scope.Problem is null ? "." : "; the audit is incomplete.")} The run's boundary has already exited; review its changes.");
             outcome = outcome with { Signals = [.. outcome.Signals ?? [], signal] };
         }
+        if (workspaces is IWorkspaceGuardObservation guard && guard.GuardChanged(workspace))
+        {
+            var signal = new RunSignal("workspace.guard-changed", "warning", RecordParser.FormatTimestamp(outcome.ExitedAt),
+                "The workspace push guard or its hooks path changed or could not be verified at settlement.");
+            outcome = outcome with { Signals = [.. outcome.Signals ?? [], signal] };
+        }
         supervisor.RetainSettlement(outcome, scope, commits);
         if (directory.RemoveHarnessConfiguration(launcher) is string cleanup)
         {

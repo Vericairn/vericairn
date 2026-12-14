@@ -4,12 +4,14 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
@@ -23,14 +25,18 @@ internal sealed class MachineDiagnostics(CommandContext context)
     /// <summary>One probe's finding: its state (present, missing, unavailable or not-applicable), its value and the rest of its report line.</summary>
     internal sealed record Probe(string State, string? Value, string? Detail);
 
-    public int Doctor(string root, bool json, IReadOnlyDictionary<string, string> launcherSettings)
+    internal sealed record GuardProbe(string? Repository, string? Path, bool Registered, string State, string Detail);
+
+    public int Doctor(string root, bool json, IReadOnlyDictionary<string, string> launcherSettings, bool repairGuard = false)
     {
         string version = CommandContext.VersionText();
         string? git = Tool("git", "--version");
         string? dotnet = Tool("dotnet", "--version");
         bool estate = IsEstate(root);
         string full = Path.GetFullPath(root);
-        long? format = estate ? EstateManifest.Load(root, new FindingList())?.RecordFormat : null;
+        EstateManifest? manifest = estate ? EstateManifest.Load(root, new FindingList()) : null;
+        long? format = manifest?.RecordFormat;
+        List<GuardProbe> guards = manifest is null ? [] : Guard(root, manifest.Estate, repairGuard);
         string custodyWithoutEnclave = DeviceKeyStores.Default(enclave: false).Kind;
         string platformCustody = custodyWithoutEnclave;
         Probe enclave = new("not-applicable", null, null);
@@ -86,6 +92,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
                 ["daemon"] = !estate ? new Probe("not-applicable", null, null)
                     : serving ? new Probe("present", endpoint!.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), daemonDetail)
                     : new Probe("missing", null, "commands run the embedded runtime"),
+                ["guard"] = guards,
                 ["stateWarnings"] = state,
             };
             context.Output.WriteLine(JsonSerializer.Serialize(result, ProtocolJson.Options));
@@ -116,9 +123,68 @@ internal sealed class MachineDiagnostics(CommandContext context)
             context.Output.WriteLine(serving ? $"daemon    process {endpoint!.ProcessId} {daemonDetail}" : "daemon    none; commands run the embedded runtime");
         }
 
+        foreach (GuardProbe guard in guards)
+            context.Output.WriteLine($"guard     {(guard.State == "present" ? guard.State : "warning " + guard.State)} {guard.Path} {guard.Repository} ({guard.Detail})");
+
         if (claudeCode.State != "not-applicable")
             context.Output.WriteLine("claude    " + claudeCode.Detail);
         return Clean;
+    }
+
+    private static List<GuardProbe> Guard(string root, string estate, bool repair)
+    {
+        IReadOnlyList<RepositoryClones.KnownClone> known;
+        try { known = RepositoryClones.Known(estate); }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return [new(null, null, false, "unavailable", "the machine's clone inventory could not be read")];
+        }
+        if (known.Count == 0) return [];
+
+        EstateModel? model = null;
+        try
+        {
+            using EstateService reader = EstateService.OpenReadOnly(root);
+            model = reader.Session.Load();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or ProviderRefusedException or System.Data.Common.DbException)
+        {
+            // A missing estate view must still leave every known clone visible in the report.
+        }
+
+        IReadOnlyList<string>? command = null;
+        try { command = GuardManagement.CommandLine(); }
+        catch (ProviderRefusedException) { }
+
+        string Original(string repository) => model is not null && model.ById.TryGetValue(repository, out RecordEnvelope? resource)
+            ? model.Chain(resource)[0] : repository;
+        var declarations = model?.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
+            .ToLookup(declaration => Original(declaration.Repository), StringComparer.Ordinal);
+        var guards = new List<GuardProbe>();
+        foreach (var clone in known.OrderByDescending(clone => clone.Registered).DistinctBy(clone => (Original(clone.Repository), clone.Path)))
+        {
+            string repository = Original(clone.Repository);
+            GitPushGuardHooks.Finding finding = command is null ? new("unavailable", "the current command line's launch path is unknown")
+                : GitPushGuardHooks.Probe(clone.Path, root, repository, command, repair && model is not null);
+            string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
+            string detail = off is null ? finding.Detail
+                : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}). The declaration takes effect with CODE-99.";
+            guards.Add(new(repository, clone.Path, clone.Registered, off is null ? finding.State : "off", detail));
+        }
+        return guards;
+    }
+
+    private static string? GuardOffReason(ProductChangeDeclaration declaration)
+    {
+        if (!declaration.Entry.TryGetProperty("settings", out JsonElement settings)
+            || !settings.TryGetProperty("guard", out JsonElement guard)
+            || !guard.TryGetProperty("state", out JsonElement state) || state.GetString() != "off"
+            || !declaration.Entry.TryGetProperty("relaxations", out JsonElement relaxations)) return null;
+        foreach (JsonElement relaxation in relaxations.EnumerateArray())
+            if (relaxation.GetProperty("setting").GetString() == "guard.state")
+                return relaxation.GetProperty("reason").GetString();
+        return null;
     }
 
     private static Probe ClaudeVersion(string root, bool estate, IReadOnlyDictionary<string, string> settings)

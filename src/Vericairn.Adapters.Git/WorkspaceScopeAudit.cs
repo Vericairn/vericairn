@@ -33,6 +33,7 @@ internal static class WorkspaceScopeAudit
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
         string? instructionProblem = null;
+        string? guardHash = null;
         string? boundary = null;
         string? identity = null;
         string? head = null;
@@ -49,6 +50,7 @@ internal static class WorkspaceScopeAudit
 
             identity = DirectoryIdentity(workspace);
             if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
+            if (branch is not null) guardHash = GitWorktreeWorkspaces.WorkspaceGuardHash(workspace, deadline - watch.Elapsed);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);
@@ -109,7 +111,7 @@ internal static class WorkspaceScopeAudit
         return new WorkspaceSnapshot(files, problem, identity, gitDirectory, committed.Order(StringComparer.Ordinal).ToArray())
         {
             InstructionProblem = instructionProblem, Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
-            IgnoreChanges = branch is null ? null : exclusions?.Changed,
+            IgnoreChanges = branch is null ? null : exclusions?.Changed, GuardHash = guardHash,
         };
 
         // A names-only search of excluded output, bounded like the inventory; links are not followed.

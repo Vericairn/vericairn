@@ -87,38 +87,108 @@ public static class DocumentSources
     }
 }
 
-/// <summary>Which clone on this machine holds each repository resource of an estate; kept beside the estate's per-machine state, never in a record.</summary>
+/// <summary>Which clones of an estate's repositories this machine knows, in local configuration.</summary>
 public static class RepositoryClones
 {
+    private const string GuardedKey = "guarded";
+    private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    /// <summary>One clone to inspect for a pre-push guard.</summary>
+    internal sealed record KnownClone(string Repository, string Path, bool Registered);
+
     /// <summary>The registered clone of a repository resource, or null.</summary>
     public static string? Find(string estateId, string resourceId) => All(estateId).GetValueOrDefault(resourceId);
 
     /// <summary>Every registered clone of the estate's repositories, by resource id.</summary>
-    public static IReadOnlyDictionary<string, string> All(string estateId)
-    {
-        string path = EstateLocations.ClonesPath(estateId);
-        if (!File.Exists(path))
-        {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
-        }
+    public static IReadOnlyDictionary<string, string> All(string estateId) => Registered(Read(EstateLocations.ClonesPath(estateId)));
 
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
-        return document.RootElement.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String).ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
+    /// <summary>Every registered or additionally guarded clone this machine knows.</summary>
+    internal static IReadOnlyList<KnownClone> Known(string estateId)
+    {
+        JsonObject state = Read(EstateLocations.ClonesPath(estateId));
+        Dictionary<string, string> registered = Registered(state);
+        return registered.Select(p => new KnownClone(p.Key, p.Value, true))
+            .Concat(Guarded(state).Where(clone => !registered.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
+            .OrderBy(clone => clone.Repository, StringComparer.Ordinal).ThenBy(clone => clone.Path, Paths).ToArray();
     }
 
-    /// <summary>Registers a clone of a repository resource, replacing an earlier registration of that resource.</summary>
-    public static void Register(string estateId, string resourceId, string clone)
+    /// <summary>Registers a clone and retains the previous one in the guarded inventory.</summary>
+    public static void Register(string estateId, string resourceId, string clone) => Register(estateId, resourceId, clone, resourceId);
+
+    internal static void Register(string estateId, string resourceId, string clone, string guardRepository)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(clone);
-        var all = new JsonObject();
-        foreach ((string resource, string path) in All(estateId).Append(new KeyValuePair<string, string>(resourceId, Path.GetFullPath(clone))).GroupBy(p => p.Key).Select(g => g.Last()).OrderBy(p => p.Key, StringComparer.Ordinal))
+        string full = Path.GetFullPath(clone);
+        Update(estateId, state =>
         {
-            all[resource] = path;
-        }
+            if (state[resourceId] is JsonValue previous && previous.TryGetValue(out string? path) && !Paths.Equals(path, full))
+                AddGuard(state, guardRepository, path!);
+            state[resourceId] = full;
+        });
+    }
 
+    /// <summary>Remembers an additional guarded clone after its hook is installed.</summary>
+    internal static void TrackGuard(string estateId, string resourceId, string clone)
+        => Update(estateId, state => AddGuard(state, resourceId, Path.GetFullPath(clone)));
+
+    /// <summary>Forgets an additional guarded clone, leaving its source registration in place if present.</summary>
+    internal static void ForgetGuard(string estateId, string resourceId, string clone)
+        => Update(estateId, state =>
+        {
+            if (state[GuardedKey] is not JsonArray entries) return;
+            string full = Path.GetFullPath(clone);
+            for (int index = entries.Count - 1; index >= 0; index--)
+                if (Clone(entries[index]) is { } known && known.Repository == resourceId && Paths.Equals(known.Path, full))
+                    entries.RemoveAt(index);
+        });
+
+    private static void AddGuard(JsonObject state, string resource, string path)
+    {
+        if (Guarded(state).Any(clone => clone.Repository == resource && Paths.Equals(clone.Path, path))) return;
+        if (state[GuardedKey] is not JsonArray entries) state[GuardedKey] = entries = [];
+        entries.Add(new JsonObject { ["repository"] = resource, ["path"] = path });
+    }
+
+    private static KnownClone? Clone(JsonNode? node) => node is JsonObject row
+        && Text(row["repository"]) is string repository && Text(row["path"]) is string path
+        ? new(repository, path, false) : null;
+
+    private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
+
+    private static IEnumerable<KnownClone> Guarded(JsonObject state)
+        => state[GuardedKey] is JsonArray entries ? entries.Select(Clone).OfType<KnownClone>() : [];
+
+    private static Dictionary<string, string> Registered(JsonObject state)
+        => state.Where(p => p.Key != GuardedKey && Text(p.Value) is not null)
+            .ToDictionary(p => p.Key, p => Text(p.Value)!, StringComparer.Ordinal);
+
+    private static JsonObject Read(string path)
+    {
+        try
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return JsonNode.Parse(stream)?.AsObject() ?? throw new JsonException("The machine's clone inventory is not an object.");
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new();
+        }
+    }
+
+    private static void Update(string estateId, Action<JsonObject> edit)
+    {
         string file = EstateLocations.ClonesPath(estateId);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllText(file, all.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        using var held = File.Open(file + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        JsonObject state = Read(file);
+        edit(state);
+        string staging = file + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(staging, state.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(staging, file, overwrite: true);
+        }
+        finally { File.Delete(staging); }
     }
 }

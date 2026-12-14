@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Diagnostics;
+using Vericairn.Adapters.Git;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed partial class LocalPushTests
+{
+    private static readonly string UnsentObject = new('0', 40);
+    private static readonly string UnavailableCommit = new('f', 40);
+
+    [Fact]
+    public void GuardUsesTheCheckedPushRangeWithoutRequiringTheBranchCheckedOut()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        IPushGuardAdapter adapter = Adapter();
+        GuardRefUpdate update = RefUpdate("refs/heads/topic", second, first);
+
+        Assert.Equal("main", Git(repository, "branch", "--show-current"));
+        PushPlan continued = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, update, "main", [first]));
+        PushPlan unrecorded = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, update, "main", []));
+        Assert.Equal(first, continued.Base);
+        Assert.Equal(basis, unrecorded.Base);
+        Assert.Equal(second, Assert.Single(adapter.CommitMessages(repository, continued)!).Commit);
+        Assert.Equal(new[] { first, second }.Order(StringComparer.Ordinal),
+            adapter.CommitMessages(repository, unrecorded)!.Select(message => message.Commit).Order(StringComparer.Ordinal));
+        Assert.Equal(basis, Assert.IsType<PushPlan>(
+            adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", first, first), "main", [])).Base);
+        Assert.Equal(first, Git(remote, "rev-parse", "refs/heads/topic"));
+
+        Git(repository, "checkout", "topic");
+        Assert.Equal(continued, adapter.Prepare(repository, remote, "topic", "main", second, [first]));
+        Assert.Equal(unrecorded, adapter.Prepare(repository, remote, "topic", "main", second, []));
+    }
+
+    [Fact]
+    public void GuardHonorsOnlyCompleteRecordedHeadsStillHeldByTheRemoteBranch()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        IPushGuardAdapter adapter = Adapter();
+
+        PushPlan plan = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first),
+            "main", [UnavailableCommit, second]));
+        Assert.Equal(basis, plan.Base);
+    }
+
+    [Fact]
+    public void GuardProtectsTheDefaultTargetAndPermitsOtherBranchDeletions()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        Git(remote, "symbolic-ref", "HEAD", "refs/heads/topic");
+        IPushGuardAdapter adapter = Adapter();
+        string target = adapter.ObserveDefaultBranch(repository, remote);
+
+        Assert.Equal("topic", target);
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first), target, [])).Code);
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", null, first), target, [])).Code);
+        Assert.Null(adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/main", null, basis), target, []));
+        Assert.Equal(basis, Git(remote, "rev-parse", "refs/heads/main"));
+    }
+
+    [Fact]
+    public void GuardRefusesAChangedRemoteHeadOrUnavailableRemoteAndRange()
+    {
+        (_, string first, string second) = GuardHistory();
+        IPushGuardAdapter adapter = Adapter();
+
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, UnavailableCommit), "main", [])).Code);
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", null, UnavailableCommit), "main", [])).Code);
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", UnavailableCommit, first), "main", [])).Code);
+        Git(remote, "symbolic-ref", "HEAD", "refs/heads/nonexistent");
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.ObserveDefaultBranch(repository, remote)).Code);
+
+        Directory.Move(remote, Path.Combine(directory, "unavailable.git"));
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first), "main", [])).Code);
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
+            () => adapter.ObserveDefaultBranch(repository, remote)).Code);
+    }
+
+    [Fact]
+    public void GuardRefusesAProposedNonFastForwardAndAnInvalidDestination()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        IPushGuardAdapter adapter = Adapter();
+
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", basis, first), "main", []));
+        Assert.Equal("guard.non-fast-forward", refusal.Code);
+        Assert.Contains(basis, refusal.Message, StringComparison.Ordinal);
+        Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(
+            () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic..later", second, null), "main", [])).Code);
+    }
+
+    [Theory]
+    [InlineData("https://github.com/Example/widget.git", "https://github.com/Example/widget.git")]
+    [InlineData("https://github.com/example/Widget", "https://github.com/Example/widget.git")]
+    [InlineData("https://github.com/Example/widget.git/", "https://github.com/Example/widget.git")]
+    [InlineData("git@github.com:Example/widget.git", "git@github.com:Example/widget.git")]
+    [InlineData("ssh://git@github.com/Example/widget.git", "ssh://git@github.com/Example/widget.git")]
+    public void GuardMatchesTheRepositoryInHttpsAndSshAddresses(string address, string isolatedAddress)
+    {
+        IPushGuardAdapter adapter = Adapter();
+        Assert.Equal(isolatedAddress, adapter.GuardRemote(repository, "https://github.com/Example/widget.git", address));
+    }
+
+    [Fact]
+    public void GuardAcceptsAnExactRecordedHttpsLocationOutsideGitHub()
+    {
+        const string address = "https://example.invalid/groups/project/source.git";
+        IPushGuardAdapter adapter = Adapter();
+        Assert.Equal(address, adapter.GuardRemote(repository, address, address));
+        Assert.Equal(remote, adapter.GuardRemote(repository, remote, remote));
+    }
+
+    [Theory]
+    [InlineData("https://example.invalid/Example/widget.git")]
+    [InlineData("https://github.com/Example/other.git")]
+    [InlineData("https://github.com/Example/widget.git?branch=main")]
+    [InlineData("https://github.com/Example/other/../widget.git")]
+    [InlineData("https://github.com/Example%2fwidget.git")]
+    [InlineData("ssh://git@github.com:2222/Example/widget.git")]
+    [InlineData("https://git@github.com/Example/widget.git")]
+    public void GuardRefusesDifferentRemoteAddressesWithoutPrintingThem(string address)
+    {
+        IPushGuardAdapter adapter = Adapter();
+        GuardRefusedException exception = Assert.Throws<GuardRefusedException>(
+            () => adapter.GuardRemote(repository, "https://github.com/Example/widget.git", address));
+        Assert.Equal("guard.remote", exception.Code);
+        Assert.DoesNotContain(address, exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GuardReadsSshRefsWithAnIsolatedNonInteractiveTransport()
+    {
+        const string address = "git@github.com:Example/widget.git";
+        ProcessStartInfo? observed = null;
+        IPushGuardAdapter adapter = new GitPushAdapter(info =>
+        {
+            if (info.ArgumentList.Contains("config")) return new(ProcessOutcome.Exited, true, 1, "", "");
+            if (info.ArgumentList.Contains("check-ref-format")) return new(ProcessOutcome.Exited, true, 0, "", "");
+            observed = info;
+            return new(ProcessOutcome.Exited, true, 0, $"ref: refs/heads/main\tHEAD\n{UnavailableCommit}\tHEAD\n", "");
+        });
+
+        Assert.Equal("main", adapter.ObserveDefaultBranch(repository, address));
+        Assert.NotNull(observed);
+        Assert.Contains("protocol.allow=never", observed.ArgumentList);
+        Assert.Contains("protocol.ssh.allow=always", observed.ArgumentList);
+        Assert.Equal("1", observed.Environment["GIT_CONFIG_NOSYSTEM"]);
+        Assert.Equal("", observed.Environment["GIT_CONFIG_GLOBAL"]);
+        Assert.Equal("ssh -o BatchMode=yes", observed.Environment["GIT_SSH_COMMAND"]);
+    }
+
+    [Fact]
+    public void GuardFullyReadsMultiRefInputWithExactObjectIds()
+    {
+        string newHead = new('a', 64);
+        string oldHead = new('b', 64);
+        string zero = new('0', 64);
+        using var input = new StringReader($"HEAD {newHead} refs/heads/new {zero}\r\n(delete) {zero} refs/heads/old {oldHead}\n");
+
+        Assert.Collection(GuardRefUpdate.Read(input),
+            update => { Assert.Equal("new", update.Branch); Assert.Equal(newHead, update.Head); Assert.Null(update.RemoteHead); },
+            update => { Assert.Equal("old", update.Branch); Assert.Null(update.Head); Assert.Equal(oldHead, update.RemoteHead); });
+        Assert.Empty(GuardRefUpdate.Read(TextReader.Null));
+    }
+
+    [Theory]
+    [InlineData("refs/tags/release", "guard.tag")]
+    [InlineData("refs/notes/review", "guard.ref")]
+    [InlineData("refs/remotes/origin/topic", "guard.ref")]
+    public void GuardRefusesATagOrOtherNonBranchEvenAfterAPrecedingValidRef(string reference, string code)
+    {
+        using var input = new StringReader(
+            $"HEAD {UnavailableCommit} refs/heads/topic {UnsentObject}\nHEAD {UnavailableCommit} {reference} {UnsentObject}\n");
+        Assert.Equal(code, Assert.Throws<GuardRefusedException>(() => GuardRefUpdate.Read(input)).Code);
+    }
+
+    [Theory]
+    [InlineData("incomplete")]
+    [InlineData("duplicate")]
+    [InlineData("deletion marker")]
+    [InlineData("invalid id")]
+    [InlineData("too long")]
+    public void GuardRefusesMalformedOrRepeatedProtocolLines(string invalid)
+    {
+        string valid = $"HEAD {UnavailableCommit} refs/heads/topic {UnsentObject}\n";
+        string omittedOrMalformed = invalid switch
+        {
+            "incomplete" => valid.TrimEnd('\n'),
+            "duplicate" => valid + valid,
+            "deletion marker" => $"(delete) {UnavailableCommit} refs/heads/topic {UnsentObject}\n",
+            "invalid id" => $"HEAD {UnavailableCommit} refs/heads/topic nonexistent\n",
+            _ => valid + new string('a', 4097),
+        };
+        using var input = new StringReader(omittedOrMalformed);
+        Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(() => GuardRefUpdate.Read(input)).Code);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckedWorktreePushRefusesAMissingGuardBeforeDispatch(bool removedDuringScan)
+    {
+        (string worktree, _, string head) = StartWorktree();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        if (removedDuringScan) InstallRegisteredGuard(fixture);
+        fixture.Provider.Remote = remote;
+        bool scanned = false;
+        fixture.Service.Providers = new()
+        {
+            PushAdapter = Adapter(),
+            SecretScanner = new WorktreeScanner((_, _) =>
+            {
+                scanned = true;
+                var hooks = GitPushGuardHooks.Locate(repository);
+                File.Delete(Path.Combine(hooks.Hooks, GitPushGuardShim.Hook));
+            }),
+        };
+        fixture.Service.Providers.Register(fixture.Provider);
+
+        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+
+        Assert.False(result.Ok);
+        Assert.Contains("pre-push guard", result.Message, StringComparison.Ordinal);
+        Assert.Equal(removedDuringScan, scanned);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    private (string Basis, string First, string Second) GuardHistory()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Initial content");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "-b", "topic");
+        Git(repository, "commit", "--allow-empty", "-m", "First topic change");
+        string first = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "main");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "topic");
+        Git(repository, "commit", "--allow-empty", "-m", "Second topic change");
+        string second = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "main");
+        return (basis, first, second);
+    }
+
+    private static GuardRefUpdate RefUpdate(string reference, string? head, string? remoteHead)
+    {
+        string local = head is null ? "(delete)" : "HEAD";
+        using var input = new StringReader($"{local} {head ?? UnsentObject} {reference} {remoteHead ?? UnsentObject}\n");
+        return Assert.Single(GuardRefUpdate.Read(input));
+    }
+
+    private void InstallRegisteredGuard(ChangesFlowTests.Fixture fixture)
+    {
+        string resource = Assert.Single(ProductChanges.Read(fixture.Estate.Load().ById[fixture.Product].Body)!).Repository;
+        GitPushGuardHooks.Install(GitPushGuardHooks.Locate(repository), fixture.Estate.Root, resource, [Environment.ProcessPath!], false);
+    }
+}

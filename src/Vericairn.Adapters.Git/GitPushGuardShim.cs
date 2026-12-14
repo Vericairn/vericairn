@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Vericairn.Records.Processes;
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Adapters.Git;
+
+/// <summary>The versioned pre-push shim Git runs, including in Git for Windows.</summary>
+internal static class GitPushGuardShim
+{
+    internal const int Contract = 1;
+    internal const string Hook = "pre-push";
+    internal const string Previous = "pre-push.before-vericairn";
+    private static readonly string Header = FormattableString.Invariant($"#!/bin/sh\n# vericairn push guard contract {Contract}\n# ");
+    private const UnixFileMode Executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    internal sealed record Binding(string[] Command, string? Estate, string? Repository, string? ChainedHook);
+
+    internal static IReadOnlyList<string> CommandLine(Assembly commandAssembly)
+    {
+        if (Assembly.GetEntryAssembly() == commandAssembly && Environment.ProcessPath is string entry
+            && !Path.GetFileNameWithoutExtension(entry).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            return [entry];
+
+        string assembly = commandAssembly.Location;
+        string? dotnet = Path.GetFileNameWithoutExtension(Environment.ProcessPath)?.Equals("dotnet", StringComparison.OrdinalIgnoreCase) == true
+            ? Environment.ProcessPath : ProgramPath.TryResolve("dotnet");
+        if (dotnet is null || !Path.IsPathFullyQualified(assembly))
+            throw new ProviderRefusedException("guard.unavailable: the command line's absolute launch path could not be determined.");
+        return [dotnet, assembly];
+    }
+
+    internal static byte[] CreateWorkspace(IReadOnlyList<string> commandLine)
+        => Render(new(commandLine.ToArray(), null, null, null));
+
+    internal static byte[] CreateClone(IReadOnlyList<string> commandLine, string estate, string repository, string? chainedHook)
+        => Render(new(commandLine.ToArray(), Path.TrimEndingDirectorySeparator(Path.GetFullPath(estate)), repository, chainedHook));
+
+    private static byte[] Render(Binding binding)
+    {
+        if (binding.Command is not { Length: 1 or 2 } || binding.Command.Any(p => !Absolute(p))
+            || binding.Estate is not null && !Absolute(binding.Estate)
+            || binding.Estate is not null && string.IsNullOrEmpty(binding.Repository)
+            || binding.Repository?.Any(char.IsControl) == true
+            || binding.ChainedHook is not null && !Absolute(binding.ChainedHook))
+            throw new ArgumentException("The guard requires absolute launch, estate, and hook paths.");
+
+        string launcher = string.Join(" ", binding.Command.Select(QuotePath));
+        string mode = binding.Estate is null ? " --workspace" : $" --estate {QuotePath(binding.Estate)} --repository {Quote(binding.Repository!)}";
+        string invocation = $"{launcher} changes guard{mode} -- \"$@\"";
+        string script = Header + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n"
+            + "export MSYS2_ARG_CONV_EXCL='*'\n"
+            + $"if [ ! -f {QuotePath(binding.Command[0])} ]; then\n"
+            + "    printf '%s\\n' 'guard.unavailable: the installed command line is missing. Run vericairn doctor --repair-guard.' >&2\n"
+            + "    exit 1\nfi\n";
+        if (binding.Command.Length == 2)
+        {
+            script += $"if [ ! -f {QuotePath(binding.Command[1])} ]; then\n"
+                + "    printf '%s\\n' 'guard.unavailable: the installed command assembly is missing. Run vericairn doctor --repair-guard.' >&2\n"
+                + "    exit 1\nfi\n";
+        }
+
+        if (binding.ChainedHook is null) return Encoding.UTF8.GetBytes(script + $"exec {invocation}\n");
+
+        return Encoding.UTF8.GetBytes(script
+            + "umask 077\n"
+            + "input=$(mktemp \"${TMPDIR:-/tmp}/vericairn-guard.XXXXXXXX\") || exit 1\n"
+            + "trap 'rm -f -- \"$input\"' EXIT\n"
+            + "trap 'exit 1' HUP INT TERM\n"
+            + "cat > \"$input\" || exit 1\n"
+            + $"{invocation} < \"$input\" || exit $?\n"
+            + $"{QuotePath(binding.ChainedHook)} \"$@\" < \"$input\"\n");
+    }
+
+    // The byte comparison makes a comment copied into a foreign hook insufficient to mark it as ours.
+    internal static Binding? ReadBinding(byte[] bytes)
+    {
+        string text = Encoding.UTF8.GetString(bytes);
+        if (!text.StartsWith(Header, StringComparison.Ordinal)) return null;
+        int end = text.IndexOf('\n', Header.Length);
+        if (end < 0) return null;
+        try
+        {
+            Binding? binding = JsonSerializer.Deserialize<Binding>(Convert.FromBase64String(text[Header.Length..end]));
+            return binding is not null && (binding.Estate is null) == (binding.Repository is null)
+                && bytes.AsSpan().SequenceEqual(Render(binding)) ? binding : null;
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsExecutable(string path) => OperatingSystem.IsWindows()
+        ? File.Exists(path)
+        : (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
+
+    internal static void Write(string path, byte[] bytes)
+    {
+        using var directory = RegularFileHandle.OpenUnredirectedRoot(Path.GetDirectoryName(path)!, windowsRelativeEntries: OperatingSystem.IsWindows());
+        Publish(directory, Path.GetFileName(path), bytes, overwrite: false);
+    }
+
+    internal static void Publish(RegularFileHandle.OpenedDirectory directory, string leaf, byte[] bytes, bool overwrite)
+    {
+        string temporary = ".vericairn-guard-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = new FileStream(directory.CreateFile(temporary, Executable, exactMode: true), FileAccess.Write))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            directory.Move(temporary, directory, leaf, overwrite);
+        }
+        finally
+        {
+            directory.Remove(temporary);
+        }
+    }
+
+    private static bool Absolute(string? path) => path is not null && Path.IsPathFullyQualified(path) && !path.Any(char.IsControl);
+
+    private static string QuotePath(string path) => Quote(OperatingSystem.IsWindows() ? path.Replace('\\', '/') : path);
+
+    private static string Quote(string value) => "'" + value.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+}

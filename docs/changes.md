@@ -175,9 +175,11 @@ vericairn changes open --product <product-id> --repository code --branch work/ch
 
 For a linked worktree, pass `changes push --worktree <path>` alongside the other push
 arguments. The path must identify a worktree of the registered clone with the
-requested branch checked out at the pinned head. A different Git common directory,
-an unreadable checkout or a branch or head mismatch refuses the push. The runtime
-gives a remote API caller one checkout refusal. The runtime log and local CLI report
+requested branch checked out at the pinned head. From 0.9.7 (CODE-98), the worktree
+must share the registered clone's executable pre-push guard of the current contract,
+bound to the same estate and repository. A different Git common directory, an unreadable
+checkout or a branch or head mismatch refuses the push. The runtime gives a remote API
+caller one checkout refusal. The runtime log and local CLI report
 the detailed reason. The runtime reads the registered clone's refs and objects,
 computes its range and scans that range as usual. Without the option, the registered
 clone is the checkout.
@@ -544,6 +546,36 @@ the merge observes the pull request, and a pull request whose title or descripti
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
 applies to the commits a push carries, not to the merge commit the host creates. `operator record` pushes and merges through
 the same checks, and its commit ends with the estate's required trailer lines, so its push meets the requirement.
+
+## The pre-push guard (0.9.7)
+
+`sources clone` installs the guard when it registers the checkout. To add a further
+clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
+`--repository <resource-id>` if more than one resource matches. The installer
+refuses an existing pre-push hook unless you choose `--keep-existing`. In that
+case it retains the hook as `pre-push.before-vericairn` and runs it after the guard
+passes. The clone's own hooks directory must be effective. Remove an overriding
+`core.hooksPath` before installing. A linked worktree shares its clone's guard.
+
+The hook reads the estate and the push's remote and ref updates. It protects the
+declared target or, for an undeclared repository, the remote's default branch.
+It refuses tag and non-branch updates and non-fast-forward pushes. Deleting a
+branch other than the target is allowed. For a branch update it uses the checked
+push's recorded coverage, commit-message checks, secret scanner and disclosure
+hold. Missing inputs, failed reads and timeouts stop the push. The guard writes
+no operation record. Use `changes push` for an exact, recorded checked push.
+
+`vericairn doctor` and `doctor --json` report the hook status of every known clone,
+including registrations that a newer checkout replaced. `doctor --repair-guard`
+reinstalls a stale Vericairn shim and preserves foreign hooks.
+`changes guard --remove <path>` removes the managed hook and restores a retained
+hook. A registered clone stays visible to doctor after removal.
+
+Managed agent workspaces refuse every push through a separate guard and emit
+`workspace.guard-changed` at settlement if the hook or its setting changed.
+Git can skip hooks and an untracked clone can push without this hook. The guard
+acts on Git invocations that run it. A checked push still covers unrecorded
+commits that reach the branch by another route.
 
 ## Merge and observe
 

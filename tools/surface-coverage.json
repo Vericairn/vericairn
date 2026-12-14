@@ -258,6 +258,7 @@
     "Checked repository changes": {
       "cliCommands": [
         "changes",
+        "changes guard",
         "changes merge",
         "changes observe",
         "changes open",

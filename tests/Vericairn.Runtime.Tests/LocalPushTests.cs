@@ -10,7 +10,7 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class LocalPushTests : IDisposable
+public sealed partial class LocalPushTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "vericairn-push-test-" + Guid.NewGuid().ToString("N"));
     private readonly string repository;
@@ -121,6 +121,7 @@ public sealed class LocalPushTests : IDisposable
     {
         (string worktree, string basis, string head) = StartWorktree();
         using var f = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(f);
         f.Provider.Remote = remote;
         var adapter = Adapter();
         var scanner = new WorktreeScanner((clone, plan) =>
@@ -204,6 +205,7 @@ public sealed class LocalPushTests : IDisposable
     {
         (string worktree, _, string head) = StartWorktree();
         using var f = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(f);
         var log = new List<string>();
         f.Service.ChangeLog = log.Add;
         f.Provider.Remote = remote;
