@@ -11,16 +11,17 @@ namespace Vericairn.Runtime.Service;
 /// From 0.9.7 (FIX-202, decision 01M9GCJGEW16P1KNNQYDB22HMY): operator close and operator act --ready list apart each item they do not
 /// offer, with the review or state that holds it and what clears it, so that a result held by a current review with outcome findings no
 /// longer leaves the listing without a word. The rule is unchanged: an item is offered only when every current review of its exact subject
-/// passes, at least one, and a result is completed.
+/// passes, at least one, and a result is completed. An outside-derived result also needs a rendered operator review.
 /// </summary>
 public sealed partial class EstateService
 {
     /// <summary>
     /// A held item: <paramref name="hold"/> is <c>outcome</c>, <c>unreviewed</c> or <c>review</c>, <paramref name="reviews"/> the current
     /// reviews that do not pass, and <paramref name="accept"/> the item's own acceptance command from operator list, when it has one.
+    /// <paramref name="needsRenderedReview"/> distinguishes a missing operator cut from an ordinary missing review.
     /// </summary>
     private static OperatorHeldItem HeldItem(string id, string kind, string? key, string title, RecordEnvelope subject, string hold,
-        IReadOnlyList<RecordEnvelope> reviews, string? accept)
+        RecordEnvelope[] reviews, string? accept, bool needsRenderedReview = false)
     {
         string what = subject.Type switch { "release" => "release candidate", "work-order" => "milestone", _ => subject.Type };
         string pin = $"{subject.Type}:{subject.Id}:{subject.ComputedHash}";
@@ -30,6 +31,7 @@ public sealed partial class EstateService
         string reason = hold switch
         {
             "outcome" => $"Its result {subject.Id} is {EstateModel.BodyString(subject, "outcome") ?? "not completed"}; only a completed result is offered.",
+            "unreviewed" when needsRenderedReview => $"No current passing rendered review by an operator that the runtime can verify for this exact {what}.",
             "unreviewed" => $"No current review of this exact {what}; it is offered once it has one and every current review of it passes.",
             _ => $"Every current review of this exact {what} must pass, and {Describe(reviews)}.",
         };
@@ -37,15 +39,16 @@ public sealed partial class EstateService
         List<string> clears = hold switch
         {
             "outcome" => ["A completed result of a later attempt is offered once every current review of it passes."],
+            "unreviewed" when needsRenderedReview => [$"An operator can clear this hold by reviewing the runtime's rendering and signing a passing review with verified presence: vericairn records new review --by <operator-id> --subject {pin} --expected {subject.ComputedHash} --body <review.json>"],
             "unreviewed" => [$"A passing review of it clears it: vericairn records new review --by <reviewer-id> --subject {pin} --expected {subject.ComputedHash} --body <review.json>"],
-            _ when reviews.Count == 1 => [$"A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: {Revise(reviews[0])}"],
+            _ when reviews.Length == 1 => [$"A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: {Revise(reviews[0])}"],
             _ => [.. reviews.Select(r => $"A passing revision of review {r.Id} that supersedes it, with any remaining remarks as info findings, clears its hold: {Revise(r)}")],
         };
         if (hold == "review") clears.Add($"A corrected {what} that supersedes this one clears it too, once every current review of it passes.");
         if (accept is not null) clears.Add($"Or accept it, if you do, with its own command from operator list, your statement in the body it reads from standard input: {accept}");
         return new(id, kind, key, title, subject.Type, new(subject.Id, subject.ComputedHash), hold, reason, string.Join('\n', clears), [.. reviews.Select(ReviewOf)]);
 
-        static string Describe(IReadOnlyList<RecordEnvelope> reviews) => reviews.Count == 1
+        static string Describe(RecordEnvelope[] reviews) => reviews.Length == 1
             ? $"review {reviews[0].Id} by {reviews[0].By} has outcome {EstateModel.BodyString(reviews[0], "outcome")}"
             : "reviews " + string.Join(", ", reviews.Select(r => $"{r.Id} by {r.By} ({EstateModel.BodyString(r, "outcome")})")) + " do not pass";
     }

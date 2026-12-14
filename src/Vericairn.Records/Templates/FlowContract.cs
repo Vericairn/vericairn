@@ -134,6 +134,18 @@ public static partial class FlowContract
             }
         }
 
+        foreach (BodyReader need in body.NestedArray("needs", false) ?? [])
+        {
+            need.Text("effect", true, 2000);
+            string? grant = need.Text("grant", false, 200);
+            if (need.Enum("dispatchAction", false, "assign", "reassign") is not null && grant != Scopes.Dispatch)
+                need.Error("flow.need", "dispatchAction", "A dispatch action requires the dispatch grant scope.");
+            need.Text("operatorRequest", false, 2000);
+            if (!need.Has("grant") && !need.Has("operatorRequest"))
+                need.Error("flow.need", "grant", "A need declares a grant scope, an operator request or both.");
+            need.NoOtherKeys();
+        }
+
         body.StringArray("never", false, allowEmpty: false, maxItemLength: 2000);
         IReadOnlyList<string>? off = body.StringArray("off", false, allowEmpty: false, maxItemLength: 200, itemPattern: OffPattern(), patternHint: "a step key, or step.item");
         if (off is not null && !extension)

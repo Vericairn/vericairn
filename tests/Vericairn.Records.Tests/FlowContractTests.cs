@@ -142,6 +142,35 @@ public class FlowContractTests
     }
 
     [Fact]
+    [Trait("Journey", "D07-A")]
+    public void AStandingNeedMustNameAGrantOrAnOperatorRequest()
+    {
+        JsonObject researcher = StandingFlows.Researcher();
+        researcher["needs"] = new JsonArray(new JsonObject { ["effect"] = "Publish approved findings" });
+        var content = FlowFixture.Element(researcher);
+
+        Assert.Contains(TemplateDefinition.Validate(content), finding =>
+            finding.Severity == Severity.Error && finding.Code == "flow.need" && finding.Location == "template.needs[0].grant");
+        Assert.Throws<InvalidOperationException>(() => TemplateDefinition.Read(content));
+    }
+
+    [Theory]
+    [InlineData("local-engineering", "assign", "flow.need")]
+    [InlineData("dispatch", "transfer", "body.enum")]
+    [Trait("Journey", "D07-A")]
+    public void ADispatchActionRequiresADispatchGrantAndACheckedAction(string scope, string action, string code)
+    {
+        JsonObject researcher = StandingFlows.Researcher();
+        researcher["needs"] = new JsonArray(new JsonObject
+        {
+            ["effect"] = "Carry the research occurrence", ["grant"] = scope, ["dispatchAction"] = action,
+        });
+
+        Assert.Contains(TemplateDefinition.Validate(FlowFixture.Element(researcher)), finding =>
+            finding.Severity == Severity.Error && finding.Code == code && finding.Location == "template.needs[0].dispatchAction");
+    }
+
+    [Fact]
     public void AnExtensionAddsStepsAndTurnsOffOnlyAStepItsBaseDeclaresOptional()
     {
         TemplateDefinition song = TemplateDefinition.Read(FlowFixture.Element(FlowFixture.Song()));

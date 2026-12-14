@@ -284,38 +284,7 @@ internal sealed class PresenceNoticeReader
     /// terminal; and from the re-check of PR #398, each run of spaces is one space, so no padding can push the string's words to where a
     /// terminal's soft wrap starts a row.
     /// </summary>
-    internal static string Sanitize(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-        var shown = new StringBuilder(text.Length);
-        bool spaced = false;
-        foreach (Rune rune in text.EnumerateRunes())
-        {
-            switch (rune.Value)
-            {
-                case '\n': shown.Append("\\n"); spaced = false; continue;
-                case '\r': shown.Append("\\r"); spaced = false; continue;
-                case '\t': shown.Append("\\t"); spaced = false; continue;
-            }
-
-            UnicodeCategory category = Rune.GetUnicodeCategory(rune);
-            if (category == UnicodeCategory.SpaceSeparator)
-            {
-                if (!spaced) shown.Append(' ');
-                spaced = true;
-                continue;
-            }
-
-            spaced = false;
-            if (Rune.IsControl(rune) || category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
-                or UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned)
-                shown.Append(CultureInfo.InvariantCulture, $"\\u{{{rune.Value:X4}}}");
-            else
-                shown.Append(rune.ToString());
-        }
-
-        return shown.ToString();
-    }
+    internal static string Sanitize(string? text) => DisplayText.SingleLine(text);
 
     /// <summary>
     /// Text as a terminal of this many columns shows it: every line the runtime wrote that would reach the terminal's last column is folded
