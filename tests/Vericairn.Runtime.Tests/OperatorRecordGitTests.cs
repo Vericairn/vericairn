@@ -592,6 +592,126 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, "committed", "canceled")]
+    [InlineData(true, "opened", "abandoned")]
+    public void EndingAnUnfinishedActionKeepsItsBranchAndReceiptsAndLetsTheNextActionRun(bool opened, string stage, string disposition)
+    {
+        const string reason = "A separate operator action is needed first.";
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        remote.ScanPasses = opened;
+        remote.PullChecksPending = opened;
+        OperatorRecordRequest original = Accept(estate, milestones[0]);
+        OperatorRecordResponse stopped = service.OperatorRecord(original, TestContext.Current.CancellationToken);
+        Assert.False(stopped.Ok);
+        OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(service.OperatorUnfinished().Action);
+        Assert.Equal(stage, unfinished.Stage);
+        RecordWritten record = Assert.IsType<RecordWritten>(stopped.Record);
+        string head = Git("rev-parse", "HEAD");
+        Assert.Equal(head, stopped.Head);
+        byte[] recordBytes = File.ReadAllBytes(Path.Combine(root, record.Path));
+        string[] receipts = Untracked();
+        Assert.NotEmpty(receipts);
+        Dictionary<string, byte[]> receiptBytes = receipts.ToDictionary(path => path, path => File.ReadAllBytes(Path.Combine(root, path)), StringComparer.Ordinal);
+        int pushes = remote.Pushes;
+        int effects = remote.Memory.Effects;
+        Assert.Equal(opened ? (1, 1) : (0, 0), (pushes, effects));
+
+        OperatorRecordResponse ended = service.OperatorAbandon(new(estate.OperatorId, unfinished.Identity, reason));
+
+        Assert.True(ended.Ok, ended.Message + " " + ended.NextStep);
+        Assert.Equal(disposition, ended.Status);
+        Assert.Equal(new OperatorUnfinishedResponse(null), service.OperatorUnfinished());
+        Assert.Equal(stopped.Branch, Git("branch", "--show-current"));
+        Assert.Equal(head, Git("rev-parse", "HEAD"));
+        Assert.Equal(recordBytes, File.ReadAllBytes(Path.Combine(root, record.Path)));
+        Assert.Equal(receipts, Untracked());
+        Assert.All(receiptBytes, receipt => Assert.Equal(receipt.Value, File.ReadAllBytes(Path.Combine(root, receipt.Key))));
+        Assert.Equal((pushes, effects), (remote.Pushes, remote.Memory.Effects));
+        if (opened) Assert.Equal("open", remote.Memory.Observe("Example/estate", unfinished.PullRequest!)?.State);
+
+        service.Dispose();
+        using EstateService reopened = EstateService.Open(root);
+        reopened.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        reopened.Providers.Register(remote.Memory);
+        Assert.Equal(new OperatorUnfinishedResponse(null), reopened.OperatorUnfinished());
+        OperatorRecordResponse confirmation = reopened.OperatorAbandon(new(estate.OperatorId, unfinished.Identity, reason));
+        Assert.Equal(ended, confirmation);
+        Assert.False(reopened.OperatorAbandon(new(estate.OperatorId, unfinished.Identity, "Use a different explanation.")).Ok);
+        OperatorRecordResponse repeated = reopened.OperatorRecord(original, TestContext.Current.CancellationToken);
+        Assert.False(repeated.Ok);
+        Assert.Contains(reason, repeated.Message, StringComparison.Ordinal);
+        OperatorRecordRequest nextRequest = Accept(estate, milestones[1]);
+        OperatorRecordResponse wrongBase = reopened.OperatorRecord(nextRequest, TestContext.Current.CancellationToken);
+        Assert.False(wrongBase.Ok);
+        Assert.Contains("intended base branch", wrongBase.Message, StringComparison.Ordinal);
+        Assert.Equal((pushes, effects), (remote.Pushes, remote.Memory.Effects));
+
+        // Use main as the base so the next action does not carry the original action's unmerged signed judgment.
+        Git("checkout", "main");
+        string main = Git("rev-parse", "HEAD");
+        remote.ScanPasses = true;
+        remote.PullChecksPending = false;
+        OperatorRecordResponse next = reopened.OperatorRecord(nextRequest, TestContext.Current.CancellationToken);
+        Assert.True(next.Ok, next.Message + " " + next.NextStep);
+        Assert.Equal(head, Git("rev-parse", stopped.Branch!));
+        Assert.Equal(recordBytes, Encoding.UTF8.GetBytes(RunGitShow(head, record.Path)));
+        Assert.DoesNotContain(record.Path, Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n'));
+        Assert.All(receiptBytes, receipt => Assert.Equal(receipt.Value, Encoding.UTF8.GetBytes(RunGitShow(next.Head!, receipt.Key))));
+        Assert.Equal((pushes + 1, effects + 2), (remote.Pushes, remote.Memory.Effects));
+        Assert.Equal(0, reopened.Validate().Errors);
+    }
+
+    [Fact]
+    public void CancelingBeforeBranchCreationLeavesTheStoredRecordForExplicitLocalHousekeeping()
+    {
+        const string reason = "Leave the signed judgment in the clone for inspection.";
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        refuseBranch = true;
+        OperatorRecordRequest original = Accept(estate, milestones[0]);
+        OperatorRecordResponse stopped = service.OperatorRecord(original, TestContext.Current.CancellationToken);
+        Assert.False(stopped.Ok);
+        RecordWritten record = Assert.IsType<RecordWritten>(stopped.Record);
+        OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(service.OperatorUnfinished().Action);
+        Assert.Equal("recorded", unfinished.Stage);
+        byte[] recordBytes = File.ReadAllBytes(Path.Combine(root, record.Path));
+        string main = Git("rev-parse", "HEAD");
+
+        OperatorRecordResponse canceled = service.OperatorAbandon(new(estate.OperatorId, unfinished.Identity, reason));
+
+        Assert.True(canceled.Ok, canceled.Message + " " + canceled.NextStep);
+        Assert.Equal("canceled", canceled.Status);
+        Assert.Equal(new OperatorUnfinishedResponse(null), service.OperatorUnfinished());
+        Assert.Equal("main", Git("branch", "--show-current"));
+        Assert.Equal(main, Git("rev-parse", "HEAD"));
+        Assert.Equal([record.Path], Untracked());
+        Assert.Equal(recordBytes, File.ReadAllBytes(Path.Combine(root, record.Path)));
+        Assert.Equal((0, 0), (remote.Pushes, remote.Memory.Effects));
+
+        refuseBranch = false;
+        OperatorRecordResponse repeated = service.OperatorRecord(original, TestContext.Current.CancellationToken);
+        Assert.False(repeated.Ok);
+        Assert.Contains(reason, repeated.Message, StringComparison.Ordinal);
+        OperatorRecordRequest nextRequest = Accept(estate, milestones[1]);
+        OperatorRecordResponse refused = service.OperatorRecord(nextRequest, TestContext.Current.CancellationToken);
+        Assert.False(refused.Ok);
+        Assert.Contains("other changes", refused.Message, StringComparison.Ordinal);
+
+        Git("checkout", "-b", "keep-first-action");
+        Git("add", "--", record.Path);
+        Git("commit", "-m", "Retain the abandoned judgment locally");
+        Git("checkout", "main");
+        OperatorRecordResponse next = service.OperatorRecord(nextRequest, TestContext.Current.CancellationToken);
+        Assert.True(next.Ok, next.Message + " " + next.NextStep);
+        Assert.Equal(recordBytes, Encoding.UTF8.GetBytes(RunGitShow("keep-first-action", record.Path)));
+        Assert.DoesNotContain(record.Path, Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n'));
+        Assert.Equal((1, 2), (remote.Pushes, remote.Memory.Effects));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void AnInterruptedCommitResumesWithTheTrailItPinnedToCarry(bool targetHoldsPreviousHead)
@@ -981,6 +1101,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();
         internal bool ScanPasses { get; set; }
+        internal bool PullChecksPending { get; set; }
         internal bool TargetPending { get; set; }
         internal Action? BeforeMergeObservation { get; set; }
         internal int Pushes { get; private set; }
@@ -989,7 +1110,7 @@ public sealed class OperatorRecordGitTests : IDisposable
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
-            Memory.Checks = [new("tests", head, "completed", "success")];
+            Memory.Checks = [PullChecksPending ? new("tests", head, "in_progress", null) : new("tests", head, "completed", "success")];
             Memory.SetTarget("Example/estate", new("main", Memory.MergeCommit, [TargetPending
                 ? new("tests", Memory.MergeCommit, "in_progress", null) : new("tests", Memory.MergeCommit, "completed", "success")]));
             string basis = targetTip();

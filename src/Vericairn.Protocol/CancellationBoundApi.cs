@@ -414,6 +414,12 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<OperatorRecordResponse> OperatorFinishAsync(OperatorFinishRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.OperatorFinishAsync(request, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public OperatorRecordResponse OperatorAbandon(OperatorAbandonRequest request) => inner.OperatorAbandonAsync(request, cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<OperatorRecordResponse> OperatorAbandonAsync(OperatorAbandonRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.OperatorAbandonAsync(request, cancellationToken: token), cancellationToken);
+
+    /// <inheritdoc />
     public OperatorCloseCandidatesResponse OperatorCloseCandidates() => inner.OperatorCloseCandidatesAsync(cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

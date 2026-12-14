@@ -213,6 +213,10 @@ public partial interface IEstateApi
     OperatorRecordResponse OperatorFinish(OperatorFinishRequest request) =>
         new("operator-record", "refused", "This API implementation does not support finishing an operator action.", false, "Use a runtime that supports operator unfinished --finish.");
 
+    /// <summary>Ends the pinned unfinished operator action with a reason recorded in the clone and preserves its effects.</summary>
+    OperatorRecordResponse OperatorAbandon(OperatorAbandonRequest request) =>
+        new("operator-record", "refused", "This API implementation does not support ending an operator action.", false, "Use a runtime that supports operator unfinished --cancel.");
+
     /// <summary>Lists every latest completed, reviewed and unaccepted result with the exact evidence to inspect before closing it.</summary>
     OperatorCloseCandidatesResponse OperatorCloseCandidates() => new([], new("unsupported", "This API implementation does not support operator close.", []));
 

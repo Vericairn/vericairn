@@ -69,6 +69,28 @@ public sealed class SdkOperationsTests
     }
 
     [Fact]
+    public async Task CancellationClientsPostTheExactActionOperatorAndReason()
+    {
+        var expected = new OperatorAbandonRequest("operator", "operator-record:" + new string('a', 64), "The underlying decision changed.");
+        var disposition = new OperatorRecordResponse(expected.Expected, "canceled", "The action was canceled.", true, "Start the next action.");
+        int calls = 0;
+        using var client = Client(async (request, token) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/v1/operator/unfinished/abandon", request.RequestUri!.AbsolutePath);
+            Assert.Equal(expected, await request.Content!.ReadFromJsonAsync<OperatorAbandonRequest>(ProtocolJson.Options, token));
+            calls++;
+            return Json(disposition);
+        });
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+
+        Assert.Equal(disposition, client.OperatorAbandon(expected));
+        Assert.Equal(disposition, await client.OperatorAbandonAsync(expected, cancellation));
+        Assert.Equal(disposition, new CancellationBoundApi(client, cancellation).OperatorAbandon(expected));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
     public async Task LegacyNullResultsRemainNullWhileAnAsyncWriteWithoutAResultIsUncertain()
     {
         using var client = Client((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("null") }));
@@ -262,7 +284,7 @@ public sealed class SdkOperationsTests
     public void EverySynchronousApiOperationHasATypedCancellableCounterpart()
     {
         MethodInfo[] synchronous = typeof(IEstateApi).GetMethods().Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(179, synchronous.Length);
+        Assert.Equal(180, synchronous.Length);
         // From 0.9.4 (ID-11) presence leases, each with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.PresenceRegister), nameof(IEstateApi.PresenceHeartbeat), nameof(IEstateApi.PresenceRelease), nameof(IEstateApi.Presence) })
         {
@@ -354,7 +376,7 @@ public sealed class SdkOperationsTests
         Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.RunPrepare));
         Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.RunPrepare))!.IsAbstract);
         Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.RunPrepareAsync))!.IsAbstract);
-        foreach (string name in new[] { nameof(IEstateApi.OperatorUnfinished), nameof(IEstateApi.OperatorFinish) })
+        foreach (string name in new[] { nameof(IEstateApi.OperatorUnfinished), nameof(IEstateApi.OperatorFinish), nameof(IEstateApi.OperatorAbandon) })
         {
             Assert.Single(synchronous, method => method.Name == name);
             Assert.False(typeof(IEstateApi).GetMethods().Single(method => method.Name == name).IsAbstract);

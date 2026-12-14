@@ -893,6 +893,8 @@
                     <TextBlock Text="Operator act: ready items" FontSize="20" FontWeight="SemiBold" />
                     <TextBlock Text="Every operator item whose command is ready, each with what its signature records. Unselect any item to leave it waiting, or dismiss a request with your reason; the rest sign in one act on your own device. A changed item refuses the whole act, and nothing outside the list is signed." TextWrapping="Wrap" />
                     <Button Content="Refresh the ready items" Click="OnRefreshOperatorAct" HorizontalAlignment="Left" AutomationProperties.Name="Read the ready operator items again; reading signs nothing" />
+                    <SelectableTextBlock AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite" Focusable="True" TextWrapping="Wrap"
+                                         Text="{Binding UnfinishedActionStatus}" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                     <ItemsControl ItemsSource="{Binding Rows}" AutomationProperties.Name="Ready operator items and your choices">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:OperatorActRow">

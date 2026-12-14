@@ -305,6 +305,16 @@ public sealed class LiveStore : IDisposable
     /// <summary>Sets a metadata value.</summary>
     public void SetMeta(string key, string value) => Guard(() => WriteMeta(key, value, null));
 
+    // A terminal operator checkpoint and the active marker change together, including across a process interruption.
+    internal void SetMetaPair(string firstKey, string firstValue, string secondKey, string secondValue) => Guard(() =>
+    {
+        using SqliteTransaction transaction = connection.BeginTransaction();
+        WriteMeta(firstKey, firstValue, transaction);
+        int affected = WriteMeta(secondKey, secondValue, transaction);
+        transaction.Commit();
+        return affected;
+    });
+
     /// <summary>Updates one metadata value without losing a concurrent process's update.</summary>
     internal void UpdateMeta(string key, Func<string?, string> update) => Guard(() =>
     {

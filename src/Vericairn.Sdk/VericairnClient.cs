@@ -481,6 +481,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public OperatorRecordResponse OperatorFinish(OperatorFinishRequest request) => Post<OperatorFinishRequest, OperatorRecordResponse>("/v1/operator/unfinished", request)!;
 
     /// <inheritdoc />
+    public OperatorRecordResponse OperatorAbandon(OperatorAbandonRequest request) => Post<OperatorAbandonRequest, OperatorRecordResponse>("/v1/operator/unfinished/abandon", request)!;
+
+    /// <inheritdoc />
     public OperatorCloseCandidatesResponse OperatorCloseCandidates() => Get<OperatorCloseCandidatesResponse>("/v1/operator/close")!;
 
     /// <inheritdoc />

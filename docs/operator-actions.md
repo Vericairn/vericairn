@@ -569,6 +569,26 @@ the target-run observation just recorded, into its own commit, as the next secti
 action that has not merged still refuses a new one, and the refusal names its record id, type and
 subject.
 
+### Ending a stopped action (0.9.7)
+
+Run `vericairn operator unfinished` and copy the action identity. On the runtime's machine, the
+operator who started it can end it with a reason after the running command stops.
+
+```sh
+vericairn operator unfinished --cancel "The operator will handle this separately." --expected <action-identity> --by <operator-id>
+```
+
+The runtime records the reason and stage in the clone's checkpoint and clears the unfinished mark.
+It reports `canceled` before outward dispatch and `abandoned` when an outward effect may have started.
+The original action cannot resume. An identical cancellation request confirms the recorded outcome.
+Workbench and Remote show the clone's current unfinished state when the ready items are refreshed.
+
+The signed record, local commits, operation records and any remote branch, pull request or merge are
+preserved. A dispatched effect can still settle under its original identity. Inspect and reconcile any
+uncertain effect on the host. Use the intended base branch for the next action. If the signed record
+was still uncommitted, preserve the record and its generated files separately before proceeding from
+a clean base. The next action can carry the earlier action's untracked operation trail.
+
 ### The push and merge trail reaches the estate (0.9.3)
 
 An action's commit holds its signed record and required generated register members. Its push and
@@ -664,6 +684,12 @@ and `nextStep`. `POST /v1/operator/unfinished` and `OperatorFinish(OperatorFinis
 and `waitSeconds` and return `OperatorRecordResponse`; `completed` with `ok` means the action finished,
 and `none` with `ok` means nothing was unfinished. Both have cancellable counterparts; neither is offered
 through MCP.
+
+From 0.9.7, `POST /v1/operator/unfinished/abandon` accepts `by`, `expected` and `reason` over the
+local runtime connection. The SDK offers `OperatorAbandon(OperatorAbandonRequest)` and
+`OperatorAbandonAsync`. An `ok` response has status `canceled` or `abandoned`. Both retain the
+existing `OperatorRecordResponse` shape. The existing unfinished GET also reports the cleared state
+to Workbench and Remote.
 
 Record errors retain the unresolved items and findings but remove authoring commands. The new CLI
 command returns 0 for a valid read, 1 when the record snapshot has errors, and 2 when it cannot read

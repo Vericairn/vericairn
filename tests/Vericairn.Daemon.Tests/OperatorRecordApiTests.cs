@@ -13,6 +13,9 @@ namespace Vericairn.Daemon.Tests;
 [Collection("daemon")]
 public sealed class OperatorRecordApiTests
 {
+    private const string AbandonPath = "/v1/operator/unfinished/abandon";
+    private static readonly string ActionIdentity = "operator-record:" + new string('a', 64);
+
     public OperatorRecordApiTests() => DaemonTestHome.Ensure();
 
     [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
@@ -61,6 +64,62 @@ public sealed class OperatorRecordApiTests
             string[] fields = contract.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(type.Name).GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray();
             Assert.Equal(type.GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Order(), fields);
         }
+    }
+
+    [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
+    public async Task LocalSdkCancellationRoundTripsTheRuntimeRefusal()
+    {
+        using var estate = new TestEstate(3);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, cancellationToken: token);
+        using var api = new VericairnClient(host.Endpoint);
+        int count = host.Service.Session.Load().Records.Count;
+        var request = new OperatorAbandonRequest(estate.OperatorId, ActionIdentity, "   ");
+
+        OperatorRecordResponse response = api.OperatorAbandon(request);
+        Assert.Equal(response, await api.OperatorAbandonAsync(request, token));
+        Assert.False(response.Ok);
+        Assert.Equal("refused", response.Status);
+        Assert.Contains("Supply a reason", response.Message, StringComparison.Ordinal);
+        Assert.Equal(new OperatorUnfinishedResponse(null), await api.OperatorUnfinishedAsync(token));
+        Assert.Equal(count, host.Service.Session.Load().Records.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADeviceSignedCancellationIsRefusedEvenForTheSameOperator(bool localNetwork)
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
+        var context = new DefaultHttpContext();
+        context.Request.Method = "POST";
+        context.Request.Path = AbandonPath;
+        context.Items[RequestAuthenticator.DeviceItem] = new AuthenticatedDevice("device", estate.OperatorId, "public-key", localNetwork);
+        var request = new OperatorAbandonRequest(estate.OperatorId, ActionIdentity, "The underlying decision changed.");
+
+        object? response = await scope.InvokeAsync(new DefaultEndpointFilterInvocationContext(context, request),
+            _ => throw new InvalidOperationException("The device-signed request reached the cancellation handler."));
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
+        Assert.Contains("from the local runtime connection", Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ContentHttpResult>(response).ResponseContent, StringComparison.Ordinal);
+        Assert.Empty(LocalNetworkLedger.Read(estate.Root));
+    }
+
+    [Fact]
+    public void CancellationHasAnExactTypedRouteAndRequiresTheAuthorIdentityAndReason()
+    {
+        Assert.True(RequestScope.Covers("POST " + AbandonPath));
+        Assert.True(RequestScope.Covers(typeof(OperatorAbandonRequest)));
+        using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement post = contract.RootElement.GetProperty("paths").GetProperty(AbandonPath).GetProperty("post");
+        JsonElement body = post.GetProperty("requestBody").GetProperty("content").GetProperty("application/json");
+        Assert.Equal("#/components/schemas/OperatorAbandonRequest", body.GetProperty("schema").GetProperty("$ref").GetString());
+        JsonElement success = post.GetProperty("responses").GetProperty("200").GetProperty("content").GetProperty("application/json");
+        Assert.Equal("#/components/schemas/OperatorRecordResponse", success.GetProperty("schema").GetProperty("$ref").GetString());
+        JsonElement schema = contract.RootElement.GetProperty("components").GetProperty("schemas").GetProperty(nameof(OperatorAbandonRequest));
+        Assert.Equal(["by", "expected", "reason"], schema.GetProperty("required").EnumerateArray().Select(field => field.GetString()));
     }
 
     [Theory]
