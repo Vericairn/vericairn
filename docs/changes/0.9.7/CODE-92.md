@@ -4,7 +4,7 @@
 
 ### In "12. Reading the estate", after the paragraph beginning "`vericairn progress` is the report"
 
-> From 0.9.6 (CODE-92), status, progress and attention can reuse findings from an unchanged record's text.
+> From 0.9.7 (CODE-92), status, progress and attention can reuse findings from an unchanged record's text.
 > Run `vericairn estate check` to scan the records and repository afresh. Object verification, record writes and checked
 > pushes run their full checks. Paired status reuses findings scanned by the serving runtime for the current record bytes.
 > The MCP status and progress tools can populate the machine-local cache on a successful read.
@@ -13,7 +13,7 @@
 
 ### In "Reads on a large estate (0.9.4)", after the paragraph beginning "A read that stops at its request limit"
 
-> From 0.9.6 (CODE-92), advisory status, progress and attention can reuse record content findings. A writable session
+> From 0.9.7 (CODE-92), advisory status, progress and attention can reuse record content findings. A writable session
 > looks up each needed entry in its live store by the SHA-256 of the exact bytes and the scanner version. A read-only
 > session can replay findings from a disposable snapshot of an existing live store. A missing or unreadable entry triggers a fresh scan.
 > Key and prose findings use source coordinates in the cache. A view reconstructs their diagnostics from the matching record bytes.
@@ -34,15 +34,15 @@
 
 ### In "One owner", after the paragraph beginning "where `<key>` is `local`"
 
-> From 0.9.6 (CODE-92), status, progress and attention can reuse record content findings for the same file bytes and scanner
+> From 0.9.7 (CODE-92), status, progress and attention can reuse record content findings for the same file bytes and scanner
 > version. Device-scoped status outside MCP, standalone attention expiry and journal-backed attention reads reuse only record
 > findings scanned by the serving runtime. Embedded human status confirms replayed results that could clear an acknowledgment
 > from the affected record bytes. Explicit acknowledgments run fresh repository checks.
 > `GET /v1/check` scans record content afresh. Repository-check passes hash objects each time.
 
-## docs/api-compatibility-0.9.6.md
+## docs/api-compatibility-0.9.7.md
 
-### Under the 0.9.6 changes
+### Under the 0.9.7 changes
 
 > **Record content findings in estate views (CODE-92).** Advisory status, progress and attention can reuse content findings
 > for the same record bytes and scanner version. Paired status and journal-backed attention use record findings scanned by the

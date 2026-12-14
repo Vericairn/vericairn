@@ -1,6 +1,6 @@
-# Record formats, Vericairn 0.9.5
+# Record formats, Vericairn 0.9.6
 
-Vericairn 0.9.5 reads record formats 1, 2 and 3 and writes at the estate's format.
+Vericairn 0.9.6 reads record formats 1, 2 and 3 and writes at the estate's format.
 New estates start at format 3. API version 1 remains the transport contract.
 Context, hand-over, reference inventories and readable renditions have their own
 artifact contracts.
