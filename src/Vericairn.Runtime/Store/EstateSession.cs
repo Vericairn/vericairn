@@ -303,7 +303,8 @@ public sealed class EstateSession : IDisposable
     }
 
     // Submission checks read the canonical source without refreshing or touching the live cache.
-    internal IReadOnlyList<RecordFile> ReadFiles() => Profile == "repository-synced" ? EstateLoader.EnumerateRecordFiles(Root) : Live.Files();
+    internal IReadOnlyList<RecordFile> ReadFiles() => Profile == "repository-synced"
+        ? EstateLoader.EnumerateRecordFiles(Root, parallel: readOnly) : Live.Files();
 
     internal EstateModel Read()
     {

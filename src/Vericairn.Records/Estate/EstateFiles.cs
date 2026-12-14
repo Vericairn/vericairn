@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using static Vericairn.Records.Processes.RegularFileHandle;
 
@@ -135,15 +136,16 @@ internal static partial class EstateFiles
         return result;
     }
 
+    // Callers that opt in to parallel traversal must be able to receive concurrent callbacks.
     internal static bool VisitFiles(string root, string path, Action<string, FileStream> read, Func<string, long, bool>? select = null,
-        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
+        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null, bool parallel = false)
     {
         return Walk(root, path, recursive: true, (relative, parent, entry) =>
         {
             if (select is not null && !select(relative, entry.Length)) return;
             using FileStream stream = parent.OpenSharedRead(Path.GetFileName(relative), entry, out _);
             read(relative, stream);
-        }, skipEntry: skipEntry, reportLink: reportLink);
+        }, skipEntry: skipEntry, reportLink: reportLink, parallel: parallel);
     }
 
     // Each entry is classified in the pinned directory without following links. Open a data handle only when its bytes are needed.
@@ -196,7 +198,7 @@ internal static partial class EstateFiles
     }
 
     private static bool Walk(string root, string path, bool recursive, Action<string, OpenedDirectory, Entry> file, bool exactCase = false,
-        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null)
+        Predicate<string>? skipEntry = null, Func<EstatePathRefusedException, bool>? reportLink = null, bool parallel = false)
     {
         return Visit(root, path, (parent, leaf, entry) =>
         {
@@ -204,8 +206,9 @@ internal static partial class EstateFiles
             return true;
         }, exactCase, reportLink: reportLink);
 
-        void Descend(OpenedDirectory parent, string leaf, Entry entry, string relative, int depth)
+        void Descend(OpenedDirectory parent, string leaf, Entry entry, string relative, int depth, Func<bool>? stop = null)
         {
+            if (stop?.Invoke() == true) return;
             try
             {
                 if (entry.Type != DirectoryMode)
@@ -217,15 +220,26 @@ internal static partial class EstateFiles
 
                 if (depth == 128) throw new IOException($"The estate path {JsonSerializer.Serialize(relative)} exceeds the directory depth limit.");
                 using OpenedDirectory child = parent.OpenDirectory(leaf);
-                foreach (string name in child.Names().Order(StringComparer.Ordinal))
+                IEnumerable<string> names = child.Names().Order(StringComparer.Ordinal);
+                if (parallel && depth == 0) VisitBranches(names.ToArray(), VisitChild);
+                else
+                {
+                    foreach (string name in names)
+                    {
+                        if (stop?.Invoke() == true) break;
+                        VisitChild(name, stop);
+                    }
+                }
+
+                void VisitChild(string name, Func<bool>? stopBranch)
                 {
                     string next = relative + "/" + name;
-                    if (skipEntry?.Invoke(next) == true) continue;
+                    if (skipEntry?.Invoke(next) == true) return;
                     if (!SafeEstateName(name)) throw new IOException($"The estate path {JsonSerializer.Serialize(next)} has an unsafe name.");
                     try
                     {
                         Entry found = child.Classify(name);
-                        if (recursive || found.Type != DirectoryMode) Descend(child, name, found, next, depth + 1);
+                        if (recursive || found.Type != DirectoryMode) Descend(child, name, found, next, depth + 1, stopBranch);
                     }
                     catch (LinkRefusedException)
                     {
@@ -242,6 +256,27 @@ internal static partial class EstateFiles
             }
             catch (NonRegularFileException) { throw RefuseType(relative); }
         }
+    }
+
+    private static void VisitBranches(string[] names, Action<string, Func<bool>> visit)
+    {
+        // The caller keeps the directory handle alive until every worker has released its descendants.
+        var failures = new ExceptionDispatchInfo?[names.Length];
+        Parallel.For(0, names.Length, new ParallelOptions { MaxDegreeOfParallelism = 4, TaskScheduler = TaskScheduler.Default }, (index, loop) =>
+        {
+            try
+            {
+                // A later branch stops between entries after an earlier branch fails.
+                visit(names[index], () => loop.LowestBreakIteration is long earlier && earlier < index);
+            }
+            catch (Exception error)
+            {
+                failures[index] = ExceptionDispatchInfo.Capture(error);
+                loop.Break();
+            }
+        });
+        // Report the same first failure as the serial walk, retaining its type and path.
+        Array.Find(failures, static failure => failure is not null)?.Throw();
     }
 
     private static T? Visit<T>(string root, string path, Func<OpenedDirectory, string, Entry, T> read, bool exactCase = false,
