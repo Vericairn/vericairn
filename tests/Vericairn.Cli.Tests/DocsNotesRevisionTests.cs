@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Cli;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -118,11 +119,8 @@ public class DocsNotesRevisionTests
         using var notes = new NotesFixture();
         TestEstate estate = notes.Estate;
         RecordEnvelope order = notes.Order();
-        RecordEnvelope assignment = estate.Add("assignment", estate.OperatorId, $$$"""{"contributor":"{{{estate.BuilderId}}}","brief":{"outcome":"Render notes.","sources":[],"permittedChanges":["notes"],"prohibitedEffects":[],"workspace":["test estate"],"limits":[],"expectedOutputs":["notes"],"reviewCriteria":["Revisions named."],"recovery":"Read the notes."}}""", order.Reference);
-        RecordEnvelope attempt = estate.Add("attempt", estate.BuilderId, """{"startedAt":"2026-10-13T12:00:00Z","workspace":"test estate","note":"Render notes."}""", assignment.Reference);
-        const string Body = """{"outcome":"completed","summary":"Original wording","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"Review."}""";
-        RecordEnvelope original = estate.Add("result", estate.BuilderId, Body, attempt.Reference);
-        RecordEnvelope current = estate.Add("result", estate.BuilderId, Body.Replace("Original wording", "Corrected wording", StringComparison.Ordinal), attempt.Reference, supersedes: original.Id);
+        RecordEnvelope original = notes.Result(order, "Original wording");
+        RecordEnvelope current = estate.Add("result", estate.BuilderId, ResultBody("Corrected wording"), original.Subject, supersedes: original.Id);
         if (accepted)
             estate.Add("acceptance", estate.OperatorId, """{"statement":"Accepted.","basis":[],"self":false}""", current.Reference);
 
@@ -138,6 +136,102 @@ public class DocsNotesRevisionTests
             Assert.DoesNotContain("## Work recorded, not yet accepted", rendered, StringComparison.Ordinal);
         else
             Assert.Contains("## Work accepted\n\nNone in this window.", rendered, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheNextReleaseOmitsPriorWorkAcceptedAfterThePreviousNotes(bool published)
+    {
+        using var notes = new NotesFixture(recordFormat: 3, publishPrevious: false);
+        RecordEnvelope previousPlan = notes.Plan("REL-010", "0.1.0");
+        RecordEnvelope nextPlan = notes.Plan("REL-020", "0.2.0");
+        RecordEnvelope previousWork = notes.Place("W-10", previousPlan, notes.Product, "0.1.0");
+        RecordEnvelope previousNotesEnd = notes.Decision("Last decision in the previous notes");
+        RecordEnvelope lateResult = notes.Result(previousWork, "Completed for the previous release");
+        notes.PublishPrevious();
+        RecordEnvelope lateAcceptance = notes.Accept(lateResult, "Accepted for the previous release");
+        RecordEnvelope nextWork = notes.Place("W-20", nextPlan, notes.Product, "0.2.0");
+        RecordEnvelope nextResult = notes.Result(nextWork, "Completed for the next release");
+        RecordEnvelope nextAcceptance = notes.Accept(nextResult, "Accepted for the next release");
+
+        string end = published ? notes.Publish("0.2.0").At : nextAcceptance.At;
+        string rendered = notes.Render(end, previousNotesEnd.At);
+
+        Assert.DoesNotContain(lateResult.Id, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(previousWork.Id, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("W-10", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(lateAcceptance.Id, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("Accepted for the previous release", rendered, StringComparison.Ordinal);
+        Assert.Contains($"Result {nextResult.Id}", rendered, StringComparison.Ordinal);
+        Assert.Contains($"Acceptance {nextAcceptance.Id}", rendered, StringComparison.Ordinal);
+        IReadOnlyList<RecordReference> carried = notes.Carried(rendered);
+        Assert.DoesNotContain(previousWork.Reference, carried);
+        Assert.DoesNotContain(lateResult.Reference, carried);
+        Assert.DoesNotContain(lateAcceptance.Reference, carried);
+        Assert.Contains(nextWork.Reference, carried);
+        Assert.Contains(nextResult.Reference, carried);
+        Assert.Contains(nextAcceptance.Reference, carried);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlacedWorkPredatingTheWindowIsListedAndDecisionsKeepTheirWindow(bool published)
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        RecordEnvelope plan = notes.Plan("REL-020", "0.2.0");
+        RecordEnvelope order = notes.Place("W-20", plan, notes.Product, "0.2.0");
+        RecordEnvelope result = notes.Result(order, "Completed early for the target release");
+        RecordEnvelope acceptance = notes.Accept(result, "Accepted before the decision window");
+        RecordEnvelope cutoff = notes.Decision("Before this release's decision window");
+        RecordEnvelope within = notes.Decision("In this release's decision window");
+        string end = published ? notes.Publish("0.2.0").At : within.At;
+        RecordEnvelope later = notes.Decision("After this release's decision window");
+
+        string rendered = notes.Render(end, cutoff.At);
+
+        Assert.Contains($"Result {result.Id}", rendered, StringComparison.Ordinal);
+        Assert.Contains($"Acceptance {acceptance.Id}", rendered, StringComparison.Ordinal);
+        Assert.Contains($"decision {within.Id}", Assert.Single(Items(rendered, "Decisions")), StringComparison.Ordinal);
+        Assert.DoesNotContain(cutoff.Id, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(later.Id, rendered, StringComparison.Ordinal);
+        IReadOnlyList<RecordReference> carried = notes.Carried(rendered);
+        Assert.Contains(result.Reference, carried);
+        Assert.Contains(acceptance.Reference, carried);
+        Assert.Contains(within.Reference, carried);
+        Assert.DoesNotContain(cutoff.Reference, carried);
+        Assert.DoesNotContain(later.Reference, carried);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheWorkListIncludesPlacedOrdersWithoutResultsAndExcludesOtherWork(bool published)
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        RecordEnvelope plan = notes.Plan("REL-020", "0.2.0");
+        RecordEnvelope planned = notes.Place("W-20", plan, notes.Product, "0.2.0");
+        RecordEnvelope backlog = FirstPartyTemplateTests.Work(notes.Estate, "W-30", new JsonObject { ["kind"] = "backlog", ["key"] = "later" });
+        RecordEnvelope unplaced = FirstPartyTemplateTests.Work(notes.Estate, "W-40");
+        RecordEnvelope otherProduct = notes.Estate.Add("product", notes.Estate.OperatorId, notes.Product.Body.GetRawText()
+            .Replace("\"Example\"", "\"Other Product\"", StringComparison.Ordinal)
+            .Replace("\"example\"", "\"other-product\"", StringComparison.Ordinal));
+        RecordEnvelope otherPlan = notes.Plan("REL-030", "0.2.0", otherProduct);
+        RecordEnvelope otherWork = notes.Place("W-50", otherPlan, otherProduct, "0.2.0");
+        RecordEnvelope otherAcceptance = notes.Accept(notes.Result(otherWork, "Completed for the other product"), "Accepted for the other product");
+        string end = published ? notes.Publish("0.2.0").At : otherAcceptance.At;
+
+        string rendered = notes.Render(end);
+
+        Assert.Contains(planned.Id, rendered, StringComparison.Ordinal);
+        IReadOnlyList<RecordReference> carried = notes.Carried(rendered);
+        Assert.Contains(planned.Reference, carried);
+        foreach (RecordEnvelope excluded in new[] { backlog, unplaced, otherWork, otherAcceptance })
+        {
+            Assert.DoesNotContain(excluded.Id, rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain(excluded.Reference, carried);
+        }
     }
 
     [Fact]
@@ -168,6 +262,9 @@ public class DocsNotesRevisionTests
     private static string OrderBody(string title) =>
         $$"""{"key":"W-1","kind":"ordinary","title":"{{title}}","intent":"Exercise the notes.","scope":["notes"],"exitQuestion":"Done?","inputs":[],"deliverables":["notes"]}""";
 
+    private static string ResultBody(string summary) =>
+        $$"""{"outcome":"completed","summary":"{{summary}}","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"Review."}""";
+
     private static string DocumentBody(int revision, string summary) =>
         $$"""{"path":"docs/guide.md","title":"Guide","hash":"sha256:{{new string('1', 64)}}","bytes":10,"mediaType":"text/markdown","revision":{{revision}},"summary":"{{summary}}"}""";
 
@@ -178,14 +275,16 @@ public class DocsNotesRevisionTests
     private sealed class NotesFixture : IDisposable
     {
         private readonly string directory = CliHarness.TempDirectory("notes-revisions");
-        private readonly RecordEnvelope previous;
-        public TestEstate Estate { get; } = new(recordFormat: 2);
+        private RecordEnvelope? previous;
+        public TestEstate Estate { get; }
         public RecordEnvelope Product { get; }
 
-        public NotesFixture()
+        public NotesFixture(int recordFormat = 2, bool publishPrevious = true)
         {
-            Product = Estate.Add("product", Estate.OperatorId, """{"name":"Example","slug":"example","summary":"A product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""");
-            previous = Publish("0.1.0");
+            Estate = new TestEstate(recordFormat);
+            Product = FirstPartyTemplateTests.Product(Estate);
+            if (publishPrevious)
+                PublishPrevious();
         }
 
         public RecordEnvelope Decision(string title, string? supersedes = null) =>
@@ -193,9 +292,30 @@ public class DocsNotesRevisionTests
 
         public RecordEnvelope Order() => Estate.Add("work-order", Estate.OperatorId, OrderBody("Notes"));
 
+        public RecordEnvelope Plan(string key, string version, RecordEnvelope? product = null) =>
+            FirstPartyTemplateTests.Work(Estate, key, plan: new JsonObject { ["product"] = (product ?? Product).Id, ["version"] = version });
+
+        public RecordEnvelope Place(string key, RecordEnvelope plan, RecordEnvelope product, string version) =>
+            FirstPartyTemplateTests.Work(Estate, key, new JsonObject
+            {
+                ["kind"] = "release", ["carrier"] = plan.Id, ["product"] = product.Id, ["version"] = version,
+            });
+
+        public RecordEnvelope Result(RecordEnvelope order, string summary)
+        {
+            RecordEnvelope assignment = Estate.Add("assignment", Estate.OperatorId, $$$"""{"contributor":"{{{Estate.BuilderId}}}","brief":{"outcome":"Render notes.","sources":[],"permittedChanges":["notes"],"prohibitedEffects":[],"workspace":["test estate"],"limits":[],"expectedOutputs":["notes"],"reviewCriteria":["Revisions named."],"recovery":"Read the notes."}}""", order.Reference);
+            RecordEnvelope attempt = Estate.Add("attempt", Estate.BuilderId, """{"startedAt":"2026-10-13T12:00:00Z","workspace":"test estate","note":"Render notes."}""", assignment.Reference);
+            return Estate.Add("result", Estate.BuilderId, ResultBody(summary), attempt.Reference);
+        }
+
+        public RecordEnvelope Accept(RecordEnvelope result, string statement) =>
+            Estate.Add("acceptance", Estate.OperatorId, $$"""{"statement":"{{statement}}","basis":[],"self":false}""", result.Reference);
+
+        public void PublishPrevious() => previous = Publish("0.1.0");
+
         public RecordEnvelope Publish(string version)
         {
-            string body = $$"""{"version":"{{version}}","repository":"Example/example","commit":"0123456789abcdef0123456789abcdef01234567","status":"candidate","artifacts":[{"name":"example-{{version}}-linux-x64.zip","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"}],"recordFormat":{"reads":[1,2],"writes":2},"evidence":[],"qualified":[],"signing":"unsigned developer build","limitations":[]}""";
+            string body = $$"""{"version":"{{version}}","repository":"Example/example","commit":"0123456789abcdef0123456789abcdef01234567","status":"candidate","artifacts":[{"name":"example-{{version}}-linux-x64.zip","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"}],"recordFormat":{"reads":[{{(Estate.RecordFormat == 3 ? "1,2,3" : "1,2")}}],"writes":{{Estate.RecordFormat}}},"evidence":[],"qualified":[],"signing":"unsigned developer build","limitations":[]}""";
             RecordEnvelope candidate = Estate.Add("release", Estate.OperatorId, body, Product.Reference);
             Estate.Add("acceptance", Estate.OperatorId, """{"statement":"Accepted release.","basis":[],"self":true}""", candidate.Reference);
             string published = body.Replace("\"status\":\"candidate\"", $"\"status\":\"published\",\"publishedAt\":\"{RecordParser.FormatTimestamp(Estate.Clock.AddSeconds(1))}\",\"url\":\"https://example.invalid/releases/{version}\"", StringComparison.Ordinal);
@@ -206,7 +326,7 @@ public class DocsNotesRevisionTests
         {
             EstateModel model = Estate.Load();
             Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
-            string start = after ?? previous.At;
+            string start = after ?? Assert.IsType<RecordEnvelope>(previous).At;
             string earlier = Path.Combine(directory, "0.1.0");
             Directory.CreateDirectory(earlier);
             File.WriteAllText(Path.Combine(earlier, "manifest.json"), JsonSerializer.Serialize(new { format = Docs.ManifestFormat, version = "0.1.0", notes = new { from = Estate.Estate.At, to = start } }));
@@ -223,6 +343,9 @@ public class DocsNotesRevisionTests
             Assert.Equal(end, manifest.RootElement.GetProperty("notes").GetProperty("to").GetString());
             return File.ReadAllText(Path.Combine(output, "release-notes.md"));
         }
+
+        public IReadOnlyList<RecordReference> Carried(string rendered) => Assert.IsAssignableFrom<IReadOnlyList<RecordReference>>(
+            ReleaseNoteExposure.Read(VericairnHome.Path(), Estate.Estate.Id, ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered))));
 
         public void Dispose()
         {

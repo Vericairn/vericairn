@@ -83,7 +83,10 @@ internal static partial class Docs
             string upper = to?.At ?? RecordParser.FormatTimestamp(reading.AddSeconds(-1));
             IReadOnlyList<RecordEnvelope> window = ReleaseContents.Window(model, beginning.At, upper);
             var carried = new HashSet<RecordReference> { from.Reference };
-            string notes = ReleaseNotes(model, fromVersion, beginning, to, toVersion, window, upper, line, from.Subject?.Id, carried);
+            string? product = to?.Subject?.Id ?? from.Subject?.Id;
+            ReleaseContents.Work work = ReleaseContents.WorkFor(model, window, product, toVersion, upper,
+                to?.Format ?? model.Manifest?.RecordFormat ?? from.Format);
+            string notes = ReleaseNotes(model, fromVersion, beginning, to, toVersion, window, upper, line, product, work, carried);
             // Notes are rendered from records into a frozen, public set: a blocked term in any rendered record stops them.
             if (BlockedTerms.Introduced(BlockedTerms.In(model, DateTimeOffset.UtcNow), "", notes) is string blocked)
                 return context.Fail(BlockedTerms.Refusal("These release notes", blocked));
@@ -480,7 +483,7 @@ internal static partial class Docs
         model.Current("release").FirstOrDefault(r => Str(r.Body, "version") == version && Str(r.Body, "status") == "published" && (line is null || ReleaseLines.Line(r.Body) == line));
 
     private static string ReleaseNotes(EstateModel model, string fromVersion, Beginning beginning, RecordEnvelope? to, string toVersion,
-        IReadOnlyList<RecordEnvelope> window, string upper, string? line, string? product, HashSet<RecordReference> carried)
+        IReadOnlyList<RecordEnvelope> window, string upper, string? line, string? product, ReleaseContents.Work work, HashSet<RecordReference> carried)
     {
         void Carry(RecordEnvelope? record)
         {
@@ -494,6 +497,15 @@ internal static partial class Docs
                 Carry(record);
                 yield return record;
             }
+        }
+
+        HashSet<string>? placed = work.PlacedOrders?.SelectMany(model.Chain).ToHashSet(StringComparer.Ordinal);
+        bool IsReleaseAcceptance(RecordEnvelope acceptance)
+        {
+            if (placed is null || acceptance.Subject is not { Type: "work-order" or "result" } subject) return true;
+            if (subject.Type == "work-order") return placed.Contains(subject.Id);
+            return model.ById.TryGetValue(subject.Id, out RecordEnvelope? result)
+                && ReleaseContents.OrderOf(model, result) is { } order && placed.Contains(order.Id);
         }
 
         Carry(to);
@@ -510,7 +522,9 @@ internal static partial class Docs
         };
         if (to is null)
         {
-            lines.Add($"The release record of {toVersion} is written when its draft is observed; until then the accepted work below is what the release contains.");
+            lines.Add(placed is null
+                ? $"The release record of {toVersion} is written when its draft is observed; until then the accepted work below is what the release contains."
+                : $"The release record of {toVersion} is written when its draft is observed. The work below follows the release plan.");
         }
         else if (to.Body.TryGetProperty("evidence", out JsonElement evidence))
         {
@@ -526,13 +540,13 @@ internal static partial class Docs
 
         // Accepted work has one entry per work order, naming its latest accepted current result. Earlier attempts remain reachable
         // through the work's history. Acceptance of the order creates no acceptance of the result itself; progress reads the same.
-        (IReadOnlyList<ReleaseContents.Accepted> acceptedResults, IReadOnlyList<RecordEnvelope> openResults) = ReleaseContents.Results(model, window);
+        var (acceptedResults, openResults, placedOrders) = work;
         lines.Add(string.Empty);
         lines.Add("## Work accepted");
         lines.Add(string.Empty);
         if (acceptedResults.Count == 0)
         {
-            lines.Add("None in this window.");
+            lines.Add(placed is null ? "None in this window." : "No accepted work in the release plan.");
             lines.Add(string.Empty);
         }
 
@@ -555,7 +569,9 @@ internal static partial class Docs
         {
             lines.Add("## Work recorded, not yet accepted");
             lines.Add(string.Empty);
-            lines.Add("Current results of this period with neither an acceptance of their exact revision nor of their work order's current revision: claims to inspect, not part of what the release is known to contain.");
+            lines.Add(placed is null
+                ? "Current results of this period with neither an acceptance of their exact revision nor of their work order's current revision: claims to inspect, not part of what the release is known to contain."
+                : "Current results for placed work with no acceptance of the exact result or current work-order revision.");
             lines.Add(string.Empty);
             foreach (RecordEnvelope result in openResults)
             {
@@ -568,8 +584,11 @@ internal static partial class Docs
 
         IReadOnlyList<RecordEnvelope> current = ReleaseContents.CurrentRevisions(model, window, upper);
         Section(lines, "Decisions", Carrying(current.Where(r => r.Type == "decision")).Select(r => $"**{Str(r.Body, "title")}** ({When(r.At)}, decision {r.Id}): {Str(r.Body, "summary")}{RevisionNote(model, r)}"));
-        Section(lines, "Work orders opened or revised", Carrying(current.Where(r => r.Type == "work-order")).Select(r => $"**{Str(r.Body, "key")}** ({Str(r.Body, "kind")}): {Str(r.Body, "title")} (work order {r.Id}){RevisionNote(model, r)}."));
-        Section(lines, "Milestone and release acceptances", Carrying(current.Where(r => r.Type == "acceptance" &&
+        Section(lines, placed is null ? "Work orders opened or revised" : "Work placed in the release",
+            Carrying(placedOrders ?? current.Where(r => r.Type == "work-order"))
+                .Select(r => $"**{Str(r.Body, "key")}** ({Str(r.Body, "kind")}): {Str(r.Body, "title")} (work order {r.Id}){RevisionNote(model, r)}."),
+            placed is null ? "None in this window." : "No work placed in the release plan.");
+        Section(lines, "Milestone and release acceptances", Carrying(current.Where(r => r.Type == "acceptance" && IsReleaseAcceptance(r) &&
             (!(r.Body.TryGetProperty("self", out JsonElement self) && self.ValueKind == JsonValueKind.True) ||
              (r.Subject?.Type == "release" && model.HasRole(r.By, Roles.Operator))))).Select(r =>
         {
@@ -610,14 +629,14 @@ internal static partial class Docs
     private static string RevisionNote(EstateModel model, RecordEnvelope record) =>
         record.Supersedes is null ? string.Empty : $" (revised; replaces {string.Join(", ", model.Chain(record).SkipLast(1))})";
 
-    private static void Section(List<string> lines, string title, IEnumerable<string> items)
+    private static void Section(List<string> lines, string title, IEnumerable<string> items, string empty = "None in this window.")
     {
         List<string> list = items.ToList();
         lines.Add("## " + title);
         lines.Add(string.Empty);
         if (list.Count == 0)
         {
-            lines.Add("None in this window.");
+            lines.Add(empty);
         }
         else
         {
