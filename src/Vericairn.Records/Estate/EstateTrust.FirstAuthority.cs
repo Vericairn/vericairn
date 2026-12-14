@@ -42,8 +42,10 @@ internal sealed record FirstAuthorityEvidence(RecordEnvelope Admission, RecordEn
 /// <param name="Unsettled">Whether witnessed history and the manifest disagree, so that no record counts until the copy is settled.</param>
 /// <param name="RootFindings">The findings about the root of trust: <c>manifest.first-authority</c>, <c>history.root-ambiguous</c> and <c>history.manifest-root</c>.</param>
 /// <param name="Candidates">Every self-admission that could be the first authority, by id, with its evidence.</param>
+/// <param name="RecordsById">The records the evidence was read from, for looking up the requested admission or device.</param>
+/// <param name="Trust">The trust judgment the evidence was read from, for resolving the requested device's identity and purpose.</param>
 internal sealed record FirstAuthorityReading(string? RootOperator, string? Charter, string? Named, RecordEnvelope? FirstAuthority, bool Adopted, bool Unsettled,
-    IReadOnlyList<Finding> RootFindings, IReadOnlyList<FirstAuthorityEvidence> Candidates);
+    IReadOnlyList<Finding> RootFindings, IReadOnlyList<FirstAuthorityEvidence> Candidates, IReadOnlyDictionary<string, RecordEnvelope> RecordsById, EstateTrust Trust);
 
 internal sealed partial class EstateTrust
 {
@@ -88,6 +90,6 @@ internal sealed partial class EstateTrust
         }
 
         return new FirstAuthorityReading(trust.RootOperator, trust.FirstEstate?.Id, manifest?.FirstAuthority, trust.FirstAuthority, trust.Adopted, trust.Unsettled,
-            [.. trust.RootFindings], evidence);
+            [.. trust.RootFindings], evidence, model.ById, trust);
     }
 }

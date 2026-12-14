@@ -3,9 +3,11 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -43,6 +45,47 @@ public sealed class GoalProposalExposureTests
         Assert.Empty(run.Service.Runs().Runs);
         Assert.Empty(run.Service.Runs().ExposureRefusals);
         Assert.Empty(RunEstate.Git(run.Clone, "branch", "--list", branch));
+    }
+
+    [Fact]
+    public void GoalPreviewsReadTheEstateRepositoryIdentityOnceAndLeaveFullInspectionToStepPreflight()
+    {
+        using var run = new RunEstate(recordFormat: 3);
+        run.Service.Providers.Register(new ReportedLauncher(new ClaudeCodeLauncher()) { StandardToolsSend = true });
+        string by = run.Estate.OperatorId;
+        string goal = FlowStepRoutingTests.Run(run);
+        JsonElement body = run.Estate.Load().ById[goal].Body;
+        RunEstate.Git(run.Estate.Root, "init", "-q", "-b", "main");
+        RunEstate.Git(run.Estate.Root, "config", "core.autocrlf", "false");
+        RunEstate.Git(run.Estate.Root, "commit", "-q", "--allow-empty", "-m", "An estate repository");
+
+        var calls = new List<string[]>();
+        run.Service.Providers.Register(new GitCommandAdapter(info =>
+        {
+            calls.Add([.. info.ArgumentList]);
+            return BoundedProcess.Run(info, TestTiming.HangTimeout);
+        }));
+
+        var request = new GoalProposeCheckRequest(by, body, goal, Repository: run.Resource, Branch: "work/proposal-check");
+        GoalProposeCheckResponse proposal = run.Service.GoalProposeCheck(request);
+        Assert.Contains(proposal.Steps!, step => step.Step == "draft");
+        AssertIdentityRead();
+
+        calls.Clear();
+        NextResponse next = Assert.IsType<NextResponse>(run.Service.GoalNext(goal, "draft"));
+        Assert.Single(next.Json.GetProperty("runCards").EnumerateArray());
+        AssertIdentityRead();
+
+        calls.Clear();
+        GoalStepResponse active = run.Service.GoalStep(goal, new GoalStepRequest(by, run.Resource, Branch: "work/proposal-check") { Check = true });
+        Assert.Equal("operation.exposure", active.Problem?.Code);
+        Assert.Contains(calls, call => call.Contains("status", StringComparer.Ordinal));
+
+        void AssertIdentityRead()
+        {
+            Assert.Single(calls, call => call.Contains("--max-parents=0", StringComparer.Ordinal));
+            Assert.DoesNotContain(calls, call => call.Any(arg => arg is "status" or "ls-files" or "tag" or "log"));
+        }
     }
 
     [Fact]

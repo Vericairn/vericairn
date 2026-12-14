@@ -24,12 +24,24 @@ public static class EstateLoader
     }
 
     /// <summary>Record files under records/, in path order, with residue reported as findings by the loader.</summary>
-    public static IReadOnlyList<RecordFile> EnumerateRecordFiles(string root)
+    public static IReadOnlyList<RecordFile> EnumerateRecordFiles(string root) => EnumerateRecordFiles(root, parallel: false);
+
+    internal static IReadOnlyList<RecordFile> EnumerateRecordFiles(string root, bool parallel)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         var files = new List<RecordFile>();
-        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory,
-            (path, stream) => files.Add(new RecordFile(path, EstateFiles.ReadAllBytes(stream))));
+        EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (path, stream) =>
+        {
+            var file = new RecordFile(path, EstateFiles.ReadAllBytes(stream));
+            if (parallel)
+            {
+                lock (files) files.Add(file);
+            }
+            else
+            {
+                files.Add(file);
+            }
+        }, parallel: parallel);
         return files.OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
     }
 

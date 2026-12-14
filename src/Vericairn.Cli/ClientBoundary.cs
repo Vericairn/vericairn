@@ -153,12 +153,26 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
 
     /// <summary>
     /// From 0.9.4 (FIX-152): what follows "The request timed out." for a read that stopped at its request limit, such as status, human or
-    /// --json: the read, its limit, what the runtime last reported it was judging, and the lighter reads to use meanwhile. A write's
-    /// timeout, and a timeout that was not the read's own limit, keep the shared diagnostic alone; nothing is written to standard output.
+    /// --json: the read, its limit, what the runtime last reported it was judging, and the lighter reads to use meanwhile. From 0.9.7
+    /// (FIX-225) some reads also name the judgment the client requested when the runtime sent no stage. A read timeout writes nothing
+    /// to standard output.
     /// </summary>
     internal static string Describe(StoppedRead read)
     {
-        string judged = read.Judging is { } judging ? " while the runtime was " + judging + "." : "; the runtime did not report what it was judging.";
+        string? requested = read.Operation switch
+        {
+            nameof(IEstateApi.GoalProposeCheck) => "check the proposal's inputs and reachable steps",
+            nameof(IEstateApi.GoalNext) => "judge the goal's next steps and routes",
+            nameof(IEstateApi.Goals) => "read the estate's goals",
+            nameof(IEstateApi.Templates) => "read the available templates",
+            nameof(IEstateApi.FirstAuthority) => "judge the estate's first authority and candidate self-admissions",
+            nameof(IEstateApi.Status) => "derive estate status",
+            nameof(IEstateApi.Check) => "check the estate's records and working tree",
+            _ => null,
+        };
+        string judged = read.Judging is { } judging ? " while the runtime was " + judging + "."
+            : requested is not null ? " while waiting for the runtime to " + requested + "."
+            : "; the runtime did not report what it was judging.";
         string[] lighter = LighterReads.Where(r => r.Operation != read.Operation).Select(r => r.Command).ToArray();
         string reads = lighter.Length == 1 ? lighter[0] : string.Join(", ", lighter[..^1]) + " and " + lighter[^1];
         return $"The {Words(read.Operation)} read stopped at its {Limit(read.Limit)} request limit{judged} Lighter reads to use meanwhile: {reads}.";

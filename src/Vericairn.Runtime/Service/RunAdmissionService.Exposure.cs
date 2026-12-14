@@ -17,7 +17,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunAdmissionService
 {
     internal RunExposure Exposure(EstateModel model, RecordEnvelope assignment, RecordEnvelope order, RecordEnvelope? goal,
-        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null, FlowStep? declaredStep = null)
+        RecordEnvelope? resource, IAgentLauncher? launcher, string? clone = null, string? branch = null, string? @base = null, JsonElement context = default, bool launches = true, RunBoundaries? boundaries = null, HarnessConfinement? confinement = null, IReadOnlyList<RunComponent>? inventory = null, MachineDeviceInventory? custody = null, FlowStep? declaredStep = null, Lazy<RecordEnvelope?>? previewEstateRepository = null)
     {
         if (boundaries is null)
         {
@@ -30,7 +30,7 @@ internal sealed partial class RunAdmissionService
         {
             Labels = ["inference destination is governed by execution policy", "dependency restores and unregistered outside text are not inventoried"],
         };
-        RecordEnvelope? estateRepository = EstateRepository(model);
+        RecordEnvelope? estateRepository = previewEstateRepository is null ? EstateRepository(model) : previewEstateRepository.Value;
         string? estateVisibility = estateRepository is null ? null : EstateModel.BodyString(estateRepository, "visibility");
         bool unknownEstate = estateVisibility is null or "n/a";
         if (boundaries.RecordReach == "estate" && estateVisibility != "public")
@@ -116,7 +116,9 @@ internal sealed partial class RunAdmissionService
             exposure.Send("web tools", source);
         }
 
-        var workspaceIsEstate = resource is not null && IsEstateRepository(model, resource);
+        bool workspaceIsEstate = resource is not null && (previewEstateRepository is null
+            ? IsEstateRepository(model, resource)
+            : IsEstateRepository(model, resource, estateRepository));
         bool diskReads = !confinedReads || workspaceIsEstate;
         foreach (RecordEnvelope record in diskReads ? model.CountingRecords : [])
         {
@@ -181,9 +183,9 @@ internal sealed partial class RunAdmissionService
         return exposure;
     }
 
-    internal RunExposure ProposalInputs(EstateModel model, RecordEnvelope goal)
+    internal RunExposure ProposalInputs(EstateModel model, RecordEnvelope goal, RecordEnvelope? estateRepository)
     {
-        string? visibility = EstateRepository(model) is { } resource ? EstateModel.BodyString(resource, "visibility") : null;
+        string? visibility = estateRepository is null ? null : EstateModel.BodyString(estateRepository, "visibility");
         var exposure = new RunExposure();
         exposure.FromRecords(model, Origins(model), visibility != "public", visibility is null or "n/a", goal, goal, goal, default);
         return exposure;
@@ -193,14 +195,23 @@ internal sealed partial class RunAdmissionService
         EstateRepository(model) is { } resource && EstateModel.BodyString(resource, "visibility") == "public";
 
     internal bool IsEstateRepository(EstateModel model, RecordEnvelope resource) =>
-        EstateRepository(model) is { } estate && model.Chain(estate).Contains(resource.Id, StringComparer.Ordinal);
+        IsEstateRepository(model, resource, EstateRepository(model));
 
-    private RecordEnvelope? EstateRepository(EstateModel model)
+    private static bool IsEstateRepository(EstateModel model, RecordEnvelope resource, RecordEnvelope? estate) =>
+        estate is not null && model.Chain(estate).Contains(resource.Id, StringComparer.Ordinal);
+
+    // Share one identity observation among the exposure cards of a goal preview.
+    internal Lazy<RecordEnvelope?> PreviewEstateRepository(EstateModel model) => new(() => EstateRepository(model, identityOnly: true));
+
+    private RecordEnvelope? EstateRepository(EstateModel model, bool identityOnly = false)
     {
         RecordEnvelope[] estateResources = [];
         try
         {
-            if (Providers.Source("git")?.Inspect(session.Root) is { } estate)
+            ISourceAdapter? source = Providers.Source("git");
+            if (identityOnly && source is ISourceRepositoryIdentity identity)
+                estateResources = RetrievalAdmission.EstateResources(model, identity.InspectIdentity(session.Root));
+            else if (source?.Inspect(session.Root) is { } estate)
                 estateResources = RetrievalAdmission.EstateResources(model, estate);
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)

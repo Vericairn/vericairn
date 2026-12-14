@@ -33,8 +33,10 @@ public sealed partial class EstateService
     {
         ArgumentOutOfRangeException.ThrowIfNegative(exposureOffset);
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
+        using IDisposable stage = ClientOperationActivity.Stage("waiting to judge the goal's next steps");
         lock (gate)
         {
+            ClientOperationActivity.Report("judging the goal's next steps and their routes");
             EstateModel model = session.Load();
             RecordEnvelope? current = GoalView.Find(model, goal);
             if (current is null)

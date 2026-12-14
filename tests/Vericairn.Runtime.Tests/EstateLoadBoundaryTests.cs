@@ -14,6 +14,67 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class EstateLoadBoundaryTests
 {
+    [Fact]
+    public void ParallelRecordWalkReadsIndependentDirectoriesTogether()
+    {
+        string root = Directory.CreateTempSubdirectory("vericairn-record-walk-").FullName;
+        try
+        {
+            string first = Directory.CreateDirectory(Path.Combine(root, "records", "first")).FullName;
+            string second = Directory.CreateDirectory(Path.Combine(root, "records", "second")).FullName;
+            File.WriteAllText(Path.Combine(first, "record.json"), "A");
+            File.WriteAllText(Path.Combine(second, "record.json"), "B");
+
+            using var both = new Barrier(2);
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            Assert.True(EstateFiles.VisitFiles(root, EstateLayout.RecordsDirectory, (_, stream) =>
+            {
+                Assert.True(both.SignalAndWait(TestTiming.HangTimeout, cancellation), "The other directory was not read concurrently.");
+                int value = stream.ReadByte();
+                Assert.True(value == 'A' || value == 'B');
+            }, parallel: true));
+        }
+        finally
+        {
+            TestDirectoryCleanup.Delete(root);
+        }
+    }
+
+    [Fact]
+    public void ReadOnlyRecordEnumerationPreservesOrderAndContents()
+    {
+        using var estate = new TestEstate(3);
+        estate.WriteFile("records/work-order/2026-12/placeholder.json", "first");
+        estate.WriteFile("records/ask/2026-12/placeholder.json", "second");
+        IReadOnlyList<RecordFile> canonical = EstateLoader.EnumerateRecordFiles(estate.Root);
+
+        using EstateSession session = EstateSession.Open(estate.Root, readOnly: true);
+        IReadOnlyList<RecordFile> parallel = session.ReadFiles();
+
+        Assert.Equal(canonical.Select(file => file.Path), parallel.Select(file => file.Path));
+        Assert.All(canonical.Zip(parallel), pair => Assert.Equal(pair.First.Bytes, pair.Second.Bytes));
+    }
+
+    [Fact]
+    public void ReadOnlyRecordEnumerationRefusesTheFirstLinkedEntryInPathOrder()
+    {
+        using var estate = new TestEstate(3);
+        const string first = "records/ask/2026-12/linked.json";
+        const string last = "records/work-order/2026-12/linked.json";
+        string target = Path.Combine(estate.Root, EstateLayout.ManifestPath);
+        foreach (string path in new[] { last, first })
+        {
+            string link = Path.Combine(estate.Root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+            CreateFileLink(link, target);
+        }
+
+        using EstateSession session = EstateSession.Open(estate.Root, readOnly: true);
+        EstatePathRefusedException refusal = Assert.Throws<EstatePathRefusedException>(() => session.ReadFiles());
+
+        Assert.Equal(first, refusal.Path);
+    }
+
     [Theory]
     [InlineData("estate/output.txt", false)]
     [InlineData("objects/output.txt", false)]
