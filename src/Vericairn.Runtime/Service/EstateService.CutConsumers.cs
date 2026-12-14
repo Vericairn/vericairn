@@ -31,6 +31,19 @@ public sealed partial class EstateService
         || origins.Of(record).Any(origin => origin.Reads && (origin.Run is not null
             || origin.Source.StartsWith("unlaunched session ", StringComparison.Ordinal)));
 
+    // The caller has checked that every current review of the exact revision passes. Only a rendered operator review can carry
+    // an outside-derived result's acceptance. Null means the result needs such a review and has none the runtime can verify.
+    private RecordEnvelope[]? PassingReviewBasis(EstateModel model, RecordEnvelope subject, RecordEnvelope[] reviews, Lazy<ExposureOrigins> origins)
+    {
+        if (subject.Type != "result" || (model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat) < 3
+            || !ExposedForJudgment(origins.Value, subject))
+            return reviews;
+
+        ExposureOrigins exposure = origins.Value;
+        RecordEnvelope[] cuts = [.. reviews.Where(review => model.HasRoleAt(review.By, Roles.Operator, review) && exposure.CanCut(review))];
+        return cuts.Length == 0 ? null : cuts;
+    }
+
     private Problem? CutBasisProblem(EstateModel model, RecordEnvelope proposed)
     {
         if (proposed.Format < 3) return null;
