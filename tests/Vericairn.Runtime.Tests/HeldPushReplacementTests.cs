@@ -9,7 +9,6 @@ using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
 
-[Collection("stopped change session")]
 public sealed class HeldPushReplacementTests
 {
     [Fact]
