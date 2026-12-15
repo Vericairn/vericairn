@@ -1002,6 +1002,9 @@ public sealed class RuntimeDocument : Document
 /// <summary>One destination of a release as the records show it, with the four stages the design keeps apart.</summary>
 public sealed record DestinationRow(string Identity, string Version, string Repository, string OperationId, string OperationStatus, string? Run, string? ReleaseId, string? ReleaseStatus, string Preparation, string Submission, string ExternalReview, string Availability, string Provider = "", string? Product = null)
 {
+    /// <summary>The runtime's disposition and available next step for an exposure stop.</summary>
+    public ExposureStopView? ExposureStop { get; init; }
+
     /// <summary>First line.</summary>
     public string Heading => $"{Version} at {Repository} through {Provider}: {StateLanguage.Label("operation", OperationStatus)}" + (ReleaseStatus is null ? string.Empty : $"; release {StateLanguage.Label("release", ReleaseStatus)}");
 
@@ -1037,7 +1040,7 @@ public sealed class SettingField(ProviderSettingRow setting, string? declared) :
 /// the draft, the publication), accept the exact candidate, and the operator's manual publication shown as a command the client
 /// never runs.
 /// </summary>
-public sealed class ReleaseWorkspace : Document
+public sealed partial class ReleaseWorkspace : Document
 {
     private string version = string.Empty, commit = string.Empty, reconciliation = string.Empty, qualified = string.Empty, limitations = string.Empty, signing = "unsigned developer build", cancelReason = string.Empty, status = "Nothing sent.", publish = string.Empty;
     private ProductRow? product;
@@ -1059,7 +1062,20 @@ public sealed class ReleaseWorkspace : Document
     public ObservableCollection<ReleaseRowView> Releases { get; } = [];
 
     /// <summary>The selected destination; observe and accept act on it.</summary>
-    public DestinationRow? Selected { get => selected; set => Set(ref selected, value); }
+    public DestinationRow? Selected
+    {
+        get => selected;
+        set
+        {
+            if (!Set(ref selected, value)) return;
+            ClearRecoveryPreview();
+            Raise(nameof(HasRecovery));
+            Raise(nameof(RecoveryDetails));
+            Raise(nameof(CanPreviewRecovery));
+            Raise(nameof(NeedsRecoveryHandoff));
+            Raise(nameof(CanResumeRelease));
+        }
+    }
 
     /// <summary>Products a release can belong to.</summary>
     public IReadOnlyList<ProductRow> Products { get; }

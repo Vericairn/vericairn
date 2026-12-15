@@ -11,7 +11,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub provider for releases, over the GitHub CLI on the PATH, logged in by the user; Vericairn never sees or stores the token.</summary>
-public sealed class GitHubReleaseProvider : IReleaseProvider
+public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
@@ -36,8 +36,8 @@ public sealed class GitHubReleaseProvider : IReleaseProvider
         "github-releases-gh",
         IReleaseProvider.Contract,
         "implemented",
-        ["dispatch", "observe-run", "observe-release"],
-        ["Requires the GitHub CLI on the PATH and a login of the user's own; agents hold no token.", "Identifies a dispatched run by listing recent runs of the workflow on the ref; when none appears within thirty seconds the operation is uncertain.", "Never publishes; publication is the operator's manual step."],
+        ["dispatch", "observe-run", "observe-release", "observe-dispatch"],
+        ["Requires the GitHub CLI on the PATH and a login of the user's own; agents hold no token.", "Uses the run URL returned by the dispatch. Missing receipts require exact run and draft evidence to reconcile.", "Never publishes; publication is the operator's manual step."],
         [
             new ProviderSetting("repository", "GitHub owner/name of the repository whose workflow builds the release.", true),
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
@@ -90,33 +90,22 @@ public sealed class GitHubReleaseProvider : IReleaseProvider
             throw new ProviderUncertainException($"The dispatch command failed after the request may have been sent: {text}");
         }
 
-        try
+        // A recent run on this workflow and ref may belong to another dispatch. Use the receipt GitHub
+        // returned to this command. Older versions of gh may return no run URL.
+        string prefix = $"/{request.Destination}/actions/runs/";
+        string host = Environment.GetEnvironmentVariable("GH_HOST") ?? "github.com";
+        if (Uri.TryCreate(output.Trim(), UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps &&
+            url.Host.Equals(host, StringComparison.OrdinalIgnoreCase) && url.UserInfo.Length == 0 &&
+            url.Query.Length == 0 && url.Fragment.Length == 0 &&
+            url.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            long.TryParse(url.AbsolutePath.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long run) && run > 0)
         {
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-            while (DateTimeOffset.UtcNow < deadline)
-            {
-                Thread.Sleep(3000);
-                if (Gh(out string runs, "run", "list", "-R", request.Destination, "--workflow", workflow, "--event", "workflow_dispatch", "--branch", reference, "-L", "10", "--json", "databaseId,createdAt,url,status") == 0)
-                {
-                    using JsonDocument document = JsonDocument.Parse(runs);
-                    foreach (JsonElement run in document.RootElement.EnumerateArray())
-                    {
-                        if (run.TryGetProperty("createdAt", out JsonElement created) && DateTimeOffset.TryParse(created.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset at) && at >= dispatchedAt.AddSeconds(-5))
-                        {
-                            string id = run.GetProperty("databaseId").GetInt64().ToString(CultureInfo.InvariantCulture);
-                            return new DispatchReceipt(id, run.GetProperty("url").GetString(), $"Workflow {workflow} dispatched on {reference}; run {id} started.", RecordParser.FormatTimestamp(dispatchedAt));
-                        }
-                    }
-                }
-            }
+            return new DispatchReceipt(run.ToString(CultureInfo.InvariantCulture), url.AbsoluteUri,
+                $"Workflow {workflow} dispatched on {reference}; run {run} started.", RecordParser.FormatTimestamp(dispatchedAt));
+        }
 
-            return new DispatchReceipt(null, null, $"Workflow {workflow} was dispatched on {reference} but no run was identified within thirty seconds; observe the workflow's runs before any retry.", RecordParser.FormatTimestamp(dispatchedAt));
-        }
-        catch (Exception exception) when (exception is ProviderRefusedException or JsonException)
-        {
-            // The workflow request already succeeded. A later observation failure cannot mean no effect happened.
-            throw new ProviderUncertainException("The workflow was dispatched, but its run could not be identified; observe and reconcile before any retry.", exception);
-        }
+        return new DispatchReceipt(null, null, $"Workflow {workflow} was dispatched on {reference}, but GitHub returned no exact run receipt. Observe and reconcile before any retry.",
+            RecordParser.FormatTimestamp(dispatchedAt));
     }
 
     /// <inheritdoc />

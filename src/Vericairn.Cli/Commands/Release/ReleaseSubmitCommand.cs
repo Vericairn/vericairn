@@ -78,6 +78,6 @@ internal sealed class ReleaseSubmitCommand : Command
             ClientBuild = VersionText(), Line = line, Channel = channel, EndOfSupport = endOfSupport,
             BackportOf = backport is null ? null : new(backport, backportHash!),
         };
-        return context.WithApi(root, api => ReleaseOutput.Write(context, check ? api.ReleaseCheck(request) : api.ReleaseSubmit(request), json), readOnly: check);
+        return context.WithApi(root, api => ReleaseOutput.Write(context, check ? api.ReleaseCheck(request) : api.ReleaseSubmit(request), json, version, by, product), readOnly: check);
     }
 }

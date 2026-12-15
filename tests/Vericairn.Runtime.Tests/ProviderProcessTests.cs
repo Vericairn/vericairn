@@ -103,13 +103,27 @@ public sealed class ProviderProcessTests
         Assert.Equal(1, calls);
     }
 
-    [Fact]
-    public void ARunLookupThatCannotStartDoesNotEraseTheEarlierDispatch()
+    [Theory]
+    [InlineData("https://github.com/Example/widget/actions/runs/123\n", "123")]
+    [InlineData("", null)]
+    [InlineData("https://github.com/Example/other/actions/runs/123\n", null)]
+    public void GitHubUsesTheDirectDispatchReceiptAndNeverGuessesARun(string output, string? expected)
     {
         int calls = 0;
-        var provider = new GitHubReleaseProvider(_ => ++calls <= 2 ? Success() : Failure("NotStarted", false));
-        Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
-        Assert.Equal(3, calls);
+        var provider = new GitHubReleaseProvider(info =>
+        {
+            if (++calls == 1)
+            {
+                Assert.Equal(["auth", "status"], info.ArgumentList);
+                return Success();
+            }
+
+            Assert.Equal(["workflow", "run", "release.yml", "-R", "Example/widget", "--ref", "main", "-f", "version=1.0.0"], info.ArgumentList);
+            return new(ProcessOutcome.Exited, true, 0, output, string.Empty);
+        });
+
+        Assert.Equal(expected, provider.Dispatch(Request()).RunId);
+        Assert.Equal(2, calls);
     }
 
     [Theory]

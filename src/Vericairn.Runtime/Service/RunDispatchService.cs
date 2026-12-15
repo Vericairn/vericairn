@@ -24,7 +24,8 @@ internal sealed partial class RunDispatchService(
     EstateRecordAccess recordAccess,
     RunAdmissionService runAdmission,
     Func<ProviderRegistry> providers,
-    Func<WorkerOptions> workerOptions) : IDisposable
+    Func<WorkerOptions> workerOptions,
+    Func<EstateModel, RecordEnvelope, ReleaseRecovery?> releaseRecovery) : IDisposable
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;
@@ -306,7 +307,7 @@ internal sealed partial class RunDispatchService(
         return new RunsResponse(rows, ledgers)
         {
             ReadingRunsByMachine = RunExposureStatus.ReadingRuns(origins),
-            ExposureStops = RunExposureStatus.Stops(model, origins),
+            ExposureStops = RunExposureStatus.Stops(model, origins, releaseRecovery),
             ExposureRefusals = includeLocalObservations ? ExposureRefusals() : [],
         };
     }

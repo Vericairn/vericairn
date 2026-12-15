@@ -423,6 +423,16 @@ public sealed partial class ShellViewModel
     public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
 
+    /// <summary>Opens the selected release recovery's exact rendering without writing or dispatching.</summary>
+    public Task PreviewReleaseRecoveryAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Read exact release recovery", token => page!.PreviewRecoveryAsync(AvailableApi, ActingPrincipalId, token),
+            refresh: false, cancellationToken: cancellationToken);
+
+    /// <summary>Submits one checked resume request to the local runtime.</summary>
+    public Task ResumeReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Resume approved release", token => page!.ResumeReleaseAsync(AvailableApi, ActingPrincipalId, token),
+            cancellationToken: cancellationToken, signs: true);
+
     /// <summary>Submits a living document's review through the runtime.</summary>
     public Task SubmitDocumentReviewAsync(LivingDocumentsWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Review document", token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);

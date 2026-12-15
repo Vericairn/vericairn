@@ -58,7 +58,8 @@ internal static class RunExposureStatus
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new ReadingRunsRow(group.Key, group.Select(run => run.Id).ToArray()))];
 
-    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins)
+    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins,
+        Func<EstateModel, RecordEnvelope, ReleaseRecovery?>? releaseRecovery = null)
     {
         var stops = new List<ExposureStopRow>();
         var unreadable = UnreadableStops(model).ToDictionary(operation => operation.Reference);
@@ -76,6 +77,13 @@ internal static class RunExposureStatus
             RecordEnvelope current = model.Latest(opened);
             RecordEnvelope heldRequest = current.Subject == opened.Subject && EstateModel.BodyString(current, "to") == addressed
                 && model.Counts(current) && HasNoErrors(model, current) ? current : opened;
+            if (EstateModel.BodyString(operation, "action") == Release.ReleaseFlow.DispatchAction && releaseRecovery is not null)
+            {
+                if (releaseRecovery(model, operation) is { } recovery)
+                    stops.Add(Row(operation, heldRequest, null) with { Recovery = recovery });
+                continue;
+            }
+
             OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, heldRequest);
             if (disposition is not null)
             {

@@ -115,6 +115,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/presence", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/presence/{lease}/heartbeat", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/releases/check", StringComparison.OrdinalIgnoreCase) &&
+            !context.Arguments.OfType<ReleaseObserveRequest>().Any(request => request.PreviewRecovery) &&
             !operation.Equals("POST /v1/resume", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/templates/render", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/estate-policies/hash", StringComparison.OrdinalIgnoreCase) &&

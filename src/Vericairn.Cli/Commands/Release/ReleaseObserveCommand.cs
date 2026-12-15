@@ -10,7 +10,7 @@ namespace Vericairn.Cli;
 internal sealed class ReleaseObserveCommand : Command
 {
     public ReleaseObserveCommand(CommandContext context)
-        : base("observe", "Observe the run and the draft through the provider the operation records; record the outcome, the candidate release, and later the operator's manual publication.")
+        : base("observe", "Observe the original provider and release identity, inspect a held release, or explicitly resume an approved stop.")
     {
         var byOption = new Option<string>("--by") { Description = "Principal id recording the operation (ULID).", Required = true };
         var versionOption = new Option<string>("--version") { Description = "The version to release, for example 0.4.0.", Required = true };
@@ -21,6 +21,9 @@ internal sealed class ReleaseObserveCommand : Command
         var limitationOption = new Option<string[]>("--limitation") { Description = "A known limitation of the candidate; repeatable.", AllowMultipleArgumentsPerToken = true };
         var signingOption = new Option<string>("--signing") { Description = "Signing state recorded on the candidate.", DefaultValueFactory = _ => "unsigned developer build" };
         var cancelOption = new Option<string?>("--cancel") { Description = "Settle an intent that was never dispatched, or an outcome reconciled as having had no effect, with this reason." };
+        var previewOption = new Option<bool>("--check") { Description = "Show a held release's recovery status and available exact rendering without recording or dispatching." };
+        var resumeOption = new Option<string?>("--resume") { Description = "Exact held operation id. Resume only after a rendered, presence-signed operator approval and verified non-dispatch." };
+        var reconcileOption = new Option<bool>("--reconcile") { Description = "Fence resume and observe the original provider identity when a release may already have been dispatched." };
         var withdrawalOption = new Option<string?>("--withdrawal") { Description = "Draft-deletion intent id; observe after the operator records dispatch." };
         Options.Add(withdrawalOption);
         Options.Add(versionOption);
@@ -32,6 +35,24 @@ internal sealed class ReleaseObserveCommand : Command
         Options.Add(limitationOption);
         Options.Add(signingOption);
         Options.Add(cancelOption);
+        Options.Add(previewOption);
+        Options.Add(resumeOption);
+        Options.Add(reconcileOption);
+        Validators.Add(parse =>
+        {
+            if ((parse.GetValue(previewOption) || parse.GetValue(resumeOption) is not null)
+                && (parse.GetValue(cancelOption) is not null || parse.GetValue(withdrawalOption) is not null
+                    || parse.GetValue(qualifiedOption) is { Length: > 0 } || parse.GetValue(limitationOption) is { Length: > 0 }
+                    || parse.GetResult(signingOption) is { Implicit: false }))
+            {
+                parse.AddError("Use --check and --resume separately from cancellation, withdrawal and candidate recording options.");
+            }
+            if (parse.GetValue(previewOption) && parse.GetValue(resumeOption) is not null)
+                parse.AddError("Use either --check or --resume.");
+            if (parse.GetValue(reconcileOption) && (parse.GetValue(previewOption) || parse.GetValue(resumeOption) is not null
+                || parse.GetValue(cancelOption) is not null || parse.GetValue(withdrawalOption) is not null))
+                parse.AddError("Use --reconcile separately from --check, --resume, --cancel and --withdrawal.");
+        });
         SetAction(parseResult => Execute(context,
             parseResult.GetValue(context.EstateOption)!,
             parseResult.GetValue(versionOption)!,
@@ -44,9 +65,21 @@ internal sealed class ReleaseObserveCommand : Command
             parseResult.GetValue(signingOption)!,
             parseResult.GetValue(cancelOption),
             parseResult.GetValue(withdrawalOption),
+            parseResult.GetValue(previewOption),
+            parseResult.GetValue(resumeOption),
+            parseResult.GetValue(reconcileOption),
             parseResult.GetValue(context.JsonOption)));
     }
 
-    private static int Execute(CommandContext context, string root, string version, string by, string? product, string? provider, string? repository, string[] qualified, string[] limitations, string signing, string? cancel, string? withdrawal, bool json) =>
-        context.WithApi(root, api => ReleaseOutput.Write(context, api.ReleaseObserve(new ReleaseObserveRequest(version, repository, by, qualified, limitations, signing, cancel, product, provider) { Withdrawal = withdrawal }), json));
+    private static int Execute(CommandContext context, string root, string version, string by, string? product, string? provider, string? repository, string[] qualified, string[] limitations, string signing, string? cancel, string? withdrawal, bool preview, string? resume, bool reconcile, bool json)
+    {
+        var request = new ReleaseObserveRequest(version, repository, by, qualified, limitations, signing, cancel, product, provider)
+        {
+            Withdrawal = withdrawal,
+            PreviewRecovery = preview,
+            Resume = resume,
+            Reconcile = reconcile,
+        };
+        return context.WithApi(root, api => ReleaseOutput.Write(context, api.ReleaseObserve(request), json, version, by, product), readOnly: preview);
+    }
 }

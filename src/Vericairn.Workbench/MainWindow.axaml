@@ -646,7 +646,7 @@
                     <TextBox Text="{Binding Reconciliation}" MinHeight="28" AutomationProperties.Name="Reconciliation" />
                     <Button Content="Check submission (nothing recorded)" MinHeight="32" Click="OnCheckRelease" />
                     <Button Content="Submit the release (intent, then dispatch)" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitRelease" />
-                    <TextBlock Text="Destinations (Enter opens the candidate for acceptance)" FontWeight="SemiBold" />
+                    <TextBlock Text="Destinations (Enter opens the candidate or the held release)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Destinations}" SelectedItem="{Binding Selected}" Focusable="True" MaxHeight="240" AutomationProperties.Name="Release destinations">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:DestinationRow">
@@ -657,6 +657,13 @@
                         </DataTemplate>
                       </ListBox.ItemTemplate>
                     </ListBox>
+                    <StackPanel IsVisible="{Binding HasRecovery}" Spacing="6">
+                      <SelectableTextBlock MinHeight="24" Text="{Binding RecoveryDetails}" TextWrapping="Wrap" AutomationProperties.Name="Release recovery status" />
+                      <TextBlock IsVisible="{Binding NeedsRecoveryHandoff}" Text="Open release recovery as the operator on the runtime machine." TextWrapping="Wrap" />
+                      <Button Content="Open exact release recovery" MinHeight="32" IsEnabled="{Binding CanPreviewRecovery}" Click="OnPreviewReleaseRecovery" />
+                      <SelectableTextBlock MinHeight="24" Text="{Binding RecoveryPreview}" TextWrapping="Wrap" AutomationProperties.Name="Exact release recovery" />
+                      <Button Content="Resume the approved release" MinHeight="32" IsEnabled="{Binding CanResumeRelease}" Click="OnResumeRelease" />
+                    </StackPanel>
                     <TextBlock Text="Observe the selected destination" FontWeight="SemiBold" />
                     <TextBlock Text="Qualified platforms, one per line (recorded on the candidate)" />
                     <TextBox Text="{Binding Qualified}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Qualified platforms" />

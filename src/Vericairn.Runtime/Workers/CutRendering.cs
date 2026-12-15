@@ -231,6 +231,16 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
                     if (effectReviews is { } context && !AddEffectMaterial(context, provider, requested, pins, judging))
                         return false;
+                    if (Text(requested.Body, "action") == Release.ReleaseFlow.DispatchAction && Text(pins, "releaseProductHash") is { } productHash)
+                    {
+                        if (Add(Text(pins, "product"), productHash, "product") is null) return false;
+                        foreach (JsonElement evidence in Items(requested.Body, "evidence"))
+                        {
+                            if (Text(evidence, "hash") is not { } reference) continue;
+                            if (effectReviews?.ReadEvidence?.Invoke(reference) is not { Content: { } bytes, Problems.Count: 0 }
+                                || !AddFile(new("Release evidence at " + reference, ContentHash.Sha256(bytes), bytes))) return false;
+                        }
+                    }
                 }
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;

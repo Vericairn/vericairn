@@ -208,6 +208,14 @@ public sealed partial class RemoteViewModel
         return Task.CompletedTask;
     }
 
+    internal void ComposeReleaseRecoveryHandoff(ExposureStopView stop)
+    {
+        if (Busy || !ReleaseExposureStops.Contains(stop) || stop.ReleaseOperation is not { } operation
+            || stop.Recovery is not { NextAction: "review" or "resume" or "reconcile" } recovery) return;
+        ComposeHandoff(operation, "Continue the held release in Workbench.", ExposureStopView.DescribeRecovery(recovery),
+            evidence: stop.ReleaseRequest is { } request ? [request] : []);
+    }
+
     private ProductItem? selectedProduct;
 
     /// <summary>A product to carry to the desktop.</summary>

@@ -303,6 +303,7 @@ internal sealed record EffectReviewContext(ProviderRegistry Providers, string Ho
     int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes)
 {
     internal Func<RecordEnvelope, bool>? MissingHistoricalDeclaration { get; init; }
+    internal Func<string, SplitObjectContent>? ReadEvidence { get; init; }
 }
 
 internal static class EffectReviewText

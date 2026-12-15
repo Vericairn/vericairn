@@ -59,16 +59,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
-            PreparePrompt, McpSessionWrites);
+            PreparePrompt, McpSessionWrites, ReadCutEvidence);
         session.VerifyRecordedCut = RecordedCutCounts;
         session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
-        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
-            SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
+            SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest,
+            ReleaseRecoveryOperator, CurrentOutwardStopRequest,
+            (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery);
+        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions,
+            releaseCoordination.StatusRecovery);
     }
 
     /// <summary>
@@ -181,7 +184,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
                 .Select(RunExposureStatus.Summary).ToArray();
             IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
-            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
+            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins, releaseCoordination.StatusRecovery);
             var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
                 .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
                 .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();

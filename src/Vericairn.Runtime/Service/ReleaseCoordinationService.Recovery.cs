@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
+using Vericairn.Runtime.Workers;
+using static Vericairn.Runtime.Service.EstateServiceValues;
+
+namespace Vericairn.Runtime.Service;
+
+internal sealed partial class ReleaseCoordinationService
+{
+    internal const string VerifiedNonDispatch = "verified-non-dispatch";
+    internal const string PossibleDispatch = "possible-dispatch";
+
+    private static readonly string[] RecoveryPins = ["version", "product", "run", "releaseProductHash", "releaseCommit", "releaseDestination",
+        "priorReleaseIntent", "releaseStop", "releaseStopHash", "releaseApproval", "releaseApprovalHash"];
+
+    private sealed record ResumeRelease(RecordEnvelope Stop, RecordEnvelope Approval);
+
+    private static string? ReleasePin(JsonElement target, string name) => RunExposure.Text(target, name);
+
+    private static Dictionary<string, string> ReleaseSettings(JsonElement target) => target.EnumerateObject()
+        .Where(property => property.Value.ValueKind == JsonValueKind.String && !RecoveryPins.Contains(property.Name, StringComparer.Ordinal)
+            && !ReleaseMetadataKeys.Contains(property.Name, StringComparer.Ordinal))
+        .ToDictionary(property => property.Name, property => property.Value.GetString()!, StringComparer.Ordinal);
+
+    private static IEnumerable<RecordEnvelope> ReleaseIdentity(IEnumerable<RecordEnvelope> operations, string provider, string destination,
+        string version, IReleaseProvider? implementation)
+    {
+        string identity = ReleaseFlow.Identity(provider, destination, version);
+        return operations.Where(operation => EstateModel.BodyString(operation, "action") == ReleaseFlow.DispatchAction
+            && (EstateModel.BodyString(operation, "identity") == identity
+                || implementation is { Descriptor.Destination: { } key } && EstateModel.BodyString(operation, "provider") == provider
+                && operation.Body.TryGetProperty("target", out JsonElement target) && ReleasePin(target, "version") == version
+                && ReleasePin(target, "priorReleaseIntent") is null && ReleasePin(target, key) is { } pinned
+                && implementation.CanonicalDestination(pinned) == implementation.CanonicalDestination(destination)));
+    }
+
+    private string JournalIdentity(string identity)
+    {
+        int providerEnd = identity.IndexOf(':', StringComparison.Ordinal);
+        int versionStart = identity.LastIndexOf(":v", StringComparison.Ordinal);
+        if (providerEnd < 0 || versionStart <= providerEnd || Providers.Release(identity[..providerEnd]) is not { } provider)
+            return identity;
+        string destination = provider.CanonicalDestination(identity[(providerEnd + 1)..versionStart]);
+        return identity[..(providerEnd + 1)] + destination + identity[versionStart..];
+    }
+
+    private static DispatchRequest DispatchFor(string destination, IReadOnlyDictionary<string, string> settings, string version, string? commit) =>
+        new(destination, settings, new Dictionary<string, string>(StringComparer.Ordinal) { ["version"] = version }, commit);
+
+    private static RecordWritten OperationPin(RecordEnvelope record) => new(record.ExpectedPath, record.Id, record.ComputedHash);
+
+    private ReleaseRecovery Recovery(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity, string? by, bool render = false)
+    {
+        RecordEnvelope? request = by is null ? null : stopRequest(model, stopped, by);
+        bool consumed = ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id;
+        string evidence = EstateModel.BodyString(current, "status") == "observed-success" ? "settled"
+            : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
+            : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
+            : dispatchJournal.ProvesNeverDispatched(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
+        string action = evidence switch
+        {
+            "canceled" or "settled" => "none",
+            VerifiedNonDispatch when request is not null && stopApproval(model, stopped, by) is not null => "resume",
+            VerifiedNonDispatch when request is not null && !OperatorRequests.Closures(model, request).Any() => "review",
+            VerifiedNonDispatch => "none",
+            _ => "reconcile",
+        };
+        return new(stopped.Id, request?.Id, evidence, action)
+        {
+            RequestHash = request?.ComputedHash,
+            Rendering = render && action == "review" && request is not null && by is not null ? renderRecovery(model, request, by) : null,
+        };
+    }
+
+    internal ReleaseRecovery? StatusRecovery(EstateModel model, RecordEnvelope stopped)
+    {
+        string? by = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
+        if (by is null || !isRecoveryOperator(model, by, false)) return null;
+        RecordEnvelope current = model.Latest(stopped);
+        if (ReleasePin(stopped.Body.GetProperty("target"), "priorReleaseIntent") is { } prior
+            && model.ById.TryGetValue(prior, out RecordEnvelope? original))
+            current = model.Latest(original);
+        if (EstateModel.BodyString(current, "status") is "observed-success" or "dispatched") return null;
+        string identity = EstateModel.BodyString(current, "identity")!;
+        ReleaseRecovery recovery = Recovery(model, current, stopped, identity, by);
+        return recovery.Evidence == "canceled" ? null : recovery;
+    }
+
+    private ReleaseResponse HeldRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity,
+        string by, Problem? reason = null, bool preview = false)
+    {
+        if (!isRecoveryOperator(model, by, false))
+            return ReleaseProblem(identity, "held", "refused", "A release recovery decision is available to the addressed operator.");
+        ReleaseRecovery view = Recovery(model, current, stopped, identity, by, render: preview);
+        string message = view.NextAction switch
+        {
+            "review" => "The release is held before dispatch. The operator can review and approve the exact request with presence.",
+            "resume" => "The release is held before dispatch. Resume the exact stopped operation to run the current release checks and claim it.",
+            "reconcile" => "The provider outcome needs reconciliation. Observe the original identity and exact draft. Dispatch remains held.",
+            _ when view.Evidence == VerifiedNonDispatch => "The release is held before dispatch. Its exact operator request is unavailable or closed without an applicable approval.",
+            _ when view.Evidence == "settled" => "The stopped release has a reconciled provider outcome.",
+            _ => "The stopped release was canceled. Its disposition supplies no dispatch authority.",
+        };
+        if (preview && view.NextAction == "review" && view.Rendering is null)
+            reason = new("release.rendering", "The complete exact approval could not be rendered from its retained evidence.", []);
+        string code = reason?.Code ?? RunExposure.Text(RunExposure.Child(stopped.Body, "exposure"), "code") ?? "operation.exposure";
+        return new(identity, "held", reason?.Message ?? message, preview && reason is null, Operation: OperationPin(stopped),
+            Problem: preview && reason is null ? null : new(code, reason?.Message ?? message, reason?.Findings ?? [])) { Recovery = view };
+    }
+
+    private ReleaseResponse ResumeStoppedRelease(ReleaseObserveRequest request)
+    {
+        if (!Ulid.IsValid(request.Resume))
+            return ReleaseProblem("release " + request.Version, "held", "release.resume", "Name the exact stopped release operation.");
+        ReleaseSubmitRequest submission;
+        ResumeRelease resume;
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            if (!isRecoveryOperator(model, request.By, true))
+                return ReleaseProblem("release " + request.Version, "held", "refused", "Only the addressed human operator can resume a stopped release from the dispatching runtime.");
+            RecordEnvelope? current = FindReleaseOperation(request).Operation;
+            if (current is null && string.IsNullOrWhiteSpace(request.Product) && string.IsNullOrWhiteSpace(request.Repository)
+                && string.IsNullOrWhiteSpace(request.Provider) && model.ById.TryGetValue(request.Resume!, out RecordEnvelope? named)
+                && OutwardExposure.IsStop(named) && EstateModel.BodyString(named, "action") == ReleaseFlow.DispatchAction
+                && ReleasePin(named.Body.GetProperty("target"), "version") == request.Version)
+            {
+                string original = ReleasePin(named.Body.GetProperty("target"), "priorReleaseIntent") ?? named.Id;
+                if (model.ById.TryGetValue(original, out RecordEnvelope? operation)) current = model.Latest(operation);
+            }
+            if (current is null)
+                return ReleaseProblem("release " + request.Version, "unknown", "not-found", "No release operation matches the selection.");
+            string identity = EstateModel.BodyString(current, "identity")!;
+            if (StoppedRelease(model, current, identity) is not { } stopped || stopped.Id != request.Resume || !model.Counts(stopped))
+                return ReleaseProblem(identity, "held", "release.resume", "The selected operation is not the current stop for this release.");
+            if (!dispatchJournal.ProvesNeverDispatched(stopped, JournalIdentity(identity)) || model.Latest(stopped).Id != stopped.Id
+                || ReleasePin(current.Body.GetProperty("target"), "releaseStop") is not null)
+                return HeldRelease(model, current, stopped, identity, request.By);
+            RecordEnvelope? approved = stopApproval(model, stopped, request.By);
+            if (approved is null)
+                return HeldRelease(model, current, stopped, identity, request.By);
+            JsonElement target = stopped.Body.GetProperty("target");
+            if (ReleasePin(target, "releaseCommit") is not { } commit || ReleasePin(target, "releaseProductHash") is not { } productHash
+                || ReleasePin(target, "product") is not { } product)
+                return ReleaseProblem(identity, "held", "release.resume", "The exact prepared product and release commit are unavailable. Reconcile this release.");
+            resume = new(stopped, approved);
+            submission = new(product, request.Version, null, request.By, Provider: EstateModel.BodyString(stopped, "provider"),
+                Settings: ReleaseSettings(target), Commit: commit, Expected: productHash)
+            {
+                ClientBuild = EstateService.Version,
+                Line = ReleasePin(target, "releaseLine"),
+                Channel = ReleasePin(target, "releaseChannel"),
+                EndOfSupport = ReleasePin(target, "releaseEndOfSupport"),
+                BackportOf = ReleasePin(target, "releaseBackport") is { } backport && ReleasePin(target, "releaseBackportHash") is { } hash
+                    ? new(backport, hash) : null,
+            };
+        }
+
+        var checkpoint = new System.Runtime.CompilerServices.StrongBox<TriggeredCheckpoint?>();
+        ReleaseResponse result = Submit(submission, checkOnly: false, checkpoint, resume: resume);
+        if (result.Recovery is null && dispatchJournal.HasClaim(JournalIdentity(result.Identity)))
+            result = result with
+            {
+                Recovery = new(resume.Stop.Id, resume.Approval.Subject?.Id, "claimed", "reconcile")
+                {
+                    RequestHash = resume.Approval.Subject?.Hash,
+                },
+            };
+        return checkpoint.Value is null ? result : result with { Checkpoint = checkpoint.Value };
+    }
+
+    private Problem? CheckReleaseApproval(EstateModel model, ResumeRelease resume, string by, JsonObject prepared,
+        RecordEnvelope effect, ProviderDescriptor provider, string destination, string? commit)
+    {
+        if (!isRecoveryOperator(model, by, true) || stopApproval(model, resume.Stop, by)?.Reference != resume.Approval.Reference)
+            return new("release.approval", "The exact current operator approval is required at dispatch.", []);
+
+        var intent = prepared.DeepClone().AsObject();
+        intent.Remove("exposure");
+        _ = setOutwardExposure(model, by, intent, effect.Reference, null,
+            ReleaseEffectInputs(model, provider, destination, commit, intent["target"]!["version"]!.GetValue<string>()));
+        if (intent["exposure"] is not JsonObject exposure)
+            return new("release.exposure", "The runtime could not verify the acting device's exposure.", []);
+
+        bool readsAsActor = exposure["facts"]!.AsArray().OfType<JsonNode>().Any(fact =>
+            fact["kind"]?.GetValue<string>() == "reads" && fact["state"]?.GetValue<string>() != "absent"
+            && (fact["name"]?.GetValue<string>() is "effect origin" or "unlaunched session"));
+        return readsAsActor || EstateService.WidenedOutwardExposure(resume.Stop, intent, retainEarlierFacts: false)
+            ? new("release.exposure", "The release's exposure changed after review or the acting device has outside reads. Reconcile the held release and obtain a fresh rendered judgment.", [])
+            : null;
+    }
+
+    private static bool SameReleasePins(JsonObject intent, RecordEnvelope stopped)
+    {
+        JsonObject target = JsonNode.Parse(stopped.Body.GetProperty("target").GetRawText())!.AsObject();
+        target.Remove("priorReleaseIntent");
+        return EstateModel.BodyString(stopped, "provider") == intent["provider"]?.GetValue<string>()
+            && JsonNode.DeepEquals(target, intent["target"]);
+    }
+
+    private static void BindReleaseApproval(JsonObject claim, ResumeRelease resume)
+    {
+        JsonNode target = claim["target"]!;
+        target["releaseStop"] = resume.Stop.Id;
+        target["releaseStopHash"] = resume.Stop.ComputedHash;
+        target["releaseApproval"] = resume.Approval.Id;
+        target["releaseApprovalHash"] = resume.Approval.ComputedHash;
+    }
+
+    private static bool ExactRecoveredDraft(DispatchRequest request, ReleaseDispatchObservation proof) =>
+        request.ExpectedCommit is { } commit && proof.Run.HeadSha == commit && proof.Draft.TargetCommit == commit
+        && proof.Run.Status == "completed" && proof.Run.Conclusion == "success"
+        && proof.Draft.Draft && proof.Draft.Tag == ReleaseFlow.Tag(request.Inputs["version"])
+        && proof.Draft.ChecksumNames is { Count: > 0 };
+}

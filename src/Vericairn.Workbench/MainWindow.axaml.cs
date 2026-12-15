@@ -324,11 +324,15 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (list?.DataContext is ReleaseWorkspace && list.SelectedItem is DestinationRow destination)
+        if (list?.DataContext is ReleaseWorkspace workspace && list.SelectedItem is DestinationRow destination)
         {
             if (destination.ReleaseId is not null)
             {
                 _ = shell.OpenReviewAsync(destination.ReleaseId);
+            }
+            else if (destination.ExposureStop?.Recovery is not null)
+            {
+                _ = shell.PreviewReleaseRecoveryAsync(workspace);
             }
             else
             {
@@ -877,6 +881,12 @@ public partial class MainWindow : Window
 
     private async void OnObserveRelease(object? sender, RoutedEventArgs e) =>
         await shell.ObserveReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
+    private async void OnPreviewReleaseRecovery(object? sender, RoutedEventArgs e) =>
+        await shell.PreviewReleaseRecoveryAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
+    private async void OnResumeRelease(object? sender, RoutedEventArgs e) =>
+        await shell.ResumeReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
 
     private void OnAcceptCandidate(object? sender, RoutedEventArgs e)
     {

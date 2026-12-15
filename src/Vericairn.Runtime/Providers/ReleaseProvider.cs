@@ -56,6 +56,9 @@ public sealed record ReleaseObservation(string Tag, bool Draft, string? Url, str
     public IReadOnlyList<string>? ChecksumNames { get; init; }
 }
 
+/// <summary>The provider-verified run and exact draft from the same reconciliation.</summary>
+public sealed record ReleaseDispatchObservation(RunObservation Run, ReleaseObservation Draft);
+
 /// <summary>
 /// The release provider contract, version 1: a release is built by a dispatched build on a ref of a destination, observed as a
 /// run and as a draft with the checksums of its assets, and published by the operator's own manual step, which the provider
@@ -83,8 +86,20 @@ public interface IReleaseProvider
     /// <summary>Dispatches the build; throws <see cref="ProviderRefusedException"/> before any effect, or <see cref="ProviderUncertainException"/> when an effect may have happened.</summary>
     DispatchReceipt Dispatch(DispatchRequest request);
 
+    /// <summary>Canonical destination for comparing aliases at the provider's uniqueness boundary.</summary>
+    string CanonicalDestination(string destination) => destination;
+
+    /// <summary>Whether the provider requires its exact reconciliation proof even when the dispatch returned a run id.</summary>
+    bool RequiresDraftProof => false;
+
     /// <summary>Observes a run, or null when no such run exists.</summary>
     RunObservation? ObserveRun(string destination, string runId);
+
+    /// <summary>
+    /// Finds the run of an exact recorded dispatch using provider evidence for the destination, workflow, ref, commit and inputs.
+    /// Absence or ambiguity returns null and never proves non-dispatch. This call performs no provider write.
+    /// </summary>
+    ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request) => null;
 
     /// <summary>
     /// Observes a release by tag with the checksums its settings name, or null when none exists. From 0.9.4 an implementation also

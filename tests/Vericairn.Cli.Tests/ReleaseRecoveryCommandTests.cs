@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.CommandLine;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Vericairn.Cli;
+using Vericairn.Protocol;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Tests;
+using Vericairn.Sdk;
+
+namespace Vericairn.Cli.Tests;
+
+[Collection("cli")]
+public sealed class ReleaseRecoveryCommandTests
+{
+    private const string Version = "0.9.7";
+    private static readonly string RequestHash = "sha256:" + new string('a', 64);
+
+    [Fact]
+    public void PreviewAndResumeSendDifferentIntentAndShowTheRuntimeDecision()
+    {
+        using var estate = new TestEstate(3);
+        string stop = Ulid.NewUlid().Value;
+        string approval = Ulid.NewUlid().Value;
+        using var handler = new RecoveryTransport(estate.OperatorId, stop, approval);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var api = new VericairnClient(http);
+        string[] command = ["--estate", estate.Root, "release", "observe", "--version", Version, "--by", estate.OperatorId];
+
+        CliHarness.Outcome preview = CliHarness.RunWithApi(api, null, [.. command, "--check"]);
+        Assert.Equal(0, preview.Code);
+        Assert.Contains("Pinned release workflow", preview.Out, StringComparison.Ordinal);
+        Assert.Contains($"operator done {approval} --expected {RequestHash}", preview.Out, StringComparison.Ordinal);
+        Assert.True(Assert.Single(handler.Requests).PreviewRecovery);
+        Assert.Null(handler.Requests[0].Resume);
+
+        CliHarness.Outcome resumed = CliHarness.RunWithApi(api, null, ["--json", .. command, "--resume", stop]);
+        Assert.Equal(0, resumed.Code);
+        Assert.Equal("claimed", resumed.Json.GetProperty("recovery").GetProperty("evidence").GetString());
+        Assert.Equal(stop, handler.Requests[1].Resume);
+        Assert.False(handler.Requests[1].PreviewRecovery);
+        Assert.Null(handler.Requests[1].Cancel);
+
+        CliHarness.Outcome reconciled = CliHarness.RunWithApi(api, null, [.. command, "--reconcile"]);
+        Assert.Equal(0, reconciled.Code);
+        Assert.Contains("--reconcile", reconciled.Out, StringComparison.Ordinal);
+        Assert.True(handler.Requests[2].Reconcile);
+        Assert.Null(handler.Requests[2].Resume);
+    }
+
+    [Theory]
+    [InlineData("--check", null)]
+    [InlineData("--reconcile", null)]
+    [InlineData("--cancel", "reconciled")]
+    [InlineData("--withdrawal", "another-operation")]
+    [InlineData("--qualified", "osx-arm64")]
+    [InlineData("--limitation", "unverified")]
+    [InlineData("--signing", "signed")]
+    public void ResumeCannotBeCombinedWithAnotherReleaseAction(string option, string? value)
+    {
+        RootCommand cli = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        string[] conflicting = value is null ? [option] : [option, value];
+        ParseResult parsed = cli.Parse(["release", "observe", "--version", Version, "--by", Ulid.NewUlid().Value, "--resume", Ulid.NewUlid().Value, .. conflicting]);
+        Assert.Contains(parsed.Errors, error => error.Message.StartsWith("Use ", StringComparison.Ordinal)
+            && error.Message.Contains("--resume", StringComparison.Ordinal));
+    }
+
+    private sealed class RecoveryTransport(string actor, string stop, string approval) : HttpMessageHandler
+    {
+        public List<ReleaseObserveRequest> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            object value = request.RequestUri!.AbsolutePath switch
+            {
+                "/v1/health" => new HealthResponse(ApiVersion.Current, Version, actor, "fixture", "repository-synced", 3, "now", 1),
+                "/v1/presence/prompts" => new PresencePromptsResponse([], 0, new("unavailable", "No presence stream in this fixture.", [])),
+                "/v1/releases/observe" => Observe(Assert.IsType<ReleaseObserveRequest>(
+                    await request.Content!.ReadFromJsonAsync<ReleaseObserveRequest>(ProtocolJson.Options, cancellationToken))),
+                _ => throw new InvalidOperationException("Unexpected request " + request.RequestUri.AbsolutePath),
+            };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(value, options: ProtocolJson.Options) };
+        }
+
+        private ReleaseResponse Observe(ReleaseObserveRequest request)
+        {
+            Requests.Add(request);
+            if (request.Reconcile)
+                return new("fixture:widget:v" + Version, "uncertain", "Reconcile the original identity.", true)
+                {
+                    Recovery = new(stop, approval, "possible-dispatch", "reconcile"),
+                };
+            return request.PreviewRecovery
+                ? new("fixture:widget:v" + Version, "not-started", "Held for the operator.", true)
+                {
+                    Recovery = new(stop, approval, "verified-non-dispatch", "review")
+                    {
+                        RequestHash = ReleaseRecoveryCommandTests.RequestHash,
+                        Rendering = JsonSerializer.SerializeToElement(new { workflow = "Pinned release workflow" }),
+                    },
+                }
+                : new("fixture:widget:v" + Version, "dispatched", "The checked provider claimed the release.", true)
+                {
+                    Recovery = new(stop, approval, "claimed", "none"),
+                };
+        }
+    }
+}

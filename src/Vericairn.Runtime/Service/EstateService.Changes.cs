@@ -1433,7 +1433,7 @@ public sealed partial class EstateService
                 throw new ProviderRefusedException("The stopped change's approval or pinned target changed. Nothing was dispatched.");
             }
             if ((problem is null || problem.Code is "operation.exposure" or "operation.exposure-unknown")
-                && WidenedChangeExposure(stopped, intent))
+                && WidenedOutwardExposure(stopped, intent))
             {
                 intent["identity"] = ReplacementStopIdentity(claim.StopBaseIdentity!, stopped.Id);
                 intent["evidence"]!.AsArray().Add(new JsonObject
@@ -1494,7 +1494,7 @@ public sealed partial class EstateService
     private static bool ChangeExposureProblem(Problem? problem) =>
         problem?.Code is "operation.exposure" or "operation.exposure-unknown";
 
-    private static bool WidenedChangeExposure(RecordEnvelope stopped, JsonObject intent, bool retainEarlierFacts = true)
+    internal static bool WidenedOutwardExposure(RecordEnvelope stopped, JsonObject intent, bool retainEarlierFacts = true)
     {
         JsonElement reviewed = stopped.Body.GetProperty("exposure");
         JsonObject current = intent["exposure"]!.AsObject();

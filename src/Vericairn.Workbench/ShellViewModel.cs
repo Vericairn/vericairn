@@ -183,6 +183,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             actingOverride = value;
             ClearRemoteHandoffViews();
             RefreshHeldPreviewAccess();
+            ClearReleaseRecoveryPreviews();
         }
     }
 
@@ -205,6 +206,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
                 ClearRemoteHandoffViews();
                 RefreshHeldPreviewAccess();
+                ClearReleaseRecoveryPreviews();
                 _ = RefreshActingAsync();
             }
         }
@@ -213,6 +215,15 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private void ClearRemoteHandoffViews()
     {
         foreach (HandoffDocument page in Documents.OfType<HandoffDocument>()) page.ClearRemoteHandoffs();
+    }
+
+    private void ClearReleaseRecoveryPreviews()
+    {
+        foreach (ReleaseWorkspace page in Documents.OfType<ReleaseWorkspace>())
+        {
+            page.ClearRecoveryPreview();
+            page.CanDispatchHere = false;
+        }
     }
 
     /// <summary>The principal id writes are authored by, or null.</summary>
@@ -639,6 +650,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here)"
                 : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here)";
         Raise(nameof(ActingPrincipalId));
+        if (id == ActingPrincipalId)
+            foreach (ReleaseWorkspace page in Documents.OfType<ReleaseWorkspace>())
+                page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
         return principal;
     }
 
@@ -947,6 +961,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
     private async Task FillReleaseAsync(ReleaseWorkspace page, CancellationToken cancellationToken = default)
     {
+        page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
         var rows = new List<DestinationRow>();
         foreach (RecordResponse operation in (await TryAsync(async () => connection?.Api is IEstateApi current ? (await current.RecordsAsync("operation", cancellationToken).ConfigureAwait(true)) : []).ConfigureAwait(true)) ?? [])
         {
@@ -961,13 +976,15 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             string version = Str(target, "version") ?? "?";
             string? run = Str(target, "run");
             ReleaseRowView? release = Releases.FirstOrDefault(r => r.Version == version);
-            string submission = status switch
+            string stopId = Str(target, "releaseStop") ?? operation.Id;
+            ExposureStopView? exposureStop = estate.ExposureStops.FirstOrDefault(stop => stop.ReleaseOperation?.Id == stopId);
+            string submission = exposureStop?.Recovery?.Evidence ?? (status switch
             {
                 "not-started" => "not dispatched",
                 "canceled" => "canceled",
                 "uncertain" => "uncertain: no run identified",
                 _ => run is null ? "dispatched" : $"run {run} dispatched",
-            };
+            });
             string review = status switch
             {
                 "observed-success" => "run succeeded and the draft was observed",
@@ -988,7 +1005,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             int first = identity.IndexOf(':', StringComparison.Ordinal);
             int last = identity.LastIndexOf(":v", StringComparison.Ordinal);
             string destination = first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?";
-            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, Str(target, "product")));
+            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, Str(target, "product"))
+            {
+                ExposureStop = exposureStop,
+            });
         }
 
         string? selectedIdentity = page.Selected?.Identity;
