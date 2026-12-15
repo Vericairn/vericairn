@@ -22,7 +22,8 @@ internal sealed class GuardManagement(CommandContext context)
         return context.WithApi(root, api =>
         {
             using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(api.Health().Estate);
-            GitPushGuardHooks.Location location = LocateEnrollment(inventory, path);
+            var (location, recorded) = LocateEnrollment(inventory, path);
+            using var pinned = GitPushGuardHooks.PinCheckout(location);
             RepositoryObservation observation = adapter.Inspect(location.Root);
             RecordResponse[] matches = resourceId is null
                 ? api.Records("resource").Where(resource => Matches(ProviderRegistry.Current, resource, observation)).ToArray()
@@ -32,17 +33,20 @@ internal sealed class GuardManagement(CommandContext context)
                     : "Several repository resources match this working tree. Specify a repository resource ID.");
             string current = matches[0].Id;
             string repository = Original(api, matches[0]);
-            bool registered = RecordedClones(path, inventory.Known()).Any(clone => clone.Registered && clone.Repository == current);
-            InstallGuard(inventory, root, repository, location, keepExisting, () =>
+            RepositoryClones.KnownClone[] registered = VerifiedRegistrations(api, recorded, repository);
+            string? registration = registered.FirstOrDefault(row => row.Repository == current)?.Repository
+                ?? registered.FirstOrDefault()?.Repository;
+            InstallGuard(inventory, root, repository, location, keepExisting, registration, () =>
             {
-                if (registered)
-                    inventory.Register(current, location.Root, repository, location.Identity);
+                if (registration is not null)
+                    inventory.Register(registration, location.Root, repository, location.Identity, registered);
             });
             return Report(json, "installed", repository, location.Root);
         }, readOnly: true);
     });
 
-    internal static GitPushGuardHooks.Location LocateEnrollment(RepositoryClones.Inventory inventory, string path, Action? inspectUntracked = null)
+    internal static (GitPushGuardHooks.Location Location, RepositoryClones.KnownClone[] Recorded) LocateEnrollment(
+        RepositoryClones.Inventory inventory, string path, Action? inspectUntracked = null)
     {
         RepositoryClones.KnownClone[] recorded = RecordedClones(path, inventory.Known());
         GitPushGuardHooks.Location location;
@@ -54,28 +58,44 @@ internal sealed class GuardManagement(CommandContext context)
             inspectUntracked?.Invoke();
             throw;
         }
-        if (recorded.Length != 0)
-        {
-            string[] identities = recorded.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            if (identities.Length != 1 || identities[0] != location.Identity) throw StaleClone();
-        }
-        return location;
+        if (recorded.Any(clone => clone.Identity is not null && clone.Identity != location.Identity)) throw StaleClone();
+        return (location, recorded);
+    }
+
+    internal static RepositoryClones.KnownClone[] VerifiedRegistrations(IEstateApi api, RepositoryClones.KnownClone[] recorded, string repository)
+    {
+        bool MatchesRepository(RepositoryClones.KnownClone clone) => api.Record(clone.Repository) is { Type: "resource" } row
+            && Original(api, row) == repository;
+        var matching = recorded.Where(MatchesRepository).ToArray();
+        if (recorded.Any(clone => clone.Identity is null && !matching.Contains(clone)))
+            throw new ProviderRefusedException("guard.unavailable: the recorded path has an unverified registration for another repository. Verify that registration before changing its guard.");
+        return matching.Where(clone => clone.Registered).ToArray();
     }
 
     internal static void InstallGuard(RepositoryClones.Inventory inventory, string root, string repository, GitPushGuardHooks.Location location,
-        bool keepExisting, Action publish)
+        bool keepExisting, string? registration, Action publish)
     {
         IReadOnlyList<string> command = CommandLine();
-        GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting);
+        using var pinned = GitPushGuardHooks.PinCheckout(location);
+        try { inventory.RequireNoRemoval(location.Root, location.Identity, registration); }
+        catch (InvalidOperationException exception)
+        {
+            throw new ProviderRefusedException("guard.unavailable: finish the pending guard removal before enrolling this checkout.", exception);
+        }
+        GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting, registration: registration);
         inventory.TrackGuard(repository, location.Root, location.Identity);
-        GitPushGuardHooks.Install(location, root, repository, command, keepExisting, publish);
+        GitPushGuardHooks.Install(location, root, repository, command, keepExisting, () =>
+        {
+            using var current = GitPushGuardHooks.PinCheckout(location);
+            publish();
+        }, registration: registration);
     }
 
     internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
     {
         string estate = api.Health().Estate;
         using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
-        var matches = RecordedClones(path, inventory.Known())
+        var matches = RecordedClones(path, inventory.RemovalRows())
             .Select(clone => (Clone: clone, Repository: api.Record(clone.Repository) is { Type: "resource" } row ? Original(api, row) : clone.Repository))
             .ToArray();
         string[] repositories = matches.Select(match => match.Repository).Distinct(StringComparer.Ordinal).ToArray();
@@ -85,10 +105,17 @@ internal sealed class GuardManagement(CommandContext context)
         if (repository is null || !repositories.Contains(repository, StringComparer.Ordinal))
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
 
-        // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
         RepositoryClones.KnownClone[] selected = matches.Where(match => match.Repository == repository).Select(match => match.Clone).ToArray();
+        return Report(json, "removed", repository, RemoveGuard(inventory, root, repository, selected));
+    }, readOnly: true));
+
+    internal static string RemoveGuard(RepositoryClones.Inventory inventory, string root, string repository,
+        IReadOnlyList<RepositoryClones.KnownClone> selected, Action? beforeInventoryWrite = null)
+    {
+        // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
         string clonePath = selected[0].Path;
         string checkout = SystemAliases(clonePath);
+        string? evidence = inventory.RemovalEvidence(clonePath, selected);
         if (RecordedPathExists(checkout))
         {
             GitPushGuardHooks.Location location;
@@ -97,16 +124,22 @@ internal sealed class GuardManagement(CommandContext context)
             string[] identities = selected.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
             if (identities.Length != 1 || identities[0] != location.Identity)
                 throw StaleClone();
-            GitPushGuardHooks.Remove(location, root, repository);
+            GitPushGuardHooks.Remove(location, root, repository, evidence,
+                intent => inventory.BeginRemoval(clonePath, selected, location.Identity, intent), Finish);
         }
-        else if (selected.Any(clone => clone.Registered))
+        else
         {
-            throw StaleClone();
+            if (evidence is not null || selected.Any(clone => clone.Registered)) throw StaleClone();
+            Finish();
         }
+        return clonePath;
 
-        inventory.ForgetGuard(repository, clonePath);
-        return Report(json, "removed", repository, clonePath);
-    }, readOnly: true));
+        void Finish()
+        {
+            beforeInventoryWrite?.Invoke();
+            inventory.FinishRemoval(clonePath, selected);
+        }
+    }
 
     private static bool RecordedPathExists(string path)
     {
@@ -134,7 +167,10 @@ internal sealed class GuardManagement(CommandContext context)
 
     private static RepositoryClones.KnownClone[] RecordedClones(string path, IReadOnlyList<RepositoryClones.KnownClone> known)
     {
+        if (AmbiguousSpelling(path))
+            throw new ProviderRefusedException("guard.unavailable: the clone path has ambiguous components. Use the recorded path directly.");
         string full = FullPath(path);
+        known = known.Where(clone => !AmbiguousSpelling(clone.Path)).ToArray();
         RepositoryClones.KnownClone[] exact = known.Where(clone => FullPath(clone.Path) == full).ToArray();
         if (exact.Length != 0 || known.Count == 0) return exact;
 
@@ -186,6 +222,15 @@ internal sealed class GuardManagement(CommandContext context)
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
         return full;
+    }
+
+    private static bool AmbiguousSpelling(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return path.Split('/').Contains("..", StringComparer.Ordinal);
+        if (Path.IsPathRooted(path) && !Path.IsPathFullyQualified(path)) return true;
+        string root = Path.GetPathRoot(path) ?? string.Empty;
+        return path[root.Length..].Split(['/', '\\']).Any(component =>
+            component.Length != 0 && component != "." && component[^1] is '.' or ' ');
     }
 
     private static string FullPath(string path)

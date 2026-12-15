@@ -14,7 +14,7 @@ using Vericairn.TestSupport;
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
-public sealed class GuardManagementTests
+public sealed partial class GuardManagementTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
 
@@ -169,6 +169,194 @@ public sealed class GuardManagementTests
 
             File.Move(head + ".saved", head);
             Assert.Equal("present", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APathOnlyRegistrationCanEnrollAtTheRecordedRoot(bool sources)
+    {
+        string estate = CliHarness.TempDirectory("guard-path-upgrade");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string estateId = EstateId(estate);
+            RepositoryClones.Register(estateId, resource, probe.Repository);
+            string inventory = EstateLocations.ClonesPath(estateId);
+            byte[] before = File.ReadAllBytes(inventory);
+
+            JsonElement finding = Finding(Doctor(estate, "--repair-guard"), probe.Repository);
+            Assert.True(finding.GetProperty("registered").GetBoolean());
+            Assert.Equal("missing", finding.GetProperty("state").GetString());
+            Assert.Contains($"sources clone <recorded-path> --resource {resource}", finding.GetProperty("detail").GetString(), StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(inventory));
+            Assert.False(File.Exists(Hook(probe.Repository)));
+
+            string[] command = sources
+                ? ["sources", "clone", probe.Repository, "--resource", resource]
+                : ["changes", "guard", "--install", probe.Repository, "--repository", resource];
+            CliHarness.Ok(["--estate", estate, .. command]);
+
+            RepositoryClones.KnownClone enrolled = Assert.Single(RepositoryClones.Known(estateId));
+            Assert.True(enrolled.Registered);
+            Assert.Equal(resource, enrolled.Repository);
+            Assert.NotNull(enrolled.Identity);
+            Assert.Equal("present", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void APathOnlyRegistrationWithDifferentProvenanceStaysUnbound()
+    {
+        string estate = CliHarness.TempDirectory("guard-path-provenance");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string estateId = EstateId(estate);
+            RepositoryClones.Register(estateId, resource, probe.Repository);
+            string inventory = EstateLocations.ClonesPath(estateId);
+            byte[] before = File.ReadAllBytes(inventory);
+            probe.Git("checkout", "--orphan", "different-root");
+            probe.Git("commit", "--allow-empty", "-qm", "Different root commit");
+
+            CliHarness.Outcome result = CliHarness.Run("--estate", estate, "sources", "clone",
+                probe.Repository, "--resource", resource);
+            Assert.Equal(2, result.Code);
+            Assert.Contains("root commit or remote differs", CliHarness.Unfold(result.Err), StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(inventory));
+            Assert.False(File.Exists(Hook(probe.Repository)));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void AParentComponentCannotNormalizeARedirectedPathToAKnownClone()
+    {
+        string estate = CliHarness.TempDirectory("guard-parent-path");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string displaced = Path.Combine(probe.Root, "displaced");
+        string alias = Path.Combine(probe.Root, "redirect");
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            probe.Git("clone", "--no-hardlinks", "--", probe.Repository, displaced);
+            CliHarness.Ok("--estate", estate, "sources", "clone", displaced, "--resource", resource);
+            CliHarness.Ok("--estate", estate, "sources", "clone", probe.Repository, "--resource", resource);
+            byte[] registeredHook = File.ReadAllBytes(Hook(probe.Repository));
+            byte[] displacedHook = File.ReadAllBytes(Hook(displaced));
+            string inventory = EstateLocations.ClonesPath(EstateId(estate));
+            byte[] entries = File.ReadAllBytes(inventory);
+            string target = Directory.CreateDirectory(Path.Combine(displaced, "nested")).FullName;
+            EstateLinkJourneyTests.CreateDirectoryLink(alias, target);
+
+            RefusesRemoval(estate, Path.Combine(alias, "..", Path.GetFileName(displaced)), "ambiguous components");
+            Assert.Equal(registeredHook, File.ReadAllBytes(Hook(probe.Repository)));
+            Assert.Equal(displacedHook, File.ReadAllBytes(Hook(displaced)));
+            Assert.Equal(entries, File.ReadAllBytes(inventory));
+        }
+        finally
+        {
+            if (new DirectoryInfo(alias).LinkTarget is not null) Directory.Delete(alias);
+            CliHarness.Delete(estate);
+        }
+    }
+
+    [Fact]
+    public void WindowsCaseSensitiveNamesHaveIndependentGuardInventoryRows()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("This exercises a Windows case-sensitive directory.");
+        string estate = CliHarness.TempDirectory("guard-sensitive-path");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string caseSensitive = Directory.CreateDirectory(Path.Combine(probe.Root, "sensitive")).FullName;
+            var start = new ProcessStartInfo("fsutil")
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (string argument in new[] { "file", "setCaseSensitiveInfo", caseSensitive, "enable" })
+                start.ArgumentList.Add(argument);
+            ProcessResult flag = BoundedProcess.Run(start, TestTiming.HangTimeout,
+                cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(flag.ExitCode == 0, flag.StandardError + flag.StandardOutput);
+
+            string resource = Adopt(estate, probe.Repository);
+            string upper = Path.Combine(caseSensitive, "Clone");
+            string lower = Path.Combine(caseSensitive, "clone");
+            foreach (string path in new[] { upper, lower })
+            {
+                probe.Git("clone", "--no-hardlinks", "--", probe.Repository, path);
+                CliHarness.Ok("--estate", estate, "changes", "guard", "--install", path, "--repository", resource);
+            }
+            Assert.Equal(2, Doctor(estate).Length);
+            byte[] survivingHook = File.ReadAllBytes(Hook(lower));
+            RefusesRemoval(estate, Path.Combine(caseSensitive, "CLONE"), "not known");
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--remove", upper, "--repository", resource);
+            Assert.False(File.Exists(Hook(upper)));
+            Assert.Equal(survivingHook, File.ReadAllBytes(Hook(lower)));
+            Assert.Equal("clone", Path.GetFileName(Assert.Single(Doctor(estate)).GetProperty("path").GetString()));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void AFailedInventoryWriteAfterRestorationCanRetryOnlyForTheVerifiedHook()
+    {
+        string estate = CliHarness.TempDirectory("guard-remove-retry");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string estateId = EstateId(estate);
+            string inventoryPath = EstateLocations.ClonesPath(estateId);
+            string hook = Hook(probe.Repository);
+            byte[] original = WriteExistingHook(hook);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
+            using (var inventory = RepositoryClones.OpenInventory(estateId))
+            {
+                RepositoryClones.KnownClone row = Assert.Single(inventory.RemovalRows());
+                Exception? failure;
+                try
+                {
+                    failure = Record.Exception(() => GuardManagement.RemoveGuard(inventory, estate, resource, [row], () =>
+                    {
+                        Assert.Equal(original, File.ReadAllBytes(hook));
+                        File.Move(inventoryPath, inventoryPath + ".held");
+                        Directory.CreateDirectory(inventoryPath);
+                    }));
+                }
+                finally
+                {
+                    if (File.Exists(inventoryPath + ".held"))
+                    {
+                        Directory.Delete(inventoryPath);
+                        File.Move(inventoryPath + ".held", inventoryPath);
+                    }
+                }
+                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+            }
+
+            byte[] pending = File.ReadAllBytes(inventoryPath);
+            Assert.Contains("removal is pending", Assert.Single(Doctor(estate, "--repair-guard")).GetProperty("detail").GetString(),
+                StringComparison.Ordinal);
+            Assert.False(File.Exists(hook + ".before-vericairn"));
+            File.Move(hook, hook + ".verified");
+            File.Copy(hook + ".verified", hook);
+
+            RefusesRemoval(estate, probe.Repository, "saved");
+            Assert.Equal(pending, File.ReadAllBytes(inventoryPath));
+            Assert.Equal(original, File.ReadAllBytes(hook));
+            File.Move(hook + ".verified", hook, overwrite: true);
+
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--remove", probe.Repository, "--repository", resource);
+            Assert.Empty(Doctor(estate));
+            Assert.Equal(original, File.ReadAllBytes(hook));
+            Assert.DoesNotContain("guard-removals", File.ReadAllText(inventoryPath), StringComparison.Ordinal);
         }
         finally { CliHarness.Delete(estate); }
     }

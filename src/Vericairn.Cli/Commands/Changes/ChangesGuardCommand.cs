@@ -20,10 +20,12 @@ internal sealed class ChangesGuardCommand : Command
         var repository = new Option<string?>("--repository") { Description = "Repository resource id." };
         var install = new Option<string?>("--install") { Description = "Install the guard in a matching clone." };
         var remove = new Option<string?>("--remove") { Description = "Remove this estate's guard and restore any retained hook." };
-        var keep = new Option<bool>("--keep-existing") { Description = "Retain and run the clone's current pre-push hook after the guard passes." };
+        var keep = new Option<bool>("--keep-existing") { Description = "Run the verified saved copy of the current pre-push hook after the guard passes. The hook sees the saved copy's path as its name. Adapt hooks that depend on their own name or location." };
         var workspace = new Option<bool>("--workspace") { Description = "Refuse a push from a managed workspace." };
         var savedHook = new Option<string?>("--run-saved-hook") { Hidden = true };
         var savedInput = new Option<string?>("--saved-hook-input") { Hidden = true };
+        var savedShell = new Option<string?>("--saved-hook-shell") { Hidden = true };
+        var savedConversion = new Option<string?>("--saved-hook-conversion") { Hidden = true };
         var remoteName = new Argument<string?>("remote-name") { Arity = ArgumentArity.ZeroOrOne, Description = "Remote name supplied by Git." };
         var remoteAddress = new Argument<string?>("remote-address") { Arity = ArgumentArity.ZeroOrOne, Description = "Remote address supplied by Git." };
         Options.Add(repository);
@@ -33,6 +35,8 @@ internal sealed class ChangesGuardCommand : Command
         Options.Add(workspace);
         Options.Add(savedHook);
         Options.Add(savedInput);
+        Options.Add(savedShell);
+        Options.Add(savedConversion);
         Arguments.Add(remoteName);
         Arguments.Add(remoteAddress);
         Validators.Add(result =>
@@ -43,7 +47,12 @@ internal sealed class ChangesGuardCommand : Command
             string? resource = result.GetValue(repository);
             bool hasRemote = result.GetValue(remoteName) is not null || result.GetValue(remoteAddress) is not null;
             bool chaining = result.GetValue(savedHook) is not null;
-            if (chaining != (result.GetValue(savedInput) is not null) || chaining && (installing || removing || inWorkspace))
+            string? shell = result.GetValue(savedShell);
+            string? conversion = result.GetValue(savedConversion);
+            if ((shell is not null || conversion is not null) && (!chaining || !OperatingSystem.IsWindows()
+                || shell is null || conversion is null || conversion != "unset" && !conversion.StartsWith("set:", StringComparison.Ordinal)))
+                result.AddError("A Windows saved-hook invocation needs its Git shell and original argument conversion setting.");
+            else if (chaining != (result.GetValue(savedInput) is not null) || chaining && (installing || removing || inWorkspace))
                 result.AddError("A saved hook invocation needs its running shim and input paths.");
             else if (installing && removing || inWorkspace && (installing || removing || resource is not null))
                 result.AddError("Choose one mode: --install, --remove, --workspace, or a Git hook invocation.");
@@ -75,18 +84,22 @@ internal sealed class ChangesGuardCommand : Command
                 using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
                 return service.ChangesGuard(resource, directory, address, GitPrePushUpdates.Read(input), token);
             });
-            return verdict == CommandContext.Clean && result.GetValue(savedHook) is string shim && result.GetValue(savedInput) is string replay
-                ? Chain(context, json, directory, shim, replay, root, resource, name, address) : verdict;
+            if (verdict != CommandContext.Clean || result.GetValue(savedHook) is not string shim || result.GetValue(savedInput) is not string replay)
+                return verdict;
+            GitPushGuardHooks.WindowsSavedHookLaunch? windowsLaunch = result.GetValue(savedShell) is string shell
+                ? new(shell, result.GetValue(savedConversion) is { } value && value != "unset" ? value[4..] : null)
+                : null;
+            return Chain(context, json, directory, shim, replay, root, resource, name, address, windowsLaunch);
         });
     }
 
     private static int Chain(CommandContext context, bool json, string directory, string shim, string input, string root,
-        string repository, string remoteName, string address)
+        string repository, string remoteName, string address, GitPushGuardHooks.WindowsSavedHookLaunch? windowsLaunch)
     {
         try
         {
             ProcessResult result = GitPushGuardHooks.RunSavedHook(directory, shim, input, root, repository, remoteName, address,
-                cancellationToken: context.CancellationToken);
+                windowsLaunch: windowsLaunch, cancellationToken: context.CancellationToken);
             if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: int code })
                 return Refuse(context, json, "guard.unavailable", "The saved pre-push hook " + result.Description + ".");
             context.Output.Write(result.StandardOutput);

@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
-using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
@@ -21,10 +20,21 @@ public static class SoftwareGuardDestinations
     internal static string? Text(JsonElement location, string property) => location.ValueKind == JsonValueKind.Object
         && location.TryGetProperty(property, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    // An exact schema identity still applies a declaration when its provider cannot resolve the location.
-    internal static bool SameRecordedSource(JsonElement first, JsonElement second) => first.ValueKind == JsonValueKind.Object
-        && second.ValueKind == JsonValueKind.Object
-        && ResourceType.CheckedRepositoryLocationKeys(first).Intersect(ResourceType.CheckedRepositoryLocationKeys(second)).Any();
+    // Keep malformed or unresolved declarations applicable to the same location so the runtime can refuse them.
+    internal static bool SameRecordedSource(JsonElement first, JsonElement second) =>
+        LiveLocationKeys(first).Intersect(LiveLocationKeys(second)).Any();
+
+    private static IEnumerable<(string Kind, string Identity)> LiveLocationKeys(JsonElement location)
+    {
+        string? github = Text(location, "github");
+        string? address = Text(location, "url");
+        if (github is not null) yield return ("github", github.ToLowerInvariant());
+        if (address is not null)
+            yield return ("url", Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) ? uri.AbsoluteUri : address);
+        if (location.ValueKind == JsonValueKind.Object && !location.TryGetProperty("github", out _)
+            && !location.TryGetProperty("url", out _) && Text(location, "rootCommit") is { } root)
+            yield return ("rootCommit", root);
+    }
 
     internal static bool IsHttps(string? address) => address is not null && address.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
         && address == address.Trim() && !address.Any(char.IsControl) && !address.Contains("::", StringComparison.Ordinal)

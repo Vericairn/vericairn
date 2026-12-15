@@ -75,11 +75,23 @@ internal sealed class ContainedProcess
 
     // The caller verifies the absolute executable path and owns the input handle until launch completes.
     // Forward the inherited environment unchanged for a program picked by the caller, outside harness discovery.
-    internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, string argumentZero, SafeFileHandle input)
+    internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, SafeFileHandle input)
     {
         if (OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Unix program needs an absolute path.", nameof(info));
-        return StartUnix(info, info.FileName, argumentZero, input);
+        try { return StartUnix(info, info.FileName, input); }
+        catch (Win32Exception error) when (error.NativeErrorCode == 8) // ENOEXEC: Git retries a script without a shebang using sh.
+        {
+            return StartUnix(info, "/bin/sh", input, script: info.FileName);
+        }
+    }
+
+    internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle input)
+    {
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
+            throw new ArgumentException("A verified Windows program needs an absolute path.", nameof(info));
+        string command = string.Join(' ', new[] { info.FileName }.Concat(info.ArgumentList).Select(Quote));
+        return StartWindows(info, info.FileName, command, input);
     }
 
     /// <summary>
@@ -460,7 +472,7 @@ internal sealed class ContainedProcess
     // posix_spawn installs the group and redirections atomically, before the executable runs. addchdir_np is supplied by both
     // macOS and Linux's libc; there is no shell, fork of the managed runtime, or dependency on a setsid utility. The program is an
     // absolute path, so posix_spawnp searches no directory; it stays posix_spawnp so nothing else about the start changes.
-    private static ContainedProcess StartUnix(ProcessStartInfo info, string program, string? argumentZero = null, SafeFileHandle? input = null)
+    private static ContainedProcess StartUnix(ProcessStartInfo info, string program, SafeFileHandle? input = null, string? script = null)
     {
         VerifyUnixHost(Environment.ProcessId);
         byte[] signalAction = new byte[256];
@@ -498,7 +510,8 @@ internal sealed class ContainedProcess
                 Check(posix_spawn_file_actions_adddup2(actions, input.DangerousGetHandle().ToInt32(), 0));
             Redirect(output, 1);
             Redirect(error, 2);
-            nint argv = Vector(new[] { argumentZero ?? program }.Concat(info.ArgumentList));
+            string[] command = script is null ? [program] : [program, script];
+            nint argv = Vector(command.Concat(info.ArgumentList));
             nint env = Vector(info.Environment.Select(e => e.Key + "=" + e.Value));
             Check(posix_spawnp(out pid, program, actions, attributes, argv, env));
             created = true;
@@ -621,7 +634,7 @@ internal sealed class ContainedProcess
         }
     }
 
-    private static ContainedProcess StartWindows(ProcessStartInfo info, string application, string command)
+    private static ContainedProcess StartWindows(ProcessStartInfo info, string application, string command, SafeFileHandle? replay = null)
     {
         SafeFileHandle job = CreateJobObjectW(0, null);
         if (job.IsInvalid)
@@ -665,13 +678,28 @@ internal sealed class ContainedProcess
 
             (SafeFileHandle stdout, SafeFileHandle output) = Output();
             (SafeFileHandle stderr, SafeFileHandle error) = Output();
-            (SafeFileHandle stdin, SafeFileHandle input) = Output();
-            if (!SetHandleInformation(stdin, 1, 1))
+            SafeFileHandle StandardInput()
             {
-                throw new Win32Exception(Marshal.GetLastPInvokeError());
+                if (replay is null)
+                {
+                    (SafeFileHandle read, SafeFileHandle write) = Output();
+                    if (!SetHandleInformation(read, 1, 1))
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    write.Dispose();
+                    return read;
+                }
+
+                nint current = GetCurrentProcess();
+                if (!DuplicateHandle(current, replay, current, out SafeFileHandle duplicate, 0, true, 2)) // DUPLICATE_SAME_ACCESS
+                {
+                    duplicate.Dispose();
+                    throw new Win32Exception(Marshal.GetLastPInvokeError());
+                }
+                handles.Add(duplicate);
+                return duplicate;
             }
 
-            input.Dispose();
+            SafeFileHandle stdin = StandardInput();
             var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = 0x100, Input = stdin.DangerousGetHandle(), Output = output.DangerousGetHandle(), Error = error.DangerousGetHandle() };
             // The application name is an absolute path, the program's or for a batch program cmd.exe's, so CreateProcess searches no
             // directory; the command line starts with the same path, quoted, as the program's own first argument (WindowsCommandLine).
@@ -766,6 +794,10 @@ internal sealed class ContainedProcess
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addopen(nint actions, int descriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addchdir_np(nint actions, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
     [DllImport("libc")] private static extern int posix_spawnp(out int pid, [MarshalAs(UnmanagedType.LPUTF8Str)] string executable, nint actions, nint attributes, nint arguments, nint environment);
+    [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(nint sourceProcess, SafeFileHandle source, nint targetProcess,
+        out SafeFileHandle duplicate, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateJobObjectW(nint security, string? name);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref JobLimits information, int size);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out JobAccounting information, int size, out int returned);

@@ -120,17 +120,19 @@ internal sealed class SourceOperations(CommandContext context)
             try
             {
                 using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
-                GitPushGuardHooks.Location location = GuardManagement.LocateEnrollment(inventory, path,
+                var (location, recorded) = GuardManagement.LocateEnrollment(inventory, path,
                     () => _ = InspectClone(adapter, path, boundary));
+                using var pinned = GitPushGuardHooks.PinCheckout(location);
                 observation = InspectClone(adapter, location.Root, boundary);
                 if (!GuardManagement.Matches(ProviderRegistry.Current, resource, observation))
                     return context.Fail($"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs.");
 
-                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, () =>
+                RepositoryClones.KnownClone[] registered = GuardManagement.VerifiedRegistrations(api, recorded, original);
+                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, resource.Id, () =>
                 {
                     if (RepositoryClones.Find(estate, resource.Id) is null)
                         RepositoryBaselines.Remember(estate, observation);
-                    inventory.Register(resource.Id, location.Root, original, location.Identity);
+                    inventory.Register(resource.Id, location.Root, original, location.Identity, registered);
                 });
             }
             catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }

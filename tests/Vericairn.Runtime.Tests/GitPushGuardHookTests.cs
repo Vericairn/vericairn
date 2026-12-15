@@ -12,7 +12,9 @@ public sealed partial class GitPushGuardHookTests
 {
     private const string AllowedLauncher = "#!/bin/sh\ncat\n"
         + "if [ \"$7\" = --run-saved-hook ]; then\n"
-        + "    exec \"$(dirname -- \"$8\")/pre-push.before-vericairn\" \"${12}\" \"${13}\" < \"${10}\"\nfi\n";
+        + "    shim=$8; replay=${10}; shift 10\n"
+        + "    if [ \"$1\" = --saved-hook-shell ]; then shift 4; fi\n"
+        + "    shift; exec \"$(dirname -- \"$shim\")/pre-push.before-vericairn\" \"$@\" < \"$replay\"\nfi\n";
 
     [Fact]
     public void GitRunsTheSameShimOnEveryPlatformAndOnlyChainsTheExistingHookAfterSuccess()
@@ -29,8 +31,10 @@ public sealed partial class GitPushGuardHookTests
             "before:origin:https://example.invalid/a.git", replay: true);
         Executable(launcher, "#!/bin/sh\n"
             + (OperatingSystem.IsWindows()
-                ? "case \"$8:${10}\" in [a-zA-Z]:/*:[a-zA-Z]:/*) ;; *) exit 42 ;; esac\n" : string.Empty)
-            + "if [ \"$7\" = --run-saved-hook ]; then set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${11}\" \"${12}\" \"${13}\"; fi\n"
+                ? "case \"$8:${10}:${12}\" in [a-zA-Z]:/*:[a-zA-Z]:/*:[a-zA-Z]:/*) ;; *) exit 42 ;; esac\n"
+                    + "[ \"${13}:${14}\" = --saved-hook-conversion:set:inherited ] || exit 43\n"
+                    + "set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${15}\" \"${16}\" \"${17}\"\n"
+                : "set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${11}\" \"${12}\" \"${13}\"\n")
             + "printf 'guard:%s:%s:%s:%s:%s:%s:%s:%s:%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" \"$9\"\n"
             + "printf 'conversion:%s\\n' \"$MSYS2_ARG_CONV_EXCL\"\ncat\nexit 2\n");
         GitPushGuardHooks.Install(location, estate, "repository", [launcher], keepExisting: true);
@@ -102,7 +106,8 @@ public sealed partial class GitPushGuardHookTests
         GitPushGuardHooks.Location relocated = GitPushGuardHooks.Locate(moved);
         Assert.Equal(original.Identity, relocated.Identity);
         ProcessResult saved = GitPushGuardHooks.RunSavedHook(moved, Path.Combine(relocated.Hooks, GitPushGuardShim.Hook), input,
-            probe.Root, "repository", remoteName, remoteAddress, cancellationToken: TestContext.Current.CancellationToken);
+            probe.Root, "repository", remoteName, remoteAddress, cancellationToken: TestContext.Current.CancellationToken,
+            windowsLaunch: SavedHookLaunch(probe));
         Assert.Equal(0, saved.ExitCode);
         Assert.Contains("the moved clone", saved.StandardOutput, StringComparison.Ordinal);
     }

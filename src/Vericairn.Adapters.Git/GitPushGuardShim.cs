@@ -12,11 +12,13 @@ namespace Vericairn.Adapters.Git;
 /// <summary>The versioned pre-push shim Git runs, including in Git for Windows.</summary>
 internal static class GitPushGuardShim
 {
-    internal const int Contract = 2;
+    internal const int Contract = 3;
     internal const string Hook = "pre-push";
     internal const string Previous = "pre-push.before-vericairn";
     private const string ContractPrefix = "#!/bin/sh\n# vericairn push guard contract ";
-    private const string WindowsConversion = "export MSYS2_ARG_CONV_EXCL='*'\n";
+    private const string PriorHeader = ContractPrefix + "2\n# ";
+    private const string WindowsConversion = "MSYS2_ARG_CONV_EXCL='*' ";
+    private const string LegacyConversion = "export MSYS2_ARG_CONV_EXCL='*'\n";
     private static readonly string Header = FormattableString.Invariant($"{ContractPrefix}{Contract}\n# ");
     private const UnixFileMode Executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
@@ -43,7 +45,7 @@ internal static class GitPushGuardShim
         string? savedHookIdentity)
         => Render(new(commandLine.ToArray(), Path.TrimEndingDirectorySeparator(Path.GetFullPath(estate)), repository, cloneIdentity, savedHookIdentity));
 
-    private static byte[] Render(Binding binding, bool legacyUnixLauncherEnvironment = false)
+    private static byte[] Render(Binding binding, bool prior = false, bool legacyUnixLauncherEnvironment = false)
     {
         if (binding.Command is not { Length: 1 or 2 } || binding.Command.Any(p => !Absolute(p))
             || binding.Estate is not null && !Absolute(binding.Estate)
@@ -55,8 +57,8 @@ internal static class GitPushGuardShim
         string launcher = string.Join(" ", binding.Command.Select(QuotePath));
         string mode = binding.Estate is null ? " --workspace" : $" --estate {QuotePath(binding.Estate)} --repository {Quote(binding.Repository!)}";
         string invocation = $"{launcher} changes guard{mode} -- \"$@\"";
-        string script = Header + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n"
-            + (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment ? WindowsConversion : string.Empty)
+        string script = (prior ? PriorHeader : Header) + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n"
+            + (prior && (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment) ? LegacyConversion : string.Empty)
             + $"if [ ! -f {QuotePath(binding.Command[0])} ]; then\n"
             + "    printf '%s\\n' 'guard.unavailable: the installed command line is missing. Run vericairn doctor --repair-guard.' >&2\n"
             + "    exit 1\nfi\n";
@@ -67,11 +69,12 @@ internal static class GitPushGuardShim
                 + "    exit 1\nfi\n";
         }
 
-        if (binding.SavedHookIdentity is null) return Encoding.UTF8.GetBytes(script + $"exec {invocation}\n");
+        string conversion = OperatingSystem.IsWindows() && !prior ? WindowsConversion : string.Empty;
+        if (binding.SavedHookIdentity is null) return Encoding.UTF8.GetBytes(script + $"{conversion}exec {invocation}\n");
 
-        script +=
-            "umask 077\n"
-            + "input=$(mktemp \"${TMPDIR:-/tmp}/vericairn-guard.XXXXXXXX\") || exit 1\n"
+        script += (prior
+                ? "umask 077\ninput=$(mktemp \"${TMPDIR:-/tmp}/vericairn-guard.XXXXXXXX\") || exit 1\n"
+                : "input=$(umask 077; mktemp \"${TMPDIR:-/tmp}/vericairn-guard.XXXXXXXX\") || exit 1\n")
             + "trap 'rm -f -- \"$input\"' EXIT\n"
             + "trap 'exit 1' HUP INT TERM\n"
             + "cat > \"$input\" || exit 1\n"
@@ -82,23 +85,34 @@ internal static class GitPushGuardShim
             script += "shim=$(cygpath -am -- \"$shim\") || exit 1\n"
                 + "saved_input=$(cygpath -am -- \"$input\") || exit 1\n";
         }
-        return Encoding.UTF8.GetBytes(script
-            + $"{launcher} changes guard{mode} --run-saved-hook \"$shim\" --saved-hook-input \"$saved_input\" -- \"$@\" < \"$input\"\n");
+        string chain = $"{launcher} changes guard{mode} --run-saved-hook \"$shim\" --saved-hook-input \"$saved_input\"";
+        if (prior) return Encoding.UTF8.GetBytes(script + chain + " -- \"$@\" < \"$input\"\n");
+        if (OperatingSystem.IsWindows())
+        {
+            script += "saved_shell=$(cygpath -am -- /bin/sh.exe) || exit 1\n"
+                + "prior_conversion=unset\n"
+                + "if [ \"${MSYS2_ARG_CONV_EXCL+x}\" = x ]; then prior_conversion=\"set:$MSYS2_ARG_CONV_EXCL\"; fi\n";
+            chain += " --saved-hook-shell \"$saved_shell\" --saved-hook-conversion \"$prior_conversion\"";
+        }
+        // The parent owns input cleanup. The exec in a subshell gives the launcher Git's shell environment.
+        return Encoding.UTF8.GetBytes(script + $"( {conversion}exec {chain} -- \"$@\" ) < \"$input\"\n");
     }
 
     // The byte comparison makes a comment copied into a foreign hook insufficient to mark it as ours.
     internal static Binding? ReadBinding(byte[] bytes)
     {
         string text = Encoding.UTF8.GetString(bytes);
-        if (!text.StartsWith(Header, StringComparison.Ordinal)) return null;
-        int end = text.IndexOf('\n', Header.Length);
+        bool prior = text.StartsWith(PriorHeader, StringComparison.Ordinal);
+        string header = prior ? PriorHeader : Header;
+        if (!text.StartsWith(header, StringComparison.Ordinal)) return null;
+        int end = text.IndexOf('\n', header.Length);
         if (end < 0) return null;
         try
         {
-            Binding? binding = JsonSerializer.Deserialize<Binding>(Convert.FromBase64String(text[Header.Length..end]));
+            Binding? binding = JsonSerializer.Deserialize<Binding>(Convert.FromBase64String(text[header.Length..end]));
             return binding is not null && (binding.Estate is null) == (binding.Repository is null)
-                && (bytes.AsSpan().SequenceEqual(Render(binding))
-                    || !OperatingSystem.IsWindows() && bytes.AsSpan().SequenceEqual(Render(binding, legacyUnixLauncherEnvironment: true)))
+                && (bytes.AsSpan().SequenceEqual(Render(binding, prior))
+                    || prior && !OperatingSystem.IsWindows() && bytes.AsSpan().SequenceEqual(Render(binding, prior, legacyUnixLauncherEnvironment: true)))
                 ? binding : null;
         }
         catch (Exception exception) when (exception is JsonException or FormatException or ArgumentException)
@@ -107,8 +121,8 @@ internal static class GitPushGuardShim
         }
     }
 
-    internal static bool LegacyUnixLauncherEnvironment(byte[] bytes)
-        => !OperatingSystem.IsWindows() && Encoding.UTF8.GetString(bytes).Contains('\n' + WindowsConversion, StringComparison.Ordinal);
+    internal static bool LegacyLauncherEnvironment(byte[] bytes)
+        => Encoding.UTF8.GetString(bytes).Contains('\n' + LegacyConversion, StringComparison.Ordinal);
 
     internal static bool OlderContract(byte[] bytes)
     {

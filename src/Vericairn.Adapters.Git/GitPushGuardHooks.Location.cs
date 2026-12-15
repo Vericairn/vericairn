@@ -132,6 +132,16 @@ internal static partial class GitPushGuardHooks
         return path;
     }
 
+    // Enrollment holds both directories across provenance inspection and rechecks their names at publication.
+    internal static IDisposable PinCheckout(Location location)
+    {
+        try { return OpenAdministration(location); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new ProviderRefusedException(ChangedCheckout().Message, exception);
+        }
+    }
+
     private static OpenedDirectory OpenAdministration(Location location)
     {
         OpenedDirectory root = OpenUnredirectedRoot(location.Root, windowsRelativeEntries: true);

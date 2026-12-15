@@ -122,6 +122,7 @@ public sealed partial class EstateService
                 IGuardDestinationProvider provider = Providers.GuardDestination(entry.Provider)
                     ?? throw new GuardRefusedException("guard.unavailable", "A checked-change declaration names a provider without an installed guard destination capability.");
                 JsonElement declaredLocation = GuardLocation(declared);
+                // Resource lineage binds the exact declaration. Only its pack decides whether a different resource is an alias.
                 if (model.Latest(declared).Id != resource.Id && !provider.LocationsMatch(location, declaredLocation))
                     continue;
                 if (selected is not null)

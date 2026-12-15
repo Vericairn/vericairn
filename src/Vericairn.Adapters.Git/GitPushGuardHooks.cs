@@ -18,34 +18,39 @@ internal static partial class GitPushGuardHooks
 
     internal sealed record Finding(string State, string Detail);
 
-    internal static void CheckInstall(Location location, string estate, string repository, bool keepExisting) => Manage(location, () =>
+    internal static void CheckInstall(Location location, string estate, string repository, bool keepExisting,
+        string? registration = null) => Manage(location, () =>
     {
         RequireUnshadowed(location);
         using OpenedDirectory? hooks = OpenHooks(location);
         if (hooks is not null)
         {
-            RecoverReplacement(hooks, location, estate, repository, installing: true);
+            if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
+                keepExisting: keepExisting, verifyOnly: true)) return;
             _ = InstallationPrevious(hooks, location, estate, repository, keepExisting, ReadHook(hooks, Hook));
         }
     });
 
     internal static void Install(Location location, string estate, string repository, IReadOnlyList<string> commandLine,
-        bool keepExisting, Action? publish = null, Action<string>? checkpoint = null) => Manage(location, () =>
+        bool keepExisting, Action? publish = null, Action<string>? checkpoint = null, string? registration = null) => Manage(location, () =>
     {
+        if (registration is not null && publish is null) throw new ArgumentNullException(nameof(publish));
         RequireUnshadowed(location);
         using OpenedDirectory hooks = OpenHooks(location, create: true)!;
-        RecoverReplacement(hooks, location, estate, repository, installing: true);
+        if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
+            commandLine, keepExisting, publish, checkpoint)) return;
         HookFile? current = ReadHook(hooks, Hook);
         string? previous = InstallationPrevious(hooks, location, estate, repository, keepExisting, current);
         byte[] shim = CreateClone(commandLine, estate, repository, location.Identity, previous);
         if (current is { Executable: true } && current.Bytes.AsSpan().SequenceEqual(shim))
         {
             RequirePublished(location, current.Identity, shim);
-            publish?.Invoke();
+            if (registration is not null) RegisterExisting(hooks, location, current, registration, publish!, checkpoint);
+            else PublishRegistration(publish, checkpoint);
             return;
         }
 
-        Replace(hooks, location, current, shim, publish, checkpoint);
+        Replace(hooks, location, current, shim, publish, checkpoint, registration);
     });
 
     private static string? InstallationPrevious(OpenedDirectory hooks, Location location, string estate, string repository,
@@ -69,24 +74,6 @@ internal static partial class GitPushGuardHooks
         RequireChainable(hooks, Hook, current.Identity);
         return current.Identity;
     }
-
-    internal static void Remove(Location location, string estate, string repository) => Manage(location, () =>
-    {
-        using OpenedDirectory? hooks = OpenHooks(location);
-        if (hooks is null) return;
-        RecoverReplacement(hooks, location, estate, repository, installing: false);
-        HookFile? current = ReadHook(hooks, Hook);
-        if (current is null)
-        {
-            if (hooks.HasEntry(Previous)) throw new ProviderRefusedException(RecoverOriginal);
-            return;
-        }
-        Binding binding = current.Binding ?? throw new ProviderRefusedException("guard.unavailable: the pre-push hook belongs to another program or an older guard contract.");
-        RequireBinding(binding, location, estate, repository);
-        HookFile? previous = PreviousHook(hooks, binding);
-        if (previous is null) hooks.Remove(Hook, current.Identity);
-        else hooks.Move(Previous, hooks, Hook, overwrite: true, sourceIdentity: previous.Identity, targetIdentity: current.Identity);
-    });
 
     internal static Finding Probe(string path, string estate, string repository, IReadOnlyList<string> commandLine, bool repair,
         Action<string>? checkpoint = null)
@@ -114,7 +101,7 @@ internal static partial class GitPushGuardHooks
             {
                 if (!EffectiveHooks(location.Root, location.Hooks)) return new("missing", Shadowed);
                 using OpenedDirectory? hooks = OpenHooks(location);
-                if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false);
+                if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false, commandLine: commandLine);
                 HookFile? current = hooks is null ? null : ReadHook(hooks, Hook);
                 if (hooks is null || current is null)
                     return new("missing", hooks?.HasEntry(Previous) == true ? RecoverOriginal : "no pre-push hook");
@@ -130,13 +117,22 @@ internal static partial class GitPushGuardHooks
                 if (commandLine.Any(path => !File.Exists(path)))
                     return new("missing", "the current command line cannot run or reinstall the guard");
                 if (!stale && current.Executable) return new("present", $"pre-push guard contract {Contract}");
-                if (!repair) return new("missing", stale ? "the pre-push guard launcher path is stale" : "the pre-push guard is not executable");
+                if (!repair)
+                {
+                    string detail = OlderContract(current.Bytes) ? "the pre-push guard uses a prior contract"
+                        : stale ? "the pre-push guard launcher path is stale" : "the pre-push guard is not executable";
+                    return new("missing", detail);
+                }
 
                 Replace(hooks, location, current, expected, publish: null, checkpoint);
                 return new("present", $"repaired pre-push guard contract {Contract}");
             }
 
             return Manage(location, Inspect);
+        }
+        catch (ProviderRefusedException exception) when (exception.Message == EnrollmentPending)
+        {
+            return new("missing", exception.Message);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException or ArgumentException)
         {
@@ -227,7 +223,7 @@ internal static partial class GitPushGuardHooks
             throw new IOException("The inspected hook changed before it could be replaced.");
     }
 
-    private sealed record HookFile(byte[] Bytes, bool Executable, string Identity, Binding? Binding);
+    private sealed record HookFile(byte[] Bytes, bool Executable, string Identity, Binding? Binding, bool Truncated = false);
 
     private static HookFile? ReadHook(OpenedDirectory hooks, string leaf, bool allowPair = false)
     {
@@ -240,7 +236,7 @@ internal static partial class GitPushGuardHooks
         var bytes = new byte[HookLimit + 1];
         int length = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
         RequireEntry(hooks, leaf, identity, allowPair);
-        if (length > HookLimit) return new([], executable, identity, null);
+        if (length > HookLimit) return new([], executable, identity, null, Truncated: true);
         Array.Resize(ref bytes, length);
         return new(bytes, executable, identity, ReadBinding(bytes));
     }

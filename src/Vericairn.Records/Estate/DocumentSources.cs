@@ -93,10 +93,15 @@ public static class RepositoryClones
     private const string GuardedKey = "guarded";
     private static readonly JsonSerializerOptions IndentedInventory = new() { WriteIndented = true };
     private const string IdentitiesKey = "checkout-identities";
-    private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private const string RemovalsKey = "guard-removals";
+    // Management resolves safe spelling aliases before writing. Windows folders can distinguish case.
+    private static readonly StringComparer Paths = StringComparer.Ordinal;
 
     /// <summary>One clone to inspect for a pre-push guard, with its observed local identity when available.</summary>
-    internal sealed record KnownClone(string Repository, string Path, bool Registered, string? Identity);
+    internal sealed record KnownClone(string Repository, string Path, bool Registered, string? Identity)
+    {
+        internal bool RemovalPending { get; init; }
+    }
 
     /// <summary>The registered clone of a repository resource, or null.</summary>
     public static string? Find(string estateId, string resourceId) => All(estateId).GetValueOrDefault(resourceId);
@@ -135,19 +140,27 @@ public static class RepositoryClones
 
         internal IReadOnlyList<KnownClone> Known() => RepositoryClones.Known(state);
 
-        internal void Register(string resourceId, string clone, string guardRepository, string? identity)
+        internal IReadOnlyList<KnownClone> RemovalRows() => Registered(state).Concat(Guarded(state)).ToArray();
+
+        internal void Register(string resourceId, string clone, string guardRepository, string? identity,
+            IReadOnlyList<KnownClone>? verifiedRegistrations = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
             ArgumentException.ThrowIfNullOrWhiteSpace(clone);
             string full = Path.GetFullPath(clone);
+            RequireNoRemoval(full, identity, resourceId);
             Update(next =>
             {
                 if (RegisteredClone(next, resourceId) is { } previous)
                 {
                     if (Paths.Equals(previous.Path, full)) identity ??= previous.Identity;
-                    else AddGuard(next, guardRepository, previous.Path, previous.Identity);
+                    else if (verifiedRegistrations?.Any(row => row.Repository == resourceId && row.Path == previous.Path) != true)
+                        AddGuard(next, guardRepository, previous.Path, previous.Identity);
                 }
                 identity ??= Guarded(next).FirstOrDefault(guard => guard.Repository == guardRepository && Paths.Equals(guard.Path, full))?.Identity;
+                // A verified same-root enrollment also binds any explicitly registered revision at that root.
+                foreach (KnownClone row in verifiedRegistrations ?? [])
+                    SetRegisteredIdentity(next, row.Repository, row.Path, identity);
                 next[resourceId] = full;
                 SetRegisteredIdentity(next, resourceId, full, identity);
                 RemoveGuard(next, guardRepository, full);
@@ -159,8 +172,53 @@ public static class RepositoryClones
         internal void TrackGuard(string resourceId, string clone, string identity)
             => Update(next => AddGuard(next, resourceId, Path.GetFullPath(clone), identity));
 
-        internal void ForgetGuard(string resourceId, string clone)
-            => Update(next => RemoveGuard(next, resourceId, Path.GetFullPath(clone)));
+        internal void RequireNoRemoval(string path, string? identity, string? registration = null)
+        {
+            if (state[RemovalsKey] is not JsonObject removals) return;
+            string? registeredPath = registration is null ? null : RegisteredClone(state, registration)?.Path;
+            if (removals.ContainsKey(path) || registeredPath is not null && removals.ContainsKey(registeredPath)
+                || identity is not null && removals.Any(pair => pair.Value is JsonObject row && Text(row["checkout"]) == identity))
+                throw new InvalidOperationException("Finish the pending guard removal before enrolling this checkout.");
+        }
+
+        internal string? RemovalEvidence(string path, IReadOnlyList<KnownClone> selected)
+        {
+            if ((state[RemovalsKey] as JsonObject)?[path] is not { } pending) return null;
+            if (pending is not JsonObject row || Text(row["rows"]) != RowSnapshot(selected) || Text(row["evidence"]) is not { } evidence)
+                throw new InvalidOperationException("The pending guard removal names different inventory rows.");
+            return evidence;
+        }
+
+        internal void BeginRemoval(string path, IReadOnlyList<KnownClone> selected, string checkout, string evidence)
+        {
+            if (RemovalEvidence(path, selected) is not null) throw new InvalidOperationException("A guard removal is already pending.");
+            Update(next =>
+            {
+                if (next[RemovalsKey] is not JsonObject removals) next[RemovalsKey] = removals = new JsonObject();
+                removals[path] = new JsonObject { ["checkout"] = checkout, ["rows"] = RowSnapshot(selected), ["evidence"] = evidence };
+            });
+        }
+
+        internal void FinishRemoval(string path, IReadOnlyList<KnownClone> selected)
+        {
+            _ = RemovalEvidence(path, selected);
+            Update(next =>
+            {
+                if (next[GuardedKey] is JsonArray guards)
+                    for (int index = guards.Count - 1; index >= 0; index--)
+                        if (GuardedClone(guards[index]) is { } guard && selected.Contains(guard))
+                            guards.RemoveAt(index);
+                if (next[RemovalsKey] is JsonObject removals)
+                {
+                    removals.Remove(path);
+                    if (removals.Count == 0) next.Remove(RemovalsKey);
+                }
+            });
+        }
+
+        private static string RowSnapshot(IReadOnlyList<KnownClone> rows)
+            => JsonSerializer.Serialize(rows.OrderBy(row => row.Repository, StringComparer.Ordinal)
+                .ThenBy(row => row.Registered).ThenBy(row => row.Path, Paths).ThenBy(row => row.Identity, StringComparer.Ordinal));
 
         private void Update(Action<JsonObject> edit)
         {
@@ -200,6 +258,7 @@ public static class RepositoryClones
                 Identity = guarded.FirstOrDefault(guard => guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path))?.Identity
             })
             .Concat(guarded.Where(clone => !registeredPaths.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
+            .Select(clone => clone with { RemovalPending = (state[RemovalsKey] as JsonObject)?.ContainsKey(clone.Path) == true })
             .OrderBy(clone => clone.Repository, StringComparer.Ordinal).ThenBy(clone => clone.Path, Paths).ToArray();
     }
 

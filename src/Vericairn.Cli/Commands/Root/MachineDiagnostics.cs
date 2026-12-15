@@ -159,6 +159,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
 
         string Original(string repository) => model is not null && model.ById.TryGetValue(repository, out RecordEnvelope? resource)
             ? model.Chain(resource)[0] : repository;
+        var currentResources = model?.Current("resource").ToLookup(resource => Original(resource.Id), StringComparer.Ordinal);
         var declarations = model?.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
             .ToLookup(declaration => Original(declaration.Repository), StringComparer.Ordinal);
         using RepositoryClones.Inventory? inventory = repair && model is not null ? TryOpenInventory(estate) : null;
@@ -168,16 +169,19 @@ internal sealed class MachineDiagnostics(CommandContext context)
             string repository = clone.Key.Repository;
             string path = clone.Key.Path;
             string[] identities = clone.Select(row => row.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            GitPushGuardHooks.Finding finding = command is null
-                ? new("unavailable", "the current command line's launch path is unknown")
-                : identities.Length != 1 ? UnboundGuard(path, identities.Length)
+            bool registered = clone.Any(row => row.Registered);
+            string resource = currentResources?[repository].SingleOrDefault()?.Id ?? repository;
+            GitPushGuardHooks.Finding finding = clone.Any(row => row.RemovalPending)
+                ? new("missing", "guard removal is pending. Retry vericairn changes guard --remove at the recorded path.")
+                : command is null ? new("unavailable", "the current command line's launch path is unknown")
+                : identities.Length != 1 ? UnboundGuard(path, resource, registered, identities.Length)
                 : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
             string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
             string detail = off is null ? finding.Detail
                 : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}). The declaration takes effect with CODE-99.";
             if (repair && model is not null && inventory is null && finding.State != "present")
                 detail += " Repair could not acquire the clone inventory lock.";
-            guards.Add(new(repository, path, clone.Any(row => row.Registered), off is null ? finding.State : "off", detail));
+            guards.Add(new(repository, path, registered, off is null ? finding.State : "off", detail));
         }
         return guards;
     }
@@ -191,9 +195,12 @@ internal sealed class MachineDiagnostics(CommandContext context)
         }
     }
 
-    private static GitPushGuardHooks.Finding UnboundGuard(string path, int identities) => identities > 1
+    private static GitPushGuardHooks.Finding UnboundGuard(string path, string resource, bool registered, int identities) => identities > 1
         ? new("unavailable", "the clone inventory has conflicting checkout identities")
-        : new(Directory.Exists(path) ? "missing" : "unavailable", "the clone inventory has no verified checkout identity. Enroll a verified clone at a new root.");
+        : new(Directory.Exists(path) ? "missing" : "unavailable",
+            "the clone inventory has no verified checkout identity. Re-enroll the recorded path with "
+            + (registered ? $"vericairn sources clone <recorded-path> --resource {resource}." :
+                $"vericairn changes guard --install <recorded-path> --repository {resource}."));
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {

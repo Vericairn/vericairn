@@ -553,14 +553,17 @@ the same checks, and its commit ends with the estate's required trailer lines, s
 clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
 `--repository <resource-id>` if more than one resource matches. With
 `--keep-existing`, the installer can retain an executable regular pre-push hook
-when the name `pre-push.before-vericairn` is free. The shim runs the verified saved
-hook beside it after the guard passes. On macOS and Linux, a retained hook must
-be a native executable to preserve its invocation. Git for Windows can also run
-a retained script. The clone's own hooks directory must be
-effective. Remove an overriding `core.hooksPath` before installing. A verified
-linked worktree shares its registered clone's guard when that clone's hooks
-directory is also effective for the worktree. If doctor reports a registration
-without a verified checkout identity, enroll a verified clone at a new root.
+when the name `pre-push.before-vericairn` is free. After the guard passes, it
+runs the verified saved copy of the script or native hook with Git's arguments,
+ref input, and inherited environment. The hook sees the saved copy's path as its
+own name. Adapt hooks that depend on their own name or location. The clone's
+own hooks directory must be effective. Remove an overriding `core.hooksPath`
+before installing. A verified linked worktree shares its registered clone's
+guard when that clone's hooks directory is also effective for the worktree. If doctor reports a registration
+without a verified checkout identity, rerun
+`sources clone <recorded-path> --resource <resource-id>` at the recorded root.
+Enrollment verifies repository provenance and pins the checkout and Git
+administration before it updates the hook or the registration.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
@@ -572,18 +575,25 @@ no operation record. Use `changes push` for an exact, recorded checked push.
 
 `vericairn doctor` and `doctor --json` report the hook status of every known clone,
 including registrations that a newer checkout replaced. Doctor can finish an
-interrupted replacement of a verified managed hook. `doctor --repair-guard`
-updates a stale launcher path in a verified shim with the current contract and
-preserves foreign hooks. An older shim format requires manual recovery.
+interrupted replacement of a verified managed hook. If source enrollment was
+interrupted, rerun the original enrollment command at the same checkout with
+the same resource and options so the source registration can finish. If the
+interruption happened before the staging file's identity was saved, enrollment
+leaves the unverified file for manual recovery.
+`doctor --repair-guard` updates a verified shim with a stale launcher or a
+recognized prior contract. It preserves foreign hooks. An unrecognized older
+shim format requires manual recovery.
 
 Use the recorded clone root with `changes guard --remove <path>`. The command
-accepts verified system path aliases and checks the recorded checkout and its
-Git administration before restoring a retained hook. An unknown path is refused.
+accepts verified system path aliases, refuses ambiguous paths containing a
+parent component (`..`), and checks the recorded checkout and its Git
+administration before restoring a retained hook. An unknown path is refused.
 A redirected or unreadable recorded path stays tracked and is reported as stale
 or unreadable. If the managed shim is missing and the saved hook remains, the
 entry stays tracked for recovery. When an additional clone's path is gone,
-removal can clear its inventory entry. A registered clone stays visible to doctor
-after removal.
+removal can clear its inventory entry. If removal stopped after restoring the
+hook, retry the same removal command to finish the inventory update. A
+registered clone stays visible to doctor after removal.
 
 Managed agent workspaces refuse every push through a separate guard and emit
 `workspace.guard-changed` at settlement if the hook, setting, or effective Git

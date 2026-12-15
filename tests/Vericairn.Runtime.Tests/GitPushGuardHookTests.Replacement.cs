@@ -3,6 +3,8 @@
 
 using System.Diagnostics;
 using Vericairn.Adapters.Git;
+using Vericairn.Records.Estate;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -12,6 +14,10 @@ public sealed partial class GitPushGuardHookTests
     private const string ReplacementChildStep = "VERICAIRN_TEST_GUARD_REPLACEMENT_STEP";
     private const string ReplacementChildRepair = "VERICAIRN_TEST_GUARD_REPLACEMENT_REPAIR";
     private const string ReplacementChildKeep = "VERICAIRN_TEST_GUARD_REPLACEMENT_KEEP";
+    private const string ReplacementChildRegister = "VERICAIRN_TEST_GUARD_REPLACEMENT_REGISTER";
+    private const string SourceResource = "repository-current";
+    private const string GuardRepository = "repository";
+    private const string Staging = "pre-push.vericairn-staging";
     private const string Intent = "pre-push.vericairn-intent";
     private const string Parked = "pre-push.vericairn-parked";
 
@@ -94,6 +100,106 @@ public sealed partial class GitPushGuardHookTests
         Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
     }
 
+    [Theory]
+    [InlineData("staging")]
+    [InlineData("stage-opened")]
+    [InlineData("staged")]
+    [InlineData("intent")]
+    [InlineData("preserved")]
+    [InlineData("published")]
+    [InlineData("registering")]
+    [InlineData("registered")]
+    [InlineData("cleaned")]
+    public void KilledEnrollmentRetainsTheCheckpointUntilSourceRegistrationCompletes(string step)
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var prior = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        GitPushGuardHooks.Location old = GitPushGuardHooks.Locate(prior.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        string launcher = Path.Combine(probe.Root, "new launcher");
+        string inventoryPath = Path.Combine(probe.Root, "clones.json");
+        (string remote, string address) = RetainedHook(hook, "exit 0", "prior hook");
+        byte[] original = File.ReadAllBytes(hook);
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        using (var initial = new RepositoryClones.Inventory(inventoryPath))
+            initial.Register(SourceResource, old.Root, GuardRepository, old.Identity);
+
+        InterruptReplacement(probe, repair: false, step, () =>
+        {
+            Assert.Equal(0, Hook(probe.Repository, Path.Combine(probe.Repository, "README.md"), remote, address).ExitCode);
+            Assert.True(File.Exists(Path.Combine(clone.Hooks, Staging)));
+        }, keepExisting: true, register: true);
+
+        bool registered = step is "registered" or "cleaned";
+        Assert.Equal("missing", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [launcher], repair: true).State);
+        Assert.True(File.Exists(Path.Combine(clone.Hooks, Staging)));
+        if (step != "staging")
+            Assert.True(File.Exists(Path.Combine(clone.Hooks, Intent)));
+
+        using (var inventory = new RepositoryClones.Inventory(inventoryPath))
+        {
+            Assert.Equal(registered ? clone.Root : old.Root, Assert.Single(inventory.Known(), row => row.Registered).Path);
+            Assert.Equal(registered ? old.Root : clone.Root, Assert.Single(inventory.Known(), row => !row.Registered).Path);
+            Assert.Throws<ProviderRefusedException>(() => GitPushGuardHooks.Install(clone, probe.Root, GuardRepository,
+                [launcher], keepExisting: true, publish: () => Assert.Fail("A different registration cannot complete enrollment."),
+                registration: "another-resource"));
+            RegisterGuard(inventory, clone, probe.Root, launcher);
+            Assert.Equal(clone.Root, Assert.Single(inventory.Known(), row => row.Registered).Path);
+            Assert.Equal(old.Root, Assert.Single(inventory.Known(), row => !row.Registered).Path);
+        }
+
+        Assert.Equal("present", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [launcher], repair: false).State);
+        Assert.Equal(0, Hook(probe.Repository, Path.Combine(probe.Repository, "README.md"), remote, address).ExitCode);
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Staging)));
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
+        Assert.Empty(Directory.EnumerateFiles(clone.Hooks, ".vericairn-guard-*"));
+        GitPushGuardHooks.Remove(clone, probe.Root, GuardRepository);
+        Assert.Equal(original, File.ReadAllBytes(hook));
+    }
+
+    [Fact]
+    public void KilledEnrollmentOfAnAlreadyGuardedCloneCanFinishSourceRegistration()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var prior = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string launcher = Path.Combine(probe.Root, "new launcher");
+        string inventoryPath = Path.Combine(probe.Root, "clones.json");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        GitPushGuardHooks.Install(clone, probe.Root, GuardRepository, [launcher], keepExisting: true);
+        GitPushGuardHooks.Location old = GitPushGuardHooks.Locate(prior.Repository);
+        using (var initial = new RepositoryClones.Inventory(inventoryPath))
+        {
+            initial.Register(SourceResource, old.Root, GuardRepository, old.Identity);
+            initial.TrackGuard(GuardRepository, clone.Root, clone.Identity);
+        }
+
+        InterruptReplacement(probe, repair: false, "registering", () =>
+        {
+            Assert.True(File.Exists(Path.Combine(clone.Hooks, Intent)));
+            Assert.Equal(0, Hook(probe.Repository, Path.Combine(probe.Repository, "README.md")).ExitCode);
+        }, keepExisting: true, register: true);
+
+        Assert.Equal("missing", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [launcher], repair: false).State);
+        Assert.True(File.Exists(Path.Combine(clone.Hooks, Intent)));
+        using var inventory = new RepositoryClones.Inventory(inventoryPath);
+        Assert.Equal(old.Root, Assert.Single(inventory.Known(), row => row.Registered).Path);
+        RegisterGuard(inventory, clone, probe.Root, launcher);
+        Assert.Equal(clone.Root, Assert.Single(inventory.Known(), row => row.Registered).Path);
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
+    }
+
+    private static void RegisterGuard(RepositoryClones.Inventory inventory, GitPushGuardHooks.Location clone,
+        string estate, string launcher, Action<string>? checkpoint = null)
+    {
+        GitPushGuardHooks.CheckInstall(clone, estate, GuardRepository, keepExisting: true, registration: SourceResource);
+        inventory.TrackGuard(GuardRepository, clone.Root, clone.Identity);
+        GitPushGuardHooks.Install(clone, estate, GuardRepository, [launcher], keepExisting: true,
+            publish: () => inventory.Register(SourceResource, clone.Root, GuardRepository, clone.Identity),
+            checkpoint: checkpoint, registration: SourceResource);
+    }
+
     [Fact]
     public void CleanupPreservesAReplacementAtTheParkedNameForRecovery()
     {
@@ -138,13 +244,19 @@ public sealed partial class GitPushGuardHookTests
         }
         if (Environment.GetEnvironmentVariable(ReplacementChildRepair) == "1")
             GitPushGuardHooks.Probe(repository, root, "repository", [launcher], repair: true, checkpoint: Checkpoint);
+        else if (Environment.GetEnvironmentVariable(ReplacementChildRegister) == "1")
+        {
+            using var inventory = new RepositoryClones.Inventory(Path.Combine(root, "clones.json"));
+            RegisterGuard(inventory, GitPushGuardHooks.Locate(repository), root, launcher, Checkpoint);
+        }
         else
             GitPushGuardHooks.Install(GitPushGuardHooks.Locate(repository), root, "repository", [launcher],
                 keepExisting: Environment.GetEnvironmentVariable(ReplacementChildKeep) == "1", checkpoint: Checkpoint);
         Assert.Fail("The parent must terminate the child at the selected checkpoint.");
     }
 
-    private static void InterruptReplacement(RepositoryProgramProbe probe, bool repair, string step, Action whileStopped, bool keepExisting = false)
+    private static void InterruptReplacement(RepositoryProgramProbe probe, bool repair, string step, Action whileStopped,
+        bool keepExisting = false, bool register = false)
     {
         var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add(typeof(GitPushGuardHookTests).Assembly.Location);
@@ -154,6 +266,7 @@ public sealed partial class GitPushGuardHookTests
         info.Environment[ReplacementChildStep] = step;
         info.Environment[ReplacementChildRepair] = repair ? "1" : "0";
         info.Environment[ReplacementChildKeep] = keepExisting ? "1" : "0";
+        info.Environment[ReplacementChildRegister] = register ? "1" : "0";
         using Process child = Process.Start(info)!;
         Task<string> output = child.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> errors = child.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
