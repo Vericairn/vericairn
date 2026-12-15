@@ -14,7 +14,8 @@ public sealed partial class ShellViewModel
     /// <summary>From 0.9.4 (OPS-24): opens the reviewed list of every ready operator item, as vericairn operator act --ready lists it.</summary>
     public Task<OperatorActDocument?> OpenOperatorActAsync(CancellationToken cancellationToken = default) => RunCommandAsync("Open Operator act", async token =>
     {
-        OperatorActDocument page = Documents.OfType<OperatorActDocument>().FirstOrDefault() ?? new OperatorActDocument(() => connection?.Api, () => ActingPrincipalId);
+        OperatorActDocument page = Documents.OfType<OperatorActDocument>().FirstOrDefault() ?? new OperatorActDocument(
+            () => connection?.Api, () => ActingPrincipalId, by => HeldPreviewAccess(by).Restriction);
         await page.RefreshAsync(token).ConfigureAwait(true);
         if (HomeSelected) { SelectedRegion = Regions.First(r => r.Name == "Work"); }
         Inspector = "The operator items whose command is ready, each with what its signature records. Unselect any to leave it waiting or dismiss a request with your reason; the rest sign in one act on your own device, under one presence check where presence sessions apply.";
@@ -30,16 +31,18 @@ public sealed partial class ShellViewModel
     public Task<TextDocument?> OpenHeldEffectAsync(OperatorEffectStopRow row, CancellationToken cancellationToken = default) =>
         RunCommandAsync<TextDocument?>("Open exact effect review", async token =>
         {
-            if (!row.CanOpen || SelectedDocument is not OperatorActDocument act || !act.EffectStops.Contains(row)
-                || ActingPrincipalId is not { } by || act.By != by || connection?.Api is not { } api)
+            if (row.Item.LocalPreviewAvailable != true || SelectedDocument is not OperatorActDocument act || !act.EffectStops.Contains(row)
+                || act.By is not { } by || connection?.Api is not { } api)
                 return null;
 
-            using VericairnClient? signed = api is VericairnClient && connection is not PairedEstateConnection ? SignedDesktopClient(api, by) : null;
-            OperatorActListResponse answer = signed is not null
-                ? await Task.Run(() => signed.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token), token).ConfigureAwait(true)
-                : api is VericairnClient
-                    ? new(by, [], new("denied", "Select the addressed operator's admitted device in Workbench on the runtime's Mac to open the exact effect review.", []))
-                    : await api.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
+            (DeviceRequestSigner? signer, string? restriction) = HeldPreviewAccess(by);
+            if (restriction is not null)
+            {
+                row.SetPreviewRestriction(restriction);
+                return null;
+            }
+            using VericairnClient? signed = api is VericairnClient runtime && signer is not null ? new(runtime.Endpoint, signer) : null;
+            OperatorActListResponse answer = await (signed ?? api).OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
             if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act) return null;
             string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject
                 && review.Rendering.ValueKind == JsonValueKind.Object
@@ -50,6 +53,28 @@ public sealed partial class ShellViewModel
             Open(page);
             return page;
         }, cancellationToken);
+
+    private (DeviceRequestSigner? Signer, string? Restriction) HeldPreviewAccess(string? by)
+    {
+        if (connection is PairedEstateConnection)
+            return (null, "On the runtime's desktop, open the exact effect review in Workbench's Operator act.");
+        if (by is null || ActingPrincipalId != by)
+            return (null, "Select the addressed operator and refresh Operator act to open the exact effect review.");
+        if (connection?.Api is not { } api)
+            return (null, "Reconnect to the runtime to open the exact effect review.");
+        if (api is not VericairnClient) return (null, null);
+        if (SelectedActing is { HeldHere: true } device && device.Principal == by
+            && device.Admission.StartsWith("admitted", StringComparison.OrdinalIgnoreCase)
+            && DeviceRequestSigner.Find(device.Id) is { } signer)
+            return (signer, null);
+
+        return (null, "Select the addressed operator's admitted device in Workbench on the runtime's desktop to open the exact effect review.");
+    }
+
+    private void RefreshHeldPreviewAccess()
+    {
+        foreach (OperatorActDocument act in Documents.OfType<OperatorActDocument>()) act.RefreshEffectPreviewAccess();
+    }
 
     /// <summary>Signs the reviewed act, following the runtime's presence notices while it signs.</summary>
     public Task SignOperatorActAsync(OperatorActDocument? page, CancellationToken cancellationToken = default) =>

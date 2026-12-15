@@ -10,6 +10,16 @@ public sealed record PushPlan(string Branch, string Target, string Head, string 
     public string Range => Base + ".." + Head;
 }
 
+/// <summary>A checked push stop that the Software Domain Pack can inspect without preparing a dispatch.</summary>
+public sealed record PushReviewRequest(IPushAdapter? Adapter, string? Directory, string Destination, string Branch,
+    string Target, string Head, string? Worktree, IReadOnlyList<PushReviewBasis> Bases);
+
+/// <summary>A previously recorded push that may supply the checked range's base.</summary>
+public sealed record PushReviewBasis(string Operation, string Head);
+
+/// <summary>Read-only observations and exact outgoing text for a push review.</summary>
+public sealed record PushReviewInspection(PushPlan Plan, string? ReceiverIdentity, string Text);
+
 /// <summary>A scan's portable facts. There is deliberately no place for findings, matched text or process output.</summary>
 public sealed record SecretScan(string Tool, string Version, string Range, string Verdict, int? FindingCount)
 {
@@ -77,10 +87,6 @@ public interface IPushAdapter
         worktree is null ? Prepare(directory, remote, branch, target, head, recorded)
             : throw new ProviderRefusedException("The push adapter cannot verify a checkout in a worktree of the registered clone; nothing was pushed.");
 
-    /// <summary>Prepares a reviewed push and distinguishes observed drift from an ordinary refusal.</summary>
-    PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree,
-        bool reviewed) => Prepare(directory, remote, branch, target, head, recorded, worktree);
-
     /// <summary>Rechecks the exact plan, scan and worktree checkout before pushing from the registered clone's objects.</summary>
     void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
     {
@@ -103,34 +109,18 @@ public interface IPushAdapter
         Push(directory, remote, plan, scan, recorded, worktree);
     }
 
-    /// <summary>Dispatches an approval pinned to this receiving repository and its observed refs.</summary>
-    /// <remarks>The receiver must enforce both ref expectations during the update to the identified repository.</remarks>
-    void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        string destinationIdentity, Action dispatch) =>
-        throw new ProviderRefusedException("The push adapter cannot bind the reviewed repository identity to its update.");
-
     /// <summary>Resolves the actual repository endpoint the adapter will observe and send to.</summary>
     string ResolveDestination(string remote) => remote;
-
-    /// <summary>Reports a known route hold before preparing a reviewed push.</summary>
-    string? ReviewedPushProblem(string remote) => null;
-
-    /// <summary>Whether this adapter can carry a reviewed push to the specified receiver.</summary>
-    bool SupportsReviewedPush(string directory, string remote) => false;
-
-    /// <summary>Whether the receiver supports the exact reviewed update.</summary>
-    bool SupportsReviewedPush(string directory, string remote, PushPlan plan) => SupportsReviewedPush(directory, remote);
-
-    /// <summary>Identifies the actual receiving repository independently of its address.</summary>
-    string IdentifyDestination(string directory, string remote) =>
-        throw new ProviderRefusedException("The push adapter cannot verify the receiving repository identity.");
 
     /// <summary>The remote branch's current head, or null when it does not exist.</summary>
     string? Observe(string directory, string remote, string branch);
 
-    /// <summary>Reads a branch only from the verified receiving repository.</summary>
-    string? Observe(string directory, string remote, string branch, string destinationIdentity) =>
-        throw new ProviderRefusedException("The push adapter cannot bind observation to the original receiving repository.");
+    /// <summary>
+    /// Inspects a held push's exact outgoing material without preparing a dispatch, transferring objects or changing any ref.
+    /// Returns null if the adapter cannot provide that evidence.
+    /// </summary>
+    PushReviewInspection? InspectOutgoing(string directory, string destination, string branch, string target, string head,
+        IReadOnlyList<string> recorded, string? worktree) => null;
 
     /// <summary>
     /// Renders the complete ordered outgoing commits and their payload for a prepared push, excluding ancestry already held by
@@ -174,6 +164,3 @@ public interface IPushAdapter
 
 /// <summary>The final preparation found that the approved material moved and sent no effect.</summary>
 public sealed class PushPreparationChangedException(string message, Exception? cause = null) : Exception(message, cause);
-
-/// <summary>A hosted handoff cannot establish that the checked target stayed pinned.</summary>
-public sealed class PushOutcomeUncertainException(string message) : ProviderUncertainException(message);

@@ -219,9 +219,9 @@ public sealed partial class RemoteViewModel
 
     private static string EffectStopLabel(OperatorHeldItem item)
     {
-        bool preview = item.Hold == OperatorHeldItem.EffectReview && item.LocalPreviewAvailable == true;
+        bool preview = item.LocalPreviewAvailable == true;
         var text = new StringBuilder($"{item.Title}\nRequest {item.Subject.Id} at {item.Subject.Hash}\n{item.Reason}");
-        if (preview) text.Append("\nOn the runtime's Mac, open the exact effect review in Workbench's Operator act");
+        if (preview) text.Append("\nOn the runtime's desktop, open the exact effect review in Workbench's Operator act");
         if (!string.IsNullOrWhiteSpace(item.Clears))
             text.Append(preview ? ", or run\n" : "\nOn the runtime's Mac, run\n").Append(item.Clears);
         else if (preview)

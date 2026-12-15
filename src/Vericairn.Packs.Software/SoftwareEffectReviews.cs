@@ -12,7 +12,7 @@ public static class SoftwareEffectReviews
     public static void Register(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
-        registry.RegisterIfAbsent(new PushEffectReview(registry));
+        registry.RegisterIfAbsent(new PushEffectReview());
         registry.RegisterIfAbsent(new OpeningEffectReview());
     }
 }

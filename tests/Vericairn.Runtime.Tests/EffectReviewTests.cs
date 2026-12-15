@@ -87,8 +87,11 @@ public sealed class EffectReviewTests
         Assert.Null(Render(draft));
     }
 
-    [Fact]
-    public void BookPreparationDriftDurablyInvalidatesApprovalAndTheReplacementDispatchConsumesItsApproval()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InterruptedBookReplacementHidesTheOldRenderingUntilTheSharedLifecycleRecordsNewPins(bool approved, bool blockReplacement)
     {
         using var estate = new TestEstate(3);
         string by = estate.OperatorId;
@@ -103,90 +106,122 @@ public sealed class EffectReviewTests
         using var before = EstateService.Open(estate.Root);
         before.Providers = providers;
         using var signer = new WritePresenceSigner(estate, before, "desktop", charterPresence: null);
-        JsonObject firstPins = Assert.IsType<JsonObject>(before.PreparePackEffect(pack.Action, original).Pins);
-        Assert.Equal(ContentHash.Sha256(Encoding.UTF8.GetBytes(original.Manuscript)), firstPins["manuscript"]!.GetValue<string>());
-        (RecordEnvelope firstStop, RecordEnvelope firstRequest) = WriteBookStop(estate, firstPins);
-        RecordEnvelope firstApproval = ApproveBook(before, firstRequest, signer, original);
-        Assert.Equal(firstApproval.Reference, before.CurrentOutwardStopApproval(before.Session.Load(), firstStop, by)?.Reference);
+        CancellationToken token = TestContext.Current.CancellationToken;
 
-        EffectReviewPreparation fresh = before.PreparePackEffect(pack.Action, revised);
-        JsonObject revisedPins = Assert.IsType<JsonObject>(fresh.Pins);
-        Assert.False(EstateService.EffectPinsMatch(firstStop, revisedPins));
-        Assert.Throws<ProviderRefusedException>(() =>
-            before.DispatchReviewedEffect(firstStop, firstApproval.Reference, by, fresh, authorize => authorize(),
-                () => Assert.Fail("Changed preparation reached dispatch.")));
+        (RecordEnvelope? operation, Problem held) = HoldBook(before, by, pack.Action, original);
+        Assert.Equal("operation.exposure", held.Code);
+        RecordEnvelope firstStop = Assert.IsType<RecordEnvelope>(operation);
+        RecordEnvelope firstRequest = RequestFor(before, firstStop);
+        Assert.Equal(ContentHash.Sha256(Encoding.UTF8.GetBytes(original.Manuscript)),
+            firstStop.Body.GetProperty("target").GetProperty("manuscript").GetString());
+        OperatorActListResponse first = await Preview(before, firstRequest);
+        Assert.Contains(original.Manuscript, Assert.IsType<OperatorHeldReview>(first.ExactReview).Rendering.GetRawText(), StringComparison.Ordinal);
+        RecordEnvelope? approval = approved ? ApproveBook(before, firstRequest, signer, original) : null;
+        Assert.Equal(approval?.Reference, before.CurrentOutwardStopApproval(before.Session.Load(), firstStop, by)?.Reference);
+        Assert.Equal(approved ? OperatorHeldItem.EffectResume : OperatorHeldItem.EffectReview, Held(before, firstRequest).Hold);
+
+        int interruptions = 0;
+        before.BeforeValidatingRecords = records =>
+        {
+            if (!records.Any(record => record.Envelope is { Type: "operation" } candidate
+                && (blockReplacement ? candidate.Supersedes is null
+                    && EstateModel.BodyString(candidate, "identity") == EffectStopIdentity.Replacement(EffectStopIdentity.Base(firstStop), firstStop.Id)
+                    : candidate.Supersedes == firstStop.Id))) return;
+
+            interruptions++;
+            throw new IOException("The signed effect record could not be stored.");
+        };
+        (RecordEnvelope? interrupted, Problem failed) = HoldBook(before, by, pack.Action, revised, firstStop);
+        Assert.Null(interrupted);
+        Assert.Equal("refused", failed.Code);
+        Assert.Equal(1, interruptions);
+        RecordEnvelope duringInterruption = before.Session.Load().Latest(firstStop);
+        if (blockReplacement)
+        {
+            Assert.Equal("known-failure", EstateModel.BodyString(duringInterruption, "status"));
+            Assert.True(EffectReviewPolicy.ApprovalInvalidated(duringInterruption));
+        }
+        else Assert.Equal(firstStop.Reference, duringInterruption.Reference);
         before.Dispose();
 
         using var restarted = EstateService.Open(estate.Root);
         restarted.Providers = providers;
         restarted.KeyStores = before.KeyStores;
-        EstateModel afterRestart = restarted.Session.Load();
-        RecordEnvelope invalidated = afterRestart.Latest(firstStop);
+        OperatorHeldItem blocked = Held(restarted, firstRequest);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, blocked.Hold);
+        Assert.Contains("invalidated", blocked.Reason, StringComparison.Ordinal);
+        Assert.False(blocked.LocalPreviewAvailable ?? false);
+        Assert.Null((await Preview(restarted, firstRequest)).ExactReview);
+        Assert.Null(restarted.CurrentOutwardStopApproval(restarted.Session.Load(), firstStop, by));
+        if (!approved)
+            Assert.Contains("invalidated", restarted.OperatorRequestDone(firstRequest.Id, new(by, Expected: firstRequest.ComputedHash)).Problem!.Message,
+                StringComparison.Ordinal);
+
+        (RecordEnvelope? replacementRecord, Problem stillHeld) = HoldBook(restarted, by, pack.Action, revised, firstStop);
+        Assert.Equal("operation.exposure", stillHeld.Code);
+        RecordEnvelope replacement = Assert.IsType<RecordEnvelope>(replacementRecord);
+        RecordEnvelope request = RequestFor(restarted, replacement);
+        EstateModel model = restarted.Session.Load();
+        RecordEnvelope invalidated = model.Latest(firstStop);
         Assert.Equal("known-failure", EstateModel.BodyString(invalidated, "status"));
         Assert.True(EffectReviewPolicy.ApprovalInvalidated(invalidated));
         Assert.Null(EstateModel.BodyString(invalidated, "dispatchedAt"));
-        EffectReviewPreparation restored = restarted.PreparePackEffect(pack.Action, original);
-        Assert.True(EstateService.EffectPinsMatch(firstStop, restored.Pins));
-        Assert.Null(restarted.CurrentOutwardStopApproval(afterRestart, firstStop, by));
-        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() =>
-            restarted.DispatchReviewedEffect(firstStop, firstApproval.Reference, by, restored, authorize => authorize(),
-                () => Assert.Fail("The invalidated approval reached dispatch.")));
-        Assert.Contains("invalidated", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(firstStop.Id, replacement.Body.GetProperty("target").GetProperty("effectPredecessor").GetString());
+        Assert.Equal(firstStop.ComputedHash, replacement.Body.GetProperty("target").GetProperty("effectPredecessorHash").GetString());
+        Assert.Equal(replacement.Reference, EffectStopIdentity.Latest(model, EffectStopIdentity.Base(firstStop), firstStop).Reference);
+        Assert.Null((await Preview(restarted, firstRequest)).ExactReview);
 
-        (RecordEnvelope replacement, RecordEnvelope request) = WriteBookStop(estate, revisedPins, firstStop);
-        EffectReviewPreparation prepared = restarted.PreparePackEffect(pack.Action, revised);
-        Assert.True(EstateService.EffectPinsMatch(replacement, prepared.Pins));
-        JsonObject incomplete = prepared.Pins!.DeepClone().AsObject();
-        Assert.True(incomplete.Remove("manuscript"));
-        Assert.False(EstateService.EffectPinsMatch(replacement, incomplete));
-        RecordEnvelope approval = ApproveBook(restarted, request, signer, revised);
-        Assert.NotEqual(firstApproval.Reference, approval.Reference);
+        OperatorActListResponse fresh = await Preview(restarted, request);
+        OperatorHeldReview latest = Assert.IsType<OperatorHeldReview>(fresh.ExactReview);
+        Assert.Equal(replacement.ComputedHash, latest.Effect.Hash);
+        Assert.Contains(revised.Manuscript, latest.Rendering.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(original.Manuscript, latest.Rendering.GetRawText(), StringComparison.Ordinal);
+        Assert.Null(restarted.CurrentOutwardStopApproval(model, replacement, by));
+        RecordEnvelope replacementApproval = ApproveBook(restarted, request, signer, revised);
+        Assert.NotEqual(approval?.Reference, replacementApproval.Reference);
 
-        int published = 0;
-        restarted.DispatchReviewedEffect(replacement, approval.Reference, by, prepared, authorize =>
+        OperatorHeldItem Held(EstateService service, RecordEnvelope request) =>
+            Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+
+        async Task<OperatorActListResponse> Preview(EstateService service, RecordEnvelope request)
         {
-            authorize();
-            Assert.Equal("dispatched", EstateModel.BodyString(restarted.Session.Load().Latest(replacement), "status"));
-            published++;
-        }, RecordDispatch);
-
-        Assert.Throws<ProviderRefusedException>(() =>
-            restarted.DispatchReviewedEffect(replacement, approval.Reference, by, prepared, authorize => authorize(), RecordDispatch));
-        Assert.Equal(1, published);
-
-        void RecordDispatch()
-        {
-            JsonObject body = JsonNode.Parse(replacement.Body.GetRawText())!.AsObject();
-            body["status"] = "dispatched";
-            body["dispatchedAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
-            WriteOutcome recorded = restarted.NewRecord(new("operation", by, JsonSerializer.SerializeToElement(body), Supersedes: replacement.Id));
-            Assert.True(recorded.Ok, recorded.Problem?.Message);
+            using var local = service.ForLocalSocketRequest();
+            using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
+            return await service.OperatorHeldReviewAsync(by, request.Id, token);
         }
     }
 
-    private static (RecordEnvelope Stop, RecordEnvelope Request) WriteBookStop(TestEstate estate, JsonObject pins, RecordEnvelope? earlier = null)
+    private static (RecordEnvelope? Operation, Problem Problem) HoldBook(EstateService service, string by, string action,
+        PaperbackEdition edition, RecordEnvelope? replacing = null) =>
+        service.RecordHeldEffect(by, null, BookIntent(action), "Book distribution",
+            () => service.PreparePackEffect(action, edition), replacing);
+
+    private static RecordEnvelope RequestFor(EstateService service, RecordEnvelope operation) =>
+        Assert.Single(service.Session.Load().Current("operator-request"), current => current.Subject == operation.Reference);
+
+    private static JsonObject BookIntent(string action) => new()
+    {
+        ["provider"] = "book-distribution",
+        ["action"] = action,
+        ["identity"] = "evening-at-the-lighthouse:paperback",
+        ["intent"] = "Publish the paperback edition.",
+        ["status"] = "not-started",
+        ["target"] = new JsonObject(),
+        ["evidence"] = new JsonArray(),
+        ["exposure"] = JsonSerializer.SerializeToNode(new
+        {
+            verdict = "stop", code = "operation.exposure",
+            facts = new[] { new { kind = "holds", name = "manuscript", source = "Paperback edition", state = "present" } },
+        }),
+    };
+
+    private static (RecordEnvelope Stop, RecordEnvelope Request) WriteBookStop(TestEstate estate, JsonObject pins)
     {
         string by = estate.OperatorId;
-        const string identity = "evening-at-the-lighthouse:paperback";
         const string action = "Review the exact paperback manuscript.";
-        var target = new JsonObject();
-        EstateService.PinEffectReview(target, new(pins));
-        if (earlier is not null) EffectStopIdentity.PinPredecessor(earlier, target);
-        RecordEnvelope operation = estate.Add("operation", by, JsonSerializer.Serialize(new
-        {
-            provider = "book-distribution",
-            action = "publish-book-edition",
-            identity = earlier is null ? identity : EffectStopIdentity.Replacement(identity, earlier.Id),
-            intent = "Publish the paperback edition.",
-            status = "not-started",
-            target,
-            evidence = Array.Empty<object>(),
-            exposure = new
-            {
-                verdict = "stop", code = "operation.exposure",
-                facts = new[] { new { kind = "holds", name = "manuscript", source = "Paperback edition", state = "present" } },
-            },
-        }));
+        JsonObject intent = BookIntent("publish-book-edition");
+        EstateService.PinEffectReview(intent["target"]!.AsObject(), new(pins));
+        RecordEnvelope operation = estate.Add("operation", by, intent.ToJsonString());
         RecordEnvelope request = estate.Add("operator-request", by, JsonSerializer.Serialize(new
         {
             to = by,

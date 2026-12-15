@@ -47,6 +47,25 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void AStoppedStandalonePushFetchesAHeldGuideWithoutAnApprovalCommand()
+    {
+        using var fixture = new StoppedChangeFixture();
+        string folder = Path.Combine(fixture.Service.Session.Root, "held-request-kit");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Session.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        string guide = File.ReadAllText(Path.Combine(folder, "guide.md"));
+        Assert.Contains("## Held", guide, StringComparison.Ordinal);
+        Assert.Contains("0.9.8", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator dismiss", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public void AMissingObjectWritesNothing()
     {
         using var f = new OperatorCloseFixture();

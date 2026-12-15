@@ -532,49 +532,6 @@ public sealed class PushProviderTests
     }
 
     [Theory]
-    [InlineData("moved")]
-    [InlineData("move-and-return")]
-    [InlineData("precondition-rejected")]
-    [InlineData("unknown")]
-    public void ReviewedHostedPushHoldsBeforeTransportEvenWhenReadbackCouldMatch(string providerBehavior)
-    {
-        const string destination = "https://example.invalid/widget";
-        var scripted = new RecordedGit { ReviewedProviderBehavior = providerBehavior };
-        var adapter = new GitPushAdapter(scripted.Run);
-        string directory = Path.GetTempPath();
-        PushPlan plan = adapter.Prepare(directory, destination, "work/change", "main", Head);
-        scripted.Calls.Clear();
-        int handoffs = 0;
-
-        ProviderRefusedException held = Assert.Throws<ProviderRefusedException>(() => adapter.PushReviewed(directory, destination, plan,
-            new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, destination, () => handoffs++));
-
-        Assert.Contains("provider-enforced target fence", held.Message, StringComparison.Ordinal);
-        Assert.Equal(0, handoffs);
-        Assert.Empty(scripted.Calls);
-        Assert.False(adapter.SupportsReviewedPush(directory, destination));
-        Assert.False(adapter.SupportsReviewedPush(directory, destination, plan));
-    }
-
-    [Theory]
-    [InlineData("https://example.invalid/widget")]
-    [InlineData("fixture-provider-repository-id")]
-    public void HostedAddressCannotVerifyIdentityOrAuthoritativelyReconcile(string claimedIdentity)
-    {
-        const string destination = "https://example.invalid/widget";
-        var scripted = new RecordedGit();
-        var adapter = new GitPushAdapter(scripted.Run);
-        string directory = Path.GetTempPath();
-
-        Assert.Throws<ProviderRefusedException>(() => adapter.IdentifyDestination(directory, destination));
-        ProviderRefusedException held = Assert.Throws<ProviderRefusedException>(
-            () => adapter.Observe(directory, destination, "work/change", claimedIdentity));
-
-        Assert.Contains("original hosted receiving repository cannot be verified", held.Message, StringComparison.Ordinal);
-        Assert.Empty(scripted.Calls);
-    }
-
-    [Theory]
     [InlineData("http://example.invalid/widget")]
     [InlineData("ssh://example.invalid/widget")]
     [InlineData("git@example.invalid:widget")]
@@ -647,20 +604,6 @@ public sealed class PushProviderTests
         Assert.Throws<ProviderRefusedException>(() => adapter.Push(Path.GetTempPath(), "https://example.invalid/widget", plan, new("scanner", "1.0.0", plan.Range, "passed", 0), []));
     }
 
-    [Fact]
-    public void AdapterWithoutIdentityBoundOperationsCannotActOnAnAddress()
-    {
-        const string destination = "https://example.invalid/widget";
-        IPushAdapter adapter = new OlderAdapter();
-        string directory = Path.GetTempPath();
-
-        Assert.Throws<ProviderRefusedException>(() => adapter.IdentifyDestination(directory, destination));
-        Assert.Throws<ProviderRefusedException>(() => adapter.Observe(directory, destination, "work/change", destination));
-        Assert.Throws<ProviderRefusedException>(() => adapter.PushReviewed(directory, destination, Plan,
-            new("scanner", "1.0.0", Plan.Range, "passed", 0), [], null, destination,
-            () => Assert.Fail("The adapter dispatched without a repository identity bound to its update.")));
-    }
-
     private sealed class OlderAdapter : IPushAdapter
     {
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) => new(branch, target, head, head, head, Basis);
@@ -716,9 +659,6 @@ public sealed class PushProviderTests
         internal bool Divergent { get; set; }
         internal bool Shallow { get; set; }
         internal bool RedirectPush { get; set; }
-        internal string? ReviewedProviderBehavior { get; init; }
-        private bool pushed;
-        private string hostedTargetHead = Basis;
         internal bool FollowedRedirect { get; private set; }
         internal string? Moved { get; set; }
         internal string Settings { get; set; } = string.Empty;
@@ -737,9 +677,6 @@ public sealed class PushProviderTests
             if (args.Contains("ls-remote"))
             {
                 bool target = args[^1] == "refs/heads/main";
-                if (target && pushed)
-                    return Success(hostedTargetHead + "\t" + args[^1] + "\n");
-                if (!target && pushed) return Success(Head + "\t" + args[^1] + "\n");
                 if (!target && NewBranch) return Success();
                 return Success((Moved == (target ? "target" : "remote") ? PushProviderTests.Moved : Basis) + "\t" + args[^1] + "\n");
             }
@@ -748,16 +685,6 @@ public sealed class PushProviderTests
             if (args.Contains("cat-file") && args.Contains("-e")) return Success();
             if (args.Contains("push"))
             {
-                if (ReviewedProviderBehavior is { } behavior)
-                {
-                    if (behavior == "precondition-rejected")
-                        return new(ProcessOutcome.Exited, true, 1, "", "provider rejected the ref precondition");
-                    if (behavior is "moved" or "move-and-return") hostedTargetHead = PushProviderTests.Moved;
-                    pushed = true;
-                    if (behavior == "move-and-return") hostedTargetHead = Basis;
-                    if (behavior == "unknown") return new(ProcessOutcome.TimedOut, true, null, "", "");
-                    return Success(" \t" + args[^1] + "\tfixture topic result\n");
-                }
                 if (!RedirectPush) return Success();
                 // The HTTPS transport sends an initial redirect to a different repository. Git follows initial redirects
                 // by default and rejects them only when the adapter explicitly disables them.

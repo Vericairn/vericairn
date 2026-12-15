@@ -37,6 +37,13 @@ public sealed partial class EstateService
                 if (DuplicateChangeStopRequests(model, stopped) is { } problem)
                     return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
                 RequireChangeAuthority(request.By);
+                if (EstateModel.BodyString(stopped, "action") == "change-push")
+                {
+                    RecordEnvelope currentStop = LatestChangeStop(model, BaseStopIdentity(stopped), stopped);
+                    return WantsExactEffectReview(currentStop)
+                        ? HeldChangeResponse(currentStop, model.Latest(currentStop))
+                        : ChangeProblem("This standalone push stays held. Use the installed Software Domain Pack to see its disposition.");
+                }
                 RequireResumableChange(model.Latest(stopped));
                 RequireChangeStopApproval(model, stopped, request.By);
             }
@@ -47,10 +54,6 @@ public sealed partial class EstateService
             string? branch = ChangeText(target, "branch");
             switch (EstateModel.BodyString(stopped, "action"))
             {
-                case "change-push":
-                    string? worktree;
-                    lock (gate) worktree = session.Live.Meta(StoppedWorktreeKey(stopped.Id));
-                    return ChangesPush(new(product, branch!, head, request.By) { Worktree = worktree }, stopped.Id);
                 case "change-open":
                     string? hash = ChangeText(target, "contentHash");
                     byte[]? bytes = hash is null ? null : ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash);
@@ -76,7 +79,7 @@ public sealed partial class EstateService
         body["status"] = "canceled";
         body["reconciliation"] = reason;
         body["observed"] = new JsonObject { ["summary"] = "The operator canceled the stopped intent before dispatch.", ["at"] = Now() };
-        WriteOutcome canceled = NewRecord(new("operation", by, EstateServiceValues.Element(body), current.Subject!.ToString(), current.Id));
+        WriteOutcome canceled = Write(new("operation", by, EstateServiceValues.Element(body), current.Subject, current.Id));
         if (canceled.Written is not { } written) return ChangeProblem(canceled.Problem!.Code, canceled.Problem.Message);
 
         JsonElement target = current.Body.GetProperty("target");
@@ -124,7 +127,7 @@ public sealed partial class EstateService
 
     internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false)
     {
-        if (EffectReviewPolicy.ApprovalInvalidated(model.Latest(stopped)) && !requireUsableRoute) return null;
+        if (!requireUsableRoute && WantsExactEffectReview(stopped) && EffectRenderingInvalidated(model, stopped)) return null;
         if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
         if (requireUsableRoute && HeldEffectFor(model, request) is { } exact)
         {

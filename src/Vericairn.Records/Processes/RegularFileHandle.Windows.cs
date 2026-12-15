@@ -3,7 +3,6 @@
 
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Vericairn.Records.Processes;
@@ -64,7 +63,7 @@ internal static partial class RegularFileHandle
             }
         }
 
-        private OpenedDirectory CreateWindowsRelativeDirectory(string leaf, string full, bool exclusive = false)
+        private OpenedDirectory CreateWindowsRelativeDirectory(string leaf, string full)
         {
             try
             {
@@ -73,53 +72,24 @@ internal static partial class RegularFileHandle
                     "the directory could not be created safely.");
                 return new OpenedDirectory(full, child, windowsRelativeEntries: true);
             }
-            catch (IOException error) when (!exclusive && error.InnerException is Win32Exception { NativeErrorCode: 183 })
+            catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 183 })
             {
                 // Another process created the entry first. The regular directory open still refuses a link.
                 return OpenDirectory(leaf);
             }
         }
 
-        private SafeFileHandle CreateWindowsRelativeFile(string leaf, string full, bool renameWhileOpen)
+        private SafeFileHandle CreateWindowsRelativeFile(string leaf, string full)
         {
             try
             {
-                const uint delete = 0x00010000;
-                uint access = WindowsGenericWrite | (renameWhileOpen ? delete | WindowsReadAttributes : 0);
-                return OpenWindowsRelativeEntry(DirectoryHandle, leaf, full, access, share: 0,
+                return OpenWindowsRelativeEntry(DirectoryHandle, leaf, full, WindowsGenericWrite, share: 0,
                     WindowsCreateNew, WindowsNonDirectoryFile, "the file could not be created exclusively.");
             }
             catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 5 or 80 or 183 })
             {
                 if (HasEntry(leaf)) throw new IOException("the file already exists.");
                 throw;
-            }
-        }
-
-        private void RenameWindowsHeldFile(SafeFileHandle file, string leaf, bool overwrite)
-        {
-            // FILE_RENAME_INFO has a pointer-aligned directory handle followed by the byte count and UTF-16 name.
-            const int fileRenameInfo = 3;
-            int directoryOffset = IntPtr.Size;
-            int lengthOffset = directoryOffset + IntPtr.Size;
-            int nameOffset = lengthOffset + sizeof(int);
-            int length = Encoding.Unicode.GetByteCount(leaf);
-            var information = new byte[nameOffset + length + sizeof(char)];
-            if (overwrite) information[0] = 1;
-            BitConverter.TryWriteBytes(information.AsSpan(lengthOffset), length);
-            Encoding.Unicode.GetBytes(leaf, information.AsSpan(nameOffset));
-            bool held = false;
-            try
-            {
-                DirectoryHandle.DangerousAddRef(ref held);
-                nint root = DirectoryHandle.DangerousGetHandle();
-                MemoryMarshal.Write(information.AsSpan(directoryOffset), in root);
-                if (!SetFileInformationByHandle(file, fileRenameInfo, information, information.Length))
-                    throw NativeFailure("the held staging file could not be published atomically.");
-            }
-            finally
-            {
-                if (held) DirectoryHandle.DangerousRelease();
             }
         }
 
@@ -278,10 +248,6 @@ internal static partial class RegularFileHandle
 
     [DllImport("ntdll.dll")]
     private static extern int RtlNtStatusToDosError(int status);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, byte[] information, int size);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

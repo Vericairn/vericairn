@@ -27,13 +27,6 @@ internal static class EffectStopIdentity
         target[EffectReviewPolicy.PredecessorHashField] = earlier.ComputedHash;
     }
 
-    internal static void KeepPredecessor(RecordEnvelope stopped, JsonObject target)
-    {
-        JsonElement pins = stopped.Body.GetProperty("target");
-        foreach (string field in new[] { EffectReviewPolicy.PredecessorField, EffectReviewPolicy.PredecessorHashField })
-            if (pins.TryGetProperty(field, out JsonElement value)) target[field] = JsonNode.Parse(value.GetRawText());
-    }
-
     internal static bool KeepsPredecessor(RecordEnvelope candidate, RecordEnvelope earlier)
     {
         if (candidate.Supersedes is not null || earlier.Supersedes is not null

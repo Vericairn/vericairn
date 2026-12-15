@@ -71,12 +71,13 @@ public static class OperatorActions
             report["possibleTodos"] = new JsonArray(optional.Select(request =>
             {
                 string to = EstateModel.BodyString(request, "to") ?? "?";
-                JsonObject todo = OperatorRequests.Item(model, request);
-                todo["guide"] = OperatorRequests.Guide(request, optional: true);
+                OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, request);
+                JsonObject todo = OperatorRequests.WithDisposition(OperatorRequests.ExactItem(model, request), disposition);
+                todo["guide"] = OperatorRequests.Guide(request, optional: true, disposition);
                 var commands = new JsonArray();
                 List<string> fetch = ["operator", "fetch", request.Id, "--to", "<folder>"];
                 commands.Add(new JsonObject { ["by"] = to, ["command"] = "vericairn " + string.Join(' ', fetch), ["arguments"] = Strings(fetch), ["purpose"] = "Write its pinned files, under their names, and its guide into a folder. Reading signs nothing." });
-                if (!model.Findings.HasErrors)
+                if (!model.Findings.HasErrors && disposition is null)
                 {
                     foreach (string action in CloseActions)
                     {
@@ -114,7 +115,16 @@ public static class OperatorActions
         {
             if (item["kind"]!.GetValue<string>() == "operator-request")
             {
-                if (++requests > OperatorRequests.PerDelivery)
+                bool beyondDelivery = ++requests > OperatorRequests.PerDelivery;
+                if (item["state"]?.GetValue<string>() == "held")
+                {
+                    text.Append("\nHeld request ").Append(item["request"]!["revision"]!.GetValue<string>()).Append(" · ").Append(item["title"]!.GetValue<string>()).Append('\n');
+                    var disposition = new OperatorRequests.Disposition(item["reason"]!.GetValue<string>(), item["nextStep"]?.GetValue<string>());
+                    OperatorRequests.AppendDisposition(text, disposition, "  ");
+                    foreach (JsonNode? wait in item["waitsOn"]!.AsArray()) text.Append("  Waits on: ").Append(wait!.GetValue<string>()).Append('\n');
+                    continue;
+                }
+                if (beyondDelivery)
                 {
                     text.Append("  Request waiting in order: ").Append(item["id"]!.GetValue<string>()).Append('\n');
                     continue;
@@ -161,6 +171,13 @@ public static class OperatorActions
                 .Append(", which hold no release's closing and no goal's evaluation; close each whenever you choose\n");
             foreach (JsonObject todo in todos.OfType<JsonObject>())
             {
+                if (todo["state"]?.GetValue<string>() == "held")
+                {
+                    text.Append("  Held request ").Append(todo["revision"]!.GetValue<string>()).Append('\n');
+                    var disposition = new OperatorRequests.Disposition(todo["reason"]!.GetValue<string>(), todo["nextStep"]?.GetValue<string>());
+                    OperatorRequests.AppendDisposition(text, disposition, "  ");
+                    continue;
+                }
                 JsonNode body = todo["body"]!;
                 text.Append("  Recommendation: ").Append(body["recommendation"]?.GetValue<string>()).Append('\n')
                     .Append("  Possible todo: ").Append(body["action"]?.GetValue<string>()).Append(" [operator-request ").Append(todo["revision"]!.GetValue<string>()).Append("]\n")
@@ -203,17 +220,26 @@ public static class OperatorActions
         foreach (RecordEnvelope request in OperatorRequests.WaitingOf(model, null, at).Open)
         {
             string to = EstateModel.BodyString(request, "to") ?? "?";
+            OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, request);
             JsonObject item = Item("operator-request", request, EstateModel.BodyString(request, "action") ?? "Request", "open",
-                EstateModel.BodyString(request, "why") ?? "Unknown", [], [request]);
+                disposition?.Reason ?? EstateModel.BodyString(request, "why") ?? "Unknown", [], [request]);
             foreach (string field in new[] { "recommendation", "consequence", "destination", "askedBy", "to" }) item[field] = EstateModel.BodyString(request, field) ?? "unknown";
+            if (disposition is not null)
+            {
+                item["recommendation"] = disposition.Reason;
+                item["request"] = OperatorRequests.WithDisposition(OperatorRequests.ExactItem(model, request), disposition);
+                items.Add(OperatorRequests.WithDisposition(item, disposition));
+                continue;
+            }
+
             // A run's step request is delivered only while its command is the records' own; its prose is the requester's, unchecked.
             if (FlowStops.StepOf(request) is not null)
             {
                 item["stepCommand"] = FlowStops.CommandOf(request);
             }
 
-            item["request"] = OperatorRequests.Item(model, request);
-            foreach (string action in new[] { "done", "dismiss" })
+            item["request"] = OperatorRequests.ExactItem(model, request);
+            foreach (string action in CloseActions)
             {
                 List<string> arguments = ["operator", action, request.Id, "--by", to, "--expected", request.ComputedHash];
                 if (action == "dismiss") arguments.AddRange(["--reason", "<your-reason>"]);

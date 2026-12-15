@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
-using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -15,12 +14,8 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    // Stops written before effect-review markers existed still use the checked review route.
-    private static bool LegacyStandalonePushStop(RecordEnvelope operation) =>
-        EstateModel.BodyString(operation, "action") == "change-push" && OutwardExposure.IsStop(operation)
-        && !OperatorReviewStop(operation);
-
-    private sealed record PendingPushStop(ChangeConfiguration Configuration, ChangesPushRequest Request, JsonObject Intent);
+    private sealed record PendingPushStop(ChangeConfiguration Configuration, ChangesPushRequest Request, JsonObject Intent,
+        RecordEnvelope? Replacing = null);
 
     private IReadOnlyList<PushCoverage.Covered> PushBases(ChangeConfiguration configuration, string branch, string? kept = null)
     {
@@ -32,47 +27,59 @@ public sealed partial class EstateService
     private static string ResolvePushRemote(IPushAdapter adapter, ChangeConfiguration configuration) =>
         adapter.ResolveDestination(configuration.Provider.PushRemote(configuration.Destination));
 
-    private ReviewedPushInputs PushReviewInputs(IPushAdapter adapter, string directory, ChangeConfiguration configuration,
-        ChangesPushRequest request) => new(adapter, directory, () => ResolvePushRemote(adapter, configuration), request.Branch,
-            configuration.Target, request.Head, request.Worktree, () => PushBases(configuration, request.Branch));
-
     private ChangeResponse PreparePushStop(PendingPushStop pending)
     {
-        (ChangeConfiguration configuration, ChangesPushRequest request, JsonObject intent) = pending;
+        (ChangeConfiguration configuration, ChangesPushRequest request, JsonObject intent, RecordEnvelope? replacing) = pending;
         JsonElement earlier = EstateServiceValues.Element(intent["exposure"]!.AsObject());
-        OutwardEffectInputs? inputs = null;
-        ClientOperationActivity.Report("preparing the exact held push");
-        try
-        {
-            IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
-            string directory = ChangeClone(configuration);
-            if (Providers.EffectReview("change-push") is IReviewedPush pack)
-            {
-                ReviewedPushMaterial prepared = pack.Prepare(session.Home, session.Manifest.Estate,
-                    PushReviewInputs(adapter, directory, configuration, request));
-                if (prepared.Plan is { } plan)
-                    inputs = ChangeCommitInputs(configuration, request.Head, request.Branch, plan.TargetHead, plan.RemoteHead);
-                PinEffectReview(intent["target"]!.AsObject(), prepared.Review);
-            }
-        }
-        catch (Exception error) when (error is PushPreparationChangedException or ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
-        {
-            // The original exposure remains held even when an exact preparation cannot be shown.
-        }
-        if (ClientOperationActivity.StopRequested)
-            return ChangeProblem(DeadlineStopCode, "The deadline passed while preparing the held push. Nothing was dispatched. Run the same command again.");
-        lock (gate)
-        {
-            RequireChangeAuthority(request.By);
-            EstateModel model = session.Load();
-            RequireCurrentChangeDeclaration(model, configuration);
-            Problem? problem = SetOutwardExposure(model, request.By, intent, configuration.Product.Reference, inputs: inputs);
-            if (problem is not null && !ChangeExposureProblem(problem))
-                return ChangeProblem(problem.Code, problem.Message);
-            RetainChangeExposure(earlier, intent["exposure"]!.AsObject());
-            intent["target"]![EffectReviewPolicy.RequiredField] = "required";
-            return RecordChangeExposureStop(configuration, request.By, intent, openingPayload: null);
-        }
-    }
 
+        EffectReviewPreparation Prepare()
+        {
+            ClientOperationActivity.Report("rendering the exact held push");
+            EffectReviewPreparation prepared;
+            try
+            {
+                IPushAdapter? adapter = Providers.PushAdapter;
+                string? directory = adapter is null ? null : ChangeClone(configuration);
+                string destination = adapter is null ? configuration.Destination : configuration.Provider.PushRemote(configuration.Destination);
+                var input = new PushReviewRequest(adapter, directory, destination, request.Branch, configuration.Target,
+                    request.Head, request.Worktree,
+                    [.. PushBases(configuration, request.Branch).Select(candidate => new PushReviewBasis(candidate.Operation, candidate.Head))]);
+                prepared = PreparePackEffect("change-push", input);
+            }
+            catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException
+                or IOException or UnauthorizedAccessException)
+            {
+                prepared = new(null, "The exact outgoing material could not be rendered from the registered checkout and destination.");
+            }
+            if (prepared.Pins?["targetHead"]?.GetValue<string>() is { } targetHead)
+            {
+                string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
+                OutwardEffectInputs? inputs = ChangeCommitInputs(configuration, request.Head, request.Branch, targetHead,
+                    string.IsNullOrEmpty(remoteHead) ? null : remoteHead);
+                lock (gate)
+                {
+                    Problem? problem = SetOutwardExposure(session.Load(), request.By, intent, configuration.Product.Reference, inputs: inputs);
+                    if (problem is not null && !ChangeExposureProblem(problem))
+                        throw new ProviderRefusedException(problem.Message);
+                    RetainChangeExposure(earlier, intent["exposure"]!.AsObject());
+                }
+            }
+            return prepared;
+        }
+
+        (RecordEnvelope? operation, Problem problem) = RecordHeldEffect(request.By, configuration.Product.Reference, intent,
+            configuration.Destination, Prepare, replacing, model =>
+            {
+                if (ClientOperationActivity.StopRequested)
+                    throw new ProviderRefusedException("The deadline passed while rendering the held push. Run the same command again.");
+                RequireChangeAuthority(request.By);
+                RequireCurrentChangeDeclaration(model, configuration);
+                if (replacing is null && UnresolvedChange(model, configuration, "change-push", request.Branch,
+                    intent["identity"]!.GetValue<string>()) is not null)
+                    throw new ProviderRefusedException("An earlier push still holds this branch. Check its recorded operation before requesting a new head.");
+            });
+        if (operation is null) return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
+        ClientOperationActivity.Wrote(operation.Id, $"Operation {operation.Id} is held.");
+        return ChangeExposureStop(operation, problem);
+    }
 }

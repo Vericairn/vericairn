@@ -72,14 +72,12 @@ public sealed class GitPushAdapter : IPushAdapter
 
     /// <inheritdoc />
     public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
-        => Prepare(directory, remote, branch, target, head, recorded, worktree, reviewed: false);
+        => ReadOutgoingPlan(directory, remote, branch, target, head, recorded, worktree);
 
-    /// <inheritdoc />
-    public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree,
-        bool reviewed)
+    private PushPlan ReadOutgoingPlan(string directory, string remote, string branch, string target, string head,
+        IReadOnlyList<string> recorded, string? worktree)
     {
         ArgumentNullException.ThrowIfNull(recorded);
-        if (reviewed && ReviewedPushProblem(remote) is { } hold) throw new ProviderRefusedException(hold);
         if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("A push needs an exact head.");
         if (Read(directory, "rev-parse", "--is-shallow-repository").Trim() != "false")
             throw new ProviderRefusedException("A checked push requires complete local history; a shallow clone cannot establish every commit in its scan range.");
@@ -87,39 +85,25 @@ public sealed class GitPushAdapter : IPushAdapter
         Branch(directory, target);
         if (string.Equals(branch, target, StringComparison.Ordinal))
             throw new ProviderRefusedException("A checked push never updates its target branch; push another branch and merge it through its pull request.");
-        string? remoteHead;
-        string targetHead;
-        try
-        {
-            string reference = "refs/heads/" + branch;
-            if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
-            string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
-            if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
-                throw new ProviderRefusedException("The local branch or checked-out head moved.");
-            remoteHead = Observe(directory, remote, branch);
-            targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
-            // Use the live target head. The clone must hold that commit before it can establish the exact range.
-            if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
-            if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
-                throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
-        }
-        catch (ProviderRefusedException error) when (reviewed)
-        {
-            throw new PushPreparationChangedException("The approved checkout or receiving refs could not be confirmed. " + (error.SharedSummary ?? error.Message), error);
-        }
-        try
-        {
-            // A still-covered prior push supplies the scan base, otherwise use the observed target's merge base.
-            string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
-                .FirstOrDefault(r => r is not null && Patterns.Commit.IsMatch(r) && Ancestor(directory, r, remoteHead) && Ancestor(directory, r, head));
-            basis ??= Read(directory, "merge-base", targetHead, head).Trim();
-            if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
-            return new(branch, target, head, basis, remoteHead, targetHead);
-        }
-        catch (ProviderRefusedException error) when (reviewed)
-        {
-            throw new PushPreparationChangedException("The approved scan range could not be prepared.", error);
-        }
+
+        string reference = "refs/heads/" + branch;
+        if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
+        string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
+        if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
+            throw new ProviderRefusedException("The local branch or checked-out head moved.");
+        string? remoteHead = Observe(directory, remote, branch);
+        string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
+        // Use the live target head. The clone must hold that commit before it can establish the exact range.
+        if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
+        if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
+            throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
+
+        // A still-covered prior push supplies the scan base, otherwise use the observed target's merge base.
+        string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
+            .FirstOrDefault(r => r is not null && Patterns.Commit.IsMatch(r) && Ancestor(directory, r, remoteHead) && Ancestor(directory, r, head));
+        basis ??= Read(directory, "merge-base", targetHead, head).Trim();
+        if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
+        return new(branch, target, head, basis, remoteHead, targetHead);
     }
 
     // Whether the clone holds the commit, by the real objects.
@@ -198,245 +182,26 @@ public sealed class GitPushAdapter : IPushAdapter
         bool requireTargetFence, Action dispatch)
     {
         if (requireTargetFence)
-        {
-            PushReviewed(directory, remote, plan, scan, recorded, worktree, IdentifyDestination(directory, remote), dispatch);
-        }
-        else
-            PushCore(directory, remote, plan, scan, recorded, worktree, destinationIdentity: null, dispatch);
-    }
-
-    /// <inheritdoc />
-    public void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        string destinationIdentity, Action dispatch)
-    {
-        if (ReviewedPushProblem(remote) is { } hold) throw new ProviderRefusedException(hold);
-        ArgumentException.ThrowIfNullOrWhiteSpace(destinationIdentity);
-        PushCore(directory, remote, plan, scan, recorded, worktree, destinationIdentity, dispatch);
-    }
-
-    private void PushCore(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        string? destinationIdentity, Action dispatch)
-    {
+            throw new ProviderRefusedException("Reviewed standalone push dispatch is held in 0.9.7. Nothing was pushed.");
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(recorded);
         ArgumentNullException.ThrowIfNull(dispatch);
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
-        bool reviewed = destinationIdentity is not null;
-        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree, reviewed) != plan)
-        {
-            const string moved = "The push's remote expectation or scan range moved; prepare and scan again.";
-            if (reviewed) throw new PushPreparationChangedException(moved);
-            throw new ProviderRefusedException(moved);
-        }
-        if (!reviewed)
-        {
-            ProcessResult result = Remote(remote, Objects(directory), PushArguments(remote, plan), info =>
+        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
+            throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
+
+        ProcessResult result = Remote(remote, Objects(directory),
+            ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+                "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--",
+                remote, plan.Head + ":refs/heads/" + plan.Branch], info =>
             {
                 dispatch();
                 return run(info);
             });
-            RequireTransportResult(result);
-            return;
-        }
-        PushLocal(directory, remote, plan, destinationIdentity!, dispatch);
-    }
-
-    private static string[] PushArguments(string remote, PushPlan plan) =>
-        ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch];
-
-    private static void RequireTransportResult(ProcessResult result)
-    {
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
-    }
-
-    private void PushLocal(string directory, string remote, PushPlan plan, string destinationIdentity, Action dispatch)
-    {
-        using GitHardening hardening = Harden();
-        using GitLocalPushReceiver receiver = OpenReceiverForDispatch(remote, destinationIdentity);
-        byte[] rules = receiver.ReadTransactionRules(hardening, run)
-            ?? throw new PushPreparationChangedException("The local receiving repository no longer supports a reviewed transaction. Nothing was pushed.");
-        using GitLocalPushReceiver.PackQuarantine payload = StageLocalPayload(directory, plan, hardening, receiver);
-        using GitLocalPushReceiver.RefLocation target = OpenReviewedRef(receiver, plan.Target);
-        using GitLocalPushReceiver.RefLocation topic = OpenReviewedRef(receiver, plan.Branch);
-        using GitLocalRefLock targetLock = AcquireRefLock(target.Parent!, target.Leaf);
-        using GitLocalRefLock topicLock = AcquireRefLock(topic.Parent!, topic.Leaf);
-        using GitLocalRefLock packedLock = AcquireRefLock(receiver.Root, "packed-refs");
-
-        try
-        {
-            topicLock.Prepare(plan.Head);
-            _ = CheckPublication();
-            VerifyQuarantinedPack(receiver.Command(hardening, "verify-pack", payload.Index));
-            VerifyQuarantinedPack(receiver.Command(hardening, "rev-list", "--objects", "--quiet", plan.Head));
-            _ = CheckPublication();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            throw new PushPreparationChangedException("The local receiver could not prove the reviewed refs, rules and locks. Nothing was pushed.", error);
-        }
-
-        dispatch();
-        try
-        {
-            if (!payload.IsCurrent()) throw new IOException("The verified quarantine or receiving pack directory changed.");
-            bool replaceLooseTopic = CheckPublication();
-            payload.Publish();
-            topicLock.Place(replaceLooseTopic);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PushPreparationChangedException)
-        {
-            throw new ProviderUncertainException("The local receiver could not confirm the checked topic update. Observe the original receiver.", error);
-        }
-
-        // Git sees exactly the quarantined pair and the receiver's existing object store.
-        void VerifyQuarantinedPack(ProcessStartInfo command)
-        {
-            command.Environment["GIT_OBJECT_DIRECTORY"] = payload.ObjectDirectory;
-            command.Environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = Path.Combine(".", "objects");
-            if (run(command) is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
-                throw new ProviderRefusedException("The local receiver could not verify the quarantined pack and outgoing connectivity. Nothing was pushed.");
-        }
-
-        // Each rule, named directory and ref is checked through the receiver. The lock handles
-        // stay open across these checks and the in-process pack and ref renames.
-        bool CheckPublication()
-        {
-            if (!receiver.HasTransactionRules(rules) || receiver.ReadRef(target) != plan.TargetHead
-                || receiver.ReadRef(topic, checkNamespace: true) != plan.RemoteHead)
-                throw new IOException("The receiving repository's rules or ref values changed.");
-            bool replaceLooseTopic = topic.Parent!.HasEntry(topic.Leaf);
-            receiver.ConfirmAddress();
-            if (!receiver.NamedRefsAreCurrent(target, topic))
-                throw new IOException("The receiving repository's ref directories changed.");
-            if (!targetLock.Held || !packedLock.Held || !topicLock.Held)
-                throw new IOException("A receiving repository ref lock was lost.");
-            return replaceLooseTopic;
-        }
-    }
-
-    private static GitLocalPushReceiver.PackQuarantine StageLocalPayload(string directory, PushPlan plan, GitHardening hardening,
-        GitLocalPushReceiver receiver)
-    {
-        try
-        {
-            AcquisitionGitView source = hardening.Acquire(directory);
-            string staged = Directory.CreateDirectory(Path.Combine(hardening.Control, "outgoing-pack")).FullName;
-            string? pack = GitOutgoingPack.StagePack(Local(source.Directory, hardening,
-                ["-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--quiet", Path.Combine(staged, "pack")]), plan);
-            if (pack is not null) return receiver.StagePack(staged, pack);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            throw new ProviderRefusedException("The reviewed outgoing objects could not be quarantined. Nothing was pushed.", error);
-        }
-        throw new ProviderRefusedException("The reviewed outgoing objects did not form one pack. Nothing was pushed.");
-    }
-
-    private static GitLocalPushReceiver OpenReceiverForDispatch(string remote, string destinationIdentity)
-    {
-        GitLocalPushReceiver receiver;
-        try { receiver = GitLocalPushReceiver.Open(remote); }
-        catch (ProviderRefusedException error)
-        {
-            throw new PushPreparationChangedException("The reviewed receiving repository is unavailable.", error);
-        }
-        if (receiver.Identity == destinationIdentity) return receiver;
-        receiver.Dispose();
-        throw new PushPreparationChangedException("The reviewed receiving repository changed.");
-    }
-
-    private static GitLocalPushReceiver.RefLocation OpenReviewedRef(GitLocalPushReceiver receiver, string branch)
-    {
-        try
-        {
-            GitLocalPushReceiver.RefLocation reference = receiver.OpenRef(branch, create: true);
-            if (reference.Parent is not null) return reference;
-            reference.Dispose();
-            throw new IOException("The receiving ref directory is unavailable.");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            throw new PushPreparationChangedException("The reviewed receiving ref directory could not be confirmed.", error);
-        }
-    }
-
-    private static GitLocalRefLock AcquireRefLock(RegularFileHandle.OpenedDirectory parent, string leaf)
-    {
-        try { return new(parent, leaf); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            throw new ProviderRefusedException("The local receiver could not lock its reviewed refs. Nothing was pushed.", error);
-        }
-    }
-
-    /// <inheritdoc />
-    public string? ReviewedPushProblem(string remote) => Protocol(remote) == "https"
-        ? "Hosted reviewed pushes are held pending a provider-enforced target fence, verified repository identity, and exact object staging within the approved audience. Use a checked local receiver for a separately prepared local push, or wait for hosted qualification."
-        : null;
-
-    /// <inheritdoc />
-    public string IdentifyDestination(string directory, string remote)
-    {
-        if (ReviewedPushProblem(remote) is { } hold) throw new ProviderRefusedException(hold);
-        using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
-        return receiver.Identity;
-    }
-
-    /// <inheritdoc />
-    public bool SupportsReviewedPush(string directory, string remote)
-    {
-        if (ReviewedPushProblem(remote) is not null) return false;
-        try
-        {
-            using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
-            using GitHardening hardening = Harden();
-            return receiver.SupportsTransaction(hardening, run);
-        }
-        catch (ProviderRefusedException)
-        {
-            return false;
-        }
-    }
-
-    /// <inheritdoc />
-    public bool SupportsReviewedPush(string directory, string remote, PushPlan plan)
-    {
-        if (!SupportsReviewedPush(directory, remote)) return false;
-        try
-        {
-            using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
-            using GitLocalPushReceiver.RefLocation target = receiver.OpenRef(plan.Target, create: false);
-            using GitLocalPushReceiver.RefLocation topic = receiver.OpenRef(plan.Branch, create: false);
-            return receiver.ReadRef(target) == plan.TargetHead && receiver.ReadRef(topic, checkNamespace: true) == plan.RemoteHead;
-        }
-        catch (Exception error) when (error is ProviderRefusedException or IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
-
-    /// <inheritdoc />
-    public string? Observe(string directory, string remote, string branch, string destinationIdentity)
-    {
-        if (ReviewedPushProblem(remote) is not null)
-            throw new ProviderRefusedException("The original hosted receiving repository cannot be verified by its address. Keep the operation held for reconciliation by stable provider identity.");
-        Branch(directory, branch);
-        using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
-        if (receiver.Identity != destinationIdentity)
-            throw new ProviderRefusedException("The original receiving repository could not be verified.");
-        try
-        {
-            using GitLocalPushReceiver.RefLocation reference = receiver.OpenRef(branch, create: false);
-            return receiver.ReadRef(reference);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            throw new ProviderRefusedException("The original receiving repository did not supply the branch ref.", error);
-        }
     }
 
     /// <inheritdoc />
@@ -451,6 +216,30 @@ public sealed class GitPushAdapter : IPushAdapter
             || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || remote.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '\\'))
             throw new ProviderRefusedException("The checked push needs a fixed HTTPS repository address without credentials, a query or a fragment.");
         return endpoint.AbsoluteUri;
+    }
+
+    /// <inheritdoc />
+    public PushReviewInspection? InspectOutgoing(string directory, string destination, string branch, string target, string head,
+        IReadOnlyList<string> recorded, string? worktree)
+    {
+        bool local = Protocol(destination) == "file";
+        string? identity = local ? ReadLocalReceiverIdentity(destination) : null;
+        PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree);
+        if (RenderOutgoing(directory, plan) is not { } rendering
+            || Observe(directory, destination, branch) != plan.RemoteHead || Observe(directory, destination, target) != plan.TargetHead
+            || local && ReadLocalReceiverIdentity(destination) != identity)
+            return null;
+        return new(plan, identity, rendering);
+    }
+
+    private static string ReadLocalReceiverIdentity(string path)
+    {
+        using var root = RegularFileHandle.OpenUnredirectedRoot(path, windowsRelativeEntries: OperatingSystem.IsWindows());
+        using var objects = root.OpenDirectory("objects");
+        using var refs = root.OpenDirectory("refs");
+        using var config = root.OpenFile("config", root.Classify("config"), out _);
+        using var head = root.OpenFile("HEAD", root.Classify("HEAD"), out _);
+        return $"local-git:{root.Identity}/{objects.Identity}/{refs.Identity}/{RegularFileHandle.FileIdentity(config)}/{RegularFileHandle.FileIdentity(head)}";
     }
 
     /// <inheritdoc />

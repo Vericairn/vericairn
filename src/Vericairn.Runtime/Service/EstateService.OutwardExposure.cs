@@ -66,6 +66,18 @@ public sealed partial class EstateService
         return stop;
     }
 
+    private Problem HoldOutwardEffect(JsonObject intent)
+    {
+        const string code = "operation.exposure";
+        if (session.Manifest.RecordFormat < 3)
+            return new("refused", "The Domain Pack holds this effect. Upgrade the estate to record the held intent and its request.", []);
+        JsonObject exposure = intent["exposure"]!.AsObject();
+        exposure["verdict"] = "stop";
+        exposure["code"] = code;
+        intent["target"]!["effectReviewHold"] = "true";
+        return OutwardStopProblem(Element(exposure), code, packHeld: true);
+    }
+
     // A retry after an interrupted request write repairs the queue without creating another operation or dispatching.
     private Problem EnsureOutwardExposureRequest(RecordEnvelope operation, string destination) =>
         UnderWriteLock(() => WriteOutwardExposureRequest(operation, destination), problem => problem);
@@ -76,7 +88,8 @@ public sealed partial class EstateService
         RecordEnvelope intent = model.ById[model.Chain(operation)[0]];
         JsonElement exposure = intent.Body.GetProperty("exposure");
         string code = StopCode(exposure)!;
-        Problem stopped = OutwardStopProblem(exposure, code);
+        bool packHeld = RunExposure.Text(RunExposure.Child(intent.Body, "target"), "effectReviewHold") == "true";
+        Problem stopped = OutwardStopProblem(exposure, code, packHeld);
         if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
             return stopped;
 
@@ -98,7 +111,8 @@ public sealed partial class EstateService
             recommendation = code == "operation.range-review"
                 ? "Render and review the incoming commits by exact range before retrying the held merge."
                 : "Inspect the exact operation and its exposure facts before deciding how to proceed.",
-            consequence = operatorAction ? "This operator action waits for a person to approve its exact head and effects." : "The outward effect waits for a person.",
+            consequence = packHeld ? "This outward effect stays held."
+                : operatorAction ? "This operator action waits for a person to approve its exact head and effects." : "The outward effect waits for a person.",
             kind = "action",
             destination,
             content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
@@ -109,11 +123,14 @@ public sealed partial class EstateService
         return written.Ok ? stopped : new(code, stopped.Message + " " + written.Problem?.Message, written.Problem?.Findings ?? []);
     }
 
-    private static string OutwardStopMessage(string code) => code == "operation.range-review"
-        ? "The incoming commits need a range review before merging. Review the exact range and retry the merge."
-        : "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.";
+    private static string OutwardStopMessage(string code) => code switch
+    {
+        "operation.range-review" => "The incoming commits need a range review before merging. Review the exact range and retry the merge.",
+        _ => "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
+    };
 
-    private static Problem OutwardStopProblem(JsonElement exposure, string code) => new(code, OutwardStopMessage(code),
+    private static Problem OutwardStopProblem(JsonElement exposure, string code, bool packHeld = false) => new(code,
+        packHeld ? "The Domain Pack holds this outward effect." : OutwardStopMessage(code),
         [.. RunExposure.Items(RunExposure.Child(exposure, "facts")).Select(fact => new FindingDto("info", code,
             RunExposure.Text(fact, "source")!, $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")}: {RunExposure.Text(fact, "state")}."))]);
 

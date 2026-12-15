@@ -75,6 +75,31 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARenderedHoldOffersTheDesktopPreviewWithoutAnApprovalCommand()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        string request = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        var held = new OperatorHeldItem("request:" + request, OperatorHeldItem.EffectStop, null, "Push to Example/widget", "operator-request",
+            new(request, hash), OperatorHeldItem.EffectUnavailable, "The exact rendering is available. The push stays held.", "", [])
+            { LocalPreviewAvailable = true };
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+
+            string status = Assert.Single(model.ActEffectStops);
+            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
+            Assert.Contains("open the exact effect review in Workbench's Operator act", status, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator done", status, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            Assert.False(model.SignActCommand.CanExecute(null));
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task AReconciliationWithoutAnApplicableCommandShowsOnlyItsReason()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -88,6 +113,7 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             string status = Assert.Single(model.ActEffectStops);
             Assert.Contains(held.Reason, status, StringComparison.Ordinal);
             Assert.DoesNotContain("On the runtime's Mac", status, StringComparison.Ordinal);
+            Assert.DoesNotContain("On the runtime's desktop", status, StringComparison.Ordinal);
             Assert.Empty(model.ActChoices);
             return true;
         });

@@ -12,15 +12,15 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed partial class PushEffectReview(ProviderRegistry registry) : IEffectReviewProvider
+internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectReviewPreparer<PushReviewRequest>
 {
-    private readonly ProviderRegistry providers = registry;
-
     private static readonly EffectReviewPolicy Presence = new(
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
-        "Review and sign the held push with verified presence on the runtime's Mac.");
+        "Open the held push rendering from the runtime's Mac.");
 
     public string Action => PushReviewPins.Action;
+
+    public bool RequiresHold(JsonElement intent) => PushReviewPins.IsStandaloneIntent(intent);
 
     public EffectReviewPolicy? Policy(RecordEnvelope operation) =>
         PushReviewPins.IsStandaloneStop(operation) ? Presence : null;
@@ -56,71 +56,66 @@ internal sealed partial class PushEffectReview(ProviderRegistry registry) : IEff
         }
     }
 
-    private static JsonObject? Retain(string home, string estate, PushEffectPreparation preparation)
+    public EffectReviewPreparation Prepare(string home, string estate, PushReviewRequest request)
     {
-        (IPushAdapter adapter, string directory, string destination, string? identity, PushPlan plan, string basis) = preparation;
+        const string unavailable = "The exact outgoing material could not be rendered during preparation.";
+        if (request.Adapter is not { } adapter || request.Directory is not { } directory)
+            return new(null, unavailable);
         try
         {
-            if (!adapter.SupportsReviewedPush(directory, destination, plan)) return null;
+            string destination = adapter.ResolveDestination(request.Destination);
             bool local = Path.IsPathFullyQualified(destination);
-            string? pin = ReceiverPin(destination, identity ?? adapter.IdentifyDestination(directory, destination));
-            if (pin is null) return null;
-            if (adapter.RenderOutgoing(directory, plan) is not { Length: > 0 } text) return null;
-            if (local)
-                text = $"Receiving repository: {destination}\nReceiver identity digest: {pin}\n\n{text}";
-            if (text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))) return null;
-            byte[] bytes = new UTF8Encoding(false, true).GetBytes(text);
+            if (destination.Any(c => char.IsControl(c) || char.IsSurrogate(c))
+                || !local && !HttpsDestination(destination))
+                return new(null, unavailable);
+
+            string[] recorded = [.. request.Bases.Select(item => item.Head)];
+            if (adapter.InspectOutgoing(directory, destination, request.Branch, request.Target, request.Head,
+                recorded, request.Worktree) is not { } inspection)
+                return new(null, unavailable);
+
+            (PushPlan plan, string? identity, string text) = inspection;
+            if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != request.Target
+                || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
+                || plan.RemoteHead is { } topicHead && !Patterns.Commit.IsMatch(topicHead)
+                || string.IsNullOrEmpty(text) || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
+                return new(null, unavailable);
+
+            string? receiver = ReceiverPin(destination, identity);
+            if (local && receiver is null) return new(null, unavailable);
+            string evidence = receiver is null ? "" : $"Receiver identity digest: {receiver}\n";
+            byte[] bytes = new UTF8Encoding(false, true).GetBytes($"Receiving repository: {destination}\n{evidence}\n{text}");
+            string basis = request.Bases.FirstOrDefault(item => item.Head == plan.Base)?.Operation ?? "merge-base";
             var pins = new JsonObject
             {
                 ["base"] = plan.Base,
                 ["remoteHead"] = plan.RemoteHead ?? string.Empty,
                 ["targetHead"] = plan.TargetHead,
                 ["basis"] = basis,
-                [PushReviewPins.EffectiveDestination] = local ? pin : destination,
-                [PushReviewPins.ReceiverIdentityVersion] = local ? PushReviewPins.LocalIdentityVersion : PushReviewPins.HostedIdentityVersion,
+                [PushReviewPins.EffectiveDestination] = local ? receiver : destination,
+                [PushReviewPins.ReceiverIdentityVersion] = local ? PushReviewPins.LocalIdentityVersion
+                    : receiver is null ? PushReviewPins.HostedAddressVersion : PushReviewPins.HostedIdentityVersion,
                 [PushReviewPins.PayloadHash] = PushReviewCustody.Put(home, estate, bytes),
             };
-            if (!local) pins[PushReviewPins.ProviderRepository] = pin;
-            return pins;
+            if (!local && receiver is not null) pins[PushReviewPins.ProviderRepository] = receiver;
+            return new(pins);
         }
-        catch (Exception error) when (error is PushPreparationChangedException or ProviderRefusedException or IOException or UnauthorizedAccessException or EncoderFallbackException)
+        catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException
+            or UnauthorizedAccessException or ArgumentException)
         {
-            return null;
+            return new(null, unavailable);
         }
     }
 
-    private static bool DestinationMatches(RecordEnvelope operation, string destination, string identity)
-    {
-        if (ReceiverPin(destination, identity) is not { } pin) return false;
-        JsonElement target = operation.Body.GetProperty("target");
-        return Path.IsPathFullyQualified(destination)
-            ? Text(target, PushReviewPins.ReceiverIdentityVersion) == PushReviewPins.LocalIdentityVersion && Text(target, PushReviewPins.EffectiveDestination) == pin
-            : HasProviderRepository(target) && Text(target, PushReviewPins.EffectiveDestination) == destination
-                && Text(target, PushReviewPins.ProviderRepository) == pin;
-    }
+    private static bool HttpsDestination(string destination) =>
+        Uri.TryCreate(destination, UriKind.Absolute, out Uri? endpoint) && endpoint.Scheme == Uri.UriSchemeHttps
+        && endpoint.Host.Length != 0 && endpoint.UserInfo.Length == 0 && endpoint.Query.Length == 0
+        && endpoint.Fragment.Length == 0 && !destination.Any(c => char.IsWhiteSpace(c) || c == '\\');
 
-    private static bool HasProviderRepository(JsonElement target) =>
-        Text(target, PushReviewPins.ReceiverIdentityVersion) == PushReviewPins.HostedIdentityVersion && ContentHash.IsValid(Text(target, PushReviewPins.ProviderRepository));
-
-    private static bool ObservationMatches(RecordEnvelope operation, JsonElement observation)
-    {
-        JsonElement target = operation.Body.GetProperty("target");
-        return Text(target, "head") is { } head && head == Text(observation, "remoteObserved")
-            && Text(target, "targetHead") is { } targetHead && targetHead == Text(observation, "targetHead");
-    }
-
-    private static string? ReceiverPin(string destination, string identity)
-    {
-        if (string.IsNullOrWhiteSpace(identity) || identity == destination || identity.Any(c => char.IsControl(c) || char.IsSurrogate(c)))
-            return null;
-        if (!Path.IsPathFullyQualified(destination)
-            && (!Uri.TryCreate(destination, UriKind.Absolute, out Uri? endpoint) || endpoint.Scheme != Uri.UriSchemeHttps
-                || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
-                || destination.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))
-                || Uri.TryCreate(identity, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps))
-            return null;
-        return ContentHash.Sha256(Encoding.UTF8.GetBytes(identity));
-    }
+    private static string? ReceiverPin(string destination, string? identity) =>
+        string.IsNullOrWhiteSpace(identity) || identity == destination
+        || identity.Any(c => char.IsControl(c) || char.IsSurrogate(c)) || HttpsDestination(identity)
+        ? null : ContentHash.Sha256(Encoding.UTF8.GetBytes(identity));
 
     private static bool CompletePins(JsonElement target) =>
         Text(target, "head") is string head && Patterns.Commit.IsMatch(head)

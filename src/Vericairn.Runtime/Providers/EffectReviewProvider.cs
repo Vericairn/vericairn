@@ -26,14 +26,11 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal const string PredecessorHashField = "effectPredecessorHash";
     internal const string UnavailableField = "effectReviewUnavailable";
     internal const string InvalidatedField = "effectReviewInvalidated";
-    internal const string ReconciliationField = "effectReconciliation";
     internal const string InvalidatedMessage =
-        "The earlier approval was invalidated when the checked preparation changed. Nothing was dispatched.";
+        "The earlier rendering was invalidated during checked replacement. Nothing was dispatched.";
 
     internal static bool ApprovalInvalidated(RecordEnvelope current) =>
         Flag(current.Body.GetProperty("target"), InvalidatedField);
-
-    internal static bool ReconciliationRequired(JsonElement target) => Flag(target, ReconciliationField);
 
     private static bool Flag(JsonElement target, string name) =>
         target.TryGetProperty(name, out JsonElement field) && field.ValueKind == JsonValueKind.String && field.ValueEquals("true");
@@ -48,10 +45,12 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
 /// <param name="Title">A bounded description of the held effect.</param>
 /// <param name="Resume">The command to resume after a verified approval.</param>
 /// <param name="Cancel">The command to cancel the held effect.</param>
-/// <param name="ReviewProblem">A reason that a previous review no longer applies to this operation.</param>
+/// <param name="ReviewProblem">A reason that the effect remains held or an exact judgment cannot be used.</param>
 /// <param name="Reconcile">The command to observe the original provider after possible dispatch, an empty string when reconciliation
 /// is required without an available command, or null when there is no reconciliation hold.</param>
-public sealed record EffectReviewStop(string Title, string? Resume, string? Cancel, string? ReviewProblem = null, string? Reconcile = null);
+/// <param name="PreviewWhileHeld">Whether an addressed operator may inspect the retained material when approval and resume are unavailable.</param>
+public sealed record EffectReviewStop(string Title, string? Resume, string? Cancel, string? ReviewProblem = null,
+    string? Reconcile = null, bool PreviewWhileHeld = false);
 
 /// <summary>A labeled exact byte sequence and the digest verified when it joins the canonical rendering.</summary>
 public sealed record EffectReviewFile(string Name, string Hash, byte[] Bytes)
@@ -91,14 +90,14 @@ public interface IEffectReviewPreparer<in TRequest>
 /// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
 public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null);
 
-/// <summary>A checked effect handoff that calls the runtime's authorization immediately before publication.</summary>
-public delegate void EffectReviewHandoff(Action authorize);
-
 /// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
 public interface IEffectReviewProvider
 {
     /// <summary>The exact operation action this provider handles.</summary>
     string Action { get; }
+
+    /// <summary>Whether the pack holds this intent before the runtime can call a dispatch adapter.</summary>
+    bool RequiresHold(JsonElement intent) => false;
 
     /// <summary>Returns the policy for an operation that requires a separate rendered judgment, when applicable.</summary>
     EffectReviewPolicy? Policy(RecordEnvelope operation);

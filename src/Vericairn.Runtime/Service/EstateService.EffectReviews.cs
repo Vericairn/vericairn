@@ -9,6 +9,8 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -33,134 +35,132 @@ public sealed partial class EstateService
         target[EffectReviewPolicy.PreparationHashField] = EffectPinsHash(pins);
     }
 
-    internal static bool EffectPinsMatch(RecordEnvelope operation, JsonObject? pins)
-    {
-        if (pins is not { Count: > 0 }) return false;
-        JsonElement target = operation.Body.GetProperty("target");
-        return (!target.TryGetProperty(EffectReviewPolicy.PreparationHashField, out JsonElement hash)
-                || hash.ValueKind == JsonValueKind.String && hash.ValueEquals(EffectPinsHash(pins)))
-            && pins.All(pin => target.TryGetProperty(pin.Key, out JsonElement recorded)
-                && JsonElement.DeepEquals(recorded, JsonSerializer.SerializeToElement(pin.Value)));
-    }
-
     private static string EffectPinsHash(JsonObject pins) =>
         ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(pins)));
 
-    // The pack places this callback at the checked receiver's handoff. The runtime revalidates the
-    // exact approval and records dispatch once, while the receiver still holds its own preconditions.
-    internal void DispatchReviewedEffect(RecordEnvelope stop, RecordReference expectedApproval, string by,
-        EffectReviewPreparation preparation, EffectReviewHandoff handoff, Action recordDispatch)
+    internal (RecordEnvelope? Operation, Problem Problem) RecordHeldEffect(string by, RecordReference? subject, JsonObject intent,
+        string destination, Func<EffectReviewPreparation> prepare, RecordEnvelope? replacing = null, Action<EstateModel>? validate = null)
     {
-        bool authorized = false;
-        handoff(() =>
+        if (replacing is not null)
         {
             lock (gate)
             {
-                EstateModel model = session.Load();
-                if (authorized || CurrentOutwardStopApproval(model, stop, by, requireUsableRoute: true)?.Reference != expectedApproval)
-                    throw new ProviderRefusedException("The effect's approval or pinned target changed. Nothing was dispatched.");
-                if (!EffectPinsMatch(stop, preparation.Pins))
+                Problem? refusal = UnderWriteLock<Problem?>(() =>
                 {
-                    StoreEffectInvalidation(model.Latest(stop), by);
-                    throw new ProviderRefusedException(EffectReviewPolicy.InvalidatedMessage);
-                }
-                recordDispatch();
-                authorized = true;
+                    EstateModel model = session.Load();
+                    validate?.Invoke(model);
+                    if (HeldEffectReplacementProblem(model, replacing, by, subject, intent) is { } problem) return problem;
+
+                    // Hide the old rendering before reading new material or invoking the signer. The marker
+                    // survives process interruption and a rebuild of the local record index.
+                    MarkEffectInvalidation(replacing);
+                    return null;
+                }, problem => problem);
+                if (refusal is not null) return (null, refusal);
             }
-        });
-        if (!authorized) throw new ProviderRefusedException("The effect returned before the checked handoff.");
-    }
-
-    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private void HoldPreparedEffect(ChangeClaim claim)
-    {
-        BeforeDispatch(claim, "recording the held effect");
-        lock (gate)
-        {
-            RequireChangeAuthority(claim.By);
-            RequireCurrentChangeDeclaration(session.Load(), claim.Configuration);
-            CheckChangeDispatchExposure(claim);
         }
-        throw new ProviderRefusedException("The prepared effect needs a new checked attempt before dispatch.");
-    }
 
-    private Problem? CheckPreparedEffectReview(ChangeClaim claim, JsonObject intent, Problem? problem)
-    {
-        RecordEnvelope? stopped = claim.StoppedIntent;
-        EffectReviewPreparation preparation = claim.EffectPreparation!;
-        if (stopped is not null && preparation.Pins is null)
-            throw InvalidateEffectReview(claim);
-        if (problem is not null && !ChangeExposureProblem(problem))
-        {
-            if (stopped is not null && claim.EffectPreparationChanged) throw InvalidateEffectReview(claim);
-            return problem;
-        }
-        if (stopped is null && !ChangeExposureProblem(problem)) return problem;
-
+        EffectReviewPreparation preparation = prepare();
+        JsonElement exposure = EstateServiceValues.Element(intent["exposure"]!.AsObject());
+        if (StopCode(exposure) is null)
+            throw new InvalidOperationException("A held effect must record a stopping verdict.");
         JsonObject target = intent["target"]!.AsObject();
         PinEffectReview(target, preparation);
-        if (stopped is not null)
-        {
-            EffectStopIdentity.KeepPredecessor(stopped, target);
-            if (!claim.EffectPreparationChanged && KeepsStoppedTarget(stopped, EstateServiceValues.Element(target))
-                && !WidenedChangeExposure(stopped, intent, retainEarlierFacts: false))
-                return problem;
 
-            PersistEffectInvalidation(claim);
-            RetainChangeExposure(stopped.Body.GetProperty("exposure"), intent["exposure"]!.AsObject());
-            intent["identity"] = EffectStopIdentity.Replacement(claim.StopBaseIdentity!, stopped.Id);
-            EffectStopIdentity.PinPredecessor(stopped, target);
-            intent["evidence"]!.AsArray().Add(new JsonObject
+        lock (gate)
+        {
+            return UnderWriteLock<(RecordEnvelope? Operation, Problem Problem)>(() =>
             {
-                ["summary"] = "The prepared effect or its exposure changed after the operator's review.",
-                ["hash"] = stopped.ComputedHash, ["location"] = stopped.ExpectedPath,
-            });
-        }
-        else
-        {
-            FinishChange(claim, "known-failure", OutwardStopMessage(problem!.Code));
-            EstateModel model = session.Load();
-            RecordEnvelope predecessor = model.ById[model.Chain(model.ById[claim.Written.Id])[0]];
-            EffectStopIdentity.PinPredecessor(predecessor, target);
-        }
-        throw new ChangeExposureStopException(RecordChangeExposureStop(claim.Configuration, claim.By, intent, openingPayload: null));
-    }
+                EstateModel model = session.Load();
+                validate?.Invoke(model);
+                if (replacing is not null)
+                {
+                    if (HeldEffectReplacementProblem(model, replacing, by, subject, intent) is { } problem) return (null, problem);
+                    RecordEnvelope current = model.Latest(replacing);
+                    if (!EffectReviewPolicy.ApprovalInvalidated(current)
+                        && WriteEffectInvalidation(model, current, by).Problem is { } refused) return (null, refused);
 
-    private void PersistEffectInvalidation(ChangeClaim claim)
-    {
-        lock (gate)
-        {
-            RecordEnvelope current = session.Load().ById[claim.Written.Id];
-            if (EffectReviewPolicy.ApprovalInvalidated(current)) return;
-            RecordWritten written = StoreEffectInvalidation(current, claim.By);
-            claim.Body["target"] = JsonNode.Parse(current.Body.GetProperty("target").GetRawText());
-            claim.Body["target"]![EffectReviewPolicy.InvalidatedField] = "true";
-            claim.Body["status"] = "known-failure";
-            claim.Written = written;
-            ClientOperationActivity.Wrote(written.Id, ChangeStopStep(claim));
-        }
-    }
+                    intent["identity"] = EffectStopIdentity.Replacement(EffectStopIdentity.Base(replacing), replacing.Id);
+                    EffectStopIdentity.PinPredecessor(replacing, target);
+                    intent["evidence"]!.AsArray().Add(new JsonObject
+                    {
+                        ["summary"] = "A newly prepared effect replaces this exact held intent.",
+                        ["hash"] = replacing.ComputedHash, ["location"] = replacing.ExpectedPath,
+                    });
+                    subject = replacing.Subject;
+                    model = session.Load();
+                }
 
-    internal RecordWritten StoreEffectInvalidation(RecordEnvelope current, string by)
-    {
-        lock (gate)
-        {
-            EstateModel model = session.Load();
-            RequireChangeStopOperator(model, by);
-            if (model.Latest(current).Reference != current.Reference || EstateModel.BodyString(current, "dispatchedAt") is not null)
-                throw new ProviderRefusedException("The effect can no longer be invalidated before dispatch.");
-            JsonObject body = JsonNode.Parse(current.Body.GetRawText())!.AsObject();
-            body["target"]![EffectReviewPolicy.InvalidatedField] = "true";
-            body["status"] = "known-failure";
-            body["observed"] = new JsonObject { ["summary"] = EffectReviewPolicy.InvalidatedMessage, ["at"] = Now() };
-            WriteOutcome written = NewRecord(new("operation", by, EstateServiceValues.Element(body), current.Subject?.ToString(), current.Id));
-            return written.Written ?? throw new ChangeWriteException(written.Problem!);
+                WriteOutcome write = WriteLocked(new RecordDraft("operation", by, EstateServiceValues.Element(intent), subject), model);
+                if (write.Written is not { } written) return (null, write.Problem!);
+                RecordEnvelope operation = session.Load().ById[written.Id];
+                return (operation, WriteOutwardExposureRequest(operation, destination));
+            }, problem => (null, problem));
         }
     }
 
-    private ProviderRefusedException InvalidateEffectReview(ChangeClaim claim)
+    private static Problem? HeldEffectReplacementProblem(EstateModel model, RecordEnvelope replacing, string by,
+        RecordReference? subject, JsonObject intent)
     {
-        PersistEffectInvalidation(claim);
-        return new(EffectReviewPolicy.InvalidatedMessage + " Cancel the held intent before requesting a fresh checked effect.");
+        if (!model.ById.TryGetValue(replacing.Id, out RecordEnvelope? original) || original.Reference != replacing.Reference
+            || !model.Counts(original) || !OutwardExposure.IsStop(original) || !EffectStopIdentity.IsCurrentUndispatched(model, original)
+            || replacing.Subject?.Type != subject?.Type || replacing.Subject?.Id != subject?.Id
+            || EffectStopIdentity.Base(replacing) != intent["identity"]!.GetValue<string>()
+            || EstateModel.BodyString(replacing, "provider") != intent["provider"]!.GetValue<string>()
+            || EstateModel.BodyString(replacing, "action") != intent["action"]!.GetValue<string>())
+            return new("conflict", "The exact held effect changed before replacement. Refresh the held items.", []);
+        return replacing.By == by || model.HasRole(by, Roles.Operator) && GoalRules.IsPerson(model, by)
+            ? null : new("refused", "Only the effect's author or an operator can replace the held intent.", []);
+    }
+
+    private WriteOutcome WriteEffectInvalidation(EstateModel model, RecordEnvelope current, string by)
+    {
+        JsonObject body = JsonNode.Parse(current.Body.GetRawText())!.AsObject();
+        body["target"]![EffectReviewPolicy.InvalidatedField] = "true";
+        body["status"] = "known-failure";
+        body["observed"] = new JsonObject { ["summary"] = EffectReviewPolicy.InvalidatedMessage, ["at"] = Now() };
+        return WriteLocked(new("operation", by, EstateServiceValues.Element(body), current.Subject, current.Id), model);
+    }
+
+    private string EffectInvalidationPath(RecordEnvelope stopped) =>
+        Path.Combine(session.Home, "estates", session.Manifest.Estate, "held-effect-invalidations", stopped.ComputedHash["sha256:".Length..]);
+
+    private void MarkEffectInvalidation(RecordEnvelope stopped)
+    {
+        string path = EffectInvalidationPath(stopped);
+        OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(path)!, session.Home);
+        if (File.Exists(path)) return;
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.Read, Options = FileOptions.WriteThrough,
+        };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnerOnlyState.FileMode;
+        FileStream marker;
+        try { marker = new FileStream(path, options); }
+        catch (IOException) when (File.Exists(path)) { return; }
+        using (marker)
+        {
+            marker.WriteByte(1);
+            marker.Flush(flushToDisk: true);
+        }
+    }
+
+    private bool EffectRenderingInvalidated(EstateModel model, RecordEnvelope stopped)
+    {
+        if (EffectReviewPolicy.ApprovalInvalidated(model.Latest(stopped))) return true;
+        try
+        {
+            _ = File.GetAttributes(EffectInvalidationPath(stopped));
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // An unreadable invalidation boundary cannot establish that the old rendering is still current.
+            return true;
+        }
     }
 }

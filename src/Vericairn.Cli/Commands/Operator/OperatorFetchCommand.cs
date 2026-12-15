@@ -12,7 +12,8 @@ namespace Vericairn.Cli;
 
 /// <summary>
 /// From 0.9.4 (OPS-22): writes a request's pinned files, under their names, and its guide into a folder, from the estate's objects, so the
-/// operator can fetch and finish it from any copy of the estate. It refuses before writing anything when an object is missing or does not
+/// operator can fetch and inspect it from any copy of the estate. It includes the current hold when the runtime reports one.
+/// It refuses before writing anything when an object is missing or does not
 /// match its hash, a name is not a plain file name, or a file it would write exists already. It signs and records nothing.
 /// </summary>
 internal sealed class OperatorFetchCommand : Command
@@ -63,13 +64,22 @@ internal sealed class OperatorFetchCommand : Command
             if (problems.Count > 0)
                 return Refuse("Nothing was written: " + string.Join("; ", problems) + ".");
 
+            // Use the exact request's current queue projection, including holds beyond the first delivery.
+            JsonElement queue = api.OperatorRequests().Json;
+            JsonElement todo = QueueItem(queue, "optional", request);
+            bool optional = todo.ValueKind == JsonValueKind.Object;
+            JsonElement current = optional ? todo : QueueItem(queue, "delivered", request);
+            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "queued", request);
+            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "withdrawn", request);
+            OperatorRequests.Disposition? disposition = current.ValueKind == JsonValueKind.Undefined
+                ? new("This request has no current action in the operator queue. Check the estate status for its outcome.", null)
+                : Text(current, "state") == "held"
+                    ? new(Text(current, "reason") ?? "The runtime holds this request.", Text(current, "nextStep"))
+                    : null;
+            string guide = OperatorRequests.Guide(request, optional, disposition);
             Directory.CreateDirectory(folder);
             foreach ((string name, _, byte[] bytes) in files) Write(Path.Combine(folder, name), bytes);
-            // Optional as the estate reads it: among the queue's possible todos.
-            JsonElement queue = api.OperatorRequests().Json;
-            bool optional = queue.TryGetProperty("optional", out JsonElement todos) && todos.ValueKind == JsonValueKind.Array
-                && todos.EnumerateArray().Any(t => t.TryGetProperty("revision", out JsonElement revision) && revision.GetString() == request.Id);
-            Write(Path.Combine(folder, GuideName), System.Text.Encoding.UTF8.GetBytes(OperatorRequests.Guide(request, optional)));
+            Write(Path.Combine(folder, GuideName), System.Text.Encoding.UTF8.GetBytes(guide));
             if (json)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new
@@ -81,7 +91,9 @@ internal sealed class OperatorFetchCommand : Command
             else
             {
                 foreach ((string name, string hash, _) in files) context.Output.WriteLine($"Wrote {name} at {hash}");
-                context.Output.WriteLine($"Wrote {GuideName}: request {request.Id}'s guide and the commands that finish it.");
+                context.Output.WriteLine(disposition is null
+                    ? $"Wrote {GuideName}: request {request.Id}'s guide and the commands that finish it."
+                    : $"Wrote {GuideName} for request {request.Id}.");
             }
 
             return CommandContext.Clean;
@@ -104,6 +116,12 @@ internal sealed class OperatorFetchCommand : Command
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes);
     }
+
+    private static JsonElement QueueItem(JsonElement queue, string bucket, RecordEnvelope request) =>
+        queue.ValueKind == JsonValueKind.Object && queue.TryGetProperty(bucket, out JsonElement items) && items.ValueKind == JsonValueKind.Array
+            ? items.EnumerateArray().FirstOrDefault(item => item.ValueKind == JsonValueKind.Object
+                && Text(item, "revision") == request.Id && Text(item, "hash") == request.ComputedHash)
+            : default;
 
     private static string? Text(JsonElement element, string name) => element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

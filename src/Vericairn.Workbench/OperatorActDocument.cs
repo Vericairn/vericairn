@@ -12,14 +12,28 @@ using Vericairn.Records.Canonical;
 namespace Vericairn.Workbench;
 
 /// <summary>A stopped effect and the next step the runtime allows.</summary>
-public sealed record OperatorEffectStopRow(OperatorHeldItem Item)
+public sealed class OperatorEffectStopRow(OperatorHeldItem item) : Observable
 {
-    /// <summary>Whether the runtime verified that the exact review is available.</summary>
-    public bool CanOpen => Item.Hold == OperatorHeldItem.EffectReview && Item.LocalPreviewAvailable == true;
+    private string? previewRestriction;
+
+    /// <summary>The runtime's disposition of the stopped effect.</summary>
+    public OperatorHeldItem Item { get; } = item;
+
+    /// <summary>Whether the exact review is available from this connection.</summary>
+    public bool CanOpen => Item.LocalPreviewAvailable == true && previewRestriction is null;
 
     /// <summary>The exact request, stopped operation and next step.</summary>
     public string Label => CutRenderingJson.EscapeInvisibleCharacters(
-        $"{Item.Title}\nRequest {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{Item.Clears}");
+        $"{Item.Title}\nRequest {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{Item.Clears}"
+        + (Item.LocalPreviewAvailable == true && previewRestriction is not null ? "\n" + previewRestriction : ""));
+
+    internal void SetPreviewRestriction(string? restriction)
+    {
+        if (previewRestriction == restriction) return;
+        previewRestriction = restriction;
+        Raise(nameof(CanOpen));
+        Raise(nameof(Label));
+    }
 }
 
 /// <summary>One ready operator item and the operator's choice for it: sign it, leave it waiting, or, for a request, dismiss it with a reason.</summary>
@@ -63,7 +77,7 @@ public sealed class OperatorActRow : Observable
 /// reason, reviews the act as it will be signed and confirms it; the runtime then signs the rest on the operator's own device under one
 /// presence session whose announced list names each record, and signs nothing outside the list. A changed item refuses the whole act.
 /// </summary>
-public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> author) : Document("Operator act", "operator-act")
+public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> author, Func<string?, string?> previewRestriction) : Document("Operator act", "operator-act")
 {
     private string? by;
     private string stake = "low";
@@ -75,7 +89,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     /// <summary>The ready items and the choices made for them.</summary>
     public ObservableCollection<OperatorActRow> Rows { get; } = [];
 
-    /// <summary>Stopped effects awaiting a rendered judgment or a checked resume.</summary>
+    /// <summary>Stopped effects and the next steps their runtime supports.</summary>
     public ObservableCollection<OperatorEffectStopRow> EffectStops { get; } = [];
 
     /// <summary>The operator whose items these are.</summary>
@@ -184,9 +198,22 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
         By = listing.By;
         current = listing.Ok;
         foreach (OperatorActItem item in listing.Ok ? listing.Items : []) Rows.Add(new OperatorActRow(item, Changed));
-        foreach (OperatorHeldItem item in listing.Ok ? listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop) : [])
-            EffectStops.Add(new OperatorEffectStopRow(item));
+        OperatorHeldItem[] stops = listing.Ok ? [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop)] : [];
+        string? restriction = stops.Any(item => item.LocalPreviewAvailable == true) ? previewRestriction(By) : null;
+        foreach (OperatorHeldItem item in stops)
+        {
+            var row = new OperatorEffectStopRow(item);
+            row.SetPreviewRestriction(restriction);
+            EffectStops.Add(row);
+        }
         Changed();
+    }
+
+    internal void RefreshEffectPreviewAccess()
+    {
+        if (!EffectStops.Any(stop => stop.Item.LocalPreviewAvailable == true)) return;
+        string? restriction = previewRestriction(By);
+        foreach (OperatorEffectStopRow stop in EffectStops) stop.SetPreviewRestriction(restriction);
     }
 
     private void Changed()

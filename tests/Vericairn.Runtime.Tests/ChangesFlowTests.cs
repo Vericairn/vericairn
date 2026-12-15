@@ -155,7 +155,7 @@ public sealed class ChangesFlowTests
     [InlineData("change-merge")]
     public void OutwardChangesStopForAGrantedAgentWithoutAnAdmittedRun(string action)
     {
-        using var f = new Fixture();
+        using var f = new Fixture(renderAndHold: action == "change-push");
         string by = f.Estate.BuilderId;
         f.Grant();
         foreach (string principal in new[] { f.Estate.OperatorId, by })
@@ -210,7 +210,8 @@ public sealed class ChangesFlowTests
         EstateModel after = f.Service.Session.Load();
         Assert.Equal(operation.Id, after.Latest(operation).Id);
         Assert.Equal(request.Id, Assert.Single(after.Current("operator-request")).Id);
-        Assert.Equal(preparations + (action == "change-push" ? 1 : 0), f.Adapter.Preparations);
+        Assert.Equal(preparations, f.Adapter.Preparations);
+        Assert.Equal(action == "change-push" ? 1 : 0, f.Adapter.Inspections);
         Assert.Equal(pushes, f.Adapter.Pushes);
         Assert.Equal(0, reads);
         Assert.Equal(0, f.Provider.Calls);
@@ -1371,10 +1372,13 @@ public sealed class ChangesFlowTests
 
         // A clone, when given, is registered for the declared repository in place of the estate's own folder.
         private readonly bool rangeEvidence;
+        private readonly bool renderAndHold;
 
-        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true)
+        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
+            bool renderAndHold = false)
         {
             this.rangeEvidence = rangeEvidence;
+            this.renderAndHold = renderAndHold;
             RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
             Product = Estate.Add("product", Estate.OperatorId, $$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
@@ -1436,7 +1440,8 @@ public sealed class ChangesFlowTests
             var service = EstateService.Open(Estate.Root);
             service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
-            SoftwareEffectReviews.Register(service.Providers);
+            if (renderAndHold) SoftwareEffectReviews.Register(service.Providers);
+            else service.Providers.RegisterIfAbsent(new OpeningEffectReview());
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }
@@ -1460,11 +1465,8 @@ public sealed class ChangesFlowTests
         internal int Pushes { get; private set; }
         internal string? RemoteHead { get; set; }
         internal string? PreparedRemoteHead { get; set; }
-        internal bool ReviewedPushSupported { get; set; } = true;
         internal string ReceiverIdentity { get; set; } = "fixture-provider/widget/original";
-        internal string? ReviewedRouteHold { get; set; }
         internal string TargetHead { get; set; } = Basis;
-        private string? TargetBranch { get; set; }
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         internal string? Worktree { get; private set; }
@@ -1489,22 +1491,12 @@ public sealed class ChangesFlowTests
             Push(directory, remote, plan, scan, recorded, worktree);
         }
 
-        public void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
-            string? worktree, string destinationIdentity, Action dispatch) =>
-            Push(directory, remote, plan, scan, recorded, worktree, requireTargetFence: true, () =>
-            {
-                if (ReceiverIdentity != destinationIdentity)
-                    throw new PushPreparationChangedException("The reviewed receiving repository changed.");
-                dispatch();
-            });
-
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             BeforePrepare?.Invoke(); Preparations++; Recorded.Add(recorded);
-            TargetBranch = target;
             return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, PreparedRemoteHead, TargetHead);
         }
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
@@ -1516,17 +1508,16 @@ public sealed class ChangesFlowTests
             if (Uncertain) throw new ProviderUncertainException("Unconfirmed request.");
             RemoteHead = plan.Head;
         }
-        public bool SupportsReviewedPush(string directory, string remote) => ReviewedPushSupported;
-        public string? ReviewedPushProblem(string remote) => ReviewedRouteHold;
-        public string IdentifyDestination(string directory, string remote) => ReceiverIdentity;
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
-        public string? Observe(string directory, string remote, string branch, string destinationIdentity)
-        {
-            Assert.Equal(ReceiverIdentity, destinationIdentity);
-            return branch == TargetBranch ? TargetHead : RemoteHead;
-        }
         internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
-        public string? RenderOutgoing(string directory, PushPlan plan) => Outgoing;
+        internal int Inspections { get; private set; }
+        public PushReviewInspection? InspectOutgoing(string directory, string destination, string branch, string target,
+            string head, IReadOnlyList<string> recorded, string? worktree)
+        {
+            Inspections++;
+            return Outgoing is null ? null : new(new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis,
+                PreparedRemoteHead, TargetHead), ReceiverIdentity, Outgoing);
+        }
         internal string? Text { get; set; } = "";
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];

@@ -443,9 +443,10 @@ public static class EstateStatus
     }
 
     /// <summary>
-    /// Machine-readable status in canonical pretty JSON, byte-identical across machines, platforms and reading times for the same estate:
-    /// nothing in it reads the clock. A run's position, its stops and the delivery of its operator requests are derived at the records' own
-    /// time (<see cref="FlowStops.RecordedTime"/>), and an estate without runs has no runs member.
+    /// Machine-readable status in canonical pretty JSON. The portable record projection is byte-identical for the same estate and
+    /// does not read the clock. A run's position, its stops and the delivery of its operator requests are derived at
+    /// the records' own time (<see cref="FlowStops.RecordedTime"/>), and an estate without runs has no runs member. The runtime can supply
+    /// its current disposition of a held operator request.
     /// </summary>
     public static string RenderJson(EstateModel model, FindingList checks)
     {

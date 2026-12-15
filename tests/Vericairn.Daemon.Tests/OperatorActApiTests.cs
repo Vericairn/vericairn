@@ -5,6 +5,8 @@ using System.Buffers.Text;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
@@ -77,10 +79,11 @@ public sealed class OperatorActApiTests
             OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
             Assert.DoesNotContain(listed.Items, item => item.Subject.Id == stop.Request.Id);
             OperatorHeldItem held = Assert.Single(listed.Held, item => item.Kind == "effect-stop");
-            Assert.Equal(("effect-review", stop.Request.Id), (held.Hold, held.Subject.Id));
+            Assert.Equal(("effect-unavailable", stop.Request.Id), (held.Hold, held.Subject.Id));
             Assert.True(held.LocalPreviewAvailable);
             Assert.Contains(stop.Operation.Id, held.Reason, StringComparison.Ordinal);
-            Assert.Contains("operator done " + stop.Request.Id, held.Clears, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);
+            Assert.Contains("--cancel", held.Clears, StringComparison.Ordinal);
             Assert.Null(listed.ExactReview);
 
             OperatorActListResponse unsigned = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
@@ -131,7 +134,7 @@ public sealed class OperatorActApiTests
         using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey))
         {
             OperatorActListResponse available = await client.OperatorActItemsAsync(by, token);
-            Assert.Equal("effect-review", Assert.Single(available.Held, item => item.Subject.Id == stop.Request.Id).Hold);
+            Assert.True(Assert.Single(available.Held, item => item.Subject.Id == stop.Request.Id).LocalPreviewAvailable);
             stop.LoseReviewMaterial(corrupt);
 
             OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
@@ -154,8 +157,8 @@ public sealed class OperatorActApiTests
             Assert.DoesNotContain(listing.Items, item => item.Subject.Id == stop.Request.Id);
             OperatorHeldItem hold = Assert.Single(listing.Held, item => item.Subject.Id == stop.Request.Id);
             Assert.Equal("effect-unavailable", hold.Hold);
-            Assert.Null(hold.LocalPreviewAvailable);
-            Assert.Contains("Exact review unavailable", hold.Reason, StringComparison.Ordinal);
+            Assert.NotEqual(true, hold.LocalPreviewAvailable);
+            Assert.Contains("0.9.8", hold.Reason, StringComparison.Ordinal);
             Assert.Contains(detail, hold.Reason, StringComparison.Ordinal);
             Assert.Contains("unknown", hold.Reason, StringComparison.Ordinal);
             Assert.Equal(cancel, hold.Clears);
@@ -163,10 +166,53 @@ public sealed class OperatorActApiTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocalAuthenticationServesTheExactHeldRenderingWithoutAnyPushAdapter(bool localDestination)
+    {
+        using var stop = new StoppedChangeFixture(localDestination);
+        using var signer = stop.DesktopSigner();
+        EstateService runtime = stop.Service;
+        runtime.Providers = new();
+        SoftwareEffectReviews.Register(runtime.Providers);
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        await using var host = new DaemonHost(runtime, Path.Combine(runtime.Root, "endpoint.json"), runtime.Root,
+            new DaemonOptions { Time = time }, certificates: null, identity: null);
+        host.Authenticator.StartAccepting();
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        RouteGroupBuilder group = routes.MapGroup(string.Empty);
+        group.AddEndpointFilter(new RequestScope(runtime, new LocalNetworkLedger(runtime.Root)));
+        ApiRoutes.Map(group, runtime, () => Assert.Fail("A held review cannot shut down the runtime."));
+        using var unsigned = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host))
+            { BaseAddress = new Uri("http://localhost/") });
+        using var signed = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host, new DesktopRequestSigner(signer)))
+            { BaseAddress = new Uri("http://localhost/") });
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string by = stop.Resume.By;
+
+        ClientRefusedException refused = await Assert.ThrowsAsync<ClientRefusedException>(
+            () => unsigned.OperatorHeldReviewAsync(by, stop.Request.Id, token));
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Contains("admitted Workbench device", refused.Message, StringComparison.Ordinal);
+        OperatorActListResponse reviewed = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+        OperatorHeldReview rendering = Assert.IsType<OperatorHeldReview>(reviewed.ExactReview);
+        Assert.Equal(new OperatorClosePin(stop.Operation.Id, stop.Operation.ComputedHash), rendering.Effect);
+        Assert.Equal(new OperatorClosePin(stop.Request.Id, stop.Request.ComputedHash), rendering.Request);
+        Assert.Equal(ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendering.Rendering)), rendering.Hash);
+        Assert.Contains("Exact test push payload.", rendering.Rendering.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(1, signer.Signatures);
+        Assert.Empty(runtime.Records("operator-request-close"));
+        Assert.Equal(0, stop.Pushes);
+    }
+
     [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
     public async Task TheLocalListenerAuthenticatesTheOpeningDeviceBeforeServingTheExactReview()
     {
-        using var stop = new StoppedChangeFixture();
+        using var stop = new StoppedChangeFixture(localDestination: true);
         using WritePresenceSigner signer = stop.DesktopSigner();
         string root = stop.Service.Root;
         stop.Service.Dispose();
@@ -286,7 +332,8 @@ public sealed class OperatorActApiTests
     }
 
     // Exercise the actual route delegates and both SDK transports without opening a local socket, the query string included.
-    private sealed class RouteTransport(MemoryRoutes routes, IServiceProvider services) : HttpMessageHandler
+    private sealed class RouteTransport(MemoryRoutes routes, IServiceProvider services, DaemonHost? host = null,
+        IRequestSigner? signer = null) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -304,7 +351,25 @@ public sealed class OperatorActApiTests
             context.Features.Set<IHttpRequestBodyDetectionFeature>(new BodyDetection(input.Length > 0));
             using var output = new MemoryStream();
             context.Response.Body = output;
-            await endpoint.RequestDelegate!(context);
+            if (host is null) await endpoint.RequestDelegate!(context);
+            else
+            {
+                string target = request.RequestUri.PathAndQuery;
+                context.Request.Host = new HostString(request.RequestUri.Host);
+                context.Features.Get<IHttpRequestFeature>()!.RawTarget = target;
+                context.SetEndpoint(endpoint);
+                if (signer is not null)
+                {
+                    string at = RequestSigning.FormatTime(host.Time.GetUtcNow());
+                    context.Request.Headers[RequestSigning.DeviceHeader] = signer.DeviceId;
+                    context.Request.Headers[RequestSigning.SignedAtHeader] = at;
+                    context.Request.Headers[RequestSigning.SignatureHeader] =
+                        Base64Url.EncodeToString(signer.Sign(RequestSigning.Digest(request.Method.Method, target, at, input)));
+                }
+                var connection = new DefaultConnectionContext();
+                context.Features.Set(connection.Features.Get<IConnectionItemsFeature>());
+                await DaemonHost.MarkLocalSocket(_ => host.AuthenticateAsync(context, endpoint.RequestDelegate!))(connection);
+            }
             return new HttpResponseMessage((HttpStatusCode)context.Response.StatusCode) { Content = new ByteArrayContent(output.ToArray()) };
         }
     }

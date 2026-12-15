@@ -28,23 +28,11 @@ internal static partial class RegularFileHandle
             }
         }
 
-        internal OpenedDirectory CreateDirectory(string leaf, UnixFileMode mode)
-        {
-            if (!SafeName(leaf)) throw new IOException("the directory has an unsafe name.");
-            string full = Path.Combine(FullPath, leaf);
-            if (WindowsRelativeEntries) return CreateWindowsRelativeDirectory(leaf, full, exclusive: true);
-            bool created = OperatingSystem.IsWindows()
-                ? CreateDirectoryW(ExtendedWindowsPath(full), 0)
-                : mkdirat(Descriptor, leaf, (int)mode) == 0;
-            if (!created) throw NativeFailure("the directory could not be created exclusively.");
-            return OpenDirectory(leaf);
-        }
-
-        internal SafeFileHandle CreateFile(string leaf, UnixFileMode mode, bool exactMode = false, bool renameWhileOpen = false)
+        internal SafeFileHandle CreateFile(string leaf, UnixFileMode mode, bool exactMode = false)
         {
             string full = Path.Combine(FullPath, leaf);
             if (HasEntry(leaf)) throw new IOException("the file already exists.");
-            if (WindowsRelativeEntries) return CreateWindowsRelativeFile(leaf, full, renameWhileOpen);
+            if (WindowsRelativeEntries) return CreateWindowsRelativeFile(leaf, full);
             SafeFileHandle file;
             if (OperatingSystem.IsWindows())
             {
@@ -91,18 +79,6 @@ internal static partial class RegularFileHandle
             // Move replaces directory entries, never follows a target file. Refuse preexisting linked or special entries.
             ValidateRegular(oldLeaf);
             if (overwrite && target.HasEntry(newLeaf)) target.ValidateRegular(newLeaf);
-            Rename(oldLeaf, target, newLeaf, overwrite);
-        }
-
-        // The caller has verified the lock entry and the destination under its ref transaction.
-        internal void MoveHeldFile(SafeFileHandle file, string oldLeaf, string newLeaf, bool overwrite)
-        {
-            if (OperatingSystem.IsWindows()) RenameWindowsHeldFile(file, newLeaf, overwrite);
-            else Rename(oldLeaf, this, newLeaf, overwrite);
-        }
-
-        private void Rename(string oldLeaf, OpenedDirectory target, string newLeaf, bool overwrite)
-        {
             bool moved;
             if (OperatingSystem.IsWindows())
             {
@@ -122,14 +98,6 @@ internal static partial class RegularFileHandle
                 moved = renameat2(Descriptor, oldLeaf, target.Descriptor, newLeaf, 1) == 0; // RENAME_NOREPLACE
             }
             if (!moved) throw NativeFailure("the staging file could not be published atomically.");
-        }
-
-        internal void RemoveEmptyDirectory(string leaf)
-        {
-            bool removed = OperatingSystem.IsWindows()
-                ? RemoveDirectoryW(ExtendedWindowsPath(Path.Combine(FullPath, leaf)))
-                : unlinkat(Descriptor, leaf, OperatingSystem.IsMacOS() ? 0x80 : 0x200) == 0;
-            if (!removed && Marshal.GetLastPInvokeError() != 2) throw NativeFailure("the empty staging directory could not be removed.");
         }
 
         internal void Remove(string leaf)
@@ -170,9 +138,6 @@ internal static partial class RegularFileHandle
     private static extern bool MoveFileExW(string source, string destination, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteFileW(string path);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool RemoveDirectoryW(string path);
 #pragma warning restore CA2101
 #pragma warning restore SYSLIB1054
 }

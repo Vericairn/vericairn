@@ -898,7 +898,7 @@ public sealed class DaemonHost : IAsyncDisposable
     }
 
     /// <summary>Authenticates every request by the profile it came over: device-signed on loopback; on the local network a paired device by its certificate and its signature; the local socket by operating-system identity.</summary>
-    private async Task AuthenticateAsync(HttpContext context, RequestDelegate next)
+    internal async Task AuthenticateAsync(HttpContext context, RequestDelegate next)
     {
         if (OnPublicMcp(context))
         {
@@ -994,7 +994,7 @@ public sealed class DaemonHost : IAsyncDisposable
         items?.ContainsKey(LocalSocketMarker) == true && !items.ContainsKey(LoopbackMarker) && !items.ContainsKey(LocalNetworkMarker) && !items.ContainsKey(RelayMarker) && !items.ContainsKey(PublicMcpMarker);
 
     // The local socket's and named pipe's listener names each connection it accepts.
-    private static ConnectionDelegate MarkLocalSocket(ConnectionDelegate next) => connection =>
+    internal static ConnectionDelegate MarkLocalSocket(ConnectionDelegate next) => connection =>
     {
         connection.Items[LocalSocketMarker] = true;
         return next(connection);

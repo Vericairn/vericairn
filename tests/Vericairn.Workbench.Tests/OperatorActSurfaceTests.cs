@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using Avalonia.Automation;
@@ -11,7 +14,9 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Updates;
 using Vericairn.Runtime.Service;
+using Vericairn.Sdk;
 
 namespace Vericairn.Workbench.Tests;
 
@@ -53,12 +58,14 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
                     item => Equals(item.Content, "Open exact effect review"));
                 Assert.Equal(localPreviewAvailable, button.IsEffectivelyVisible);
                 Assert.Contains(held.Item.Clears, held.Label, StringComparison.Ordinal);
+                Assert.DoesNotContain("operator done", held.Label, StringComparison.Ordinal);
+                Assert.DoesNotContain("--resume", held.Label, StringComparison.Ordinal);
             });
 
             if (!localPreviewAvailable)
             {
                 Assert.Contains(available ? "exceeds Workbench's preview limit" : "missing from custody", held.Label, StringComparison.Ordinal);
-                Assert.Contains(available ? "operator done" : "--cancel <reason>", held.Label, StringComparison.Ordinal);
+                Assert.Contains("--cancel <reason>", held.Label, StringComparison.Ordinal);
                 Assert.Null(await fixture.UiAsync(() => shell.OpenHeldEffectAsync(held, TestContext.Current.CancellationToken)));
                 Assert.Equal(0, proxy.PreviewReads);
                 return;
@@ -81,6 +88,61 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             Assert.Empty(runtime.Api!.Records("operator-request-close"));
         }
         finally { await fixture.Ui(window.Close); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviewRequiresTheDesktopConnectionAndItsAdmittedSigner(bool paired)
+    {
+        string root = Seed.Temp("wb-held-preview");
+        string person = Seed.Init(root);
+        using var runtime = new ServiceConnection(root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, PushReviewApi>();
+        var proxy = (PushReviewApi)api;
+        proxy.Target = runtime.Api!;
+        proxy.Available = proxy.LocalPreviewAvailable = true;
+        proxy.Hold = OperatorHeldItem.EffectReview;
+        var target = new RuntimeConnection(Ulid.NewUlid().Value, "runtime.invalid:7443", "estate", "Example Estate",
+            "pin", Ulid.NewUlid().Value, "key", person, "Operator", ["local-network"], "");
+        RuntimeConnections store = PairedEstatePathTests.Keep(target);
+        using var service = new PushReviewConnection(runtime, api);
+        using var handler = new PreviewReadHandler(proxy.Listing(person));
+        using var client = new VericairnClient(new HttpClient(handler, disposeHandler: false) { BaseAddress = new("http://fixture.invalid/") });
+        using var shell = new ShellViewModel(_ => service, new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-held-preview-prefs")), new ReleaseUpdates(new RecordedReleaseSource(null)), store,
+            connection => new PairedEstateConnection(connection, (value, _) => Task.FromResult(PairedEstatePathTests.Observation(value)), _ => api))
+            { ActingOverride = person };
+
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell);
+            window.Show();
+            try
+            {
+                if (paired)
+                    await shell.OpenPairedEstateAsync(target.Id, TestContext.Current.CancellationToken);
+                else
+                {
+                    await shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken);
+                    shell.SelectedRegion = shell.Regions.First(region => region.Name == "Work");
+                    await shell.PendingOperation;
+                    Assert.Null(shell.SelectedActing);
+                    service.Api = client;
+                }
+                OperatorActDocument act = Assert.IsType<OperatorActDocument>(await shell.OpenOperatorActAsync(TestContext.Current.CancellationToken));
+                OperatorEffectStopRow held = Assert.Single(act.EffectStops);
+                window.UpdateLayout();
+                var button = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(),
+                    item => Equals(item.Content, "Open exact effect review"));
+                Assert.False(button.IsEffectivelyVisible);
+                Assert.Contains(paired ? "On the runtime's desktop" : "Select the addressed operator's admitted device", held.Label, StringComparison.Ordinal);
+                Assert.Null(await shell.OpenHeldEffectAsync(held, TestContext.Current.CancellationToken));
+                Assert.Equal(0, proxy.PreviewReads);
+                Assert.Equal(0, handler.PreviewReads);
+            }
+            finally { window.Close(); }
+        });
     }
 
     [Fact]
@@ -204,7 +266,7 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
     private sealed class PushReviewConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
     {
         public string Root => runtime.Root;
-        public IEstateApi Api => api;
+        public IEstateApi Api { get; set; } = api;
         public string Mode => runtime.Mode;
         public string Where => runtime.Where;
         public void Refresh() => runtime.Refresh();
@@ -219,6 +281,7 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         public bool Available { get; set; }
         public bool LocalPreviewAvailable { get; set; }
         public bool MatchesHash { get; set; }
+        public string Hold { get; set; } = OperatorHeldItem.EffectUnavailable;
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -226,16 +289,7 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
                 return base.Invoke(targetMethod, args);
             string by = Assert.IsType<string>(args![0]);
             if (targetMethod.Name == nameof(IEstateApi.OperatorActItemsAsync))
-                return Task.FromResult(new OperatorActListResponse(by, [])
-                {
-                    Held = [new("request:" + request.Id, "effect-stop", null, "Push to Example/widget (work/topic)", "operator-request",
-                        request, Available ? "effect-review" : "effect-unavailable",
-                        Available
-                            ? LocalPreviewAvailable ? "The exact approval material is available for review." : "The rendering exceeds Workbench's preview limit."
-                            : "Exact review unavailable. Material is missing from custody.",
-                        Available ? "vericairn --embedded operator done " + request.Id : "vericairn changes observe --cancel <reason>", [])
-                        { LocalPreviewAvailable = LocalPreviewAvailable }],
-                });
+                return Task.FromResult(Listing(by));
 
             Assert.Equal(request.Id, Assert.IsType<string>(args[1]));
             PreviewReads++;
@@ -245,6 +299,34 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             {
                 ExactReview = new(request, new(Ulid.NewUlid().Value, request.Hash), hash, rendered),
             });
+        }
+
+        internal OperatorActListResponse Listing(string by) => new(by, [])
+        {
+            Held = [new("request:" + request.Id, OperatorHeldItem.EffectStop, null, "Push to Example/widget (work/topic)", "operator-request",
+                request, Hold,
+                Available
+                    ? LocalPreviewAvailable ? "The exact rendering is available. The push stays held." : "The rendering exceeds Workbench's preview limit."
+                    : "Exact review unavailable. Material is missing from custody.",
+                "vericairn changes observe --cancel <reason>", []) { LocalPreviewAvailable = LocalPreviewAvailable }],
+        };
+    }
+
+    private sealed class PreviewReadHandler(OperatorActListResponse listing) : HttpMessageHandler
+    {
+        public int PreviewReads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Uri uri = request.RequestUri!;
+            if (uri.Query.Contains("reviewRequest=", StringComparison.Ordinal)) PreviewReads++;
+            object answer = uri.AbsolutePath switch
+            {
+                "/v1/operator/act" => listing,
+                "/v1/operator/unfinished" => new OperatorUnfinishedResponse(null),
+                _ => throw new InvalidOperationException("Unexpected call to " + uri.AbsolutePath),
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(answer, options: ProtocolJson.Options) });
         }
     }
 }

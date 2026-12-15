@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -57,302 +58,21 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
-    public void AReviewedPushRefusesTargetMovementAtProviderHandoff()
-    {
-        (string worktree, string basis, string head) = StartWorktree();
-        string moved = NewRemoteTarget(basis);
-        bool moveAtHandoff = false;
-        int dispatches = 0;
-        var adapter = new GitPushAdapter(info =>
-        {
-            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
-            if (moveAtHandoff && info.ArgumentList.Contains("ls-remote") && info.ArgumentList[^1] == "refs/heads/main")
-            {
-                moveAtHandoff = false;
-                // The adapter has read the reviewed target tip. The receiving repository moves it before accepting the push.
-                Git(remote, "update-ref", "refs/heads/main", moved, basis);
-            }
-            return result;
-        });
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        moveAtHandoff = true;
-
-        Assert.Throws<PushPreparationChangedException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => dispatches++));
-
-        Assert.False(moveAtHandoff);
-        Assert.Equal(0, dispatches);
-        Assert.Equal(moved, adapter.Observe(repository, destination, "main"));
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-    }
-
-    [Fact]
-    public void AReviewedPushHoldsTheVerifiedTargetUntilTheTopicUpdateCompletes()
-    {
-        (string worktree, string basis, string head) = StartWorktree();
-        string moved = NewRemoteTarget(basis);
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        int dispatches = 0;
-        adapter.Push(repository, destination, plan, new("test-scanner", "1.0.0", plan.Range, "passed", 0), [],
-            worktree, requireTargetFence: true, () =>
-            {
-                dispatches++;
-                var move = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = remote, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-                };
-                foreach (string argument in new[] { "update-ref", "refs/heads/main", moved, basis })
-                    move.ArgumentList.Add(argument);
-                ProcessResult attempt = Run(move);
-                Assert.Equal(ProcessOutcome.Exited, attempt.Outcome);
-                Assert.NotEqual(0, attempt.ExitCode);
-            });
-
-        Assert.Equal(1, dispatches);
-        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
-        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
-        Git(remote, "update-ref", "refs/heads/main", moved, basis);
-        Assert.Equal(moved, adapter.Observe(repository, destination, "main"));
-    }
-
-    [Fact]
-    public void AReviewedPushLocksItsExpectedTopicAlongWithTheTarget()
-    {
-        (string worktree, string basis, string head) = StartWorktree();
-        Git(worktree, "push", "--", remote, head + ":refs/heads/stand-in");
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        Assert.Null(plan.RemoteHead);
-        int? concurrentExit = null;
-
-        adapter.Push(repository, destination, plan, new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree,
-            requireTargetFence: true, () =>
-            {
-                var move = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = remote, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-                };
-                foreach (string argument in new[] { "update-ref", "refs/heads/work/change", head })
-                    move.ArgumentList.Add(argument);
-                concurrentExit = Run(move).ExitCode;
-            });
-
-        Assert.NotNull(concurrentExit);
-        Assert.NotEqual(0, concurrentExit.Value);
-        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
-        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
-    }
-
-    [Fact]
-    public void AReviewedPushRefusesAReplacementRepositoryAtTheIdenticalAddress()
+    public void TheGitAdapterRefusesReviewedLocalHandoffBeforePublication()
     {
         (string worktree, string basis, string head) = StartWorktree();
         var adapter = Adapter();
         string destination = adapter.ResolveDestination(remote);
         PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        string identity = adapter.IdentifyDestination(repository, destination);
-        string original = Path.Combine(directory, "original.git");
-        Directory.Move(remote, original);
-        Git(directory, "clone", "--bare", "--no-hardlinks", "--", original, destination);
-
-        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
-        Assert.NotEqual(identity, adapter.IdentifyDestination(repository, destination));
-        Assert.Throws<ProviderRefusedException>(() => adapter.Observe(repository, destination, "main", identity));
         int handoffs = 0;
-        Assert.Throws<PushPreparationChangedException>(() => adapter.PushReviewed(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, identity, () => handoffs++));
-        Assert.Equal(0, handoffs);
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-        Assert.Empty(Git(original, "for-each-ref", "refs/heads/work/change"));
-    }
 
-    [Fact]
-    public void AReviewedPushCannotUpdateItsTopicAfterTheReceivingFenceDies()
-    {
-        if (OperatingSystem.IsWindows()) return; // NTFS refuses removal while the lock handle is open.
-        (string worktree, _, string head) = StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        string targetLock = Path.Combine(destination, "refs", "heads", "main.lock");
-        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
-            {
-                Assert.True(File.Exists(targetLock));
-                File.Delete(targetLock);
-            }));
-
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-    }
-
-    [Fact]
-    public void AReviewedPushRunsNoReceiverSubprocessAfterHandoff()
-    {
-        (string worktree, _, string head) = StartWorktree();
-        string targetLock = Path.Combine(remote, "refs", "heads", "main.lock");
-        bool handedOff = false;
-        int finalCalls = 0;
-        var adapter = new GitPushAdapter(info =>
-        {
-            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
-            if (handedOff && ++finalCalls == 2 && !OperatingSystem.IsWindows())
-                File.Delete(targetLock);
-            return result;
-        });
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-
-        adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
-            {
-                Assert.True(File.Exists(targetLock));
-                Assert.True(File.Exists(Path.Combine(remote, "refs", "heads", "work", "change.lock")));
-                Assert.True(File.Exists(Path.Combine(remote, "packed-refs.lock")));
-                handedOff = true;
-            });
-
-        Assert.True(handedOff);
-        Assert.Equal(0, finalCalls);
-        Assert.Equal(head, Git(remote, "rev-parse", "refs/heads/work/change"));
-    }
-
-    [Fact]
-    public void AReviewedPushRefusesAReplacedNestedTargetRefParent()
-    {
-        if (OperatingSystem.IsWindows()) return; // Held Windows directory handles prevent this move.
-        (string worktree, string basis, string head) = StartWorktree();
-        const string target = "base/nested/main";
-        Git(remote, "update-ref", "refs/heads/" + target, basis);
-        string moved = NewRemoteTarget(basis);
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", target, head, [], worktree);
-        string nested = Path.Combine(remote, "refs", "heads", "base", "nested");
-
-        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
-            {
-                Directory.Move(nested, Path.Combine(directory, "detached-target-refs"));
-                Directory.CreateDirectory(nested);
-                File.WriteAllText(Path.Combine(nested, "main"), moved + "\n");
-            }));
-
-        Assert.Equal(moved, adapter.Observe(repository, destination, target));
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-        Assert.Empty(ReceiverPacks());
-    }
-
-    [Fact]
-    public void FinalRefDriftDiscardsReceiverQuarantineWithoutExposingObjects()
-    {
-        (string worktree, string basis, string head) = StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        string moved = NewRemoteTarget(basis);
-        string objects = Path.Combine(remote, "objects");
-        bool stagedInReceiver = false;
-
-        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
-            {
-                stagedInReceiver = Directory.GetDirectories(objects, "tmp_objdir-vericairn-*").Length == 1;
-                Assert.Empty(ReceiverPacks());
-                File.WriteAllText(Path.Combine(remote, "refs", "heads", "main"), moved + "\n");
-            }));
-
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-        Assert.Empty(ReceiverPacks());
-        Assert.True(stagedInReceiver);
-        Assert.Empty(Directory.GetDirectories(objects, "tmp_objdir-vericairn-*"));
-    }
-
-    [Fact]
-    public void AReviewedPushInstallsOneConnectedPackWhenTheSourceSplitsIntoFour()
-    {
-        (string worktree, _, _) = StartWorktree();
-        const int size = 800000;
-        string[] paths = ["first.bin", "second.bin", "third.bin", "fourth.bin"];
-        for (int i = 0; i < paths.Length; i++)
-        {
-            byte[] data = new byte[size];
-            new Random(137 + i).NextBytes(data);
-            File.WriteAllBytes(Path.Combine(worktree, paths[i]), data);
-        }
-        Git(worktree, ["add", "--", .. paths]);
-        Git(worktree, "commit", "-m", "Carry four independent binary blobs");
-        string head = Git(worktree, "rev-parse", "HEAD");
-        Git(repository, "config", "pack.packSizeLimit", "1m");
-        Git(repository, "repack", "-a", "-d");
-        Assert.Equal(4, Directory.GetFiles(Path.Combine(repository, ".git", "objects", "pack"), "*.pack").Length);
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-
-        adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => Assert.Empty(ReceiverPacks()));
-
-        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
-        Assert.Single(ReceiverPacks());
-        foreach (string path in paths)
-            Assert.Equal("800000", Git(remote, "cat-file", "-s", $"{head}:{path}"));
-        Git(remote, "fsck", "--connectivity-only", "--no-dangling", head);
-    }
-
-    private string[] ReceiverPacks() => Directory.GetFiles(Path.Combine(remote, "objects", "pack"), "*.pack");
-
-    [Fact]
-    public void AnUnavailableTargetAtFinalPreparationInvalidatesAReviewedPushWithoutHandoff()
-    {
-        (string worktree, _, string head) = StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        Git(remote, "update-ref", "-d", "refs/heads/main");
-
-        int handoffs = 0;
-        Assert.Throws<PushPreparationChangedException>(() => adapter.Push(repository, destination, plan,
+        Assert.Throws<ProviderRefusedException>(() => adapter.Push(repository, destination, plan,
             new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => handoffs++));
 
         Assert.Equal(0, handoffs);
         Assert.Null(adapter.Observe(repository, destination, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
     }
-
-    [Fact]
-    public void ReviewedLocalPushIsIneligibleWhenTheReceiverHasItsOwnReceivePolicy()
-    {
-        StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        Assert.True(adapter.SupportsReviewedPush(repository, destination));
-
-        Git(remote, "config", "receive.denyNonFastForwards", "true");
-
-        Assert.False(adapter.SupportsReviewedPush(repository, destination));
-    }
-
-    [Fact]
-    public void AReviewedLocalPushCannotIgnoreReceivePolicyAddedAtHandoff()
-    {
-        (string worktree, _, string head) = StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
-        Assert.True(adapter.SupportsReviewedPush(repository, destination, plan));
-
-        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true,
-            () => File.WriteAllText(Path.Combine(destination, "hooks", "pre-receive"), "Receiver hook under installation\n")));
-
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-    }
-
-    private string NewRemoteTarget(string basis) =>
-        Git(remote, "commit-tree", Git(remote, "rev-parse", basis + "^{tree}"), "-p", basis, "-m", "Advance the target independently");
 
     [Theory]
     [InlineData("records/batch", false)]
@@ -409,9 +129,9 @@ public sealed class LocalPushTests : IDisposable
     [Theory]
     [InlineData("records/reviewed-batch", true)]
     [InlineData("work/reviewed-topic", false)]
-    public void ARenderedStandaloneStopCanCarryTheExactPayloadToAScratchRemote(string branch, bool estateRecord)
+    public async Task AStandaloneStopRendersTheExactPayloadWithoutPublishingToTheScratchRemote(string branch, bool estateRecord)
     {
-        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true);
         var grant = fixture.Grant();
         fixture.Provider.Remote = remote;
         var adapter = Adapter();
@@ -437,21 +157,25 @@ public sealed class LocalPushTests : IDisposable
         Assert.Null(adapter.Observe(repository, remote, branch));
         var request = Assert.Single(fixture.Service.Session.Load().Current("operator-request"), item => item.Subject?.Id == stopped.Operation!.Id);
         using var signer = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null);
-        fixture.Service.RenderedCutReview = (device, rendering) =>
+        using (fixture.Service.ForLocalSocketRequest())
+        using (fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
         {
-            Assert.Equal(signer.Device, device);
-            Assert.Contains(stopped.Operation!.Hash, rendering, StringComparison.Ordinal);
-            Assert.Contains("Outgoing commit range and payload", rendering, StringComparison.Ordinal);
-            Assert.Contains("commit " + head, rendering, StringComparison.Ordinal);
-            Assert.Contains(estateRecord ? grant.ComputedHash : "+Exact reviewed product material.", rendering, StringComparison.Ordinal);
-            return true;
-        };
-        WriteOutcome approved = fixture.Service.OperatorRequestDone(request.Id, new(fixture.Estate.OperatorId, Expected: request.ComputedHash));
-        Assert.True(approved.Ok, approved.Problem?.Message);
+            OperatorActListResponse response = await fixture.Service.OperatorHeldReviewAsync(fixture.Estate.OperatorId, request.Id,
+                TestContext.Current.CancellationToken);
+            JsonElement rendering = Assert.IsType<OperatorHeldReview>(response.ExactReview).Rendering;
+            Assert.Contains(stopped.Operation!.Hash, rendering.GetRawText(), StringComparison.Ordinal);
+            JsonElement file = Assert.Single(rendering.GetProperty("files").EnumerateArray());
+            Assert.Equal("Outgoing commit range and payload", file.GetProperty("name").GetString());
+            string text = file.GetProperty("text").GetString()!;
+            Assert.Contains("Receiving repository: " + adapter.ResolveDestination(remote), text, StringComparison.Ordinal);
+            Assert.Contains("commit " + head, text, StringComparison.Ordinal);
+            Assert.Contains(estateRecord ? grant.ComputedHash : "+Exact reviewed product material.", text, StringComparison.Ordinal);
+        }
+
+        fixture.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("A held standalone push reached the approval signer.");
+        Assert.False(fixture.Service.OperatorRequestDone(request.Id, new(fixture.Estate.OperatorId, Expected: request.ComputedHash)).Ok);
+        Assert.False(fixture.Service.ChangesObserve(new(stopped.Operation!.Id, fixture.Estate.OperatorId) { Resume = true }).Ok);
         Assert.Null(adapter.Observe(repository, remote, branch));
-        ChangeResponse pushed = fixture.Service.ChangesObserve(new(stopped.Operation!.Id, fixture.Estate.OperatorId) { Resume = true });
-        Assert.True(pushed.Ok, pushed.Message);
-        Assert.Equal(head, adapter.Observe(repository, remote, branch));
         Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
     }
 

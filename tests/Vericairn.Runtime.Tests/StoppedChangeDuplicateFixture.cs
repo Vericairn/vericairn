@@ -10,10 +10,11 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>A checked push exposed by its signer with an operator request for the exact stop.</summary>
 public sealed class StoppedChangeFixture : IDisposable
 {
-    private readonly ChangesFlowTests.Fixture fixture = new();
+    private readonly ChangesFlowTests.Fixture fixture = new(renderAndHold: true);
 
-    public StoppedChangeFixture()
+    public StoppedChangeFixture(bool localDestination = false)
     {
+        if (localDestination) fixture.Provider.Remote = Path.Combine(fixture.Estate.Root, "receiver.git");
         fixture.Grant();
         Push = fixture.Push with { By = fixture.Estate.BuilderId };
         ChangeResponse stopped = Service.ChangesPush(Push);

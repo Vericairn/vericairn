@@ -27,6 +27,23 @@ namespace Vericairn.Runtime.Service;
 /// </summary>
 public sealed partial class EstateService
 {
+    private OperatorRequests.Disposition? HeldOperatorRequestDisposition(EstateModel model, RecordEnvelope request)
+    {
+        if (request.Subject is { Type: "operation" } pin
+            && (!model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin))
+            return new("The pinned operation is unavailable in this view.", null);
+        if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
+            return null;
+        if (DescribeHeldEffect(model, by, effect) is not { } disposition)
+            return new(InactiveEffectReview(model, effect.Operation), null);
+        if (disposition.PreviewWhileHeld)
+            return new(disposition.ReviewProblem ?? "The effect remains held.", CloseModelProblem(model) is null ? disposition.Cancel : null);
+        OperatorHeldItem held = InspectHeldEffect(model, by, effect, disposition).Item;
+        if (held.Hold == OperatorHeldItem.EffectReview) return null;
+        string? next = held.Clears.Length == 0 || CloseModelProblem(model) is not null ? null : held.Clears;
+        return new(held.Reason, next);
+    }
+
     /// <inheritdoc />
     public OperatorActListResponse OperatorActItems(string? principal = null) => OperatorActItems(principal, null);
 
