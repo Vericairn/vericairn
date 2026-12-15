@@ -10,16 +10,6 @@ public sealed record PushPlan(string Branch, string Target, string Head, string 
     public string Range => Base + ".." + Head;
 }
 
-/// <summary>A checked push stop that the Software Domain Pack can inspect without preparing a dispatch.</summary>
-public sealed record PushReviewRequest(IPushAdapter? Adapter, string? Directory, string Destination, string Branch,
-    string Target, string Head, string? Worktree, IReadOnlyList<PushReviewBasis> Bases);
-
-/// <summary>A previously recorded push that may supply the checked range's base.</summary>
-public sealed record PushReviewBasis(string Operation, string Head);
-
-/// <summary>Read-only observations and exact outgoing text for a push review.</summary>
-public sealed record PushReviewInspection(PushPlan Plan, string? ReceiverIdentity, string Text);
-
 /// <summary>A scan's portable facts. There is deliberately no place for findings, matched text or process output.</summary>
 public sealed record SecretScan(string Tool, string Version, string Range, string Verdict, int? FindingCount)
 {
@@ -119,7 +109,7 @@ public interface IPushAdapter
     /// Inspects a held push's exact outgoing material without preparing a dispatch, transferring objects or changing any ref.
     /// Returns null if the adapter cannot provide that evidence.
     /// </summary>
-    PushReviewInspection? InspectOutgoing(string directory, string destination, string branch, string target, string head,
+    (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target, string head,
         IReadOnlyList<string> recorded, string? worktree) => null;
 
     /// <summary>

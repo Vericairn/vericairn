@@ -13,10 +13,10 @@ namespace Vericairn.Cli;
 /// dismissing a request with a reason. From 0.9.7 (FIX-202) a work-order key names the one item about that work order, the listing shows
 /// apart each item that is not offered with what holds it, and every refusal prints the exact command that would work.
 /// </summary>
-internal sealed class OperatorActCommand : Command
+internal sealed partial class OperatorActCommand : Command
 {
     public OperatorActCommand(CommandContext context)
-        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and every refusal prints the command that would work. Not exposed through MCP.")
+        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and every refusal prints the command that would work. Use --review-request and --device to read a complete held rendering over the signed local connection. Not exposed through MCP.")
     {
         var ready = new Option<bool>("--ready") { Description = "List, or act on, every operator item whose command is ready. Required." };
         var all = new Option<bool>("--all") { Description = "Sign every listed item except those skipped or dismissed; refuses if the list changes." };
@@ -27,9 +27,25 @@ internal sealed class OperatorActCommand : Command
         var stake = new Option<string>("--stake") { Description = "Each answer's decision stake: low, medium, high or critical.", DefaultValueFactory = _ => "low" };
         stake.AcceptOnlyFromAmong("low", "medium", "high", "critical");
         var from = new Option<string?>("--from") { Description = "The saved operator act --ready --json listing you read, or '-' for standard input; the act signs only its exact pins. Required to act unless you confirm in a terminal." };
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from }) Options.Add(option);
+        var reviewRequest = new Option<string?>("--review-request") { Description = "Read the complete canonical rendering of this current held request on the runtime's desktop." };
+        var device = new Option<string?>("--device") { Description = "The addressed operator's admitted local device for --review-request." };
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, reviewRequest, device }) Options.Add(option);
         SetAction(parse =>
         {
+            if (parse.GetValue(reviewRequest) is { } request)
+            {
+                if (parse.GetValue(device) is not { Length: > 0 } signer)
+                    return context.Fail("A complete held rendering requires --device <id>.");
+                if (parse.GetValue(ready) || parse.GetValue(all) || parse.GetResult(select) is { Implicit: false }
+                    || parse.GetResult(skip) is { Implicit: false } || parse.GetResult(dismiss) is { Implicit: false }
+                    || parse.GetResult(stake) is { Implicit: false } || parse.GetValue(from) is not null)
+                    return context.Fail("Read a held rendering with --review-request and --device before choosing or signing any item.");
+                return ReadHeldRendering(context, parse.GetValue(context.EstateOption)!, parse.GetValue(by), request, signer,
+                    parse.GetValue(context.JsonOption));
+            }
+            if (parse.GetValue(device) is not null)
+                return context.Fail("Use --device with --review-request to read a held rendering.");
+
             bool every = parse.GetValue(all);
             // From 0.9.7 (FIX-202): names are kept as typed and taken against the listing: an item's id, in any case; a work-order key, for
             // the one item about that work order; close:<key>, for its close item.

@@ -8,11 +8,14 @@ namespace Vericairn.Packs.Software;
 /// <summary>Registry entry point for the Software Domain Pack's exact effect reviews.</summary>
 public static class SoftwareEffectReviews
 {
-    /// <summary>Installs the Software Domain Pack's review providers unless the host already serves an action.</summary>
+    private static readonly PushEffectReview StandalonePush = new();
+    private static readonly OpeningEffectReview Opening = new();
+
+    /// <summary>Installs the Software Domain Pack's review providers and declares the standalone push hold.</summary>
     public static void Register(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
-        registry.RegisterIfAbsent(new PushEffectReview());
-        registry.RegisterIfAbsent(new OpeningEffectReview());
+        registry.RegisterEffectHold(StandalonePush);
+        registry.RegisterIfAbsent(Opening);
     }
 }

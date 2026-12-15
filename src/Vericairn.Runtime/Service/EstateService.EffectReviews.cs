@@ -18,29 +18,60 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    internal EffectReviewPreparation PreparePackEffect<TRequest>(string action, TRequest request) =>
-        (Providers.EffectReview(action) as IEffectReviewPreparer<TRequest>)
-            ?.Prepare(session.Home, session.Manifest.Estate, request) ?? new(null);
+    /// <summary>Records a held intent and its exact review pins from the registered Domain Pack producer.</summary>
+    /// <remarks>The intent must name the action and a stopping exposure verdict. A replacement must pin the original held operation.</remarks>
+    public (RecordEnvelope? Operation, Problem Problem) RecordHeldEffect<TRequest>(string by, RecordReference? subject,
+        JsonObject intent, string destination, TRequest request, RecordEnvelope? replacing = null)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (session.Manifest.RecordFormat < 3)
+            return (null, new("refused", "Upgrade the estate to record the held intent and its request.", []));
+        JsonObject draft = intent.DeepClone().AsObject();
+        string? action = RunExposure.Text(EstateServiceValues.Element(draft), "action");
+        if (action is null || Providers.EffectReview(action) is not IEffectReviewPreparer<TRequest> producer)
+            return (null, new("refused", "Install the Domain Pack producer for this effect before recording the hold.", []));
+        return RecordHeldEffectCore(by, subject, draft, destination,
+            () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing);
+    }
 
     internal static void PinEffectReview(JsonObject target, EffectReviewPreparation preparation)
     {
         target[EffectReviewPolicy.RequiredField] = "required";
-        if (preparation.Pins is not { Count: > 0 } pins)
+        var accepted = new JsonObject();
+        if (preparation.Pins is { } pins)
+            foreach (var pin in pins)
+            {
+                if (target.ContainsKey(pin.Key) || ReservedEffectPin(pin.Key)) continue;
+                accepted.Add(pin.Key, pin.Value?.DeepClone());
+            }
+        if (preparation.Problem is not null || accepted.Count == 0)
         {
             target[EffectReviewPolicy.UnavailableField] = "true";
-            if (preparation.Problem is { } problem) target[EffectReviewPolicy.PreparationProblemField] = problem;
+            if (preparation.Problem is { } reason) target[EffectReviewPolicy.PreparationProblemField] = reason;
             return;
         }
-        foreach (var pin in pins) target[pin.Key] = pin.Value?.DeepClone();
-        target[EffectReviewPolicy.PreparationHashField] = EffectPinsHash(pins);
+        foreach (var pin in accepted) target.Add(pin.Key, pin.Value?.DeepClone());
+        target[EffectReviewPolicy.PreparationHashField] = EffectPinsHash(accepted);
     }
+
+    private static bool ReservedEffectPin(string field) =>
+        field.StartsWith("effectReview", StringComparison.OrdinalIgnoreCase)
+        || field is EffectReviewPolicy.PreparationHashField or EffectReviewPolicy.PredecessorField or EffectReviewPolicy.PredecessorHashField
+            or EffectStopIdentity.LineageField or EffectStopIdentity.BaseIdentityField
+        || field.StartsWith("operator", StringComparison.OrdinalIgnoreCase)
+        || field is "identity" or "provider" or "action" or "intent" or "status" or "exposure" or "evidence"
+            or "requiredChecks" or "dispatchedAt" or "observed" or "reconciliation";
 
     private static string EffectPinsHash(JsonObject pins) =>
         ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(pins)));
 
-    internal (RecordEnvelope? Operation, Problem Problem) RecordHeldEffect(string by, RecordReference? subject, JsonObject intent,
-        string destination, Func<EffectReviewPreparation> prepare, RecordEnvelope? replacing = null, Action<EstateModel>? validate = null)
+    private (RecordEnvelope? Operation, Problem Problem) RecordHeldEffectCore(string by, RecordReference? subject, JsonObject intent,
+        string destination, Func<EffectReviewPreparation> prepare, RecordEnvelope? replacing = null, Action<EstateModel>? validate = null,
+        RecordEnvelope? settledAttempt = null)
     {
+        if (replacing is not null && settledAttempt is not null)
+            throw new ArgumentException("A held effect either replaces an earlier hold or follows a settled attempt.", nameof(settledAttempt));
+
         if (replacing is not null)
         {
             lock (gate)
@@ -80,8 +111,7 @@ public sealed partial class EstateService
                     if (!EffectReviewPolicy.ApprovalInvalidated(current)
                         && WriteEffectInvalidation(model, current, by).Problem is { } refused) return (null, refused);
 
-                    intent["identity"] = EffectStopIdentity.Replacement(EffectStopIdentity.Base(replacing), replacing.Id);
-                    EffectStopIdentity.PinPredecessor(replacing, target);
+                    EffectStopIdentity.PinReplacement(intent, replacing);
                     intent["evidence"]!.AsArray().Add(new JsonObject
                     {
                         ["summary"] = "A newly prepared effect replaces this exact held intent.",
@@ -90,6 +120,13 @@ public sealed partial class EstateService
                     subject = replacing.Subject;
                     model = session.Load();
                 }
+                else if (settledAttempt is not null)
+                {
+                    if (!EffectStopIdentity.CanFollowSettlement(model, settledAttempt, subject, intent))
+                        return (null, new("conflict", "The earlier attempt changed before recording the new hold. Reconcile the original operation.", []));
+                    EffectStopIdentity.PinAfterSettlement(intent, model, settledAttempt);
+                }
+                else EffectStopIdentity.PinOriginal(target);
 
                 WriteOutcome write = WriteLocked(new RecordDraft("operation", by, EstateServiceValues.Element(intent), subject), model);
                 if (write.Written is not { } written) return (null, write.Problem!);

@@ -81,7 +81,7 @@ public sealed class PushCoverageTests : IDisposable
         Assert.Contains("No complete checked push of this exact head", merge.Message, StringComparison.Ordinal);
         Assert.Null(provider.MergedHead);
 
-        ChangeResponse again = Service.ChangesPush(Push(key));
+        ChangeResponse again = Service.ExerciseCheckedPush(Push(key));
         Assert.False(again.Ok, again.Message);
         Assert.EndsWith(":after:" + incomplete!.Id, again.Identity, StringComparison.Ordinal);
         RecordEnvelope scanned = Current(again);
@@ -90,7 +90,7 @@ public sealed class PushCoverageTests : IDisposable
         Assert.Equal("findings", scanned.Body.GetProperty("scan").GetProperty("verdict").GetString());
 
         string later = Commit("notes.txt", "A later, clean change.\n", "Add notes");
-        ChangeResponse next = Service.ChangesPush(Push(later));
+        ChangeResponse next = Service.ExerciseCheckedPush(Push(later));
         Assert.False(next.Ok, next.Message);
         Assert.Equal("known-failure", next.Status);
         RecordEnvelope refused = Current(next);
@@ -144,7 +144,7 @@ public sealed class PushCoverageTests : IDisposable
         planted.Secrets.Add(rewritten);
         Git(clone, "push", "--force", "--no-verify", remote, Branch);
         string head = Commit("three.txt", "Three.\n", "Add three");
-        ChangeResponse pushed = Service.ChangesPush(Push(head));
+        ChangeResponse pushed = Service.ExerciseCheckedPush(Push(head));
         Assert.False(pushed.Ok, pushed.Message);
         RecordEnvelope refused = Current(pushed);
         Assert.True(one.Id.Length > 0);
@@ -206,7 +206,7 @@ public sealed class PushCoverageTests : IDisposable
         Reopen(() => incomplete = RecordedPush(head, head, head, MergeBase()));
         Assert.False(Merge(head).Ok);
 
-        ChangeResponse again = Service.ChangesPush(Push(head));
+        ChangeResponse again = Service.ExerciseCheckedPush(Push(head));
         Assert.True(again.Ok, again.Message);
         RecordEnvelope pushed = Current(again);
         Assert.EndsWith(":after:" + incomplete!.Id, again.Identity, StringComparison.Ordinal);
@@ -217,7 +217,7 @@ public sealed class PushCoverageTests : IDisposable
         Assert.True(merged.Ok, merged.Message);
         Assert.Equal(head, provider.MergedHead);
         // A further push of the same head is the complete push already recorded, never a second effect.
-        Assert.False(Service.ChangesPush(Push(head)).Ok);
+        Assert.False(Service.ExerciseCheckedPush(Push(head)).Ok);
         Assert.Equal(0, Service.Validate().Errors);
     }
 
@@ -227,7 +227,7 @@ public sealed class PushCoverageTests : IDisposable
         string first = Commit("one.txt", "One.\n", "Add one");
         string head = Commit("two.txt", "Two.\n", "Add two");
         planted.Unavailable = true;
-        ChangeResponse failed = Service.ChangesPush(Push(head));
+        ChangeResponse failed = Service.ExerciseCheckedPush(Push(head));
         Assert.Equal("known-failure", failed.Status);
         // Refused before its dispatch, the push recorded no basis, so its retry may record one.
         Assert.Null(Target(Current(failed), "basis"));
@@ -237,7 +237,7 @@ public sealed class PushCoverageTests : IDisposable
         Git(clone, "checkout", "-q", "-B", Branch, first);
         RecordEnvelope one = Pushed(first);
         Git(clone, "checkout", "-q", "-B", Branch, head);
-        ChangeResponse retried = Service.ChangesPush(Push(head) with { Reconciliation = "The scanner is installed again; nothing was pushed." });
+        ChangeResponse retried = Service.ExerciseCheckedPush(Push(head) with { Reconciliation = "The scanner is installed again; nothing was pushed." });
         Assert.True(retried.Ok, retried.Message);
         Assert.Equal(failed.Identity, retried.Identity);
         Assert.Equal(one.Id, Target(Current(retried), "basis"));
@@ -252,7 +252,7 @@ public sealed class PushCoverageTests : IDisposable
         string initial = MergeBase();
         string head = Commit("direct.txt", "Direct.\n", "A direct change");
         int before = Service.Session.Load().OfType("operation").Count();
-        ChangeResponse response = Service.ChangesPush(new(product.Id, "main", head, estate.OperatorId));
+        ChangeResponse response = Service.ExerciseCheckedPush(new(product.Id, "main", head, estate.OperatorId));
         Assert.False(response.Ok);
         Assert.Equal("change.target-push", response.Problem?.Code);
         Assert.Contains("change.target-push", response.Message, StringComparison.Ordinal);
@@ -283,7 +283,7 @@ public sealed class PushCoverageTests : IDisposable
 
         Reopen(() => product = estate.Add("product", estate.OperatorId, ProductBody("main"), supersedes: product.Id));
         string second = Commit("two.txt", "Two.\n", "Add two");
-        ChangeResponse next = Service.ChangesPush(Push(second));
+        ChangeResponse next = Service.ExerciseCheckedPush(Push(second));
         Assert.False(next.Ok, next.Message);
         RecordEnvelope refused = Current(next);
         Assert.Equal(MergeBase(), Target(refused, "base"));
@@ -376,7 +376,7 @@ public sealed class PushCoverageTests : IDisposable
         Commit("fresh.txt", "Fresh.\n", "Add fresh");
         Git(clone, "merge", "-q", "--no-ff", "-m", "Take in main", "main");
         string fresh = Git(clone, "rev-parse", "HEAD");
-        ChangeResponse pushed = Service.ChangesPush(new(product.Id, "work/fresh", fresh, estate.OperatorId));
+        ChangeResponse pushed = Service.ExerciseCheckedPush(new(product.Id, "work/fresh", fresh, estate.OperatorId));
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(landed, Target(Current(pushed), "base"));
         Assert.Equal("merge-base", Target(Current(pushed), "basis"));
@@ -393,7 +393,7 @@ public sealed class PushCoverageTests : IDisposable
     // Pushes the head through checked changes, which must pass, and returns the push's current record.
     private RecordEnvelope Pushed(string head)
     {
-        ChangeResponse response = Service.ChangesPush(Push(head));
+        ChangeResponse response = Service.ExerciseCheckedPush(Push(head));
         Assert.True(response.Ok, response.Message);
         return Current(response);
     }

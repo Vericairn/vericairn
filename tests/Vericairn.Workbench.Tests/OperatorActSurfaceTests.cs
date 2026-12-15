@@ -78,7 +78,13 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             if (matchesHash)
             {
                 Assert.Contains("Exact outgoing lines", review.Text, StringComparison.Ordinal);
-                Assert.Contains(held.Item.Clears, review.Text, StringComparison.Ordinal);
+                Assert.Contains("Review snapshot", review.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain(held.Item.Clears, review.Text, StringComparison.Ordinal);
+                proxy.Available = proxy.LocalPreviewAvailable = false;
+                await fixture.UiAsync(() => shell.RefreshOperatorActAsync(act, TestContext.Current.CancellationToken));
+                Assert.Contains("missing from custody", Assert.Single(act.EffectStops).Label, StringComparison.Ordinal);
+                Assert.Contains("Review snapshot", review.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain("--cancel", review.Text, StringComparison.Ordinal);
             }
             else
             {

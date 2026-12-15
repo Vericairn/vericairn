@@ -279,16 +279,19 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
     internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, RunMcpBinding? binding = null) =>
         AtWrite(record, record.Signatures.Select(signature => signature.Device), binding);
 
-    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, IEnumerable<string> devices, RunMcpBinding? binding = null)
+    internal IReadOnlyList<Evidence> AtWrite(RecordEnvelope record, IEnumerable<string> devices, RunMcpBinding? binding = null) =>
+        AtWrite(record.By, devices, binding, record.Id);
+
+    internal IReadOnlyList<Evidence> AtWrite(string author, IEnumerable<string> devices, RunMcpBinding? binding = null, string? recordId = null)
     {
         string[] signers = devices.Select(Identity).ToArray();
-        var evidence = Listed(signers, interval => interval.Run.Id != record.Id && interval.Settlement is null)
+        var evidence = Listed(signers, interval => interval.Run.Id != recordId && interval.Settlement is null)
             .Select(origin => new Evidence(origin.Source, origin.Holds, origin.Reads, origin.Unknown)).ToList();
-        if (IsAgent(record.By))
+        if (IsAgent(author))
         {
-            Interval? bound = binding is { } verified && verified.Principal == record.By && signers.Length > 0 && signers.All(signer => signer == verified.Device)
+            Interval? bound = binding is { } verified && verified.Principal == author && signers.Length > 0 && signers.All(signer => signer == verified.Device)
                 ? intervals.FirstOrDefault(interval => interval.Run.Id == verified.Run && interval.RunDevice == verified.Device) : null;
-            if (bound is null) evidence.Add(new("unbound agent " + record.By, true, true, true));
+            if (bound is null) evidence.Add(new("unbound agent " + author, true, true, true));
             else if (bound.Holds || bound.Reads) evidence.Add(new(bound.Run.Intent.Reference.ToString(), bound.Holds, bound.Reads, false));
         }
         return evidence.Distinct().ToArray();

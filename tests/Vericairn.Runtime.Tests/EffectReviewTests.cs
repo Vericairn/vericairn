@@ -112,6 +112,7 @@ public sealed class EffectReviewTests
         Assert.Equal("operation.exposure", held.Code);
         RecordEnvelope firstStop = Assert.IsType<RecordEnvelope>(operation);
         RecordEnvelope firstRequest = RequestFor(before, firstStop);
+        Assert.Equal(PaperbackIdentity, EffectStopIdentity.Base(firstStop));
         Assert.Equal(ContentHash.Sha256(Encoding.UTF8.GetBytes(original.Manuscript)),
             firstStop.Body.GetProperty("target").GetProperty("manuscript").GetString());
         OperatorActListResponse first = await Preview(before, firstRequest);
@@ -191,19 +192,106 @@ public sealed class EffectReviewTests
         }
     }
 
+    [Fact]
+    public async Task PreparationRefusalBlocksAnOtherwiseActionableBookReview()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        service.Providers = new();
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        const string reason = "The publisher's exact edition is unavailable.";
+        var pack = new BookEffectReview
+        {
+            Preparation = new(null, reason),
+            ReadEmptyMaterial = true,
+            Disposition = new("Paperback edition", "Publish the approved edition.", "Cancel the prepared edition."),
+        };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(HoldBook(service, estate.OperatorId, pack.Action, edition).Operation);
+        RecordEnvelope request = RequestFor(service, operation);
+        using var local = service.ForLocalSocketRequest();
+        using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        OperatorActListResponse preview = await service.OperatorHeldReviewAsync(estate.OperatorId, request.Id,
+            TestContext.Current.CancellationToken);
+        Assert.Null(preview.ExactReview);
+        OperatorHeldItem held = Assert.Single(service.OperatorActItems(estate.OperatorId).Held, item => item.Subject.Id == request.Id);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, held.Hold);
+        Assert.Contains(reason, held.Reason, StringComparison.Ordinal);
+        WriteOutcome close = service.OperatorRequestDone(request.Id, new(estate.OperatorId, Expected: request.ComputedHash));
+        Assert.Contains(reason, close.Problem?.Message, StringComparison.Ordinal);
+
+        var draft = new RecordDraft("operator-request-close", estate.OperatorId,
+            JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference);
+        Assert.Null(CutRendering.Render(service.Session.Load(), draft, null, _ => null, _ => [],
+            effectReviews: new(service.Providers, estate.Root, estate.Estate.Id)));
+    }
+
+    [Fact]
+    public void InstalledPacksHaveAPublicHeldEffectProducer() =>
+        Assert.Contains(typeof(EstateService).GetMethods(), method => method.IsPublic && method.IsGenericMethod
+            && method.Name == nameof(EstateService.RecordHeldEffect));
+    [Fact]
+    public void PackPinsCannotOverwriteIntentAndLifecycleFields()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        service.Providers = new();
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var pack = new BookEffectReview
+        {
+            Preparation = new(new JsonObject
+            {
+                ["edition"] = "paperback",
+                ["destination"] = "Unapproved destination",
+                ["effectReview"] = "override",
+                ["effectReviewProblem"] = "override",
+                ["effectLineage"] = "replacement",
+                ["operatorRecord"] = "override",
+                ["identity"] = "override",
+            }),
+        };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        JsonObject intent = BookIntent(pack.Action);
+        intent["target"]!["destination"] = "Book distribution";
+        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(service.RecordHeldEffect(estate.OperatorId, null, intent,
+            "Book distribution", edition).Operation);
+        JsonElement target = operation.Body.GetProperty("target");
+        Assert.Equal("paperback", target.GetProperty("edition").GetString());
+        Assert.Equal("Book distribution", target.GetProperty("destination").GetString());
+        Assert.Equal("required", target.GetProperty("effectReview").GetString());
+        Assert.Equal("original", target.GetProperty("effectLineage").GetString());
+        foreach (string field in new[] { "effectReviewProblem", "operatorRecord", "identity" })
+            Assert.False(target.TryGetProperty(field, out _));
+        Assert.Equal(PaperbackIdentity, EstateModel.BodyString(operation, "identity"));
+    }
+
     private static (RecordEnvelope? Operation, Problem Problem) HoldBook(EstateService service, string by, string action,
         PaperbackEdition edition, RecordEnvelope? replacing = null) =>
         service.RecordHeldEffect(by, null, BookIntent(action), "Book distribution",
-            () => service.PreparePackEffect(action, edition), replacing);
+            edition, replacing);
 
     private static RecordEnvelope RequestFor(EstateService service, RecordEnvelope operation) =>
         Assert.Single(service.Session.Load().Current("operator-request"), current => current.Subject == operation.Reference);
+
+    [Fact]
+    public void AHistoricalPackIdentityWithASeparatorNeedsSignedLinkEvidenceToBeAReplacement()
+    {
+        using var estate = new TestEstate(3);
+        string by = estate.OperatorId;
+        RecordEnvelope original = estate.Add("operation", by, BookIntent("publish-book-edition").ToJsonString());
+        Assert.Equal(PaperbackIdentity, EffectStopIdentity.Base(original));
+        Assert.True(EffectStopIdentity.IsCurrentUndispatched(estate.Load(), original));
+    }
+
+    private const string PaperbackIdentity = "evening-at-the-lighthouse:exposure:01D00000000000000000000000";
 
     private static JsonObject BookIntent(string action) => new()
     {
         ["provider"] = "book-distribution",
         ["action"] = action,
-        ["identity"] = "evening-at-the-lighthouse:paperback",
+        ["identity"] = PaperbackIdentity,
         ["intent"] = "Publish the paperback edition.",
         ["status"] = "not-started",
         ["target"] = new JsonObject(),
@@ -261,6 +349,8 @@ public sealed class EffectReviewTests
         public string Action => "publish-book-edition";
 
         internal EffectReviewStop? Disposition { get; set; }
+        internal EffectReviewPreparation? Preparation { get; init; }
+        internal bool ReadEmptyMaterial { get; init; }
 
         public EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => Disposition;
 
@@ -268,6 +358,7 @@ public sealed class EffectReviewTests
 
         public EffectReviewPreparation Prepare(string home, string estate, PaperbackEdition request)
         {
+            if (Preparation is { } preparation) return preparation;
             using var custody = Custody(home, estate);
             return new(new JsonObject
             {
@@ -280,7 +371,7 @@ public sealed class EffectReviewTests
 
         public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging)
         {
-            if (!judging) return EffectReviewMaterial.Empty;
+            if (!judging || ReadEmptyMaterial) return EffectReviewMaterial.Empty;
             JsonElement pins = operation.Body.GetProperty("target");
             string hash = pins.GetProperty("manuscript").GetString()!;
             using var custody = Custody(home, estate);

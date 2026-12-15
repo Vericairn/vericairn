@@ -37,7 +37,10 @@ public sealed partial class EstateService
         if (DescribeHeldEffect(model, by, effect) is not { } disposition)
             return new(InactiveEffectReview(model, effect.Operation), null);
         if (disposition.PreviewWhileHeld)
-            return new(disposition.ReviewProblem ?? "The effect remains held.", CloseModelProblem(model) is null ? disposition.Cancel : null);
+        {
+            (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel);
+            return new(disposition.ReviewProblem ?? "The effect remains held.", cancel ?? wait);
+        }
         OperatorHeldItem held = InspectHeldEffect(model, by, effect, disposition).Item;
         if (held.Hold == OperatorHeldItem.EffectReview) return null;
         string? next = held.Clears.Length == 0 || CloseModelProblem(model) is not null ? null : held.Clears;
@@ -49,13 +52,17 @@ public sealed partial class EstateService
 
     /// <inheritdoc />
     public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
-        ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal, reviewRequest), false, this, cancellationToken);
+        OperatorHeldReviewAsync(principal, reviewRequest, complete: false, cancellationToken);
 
-    private OperatorActListResponse OperatorActItems(string? principal, string? reviewRequest)
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, bool complete, CancellationToken cancellationToken) =>
+        ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal, reviewRequest, complete), false, this, cancellationToken);
+
+    private OperatorActListResponse OperatorActItems(string? principal, string? reviewRequest, bool complete = false)
     {
         lock (gate)
         {
-            // Inspection neither refreshes the live store nor probes signing custody.
+            // Inspection neither refreshes the live store nor signs records.
             EstateModel model = session.Read();
             string? by = principal ?? Routing.RootOperator(model);
             if (ActorRefusal(model, by) is Problem refused) return new(by, [], refused);
@@ -64,7 +71,7 @@ public sealed partial class EstateService
                     RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == by);
             if (reviewRequest is not null)
                 return mayReadEffectHolds && PresenceProfile == LocalSocketProfile && requestDevice.Value is { Closed: false }
-                    ? OpenHeldEffectReview(model, by!, reviewRequest)
+                    ? OpenHeldEffectReview(model, by!, reviewRequest, complete)
                     : new(by, [], new("denied", "Open the exact effect rendering with the addressed operator's admitted device on the runtime's desktop.", []));
 
             var held = new List<OperatorHeldItem>();

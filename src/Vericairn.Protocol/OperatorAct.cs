@@ -44,7 +44,7 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
     /// </summary>
     public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];
 
-    /// <summary>The canonical approval rendering, returned only for a supported request on a local desktop connection.</summary>
+    /// <summary>The canonical effect rendering, returned only for a supported request on a signed local desktop connection.</summary>
     public OperatorHeldReview? ExactReview { get; init; }
 }
 
@@ -85,6 +85,11 @@ public partial interface IEstateApi
     /// <summary>Read the exact rendering for one held request on the runtime's desktop.</summary>
     Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
         Task.FromResult(new OperatorActListResponse(principal, [], new("unsupported", "This runtime does not open exact held reviews in Workbench.", [])));
+
+    /// <summary>Read the exact held rendering. A complete read requires a signed local connection and bypasses the Workbench display limit.</summary>
+    Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, bool complete, CancellationToken cancellationToken) =>
+        complete ? Task.FromResult(new OperatorActListResponse(principal, [], new("unsupported", "This runtime does not serve complete held reviews.", [])))
+            : OperatorHeldReviewAsync(principal, reviewRequest, cancellationToken);
 
     /// <summary>Cancellable act; cancellation after submission does not undo the records.</summary>
     Task<OperatorActResponse> OperatorActAsync(OperatorActRequest request, CancellationToken cancellationToken = default) =>

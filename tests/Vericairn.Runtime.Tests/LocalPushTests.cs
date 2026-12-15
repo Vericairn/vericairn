@@ -316,7 +316,7 @@ public sealed class LocalPushTests : IDisposable
         f.Service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
         f.Service.Providers.Register(f.Provider);
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Head = head, Worktree = worktree });
         Assert.True(result.Ok, result.Message);
         Assert.Equal("refs/heads/main", Git(repository, "symbolic-ref", "HEAD"));
         Assert.Equal(basis, Git(repository, "rev-parse", "HEAD"));
@@ -398,7 +398,7 @@ public sealed class LocalPushTests : IDisposable
         };
         f.Service.Providers.Register(f.Provider);
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Head = head, Worktree = worktree });
         Assert.Equal("known-failure", result.Status);
         Assert.Equal("The worktree is not a checkout of this repository's registered clone at the branch and head.", result.Message);
         Assert.Equal("The requested branch is not checked out in the worktree.", Assert.Single(log));

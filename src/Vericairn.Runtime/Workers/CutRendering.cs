@@ -183,6 +183,7 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                     JsonElement pins = Property(requested.Body, "target");
                     IEffectReviewProvider? provider = effectReviews?.Providers.EffectReview(requested);
                     bool judging = JudgesEffect(draft);
+                    if (judging && EffectReviewPolicy.PreparationRefusal(requested) is not null) return false;
                     if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
                     if (provider is not null)

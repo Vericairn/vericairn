@@ -340,7 +340,8 @@ public static class OpenApiDocument
             if (method == "GET" && path == "/v1/operator/act")
                 operation["parameters"] = new JsonArray(
                     new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." },
-                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held effect request to render. Requires the addressed operator's admitted device over the runtime's local socket and an available local preview." });
+                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held effect request to render. Requires the addressed operator's admitted device over the runtime's local socket." },
+                    new JsonObject { ["name"] = "completeReview", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "With reviewRequest, return the entire verified rendering, including material too large for Workbench. The response pins the request, operation and canonical rendering hash." });
 
             if (method == "GET" && path is "/v1/asks" or "/v1/operator/requests" or "/v1/operator/answers")
             {

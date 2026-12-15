@@ -37,12 +37,13 @@ public sealed partial class EstateService
                 if (DuplicateChangeStopRequests(model, stopped) is { } problem)
                     return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
                 RequireChangeAuthority(request.By);
-                if (EstateModel.BodyString(stopped, "action") == "change-push")
+                RecordEnvelope? requestRecord = CurrentOutwardStopRequest(model, stopped, request.By);
+                if (WantsExactEffectReview(stopped) && (requestRecord is null
+                    || HeldEffectFor(model, requestRecord) is not { } exact
+                    || DescribeHeldEffect(model, request.By, exact) is not { Resume.Length: > 0, PreviewWhileHeld: false, Reconcile: null }))
                 {
                     RecordEnvelope currentStop = LatestChangeStop(model, BaseStopIdentity(stopped), stopped);
-                    return WantsExactEffectReview(currentStop)
-                        ? HeldChangeResponse(currentStop, model.Latest(currentStop))
-                        : ChangeProblem("This standalone push stays held. Use the installed Software Domain Pack to see its disposition.");
+                    return HeldChangeResponse(currentStop, model.Latest(currentStop));
                 }
                 RequireResumableChange(model.Latest(stopped));
                 RequireChangeStopApproval(model, stopped, request.By);
@@ -60,8 +61,10 @@ public sealed partial class EstateService
                     if (bytes is null || JsonSerializer.Deserialize<OpeningPayload>(bytes) is not { Title: not null, Body: not null } payload)
                         return ChangeProblem("The exact stopped opening payload is unavailable. Cancel the intent before preparing a new opening.");
                     return ChangesOpen(new(product, branch!, head, payload.Title, payload.Body, request.By), stopped.Id);
-                default:
+                case "change-merge":
                     return ChangesMerge(new(product, ChangeText(target, "pullRequest")!, head, request.By), stopped.Id);
+                default:
+                    return ChangeProblem("This stopped effect has no checked resume route.");
             }
         }
         catch (ProviderRefusedException error) { return ChangeProblem(error.Message); }
@@ -186,7 +189,7 @@ public sealed partial class EstateService
             string prefix = ReplacementStopIdentity(identity, "");
             string earlierId = stoppedIdentity.StartsWith(prefix, StringComparison.Ordinal) ? stoppedIdentity[prefix.Length..] : "";
             if (!model.ById.TryGetValue(earlierId, out RecordEnvelope? earlier) || earlier.Supersedes is not null
-                || !EffectStopIdentity.KeepsPredecessor(stopped, earlier)
+                || !EffectStopIdentity.KeepsPredecessor(stopped, earlier, checkedBaseIdentity: identity)
                 || !ChangeOperationRulesForRuntime(earlier)
                 || EstateModel.BodyString(model.Latest(earlier), "status") != "known-failure"
                 || !(EstateModel.BodyString(earlier, "identity") == identity

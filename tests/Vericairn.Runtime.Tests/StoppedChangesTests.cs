@@ -26,7 +26,7 @@ public sealed class StoppedChangesTests
     {
         using var f = new Fixture();
         f.Grant();
-        Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         ChangeResponse stop = f.Service.ChangesOpen(f.Open with { By = f.Estate.BuilderId });
         Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
         using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
@@ -63,7 +63,7 @@ public sealed class StoppedChangesTests
         f.Grant();
         string operatorId = f.Estate.OperatorId;
         string agent = f.Estate.BuilderId;
-        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        if (action == "change-open") Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         else if (action == "change-merge") f.SeedPull();
         int pushes = f.Adapter.Pushes;
         var opening = f.Open with { By = agent, Title = "Review the exact title", Body = "Review\nthe exact body." };
@@ -226,7 +226,7 @@ public sealed class StoppedChangesTests
         OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by).Held);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
         Assert.True(item.LocalPreviewAvailable);
-        Assert.EndsWith("--cancel <reason>", item.Clears, StringComparison.Ordinal);
+        Assert.StartsWith("Use the addressed operator's admitted signing session", item.Clears, StringComparison.Ordinal);
 
         using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
         f.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("A held effect reached the approval signer.");
@@ -310,7 +310,8 @@ public sealed class StoppedChangesTests
         ChangeResponse held = f.Service.ChangesObserve(new(operation.Id, by));
         Assert.Contains("Standalone pushes are held in 0.9.7", held.Message, StringComparison.Ordinal);
         Assert.Contains("could not be rendered", held.Message, StringComparison.Ordinal);
-        Assert.Contains("--cancel", held.Message, StringComparison.Ordinal);
+        Assert.Contains("Use the addressed operator's admitted signing session", held.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", held.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", held.Message, StringComparison.Ordinal);
         Assert.False(f.Service.ChangesObserve(new(operation.Id, by) { Resume = true }).Ok);
         using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);

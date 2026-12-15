@@ -16,6 +16,10 @@ public sealed partial class CancellationBoundApi
         ForwardAsync(token => inner.OperatorHeldReviewAsync(principal, reviewRequest, token), cancellationToken);
 
     /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, bool complete, CancellationToken cancellationToken) =>
+        ForwardAsync(token => inner.OperatorHeldReviewAsync(principal, reviewRequest, complete, token), cancellationToken);
+
+    /// <inheritdoc />
     public OperatorActResponse OperatorAct(OperatorActRequest request) => inner.OperatorActAsync(request, cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

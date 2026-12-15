@@ -47,7 +47,7 @@ public sealed partial class ShellViewModel
             string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject
                 && review.Rendering.ValueKind == JsonValueKind.Object
                 && review.Hash == ContentHash.Sha256(CutRenderingJson.SerializeUtf8(review.Rendering))
-                ? $"Rendering {review.Hash}\n\n{CutRenderingJson.Serialize(review.Rendering, pretty: true)}\n\n{row.Item.Clears}"
+                ? $"Review snapshot. Refresh Operator act for the current hold and available actions.\n\nRendering {review.Hash}\n\n{CutRenderingJson.Serialize(review.Rendering, pretty: true)}"
                 : answer.Problem?.Message ?? "The exact request changed or its complete rendering is unavailable. Refresh the held items.";
             var page = new TextDocument("Exact effect review", text, "effect-review");
             Open(page);

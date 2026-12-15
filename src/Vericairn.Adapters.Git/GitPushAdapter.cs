@@ -219,7 +219,7 @@ public sealed class GitPushAdapter : IPushAdapter
     }
 
     /// <inheritdoc />
-    public PushReviewInspection? InspectOutgoing(string directory, string destination, string branch, string target, string head,
+    public (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target, string head,
         IReadOnlyList<string> recorded, string? worktree)
     {
         bool local = Protocol(destination) == "file";
@@ -229,7 +229,7 @@ public sealed class GitPushAdapter : IPushAdapter
             || Observe(directory, destination, branch) != plan.RemoteHead || Observe(directory, destination, target) != plan.TargetHead
             || local && ReadLocalReceiverIdentity(destination) != identity)
             return null;
-        return new(plan, identity, rendering);
+        return (plan, identity, rendering);
     }
 
     private static string ReadLocalReceiverIdentity(string path)

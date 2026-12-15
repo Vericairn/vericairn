@@ -239,7 +239,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     }
 
     /// <summary>Runs an operation that only a running daemon serves, such as pairing; refused, with the way on, when none answers.</summary>
-    public int WithDaemon(string root, string purpose, Func<VericairnClient, int> operation)
+    public int WithDaemon(string root, string purpose, Func<VericairnClient, int> operation, bool localOnly = false)
     {
         try
         {
@@ -252,7 +252,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             using var client = endpoint is null ? null : new VericairnClient(endpoint);
             if (client is null || !IsAlive(client))
             {
-                return Fail($"No daemon is serving this estate, and {purpose} needs one: configure the local-network profile with 'vericairn runtime configure --local-network <address:port>' and start the runtime with 'vericairn runtime start'.");
+                return Fail(localOnly ? $"No local daemon is serving this estate. Start it with 'vericairn runtime start' for {purpose}."
+                    : $"No daemon is serving this estate, and {purpose} needs one: configure the local-network profile with 'vericairn runtime configure --local-network <address:port>' and start the runtime with 'vericairn runtime start'.");
             }
 
             return operation(client);

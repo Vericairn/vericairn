@@ -24,16 +24,16 @@ public sealed partial class EstateService
         if (request is not { Type: "operator-request", Subject: { Type: "operation" } pin }
             || !model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin)
             return null;
-        IEffectReviewProvider? provider = Providers.EffectReview(operation);
+        IEffectReviewProvider? provider = ReviewProviderFor(operation);
         if (provider?.Policy(operation) is not null) return new(request, operation, provider);
         return RequiresEffectReview(operation) ? new(request, operation, null) : null;
     }
 
     private static bool RequiresEffectReview(RecordEnvelope operation) =>
-        EffectReviewPolicy.IsRequired(operation);
+        EffectReviewPolicy.IsRequired(operation) || HistoricalCheckedStopRequiresReview(operation);
 
     private bool WantsExactEffectReview(RecordEnvelope operation) =>
-        RequiresEffectReview(operation) || Providers.EffectReview(operation)?.Policy(operation) is not null;
+        RequiresEffectReview(operation) || ReviewProviderFor(operation)?.Policy(operation) is not null;
 
     private EffectReviewStop? DescribeHeldEffect(EstateModel model, string by, HeldEffectRequest stop)
     {
@@ -42,6 +42,9 @@ public sealed partial class EstateService
         if (!EffectStopIdentity.IsCurrentUndispatched(model, stop.Operation)) return null;
         if (EffectRenderingInvalidated(model, stop.Operation))
             return new(disposition?.Title ?? "Held effect", null, disposition?.Cancel, EffectReviewPolicy.InvalidatedMessage);
+        if (EffectReviewPolicy.PreparationRefusal(stop.Operation) is { } refusal)
+            return new(disposition?.Title ?? "Held effect", null, disposition?.Cancel,
+                disposition?.ReviewProblem is { } reason ? reason + " " + refusal : refusal);
         if (disposition is not null) return disposition;
         return stop.Provider is null
             ? new("Held effect", null, null, "Restore the Domain Pack for this effect, then refresh the held items.")
@@ -65,8 +68,9 @@ public sealed partial class EstateService
         if (!disposition.PreviewWhileHeld && disposition.ReviewProblem is null && !string.IsNullOrWhiteSpace(disposition.Resume)) return null;
 
         string reason = disposition.ReviewProblem ?? "There is no checked resume route for this effect.";
+        (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel);
         return new("refused", (disposition.PreviewWhileHeld ? "Approval is unavailable. " : "Exact review unavailable. ") + reason
-            + (disposition.Cancel is { } cancel ? " Cancel the held intent with this command.\n" + cancel : ""), []);
+            + (cancel is not null ? " Cancel the held intent with this command.\n" + cancel : wait is not null ? " " + wait : ""), []);
     }
 
     private IEnumerable<OperatorHeldItem> HeldEffects(EstateModel model, string by)
@@ -104,13 +108,14 @@ public sealed partial class EstateService
             string previewDetail = previewAvailable switch
             {
                 true => "The exact recorded material is available on the runtime's desktop.",
-                false => "The complete recorded material exceeds Workbench's preview limit.",
+                false => "The complete recorded material exceeds Workbench's preview limit. Read it with 'vericairn operator review' on the runtime's desktop.",
                 null => "Exact review unavailable. " + (provider.ReviewProblem(session.Home, session.Manifest.Estate, operation)
                     ?? "The complete rendering could not be verified from its pinned records and custody material."),
             };
             reason = (disposition.ReviewProblem ?? "The effect remains held.") + " " + previewDetail;
             status = OperatorHeldItem.EffectUnavailable;
-            next = disposition.Cancel ?? "";
+            (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel);
+            next = cancel ?? wait ?? "";
         }
         else if (disposition.ReviewProblem is null && disposition.Resume is { Length: > 0 } resume && provider is not null
             && closures.Length > 0 && CurrentOutwardStopApproval(model, operation, by) is not null)
@@ -124,7 +129,7 @@ public sealed partial class EstateService
         {
             previewAvailable = FitsDesktopPreview(rendering);
             reason = previewAvailable.Value ? "The exact approval material is available for review."
-                : "Review this complete rendering with the runtime's command line. It exceeds Workbench's preview limit.";
+                : "The complete rendering exceeds Workbench's preview limit. Read it with 'vericairn operator review' on the runtime's desktop.";
             status = OperatorHeldItem.EffectReview;
             next = $"vericairn --embedded operator done {request.Id} --by {by} --expected {request.ComputedHash}";
         }
@@ -137,7 +142,8 @@ public sealed partial class EstateService
                         : "The complete rendering could not be verified from its pinned records and custody material."));
             reason = "Exact review unavailable. " + unavailable;
             status = OperatorHeldItem.EffectUnavailable;
-            next = disposition.Cancel ?? "";
+            (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel);
+            next = cancel ?? wait ?? "";
         }
 
         JsonElement exposure = RunExposure.Child(operation.Body, "exposure");
@@ -158,7 +164,7 @@ public sealed partial class EstateService
     private static bool FitsDesktopPreview(CutRendering rendering) =>
         Encoding.UTF8.GetByteCount(rendering.Document.GetRawText()) <= DesktopEffectReviewByteLimit;
 
-    private OperatorActListResponse OpenHeldEffectReview(EstateModel model, string by, string reviewRequest)
+    private OperatorActListResponse OpenHeldEffectReview(EstateModel model, string by, string reviewRequest, bool complete)
     {
         if (CloseModelProblem(model) is { } invalid) return new(by, [], invalid);
         if (!model.ById.TryGetValue(reviewRequest, out RecordEnvelope? request) || !model.IsCurrent(request) || !model.Counts(request)
@@ -168,7 +174,7 @@ public sealed partial class EstateService
             return new(by, [], new("refused", InactiveEffectReview(model, stop.Operation), []));
 
         (OperatorHeldItem item, CutRendering? rendering) = InspectHeldEffect(model, by, stop, disposition);
-        if (rendering is null || item.LocalPreviewAvailable != true)
+        if (rendering is null || !complete && item.LocalPreviewAvailable != true)
             return new(by, [], new("refused", item.Reason + (item.Clears.Length == 0 ? "" : "\n" + item.Clears), []));
         if (EffectRenderingInvalidated(model, stop.Operation))
             return new(by, [], new("refused", EffectReviewPolicy.InvalidatedMessage, []));

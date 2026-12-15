@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -11,6 +13,83 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class HeldPushReplacementTests
 {
+    [Fact]
+    public async Task CanceledAttemptGetsANewVisibleHoldThatRefreshesAtTheSameHead()
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        var service = fixture.Service;
+        string by = fixture.Estate.OperatorId;
+        ChangesPushRequest push = fixture.Push;
+        RecordEnvelope product = service.Session.Load().ById[fixture.Product];
+        ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(product.Body)!);
+        RecordEnvelope repository = service.Session.Load().ById[declaration.Repository];
+        string identity = $"{declaration.Provider}:{repository.Id}:change-push:{push.Branch}:{push.Head}:{declaration.Hash[7..]}";
+        var prior = new JsonObject
+        {
+            ["provider"] = declaration.Provider,
+            ["action"] = "change-push",
+            ["identity"] = identity,
+            ["intent"] = "Push the pinned topic after checking it.",
+            ["status"] = "not-started",
+            ["target"] = new JsonObject
+            {
+                ["product"] = product.Id, ["productHash"] = product.ComputedHash,
+                ["repository"] = repository.Id, ["repositoryHash"] = repository.ComputedHash,
+                ["destination"] = "Example/widget", ["target"] = declaration.Target,
+                ["head"] = push.Head, ["branch"] = push.Branch,
+                ["declaration"] = declaration.Key, ["declarationHash"] = declaration.Hash,
+            },
+            ["requiredChecks"] = new JsonArray(declaration.RequiredChecks.Select(check => (JsonNode)check).ToArray()),
+            ["evidence"] = new JsonArray(),
+        };
+        RecordEnvelope ordinary = fixture.Estate.Add("operation", by, prior.ToJsonString(), product.Reference);
+        const string reconciliation = "The earlier attempt ended without sending anything.";
+        prior["status"] = "canceled";
+        prior["reconciliation"] = reconciliation;
+        RecordEnvelope canceled = fixture.Estate.Add("operation", by, prior.ToJsonString(), product.Reference, supersedes: ordinary.Id);
+
+        ChangeResponse held = service.ChangesPush(push with { Reconciliation = reconciliation });
+        RecordWritten first = Assert.IsType<RecordWritten>(held.Operation);
+        Assert.NotEqual(canceled.Id, first.Id);
+        RecordEnvelope firstRequest = RequestFor(first);
+        OperatorHeldItem firstItem = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == firstRequest.Id);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, firstItem.Hold);
+        using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null);
+        Assert.Contains("Exact test push payload.", (await Preview(firstRequest)).Rendering.GetRawText(), StringComparison.Ordinal);
+
+        RecordEnvelope firstStop = service.Session.Load().ById[first.Id];
+        var firstPins = firstStop.Body.GetProperty("target");
+        Assert.Equal("after-settlement", firstPins.GetProperty("effectLineage").GetString());
+        Assert.Equal(canceled.Id, firstPins.GetProperty("effectPredecessor").GetString());
+        Assert.Equal(canceled.ComputedHash, firstPins.GetProperty("effectPredecessorHash").GetString());
+
+        fixture.Adapter.Outgoing = $"commit {Head}\nRefreshed material after settlement.\n";
+        ChangeResponse retried = service.ChangesPush(push);
+        RecordWritten second = Assert.IsType<RecordWritten>(retried.Operation);
+        Assert.NotEqual(first.Id, second.Id);
+        RecordEnvelope secondRequest = RequestFor(second);
+        Assert.DoesNotContain(service.OperatorActItems(by).Held, item => item.Subject.Id == firstRequest.Id);
+        Assert.Contains("Refreshed material after settlement.", (await Preview(secondRequest)).Rendering.GetRawText(), StringComparison.Ordinal);
+        EstateModel model = service.Session.Load();
+        var secondPins = model.ById[second.Id].Body.GetProperty("target");
+        Assert.Equal("replaces-hold", secondPins.GetProperty("effectLineage").GetString());
+        Assert.Equal(first.Id, secondPins.GetProperty("effectPredecessor").GetString());
+        Assert.Equal(first.Hash, secondPins.GetProperty("effectPredecessorHash").GetString());
+        Assert.Equal(canceled.Reference, model.Latest(ordinary).Reference);
+        Assert.Equal(0, fixture.Adapter.Preparations);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+
+        RecordEnvelope RequestFor(RecordWritten operation) => Assert.Single(service.Session.Load().Current("operator-request"),
+            request => request.Subject?.Id == operation.Id);
+
+        async Task<OperatorHeldReview> Preview(RecordEnvelope request)
+        {
+            using var local = service.ForLocalSocketRequest();
+            using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
+            return Assert.IsType<OperatorHeldReview>((await service.OperatorHeldReviewAsync(by, request.Id, TestContext.Current.CancellationToken)).ExactReview);
+        }
+    }
+
     [Fact]
     public async Task RetryingTheSamePushHeadHidesAnInterruptedRenderingAndBindsTheNewRange()
     {

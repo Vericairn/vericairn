@@ -9,7 +9,7 @@ namespace Vericairn.Cli;
 internal sealed class ChangesPushCommand : Command
 {
     public ChangesPushCommand(CommandContext context)
-        : base("push", "Record intent, scan exactly the commits, then push the pinned head and record its observed outcome.")
+        : base("push", "Render and hold the standalone push at the pinned head.")
     {
         var productOption = new Option<string>("--product") { Description = "Current product record id declaring the checked repositories.", Required = true };
         var branchOption = new Option<string>("--branch") { Description = "The branch to push or open, in the declared repository.", Required = true };

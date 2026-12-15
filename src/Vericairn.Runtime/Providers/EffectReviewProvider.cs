@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
 
@@ -28,6 +29,16 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal const string InvalidatedField = "effectReviewInvalidated";
     internal const string InvalidatedMessage =
         "The earlier rendering was invalidated during checked replacement. Nothing was dispatched.";
+
+    internal static string? PreparationRefusal(RecordEnvelope operation)
+    {
+        if (!operation.Body.TryGetProperty("target", out JsonElement target) || target.ValueKind != JsonValueKind.Object)
+            return null;
+        if (target.TryGetProperty(PreparationProblemField, out JsonElement problem) && problem.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(problem.GetString()))
+            return problem.GetString();
+        return Flag(target, UnavailableField) ? "The exact effect material was unavailable during preparation." : null;
+    }
 
     internal static bool ApprovalInvalidated(RecordEnvelope current) =>
         Flag(current.Body.GetProperty("target"), InvalidatedField);
@@ -88,7 +99,10 @@ public interface IEffectReviewPreparer<in TRequest>
 }
 
 /// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
-public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null);
+public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null)
+{
+    internal OutwardEffectInputs? ExposureInputs { get; init; }
+}
 
 /// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
 public interface IEffectReviewProvider

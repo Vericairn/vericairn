@@ -3,6 +3,7 @@
 
 using System.Buffers.Text;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
@@ -110,6 +111,9 @@ public sealed class OperatorActApiTests
             OperatorActListResponse denied = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
             Assert.Equal("denied", denied.Problem?.Code);
             Assert.Null(denied.ExactReview);
+            OperatorActListResponse complete = await client.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token);
+            Assert.Equal("denied", complete.Problem?.Code);
+            Assert.Null(complete.ExactReview);
         }
         Assert.Empty(runtime.Records("operator-request-close"));
         Assert.Equal(0, stop.Pushes);
@@ -207,6 +211,94 @@ public sealed class OperatorActApiTests
         Assert.Equal(1, signer.Signatures);
         Assert.Empty(runtime.Records("operator-request-close"));
         Assert.Equal(0, stop.Pushes);
+    }
+
+    [Fact]
+    public async Task SignedLocalCompleteReadReturnsExactMaterialOnBothSidesOfTheDisplayLimit()
+    {
+        const int limit = 512 * 1024;
+        foreach (int extraPayloadBytes in new[] { 32 * 1024, limit })
+        {
+            bool tooLarge = extraPayloadBytes == limit;
+            using var stop = new StoppedChangeFixture(localDestination: true, extraPayloadBytes: extraPayloadBytes);
+            using var signer = stop.DesktopSigner();
+            EstateService runtime = stop.Service;
+            var time = new ManualTime(DateTimeOffset.UtcNow);
+            await using var host = new DaemonHost(runtime, Path.Combine(runtime.Root, "endpoint.json"), runtime.Root,
+                new DaemonOptions { Time = time }, certificates: null, identity: null);
+            host.Authenticator.StartAccepting();
+            time.Advance(TimeSpan.FromSeconds(1));
+
+            await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+            var routes = new MemoryRoutes(services);
+            RouteGroupBuilder group = routes.MapGroup(string.Empty);
+            group.AddEndpointFilter(new RequestScope(runtime, new LocalNetworkLedger(runtime.Root)));
+            ApiRoutes.Map(group, runtime, () => Assert.Fail("Reading a complete rendering cannot shut down the runtime."));
+            using var unsigned = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host))
+                { BaseAddress = new Uri("http://localhost/") });
+            using var signed = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host, new DesktopRequestSigner(signer)))
+                { BaseAddress = new Uri("http://localhost/") });
+            CancellationToken token = TestContext.Current.CancellationToken;
+            string by = stop.Resume.By;
+
+            ClientRefusedException denied = await Assert.ThrowsAsync<ClientRefusedException>(
+                () => unsigned.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token));
+            Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+            OperatorActListResponse preview = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+            Assert.Equal(!tooLarge, preview.Ok);
+            if (tooLarge) Assert.Contains("exceeds Workbench's preview limit", preview.Problem?.Message, StringComparison.Ordinal);
+
+            OperatorActListResponse complete = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token);
+            Assert.True(complete.Ok, complete.Problem?.Message);
+            OperatorHeldReview exact = Assert.IsType<OperatorHeldReview>(complete.ExactReview);
+            Assert.Equal(new OperatorClosePin(stop.Request.Id, stop.Request.ComputedHash), exact.Request);
+            Assert.Equal(new OperatorClosePin(stop.Operation.Id, stop.Operation.ComputedHash), exact.Effect);
+            Assert.Equal(ContentHash.Sha256(CutRenderingJson.SerializeUtf8(exact.Rendering)), exact.Hash);
+            Assert.Equal(tooLarge, Encoding.UTF8.GetByteCount(exact.Rendering.GetRawText()) > limit);
+            if (!tooLarge) Assert.Equal(preview.ExactReview?.Hash, exact.Hash);
+
+            JsonElement file = Assert.Single(exact.Rendering.GetProperty("files").EnumerateArray());
+            string payload = file.GetProperty("text").GetString()!;
+            Assert.EndsWith("Exact test push payload.\n" + new string('x', extraPayloadBytes), payload, StringComparison.Ordinal);
+            Assert.Equal(stop.Operation.Body.GetProperty("target").GetProperty("pushPayloadHash").GetString(),
+                ContentHash.Sha256(Encoding.UTF8.GetBytes(payload)));
+            Assert.Equal(2, signer.Signatures);
+            Assert.Empty(runtime.Records("operator-request-close"));
+            Assert.Equal(0, stop.Pushes);
+        }
+    }
+
+    [Fact]
+    public async Task TheSdkRejectsACompleteRenderingWithAChangedRequestOperationOrRenderingHash()
+    {
+        const string by = "operator";
+        var request = new OperatorClosePin("request", ContentHash.Sha256("request"u8));
+        var operation = new OperatorClosePin("operation", ContentHash.Sha256("operation"u8));
+        var requestReference = new { type = "operator-request", id = request.Id, hash = request.Hash };
+        var operationReference = new { type = "operation", id = operation.Id, hash = operation.Hash };
+        JsonElement rendering = JsonSerializer.SerializeToElement(new
+        {
+            format = "vericairn.cut-rendering/1",
+            cut = new { type = "operator-request-close", by, subject = requestReference },
+            records = new object[] { new { requestReference.type, requestReference.id, requestReference.hash, subject = operationReference }, operationReference },
+        }, ProtocolJson.Options);
+        var exact = new OperatorHeldReview(request, operation, ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendering)), rendering);
+        string changed = ContentHash.Sha256("different"u8);
+        OperatorHeldReview[] changedReviews =
+        [
+            exact with { Request = request with { Hash = changed } },
+            exact with { Effect = operation with { Hash = changed } },
+            exact with { Hash = changed },
+        ];
+        CancellationToken token = TestContext.Current.CancellationToken;
+        foreach (OperatorHeldReview changedReview in changedReviews)
+        {
+            using var client = new VericairnClient(new HttpClient(new HeldReviewTransport(new(by, []) { ExactReview = changedReview }))
+                { BaseAddress = new Uri("http://localhost/") });
+            JsonException refused = await Assert.ThrowsAsync<JsonException>(
+                () => client.OperatorHeldReviewAsync(by, request.Id, complete: true, token));
+            Assert.Contains("does not verify", refused.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
@@ -310,6 +402,7 @@ public sealed class OperatorActApiTests
         JsonElement path = contract.RootElement.GetProperty("paths").GetProperty("/v1/operator/act");
         Assert.Equal("by", path.GetProperty("get").GetProperty("parameters")[0].GetProperty("name").GetString());
         Assert.Equal("reviewRequest", path.GetProperty("get").GetProperty("parameters")[1].GetProperty("name").GetString());
+        Assert.Equal("completeReview", path.GetProperty("get").GetProperty("parameters")[2].GetProperty("name").GetString());
         Assert.Equal("#/components/schemas/OperatorActRequest", path.GetProperty("post").GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
@@ -375,6 +468,15 @@ public sealed class OperatorActApiTests
     }
 
     private sealed record BodyDetection(bool CanHaveBody) : IHttpRequestBodyDetectionFeature;
+
+    private sealed class HeldReviewTransport(OperatorActListResponse response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(response, ProtocolJson.Options), Encoding.UTF8, "application/json"),
+            });
+    }
 
     private sealed class DesktopRequestSigner(WritePresenceSigner signer) : IRequestSigner
     {

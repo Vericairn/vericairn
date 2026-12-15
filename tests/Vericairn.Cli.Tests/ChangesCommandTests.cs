@@ -71,7 +71,15 @@ public sealed class ChangesCommandTests
     }
 
     [Fact]
-    public void LocalCliReportsTheSpecificCheckoutRefusal()
+    public void PushHelpDescribesRenderAndHold()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command push = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "push");
+        Assert.Contains("Render and hold", push.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StandaloneCliReportsMissingPolicyBeforePreparingTheCheckout()
     {
         CliHarness.EnsureHome();
         using var estate = new TestEstate(3);
@@ -93,8 +101,9 @@ public sealed class ChangesCommandTests
             "--worktree", Path.Combine(estate.Root, "missing"));
 
         Assert.Equal(1, result.Code);
-        Assert.Equal("known-failure", result.Json.GetProperty("status").GetString());
-        Assert.Equal("The worktree path must name a readable, absolute directory.", result.Json.GetProperty("message").GetString());
+        Assert.Equal("not-started", result.Json.GetProperty("status").GetString());
+        Assert.Contains("effect-review policy", result.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Empty(service.Session.Load().OfType("operation"));
     }
 
     [Fact]
@@ -145,27 +154,29 @@ public sealed class ChangesCommandTests
     }
 
     [Fact]
-    public void HeldPushWithMissingCustodyShowsCancellationInStatusAndObservation()
+    public void HeldPushWithMissingCustodyShowsTheSigningStepInStatusAndObservation()
     {
         CliHarness.EnsureHome();
         using var fixture = new StoppedChangeFixture();
         string root = fixture.Service.Session.Root;
         string by = fixture.Resume.By;
         fixture.LoseReviewMaterial(corrupt: false);
-        string cancel = $"vericairn changes observe --operation {fixture.Operation.Id} --by {by} --cancel <reason>";
+        const string next = "Use the addressed operator's admitted signing session";
 
         CliHarness.Outcome listed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "operator", "act", "--ready", "--by", by);
         Assert.Equal(0, listed.Code);
         Assert.Contains("0.9.8", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
         Assert.Contains("missing from custody", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
-        Assert.Contains(cancel, CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.Contains(next, CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", listed.Out, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", listed.Out, StringComparison.Ordinal);
 
         CliHarness.Outcome observed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "changes", "observe",
             "--operation", fixture.Operation.Id, "--by", by);
         Assert.Equal(1, observed.Code);
         Assert.Contains("missing from custody", CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
-        Assert.Contains("--cancel <reason>", CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.Contains(next, CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", observed.Out, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", observed.Out, StringComparison.Ordinal);
         Assert.Equal(0, fixture.Pushes);
     }

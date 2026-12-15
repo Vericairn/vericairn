@@ -72,7 +72,9 @@ public sealed partial class EstateService
         EffectReviewPolicy? policy = null;
         if (judged is { } effect)
         {
-            provider = Providers.EffectReview(effect.Operation);
+            if (EffectReviewPolicy.PreparationRefusal(effect.Operation) is { } preparation)
+                return (draft, null, new("refused", preparation, []));
+            provider = ReviewProviderFor(effect.Operation);
             policy = provider?.Policy(effect.Operation);
             if (policy is null && RequiresEffectReview(effect.Operation))
                 return (draft, null, new("refused", "The Domain Pack for the exact effect review is unavailable.", []));

@@ -21,10 +21,10 @@ public sealed partial class EstateService
 {
     private static readonly JsonSerializerOptions ChangeJson = new(ProtocolJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HashSet<string> changeEffects = new(StringComparer.Ordinal);
-    private readonly HashSet<(string Repository, string Branch)> preparingPushStops = [];
+    private readonly HashSet<(string Repository, string Action, string Name)> preparingHeldChanges = [];
     internal Action<string>? ChangeLog { get; set; }
 
-    private sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
+    internal sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
         string Destination, ProductChangeDeclaration Declaration)
     {
         internal string Target => Declaration.Target;
@@ -70,15 +70,20 @@ public sealed partial class EstateService
         internal ChangeResponse Response { get; } = response;
     }
 
-    /// <summary>
-    /// Records the intent, scans exactly the planned commits, records the scan, pushes with a lease, then records the observed remote head.
-    /// From 0.9.4 (FIX-154) the plan covers every commit the target does not hold and records its basis; a push to the target refuses.
-    /// </summary>
-    public ChangeResponse ChangesPush(ChangesPushRequest request) => ChangesPush(request, stoppedOperation: null);
-
-    private ChangeResponse ChangesPush(ChangesPushRequest request, string? stoppedOperation, OperatorCommit? operatorCommit = null)
+    /// <summary>Records and renders an exact standalone push intent, which remains held.</summary>
+    public ChangeResponse ChangesPush(ChangesPushRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        const string action = "change-push";
+        using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
+            ChangeSession("changes push", request.Product, request.Repository, request.Head, null, new(action, request.Branch, null, null, 2, [])));
+        return HoldCheckedChange(request.Product, request.Repository, request.By, action, request.Branch, request.Head,
+            request.Reconciliation, configuration => (this, configuration, request));
+    }
+
+    // The operator-record workflow calls this only after proving the exact authored commit.
+    private ChangeResponse ChangesPushChecked(ChangesPushRequest request, string? stoppedOperation, OperatorCommit? operatorCommit)
+    {
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
             ChangeSession("changes push", request.Product, request.Repository, request.Head, stoppedOperation, new("change-push", request.Branch, null, null, 3, [("push-head", 3, true)])));
         ChangeResponse response = ChangeEffect(request.Product, request.Repository, request.By, "change-push", request.Branch, request.Head, request.Reconciliation, claim =>
@@ -151,7 +156,7 @@ public sealed partial class EstateService
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned)) with { Observation = receipt };
-        }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit, pushRequest: request);
+        }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
         return response;
     }
 
@@ -716,6 +721,16 @@ public sealed partial class EstateService
             && (!complete || PushCoverage.Complete(model, o, claim.Configuration.Target)));
     }
 
+    private IReadOnlyList<PushCoverage.Covered> PushBases(ChangeConfiguration configuration, string branch, string? kept)
+    {
+        IReadOnlyList<PushCoverage.Covered> covered;
+        lock (gate) covered = PushCoverage.Covering(session.Load(), configuration.Repository.Id, configuration.Destination, branch, configuration.Target);
+        return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
+    }
+
+    private static string ResolvePushRemote(IPushAdapter adapter, ChangeConfiguration configuration) =>
+        adapter.ResolveDestination(configuration.Provider.PushRemote(configuration.Destination));
+
     private OutwardEffectInputs? ChangeCommitInputs(ChangeClaim claim, string branch, string? targetHead, string? remoteHead = null,
         OperatorCommit? operatorCommit = null)
     {
@@ -731,7 +746,7 @@ public sealed partial class EstateService
         return ChangeCommitInputs(claim.Configuration, claim.Head, branch, targetHead, remoteHead);
     }
 
-    private OutwardEffectInputs? ChangeCommitInputs(ChangeConfiguration configuration, string head, string branch, string? targetHead, string? remoteHead)
+    internal OutwardEffectInputs? ChangeCommitInputs(ChangeConfiguration configuration, string head, string branch, string? targetHead, string? remoteHead)
     {
         if (Providers.Workspace("git") is not { } workspace) return null;
         string clone = ChangeClone(configuration);
@@ -856,7 +871,7 @@ public sealed partial class EstateService
                 bool exactReview = WantsExactEffectReview(first);
                 if (exactReview && ReviewedEffectMayHaveDispatched(model, current))
                 {
-                    EffectReviewStop? route = Providers.EffectReview(first)?.DescribeStop(model, first, request.By);
+                    EffectReviewStop? route = ReviewProviderFor(first)?.DescribeStop(model, first, request.By);
                     if (route is null or { Reconcile: "" })
                         return ChangePriorRefusal(current, route?.ReviewProblem
                             ?? "The original effect remains held until its outcome can be reconciled through a qualified route.");
@@ -993,11 +1008,9 @@ public sealed partial class EstateService
     }
 
     private ChangeResponse ChangeEffect(string product, string? repository, string by, string action, string name, string head, string? reconciliation,
-        Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null, string? stoppedOperation = null, OperatorCommit? operatorCommit = null,
-        ChangesPushRequest? pushRequest = null)
+        Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null, string? stoppedOperation = null, OperatorCommit? operatorCommit = null)
     {
         ChangeClaim? claim = null;
-        PendingPushStop? pendingPush = null;
         try
         {
             // From 0.9.6 (FIX-204): once the command's deadline has passed, as when an operator action reaches its next step late, no new
@@ -1018,8 +1031,8 @@ public sealed partial class EstateService
                 // A push to the declared target would land commits with no merge gate; nothing relaxes this (FIX-154).
                 if (action == "change-push" && string.Equals(name, configuration.Target, StringComparison.Ordinal))
                     return ChangeProblem(TargetPush, $"A checked push never goes to the declared target branch {configuration.Target} ({TargetPush}); push another branch, open its pull request and merge it with vericairn changes merge. Nothing was recorded or pushed.");
-                if (action == "change-push" && preparingPushStops.Contains((configuration.Repository.Id, name)))
-                    throw new ProviderRefusedException("The runtime is preparing a held push for this branch. Wait for its recorded stop.");
+                if (preparingHeldChanges.Contains((configuration.Repository.Id, action, name)))
+                    throw new ProviderRefusedException("The runtime is preparing a held effect. Wait for its recorded stop.");
                 bool legacyStop = stopped is not null && !stopped.Body.GetProperty("target").TryGetProperty("declaration", out _);
                 string identity = ChangeIdentity(model, configuration, action, name, head, legacyOnly: legacyStop);
                 if (stopped is not null)
@@ -1039,18 +1052,7 @@ public sealed partial class EstateService
                     if (held is not null)
                     {
                         RecordEnvelope latest = LatestChangeStop(model, identity, held);
-                        JsonObject refreshed = ChangeIntent(configuration, action, identity, head);
-                        refreshed["target"]!["branch"] = name;
-                        if (pushRequest is null || operatorCommit is not null || latest.By != by
-                            || !EffectStopIdentity.IsCurrentUndispatched(model, latest)
-                            || !OperatorRequestType.StopRequestRoots(model, latest).Any(model.Counts)
-                            || Providers.EffectReview(action)?.RequiresHold(EstateServiceValues.Element(refreshed)) != true)
-                            return HeldChangeResponse(latest, model.Latest(latest));
-                        refreshed["exposure"] = JsonNode.Parse(latest.Body.GetProperty("exposure").GetRawText());
-                        if (ChangeText(latest.Body.GetProperty("target"), "effectReviewHold") is { } heldByPack)
-                            refreshed["target"]!["effectReviewHold"] = heldByPack;
-                        preparingPushStops.Add((configuration.Repository.Id, name));
-                        pendingPush = new(configuration, pushRequest, refreshed, latest);
+                        return HeldChangeResponse(latest, model.Latest(latest));
                     }
                     else
                     {
@@ -1078,56 +1080,41 @@ public sealed partial class EstateService
                             body["target"]!.AsObject().Remove("declarationHash");
                         }
                         body["target"]![action == "change-merge" ? "pullRequest" : "branch"] = name;
-                        bool packHold = operatorCommit is null && pushRequest is not null
-                            && Providers.EffectReview(action)?.RequiresHold(EstateServiceValues.Element(body)) == true;
-                        Problem? exposure = SetOutwardExposure(model, by, body, configuration.Product.Reference, packHold ? null : prior);
+                        Problem? exposure = SetOutwardExposure(model, by, body, configuration.Product.Reference, prior);
                         if (exposure is not null && !ChangeExposureProblem(exposure))
                             return ChangeProblem(exposure.Code, exposure.Message);
-                        if (packHold && exposure is null)
-                            exposure = HoldOutwardEffect(body);
-                        // The operator action reviews the facts of the checked commit, available at dispatch preparation.
-                        // A partial stop here would ask for a second review when the commit's facts are added.
+                        // The operator action reviews the facts of the checked commit at dispatch preparation.
                         if (exposure is not null && operatorCommit is not null)
                         {
                             if (prior is null) body.Remove("exposure");
                         }
                         else if (exposure is not null)
                         {
-                            // A retry cannot change an earlier intent's exposure. Record the newly held attempt separately.
                             if (exposureIdentity is not null)
                             {
                                 body["identity"] = exposureIdentity;
-                                if (SetOutwardExposure(model, by, body, configuration.Product.Reference) is null && packHold)
-                                    HoldOutwardEffect(body);
+                                SetOutwardExposure(model, by, body, configuration.Product.Reference);
                             }
-                            if (pushRequest is null || !packHold)
-                                return RecordChangeExposureStop(configuration, by, body, openingPayload);
-                            if (first is not null)
-                                EffectStopIdentity.PinPredecessor(first, body["target"]!.AsObject());
-                            preparingPushStops.Add((configuration.Repository.Id, name));
-                            pendingPush = new(configuration, pushRequest, body);
+                            return RecordChangeExposureStop(configuration, by, body, openingPayload);
                         }
-                        if (pendingPush is null)
+
+                        if (prior is not null)
                         {
-                            if (prior is not null)
-                            {
-                                // What the push observed is found again by the retry; a basis its earlier attempt recorded is kept (FIX-154).
-                                foreach (JsonProperty fact in prior.Body.GetProperty("target").EnumerateObject())
-                                    if (fact.Name is not ("base" or "remoteHead" or "targetHead") && body["target"]![fact.Name] is null)
-                                        body["target"]![fact.Name] = JsonNode.Parse(fact.Value.GetRawText());
-                                body["status"] = "uncertain";
-                                body["dispatchedAt"] = Now();
-                                body["reconciliation"] = reconciliation;
-                            }
-                            WriteOutcome written = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}", prior?.Id));
-                            if (!written.Ok) throw new ChangeWriteException(written.Problem!);
-                            claim = new(configuration, by, body, written.Written!) { OpeningPayload = openingPayload, PriorAttempt = prior };
+                            // What the push observed is found again by the retry; a basis its earlier attempt recorded is kept (FIX-154).
+                            foreach (JsonProperty fact in prior.Body.GetProperty("target").EnumerateObject())
+                                if (fact.Name is not ("base" or "remoteHead" or "targetHead") && body["target"]![fact.Name] is null)
+                                    body["target"]![fact.Name] = JsonNode.Parse(fact.Value.GetRawText());
+                            body["status"] = "uncertain";
+                            body["dispatchedAt"] = Now();
+                            body["reconciliation"] = reconciliation;
                         }
+                        WriteOutcome written = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}", prior?.Id));
+                        if (!written.Ok) throw new ChangeWriteException(written.Problem!);
+                        claim = new(configuration, by, body, written.Written!) { OpeningPayload = openingPayload, PriorAttempt = prior };
                     }
                 }
                 if (claim is not null) changeEffects.Add(claim.Identity);
             }
-            if (pendingPush is not null) return PreparePushStop(pendingPush);
             ClientOperationActivity.Wrote(claim!.Written.Id, ChangeStopStep(claim));
             return effect(claim);
         }
@@ -1162,8 +1149,6 @@ public sealed partial class EstateService
         }
         finally
         {
-            if (pendingPush is not null)
-                lock (gate) preparingPushStops.Remove((pendingPush.Configuration.Repository.Id, pendingPush.Request.Branch));
             if (claim is not null)
             {
                 claim.InFlight?.Dispose();
@@ -1292,7 +1277,7 @@ public sealed partial class EstateService
             throw new ProviderRefusedException("The acting principal needs repository-write authority in force.");
     }
 
-    private string ChangeClone(ChangeConfiguration configuration) =>
+    internal string ChangeClone(ChangeConfiguration configuration) =>
         RepositoryClones.Find(session.Manifest.Estate, configuration.Repository.Id)
         ?? throw new ProviderRefusedException("No local clone is registered for the declared repository.");
 
@@ -1676,7 +1661,7 @@ public sealed partial class EstateService
         if (EstateModel.BodyString(current, "status") == "canceled" && !(exact && enteredDispatch))
             return ChangePriorRefusal(current, "The stopped intent was canceled and cannot be resumed.");
         if (!enteredDispatch) return ChangeExposureStop(stopped);
-        if (exact && Providers.EffectReview(stopped)?.DescribeStop(session.Load(), stopped, current.By)
+        if (exact && ReviewProviderFor(stopped)?.DescribeStop(session.Load(), stopped, current.By)
             is { Reconcile: "", ReviewProblem: { } reason })
             return ChangePriorRefusal(current, reason);
         return ChangePriorRefusal(current, "This stopped intent has already entered dispatch. Observe its original operation.");
@@ -1708,7 +1693,9 @@ public sealed partial class EstateService
                             + (held.Clears.Length == 0 ? "" : $" Run {held.Clears}."),
                         _ => " " + held.Reason,
                     };
-                    if (disposition.Cancel is { } cancel) route += $" To cancel it, run {cancel}.";
+                    (string? cancel, string? wait) = HeldEffectCancellation(model, addressed, disposition.Cancel);
+                    if (cancel is not null) route += $" To cancel it, run {cancel}.";
+                    else if (wait is not null) route += " " + wait;
                     problem = problem with { Message = problem.Message + route };
                 }
             }

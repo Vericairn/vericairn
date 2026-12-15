@@ -4,15 +4,18 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectReviewPreparer<PushReviewRequest>
+internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectReviewPreparer<(EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request)>
 {
     private static readonly EffectReviewPolicy Presence = new(
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
@@ -56,26 +59,52 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
         }
     }
 
-    public EffectReviewPreparation Prepare(string home, string estate, PushReviewRequest request)
+    public EffectReviewPreparation Prepare(string home, string estate,
+        (EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request) input)
     {
         const string unavailable = "The exact outgoing material could not be rendered during preparation.";
-        if (request.Adapter is not { } adapter || request.Directory is not { } directory)
-            return new(null, unavailable);
+        (EstateService service, EstateService.ChangeConfiguration configuration, ChangesPushRequest request) = input;
+        if (service.Providers.PushAdapter is not { } adapter) return new(null, unavailable);
         try
         {
-            string destination = adapter.ResolveDestination(request.Destination);
+            string directory = service.ChangeClone(configuration);
+            string destination = configuration.Provider.PushRemote(configuration.Destination);
+            var bases = PushCoverage.Covering(service.Session.Load(), configuration.Repository.Id,
+                configuration.Destination, request.Branch, configuration.Target);
+            EffectReviewPreparation prepared = PrepareOutgoing(home, estate, adapter, directory, destination, configuration.Target, request, bases);
+            if (prepared.Pins?["targetHead"]?.GetValue<string>() is not { } targetHead) return prepared;
+            string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
+            return prepared with
+            {
+                ExposureInputs = service.ChangeCommitInputs(configuration, request.Head, request.Branch, targetHead,
+                    string.IsNullOrEmpty(remoteHead) ? null : remoteHead),
+            };
+        }
+        catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
+        {
+            return new(null, unavailable);
+        }
+    }
+
+    private static EffectReviewPreparation PrepareOutgoing(string home, string estate, IPushAdapter adapter, string directory,
+        string endpoint, string target, ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> bases)
+    {
+        const string unavailable = "The exact outgoing material could not be rendered during preparation.";
+        try
+        {
+            string destination = adapter.ResolveDestination(endpoint);
             bool local = Path.IsPathFullyQualified(destination);
             if (destination.Any(c => char.IsControl(c) || char.IsSurrogate(c))
                 || !local && !HttpsDestination(destination))
                 return new(null, unavailable);
 
-            string[] recorded = [.. request.Bases.Select(item => item.Head)];
-            if (adapter.InspectOutgoing(directory, destination, request.Branch, request.Target, request.Head,
+            string[] recorded = [.. bases.Select(item => item.Head)];
+            if (adapter.InspectOutgoing(directory, destination, request.Branch, target, request.Head,
                 recorded, request.Worktree) is not { } inspection)
                 return new(null, unavailable);
 
             (PushPlan plan, string? identity, string text) = inspection;
-            if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != request.Target
+            if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != target
                 || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
                 || plan.RemoteHead is { } topicHead && !Patterns.Commit.IsMatch(topicHead)
                 || string.IsNullOrEmpty(text) || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
@@ -85,7 +114,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
             if (local && receiver is null) return new(null, unavailable);
             string evidence = receiver is null ? "" : $"Receiver identity digest: {receiver}\n";
             byte[] bytes = new UTF8Encoding(false, true).GetBytes($"Receiving repository: {destination}\n{evidence}\n{text}");
-            string basis = request.Bases.FirstOrDefault(item => item.Head == plan.Base)?.Operation ?? "merge-base";
+            string basis = bases.FirstOrDefault(item => item.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase;
             var pins = new JsonObject
             {
                 ["base"] = plan.Base,

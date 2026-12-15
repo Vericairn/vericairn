@@ -28,13 +28,38 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
+    private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(provider.Action);
-        lock (gate) return effectReviews.TryAdd(provider.Action, provider);
+        lock (gate)
+        {
+            if (effectReviews.TryAdd(provider.Action, provider)) return true;
+            if (!ReferenceEquals(effectReviews[provider.Action], provider))
+                conflictingEffectReviews.Add(provider.Action);
+            return false;
+        }
+    }
+
+    /// <summary>Installs the mandatory render-and-hold policy for this pack action.</summary>
+    public void RegisterEffectHold(IEffectReviewProvider provider)
+    {
+        lock (gate)
+        {
+            RegisterIfAbsent(provider);
+            effectReviewHolds.Add(provider.Action);
+        }
+    }
+
+    internal IEffectReviewProvider? EffectHold(string action)
+    {
+        lock (gate)
+            return effectReviewHolds.Contains(action) && !conflictingEffectReviews.Contains(action)
+                ? effectReviews.GetValueOrDefault(action) : null;
     }
 
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>

@@ -3,6 +3,8 @@
 
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
 
 namespace Vericairn.Sdk;
 
@@ -19,7 +21,47 @@ public sealed partial class VericairnClient
 
     /// <inheritdoc />
     public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
-        ReadActAsync(ActPath(principal) + (principal is null ? "?" : "&") + "reviewRequest=" + Uri.EscapeDataString(reviewRequest), cancellationToken);
+        OperatorHeldReviewAsync(principal, reviewRequest, complete: false, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, bool complete, CancellationToken cancellationToken)
+    {
+        string path = ActPath(principal) + (principal is null ? "?" : "&") + "reviewRequest=" + Uri.EscapeDataString(reviewRequest);
+        OperatorActListResponse response = await ReadActAsync(complete ? path + "&completeReview=true" : path, cancellationToken).ConfigureAwait(false);
+        if (complete && response.Ok && !VerifiedHeldReview(response, principal, reviewRequest))
+            throw new JsonException("The complete rendering does not verify against its request, operation and rendering hash.");
+        return response;
+    }
+
+    private static bool VerifiedHeldReview(OperatorActListResponse response, string? principal, string reviewRequest)
+    {
+        if (response is not { By: { } by, ExactReview: { Request: { } request, Effect: { } operation } review }
+            || principal is not null && principal != by || request.Id != reviewRequest
+            || !ContentHash.IsValid(request.Hash) || !ContentHash.IsValid(operation.Hash))
+            return false;
+
+        JsonElement rendering = review.Rendering;
+        JsonElement cut = Property(rendering, "cut");
+        JsonElement records = Property(rendering, "records");
+        if (Text(rendering, "format") != "vericairn.cut-rendering/1" || records.ValueKind != JsonValueKind.Array
+            || Text(cut, "type") != "operator-request-close" || Text(cut, "by") != by
+            || !Matches(Property(cut, "subject"), request, "operator-request"))
+            return false;
+
+        return records.EnumerateArray().Any(record => Matches(record, request, "operator-request")
+                && Matches(Property(record, "subject"), operation, "operation"))
+            && records.EnumerateArray().Any(record => Matches(record, operation, "operation"))
+            && ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendering)) == review.Hash;
+
+        static bool Matches(JsonElement item, OperatorClosePin pin, string type) =>
+            Text(item, "id") == pin.Id && Text(item, "hash") == pin.Hash && Text(item, "type") == type;
+
+        static JsonElement Property(JsonElement item, string name) =>
+            item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out JsonElement value) ? value : default;
+
+        static string? Text(JsonElement item, string name) =>
+            Property(item, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+    }
 
     private Task<OperatorActListResponse> ReadActAsync(string path, CancellationToken cancellationToken) =>
         RunOperationAsync<OperatorActListResponse>(nameof(OperatorActItems), async token => (await GetAsync<OperatorActListResponse>(path, cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(OperatorActItems)), cancellationToken);
