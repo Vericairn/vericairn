@@ -7,6 +7,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -14,6 +15,8 @@ namespace Vericairn.Cli;
 /// <summary>Maintains a machine's hooks and clone inventory without authoring an estate record.</summary>
 internal sealed class GuardManagement(CommandContext context)
 {
+    private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     internal static IReadOnlyList<string> CommandLine() => GitPushGuardShim.CommandLine(typeof(CommandContext).Assembly);
 
     internal int Install(string root, string? resourceId, string path, bool keepExisting, bool json) => Run(json, () =>
@@ -39,22 +42,50 @@ internal sealed class GuardManagement(CommandContext context)
 
     internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
     {
-        GitPushGuardHooks.Location? location = Directory.Exists(path) ? GitPushGuardHooks.Locate(path) : null;
-        string clonePath = location?.Root ?? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         string estate = api.Health().Estate;
-        string[] known = RepositoryClones.Known(estate)
-            .Where(clone => string.Equals(clone.Path, clonePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-            .Select(clone => api.Record(clone.Repository) is { } knownResource ? Original(api, knownResource) : clone.Repository)
+        IReadOnlyList<RepositoryClones.KnownClone> inventory = RepositoryClones.Known(estate);
+        string absolutePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string canonicalPath = CanonicalRemovalPath(absolutePath);
+        string clonePath = canonicalPath;
+        GitPushGuardHooks.Location? location = LocateForRemoval(canonicalPath);
+        if (!inventory.Any(clone => Paths.Equals(clone.Path, clonePath)))
+            clonePath = inventory.Any(clone => Paths.Equals(clone.Path, absolutePath)) ? absolutePath : location?.Root ?? clonePath;
+        string[] known = inventory.Where(clone => Paths.Equals(clone.Path, clonePath))
+            .Select(clone => api.Record(clone.Repository) is { Type: "resource" } resource ? Original(api, resource) : clone.Repository)
             .Distinct(StringComparer.Ordinal).ToArray();
         string? repository = resourceId is null
             ? known.Length == 1 ? known[0] : null
             : api.Record(resourceId) is { Type: "resource" } requested ? Original(api, requested) : null;
-        if (repository is null || location is null && !known.Contains(repository, StringComparer.Ordinal))
+        if (repository is null || !known.Contains(repository, StringComparer.Ordinal))
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
-        if (location is not null) GitPushGuardHooks.Remove(location, root, repository);
+        if (location is not null && (Paths.Equals(location.Root, canonicalPath) || Paths.Equals(location.Root, clonePath)))
+            GitPushGuardHooks.Remove(location, root, repository);
         RepositoryClones.ForgetGuard(estate, repository, clonePath);
         return Report(json, "removed", repository, clonePath);
     }, readOnly: true));
+
+    private static GitPushGuardHooks.Location? LocateForRemoval(string path)
+    {
+        if (!Directory.Exists(path)) return null;
+        try { return GitPushGuardHooks.Locate(path); }
+        catch (ProviderRefusedException) { return null; }
+    }
+
+    private static string CanonicalRemovalPath(string path)
+    {
+        // Installation records the physical root. A deleted clone's surviving ancestors can still resolve path aliases.
+        for (string? ancestor = path; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+        {
+            if (!Directory.Exists(ancestor)) continue;
+            try
+            {
+                string canonical = Path.GetFullPath(Path.GetRelativePath(ancestor, path), WorkspacePaths.Canonical(ancestor));
+                return Path.TrimEndingDirectorySeparator(canonical);
+            }
+            catch (ProviderRefusedException) { }
+        }
+        return path;
+    }
 
     internal static bool Matches(RecordResponse resource, RepositoryObservation observation)
     {
