@@ -68,12 +68,6 @@ public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files
     public IReadOnlyList<string>? IgnoreChanges { get; init; }
 }
 
-// The built-in Git adapter keeps this observation separate from the assigned-path audit.
-internal interface IWorkspaceGuardObservation
-{
-    bool GuardChanged(PreparedWorkspace workspace);
-}
-
 /// <summary>The exact repository configuration bytes a person's signed review covers.</summary>
 public sealed record RepositoryConfigurationReview(string Config, string? WorktreeConfig);
 
@@ -169,6 +163,9 @@ public interface IWorkspaceProvider
         RunScope scope = CheckScope(workspace, baseline, permitted);
         return excluded.Count == 0 ? scope : scope with { Problem = scope.Problem ?? "This workspace provider cannot apply the brief's exclusions; assignment scope is unverified." };
     }
+
+    /// <summary>Reports provider-specific workspace audit findings after the final scope check.</summary>
+    IReadOnlyList<RunSignal> SettlementSignals(PreparedWorkspace workspace, DateTimeOffset observedAt) => [];
 
     /// <summary>After settlement, retains the audited branch in the registered clone for review. Returns a path-free refusal, or null.</summary>
     string? RetainForReview(PreparedWorkspace workspace) => null;

@@ -155,6 +155,11 @@ public sealed class ProviderRegistry
         lock (gate) return pullRequests.GetValueOrDefault(provider);
     }
 
+    internal IReadOnlyList<IGuardDestinationProvider> GuardDestinationProviders
+    {
+        get { lock (gate) return pullRequests.Values.OfType<IGuardDestinationProvider>().ToArray(); }
+    }
+
     /// <summary>The registry of this process, which the host fills before any operation runs.</summary>
     public static ProviderRegistry Current { get; } = new();
 

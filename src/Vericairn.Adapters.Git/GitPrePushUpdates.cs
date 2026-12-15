@@ -2,48 +2,22 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 
-namespace Vericairn.Runtime.Providers;
+namespace Vericairn.Adapters.Git;
 
-/// <summary>A pre-push refusal that can be printed without revealing a commit's message or contents.</summary>
-internal sealed class GuardRefusedException(string code, string message, Exception? cause = null) : Exception(message, cause)
-{
-    /// <summary>The stable refusal code printed by the guard.</summary>
-    public string Code { get; } = code;
-}
-
-/// <summary>A branch update proposed by Git's pre-push protocol.</summary>
-internal sealed class GuardRefUpdate
+/// <summary>Converts Git's pre-push input into the destinations and revisions judged by the guard.</summary>
+internal static class GitPrePushUpdates
 {
     private const int MaxLineLength = 4096;
     private const int MaxUpdates = 4096;
     private const string BranchPrefix = "refs/heads/";
 
-    private GuardRefUpdate(string reference, string? head, string? remoteHead)
-    {
-        Reference = reference;
-        Branch = reference[BranchPrefix.Length..];
-        Head = head;
-        RemoteHead = remoteHead;
-    }
-
-    /// <summary>The explicit destination ref.</summary>
-    public string Reference { get; }
-
-    /// <summary>The destination branch's name.</summary>
-    public string Branch { get; }
-
-    /// <summary>The proposed object id, or null for a deletion.</summary>
-    public string? Head { get; }
-
-    /// <summary>The current remote head Git saw, or null when the branch did not exist.</summary>
-    public string? RemoteHead { get; }
-
     /// <summary>Reads every proposed update, refusing malformed, duplicate or unsupported refs before any judgment passes.</summary>
-    public static IReadOnlyList<GuardRefUpdate> Read(TextReader input)
+    public static IReadOnlyList<GuardUpdate> Read(TextReader input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var updates = new List<GuardRefUpdate>();
+        var updates = new List<GuardUpdate>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var line = new char[MaxLineLength];
         int length = 0;
@@ -59,8 +33,8 @@ internal sealed class GuardRefUpdate
             // Git's protocol is line terminated. Accept CRLF for the same hook on all platforms.
             int contentLength = length > 0 && line[length - 1] == '\r' ? length - 1 : length;
             if (updates.Count == MaxUpdates) throw InvalidLine();
-            GuardRefUpdate update = ParseLine(new string(line, 0, contentLength));
-            if (!seen.Add(update.Reference)) throw InvalidLine();
+            GuardUpdate update = ParseLine(new string(line, 0, contentLength));
+            if (!seen.Add(update.Destination)) throw InvalidLine();
             updates.Add(update);
             length = 0;
         }
@@ -68,7 +42,7 @@ internal sealed class GuardRefUpdate
         return updates;
     }
 
-    private static GuardRefUpdate ParseLine(string line)
+    private static GuardUpdate ParseLine(string line)
     {
         string[] fields = line.Split(' ');
         if (fields.Length != 4 || fields.Any(field => field.Length == 0 || field.Any(char.IsControl))
@@ -84,7 +58,7 @@ internal sealed class GuardRefUpdate
         string? head = fields[1].All(character => character == '0') ? null : fields[1];
         string? remoteHead = fields[3].All(character => character == '0') ? null : fields[3];
         if ((fields[0] == "(delete)") != (head is null) || head is null && remoteHead is null) throw InvalidLine();
-        return new(reference, head, remoteHead);
+        return new(reference[BranchPrefix.Length..], head, remoteHead);
     }
 
     private static GuardRefusedException InvalidLine() =>

@@ -26,50 +26,14 @@ public sealed partial class GitPushAdapter
             }
         }
 
-        // A repository can be recorded by an HTTPS URL that is not a GitHub owner/name.
+        // A repository can be recorded directly by an HTTPS address.
         const string httpsPrefix = "https://";
         if (expectedRemote == hookAddress && expectedRemote.StartsWith(httpsPrefix, StringComparison.OrdinalIgnoreCase)
             && RepositoryAddress.IsNetwork(expectedRemote))
             return httpsPrefix + expectedRemote[httpsPrefix.Length..];
 
-        // Avoid URI path normalization: an escaped separator, dot component or extra path component does not identify
-        // the provider's repository. A GitHub HTTPS and SSH address may differ in scheme or letter case.
-        if (GuardLocation(expectedRemote, httpsPrefix, '/') is { } expected
-            && string.Equals(expected.Host, "github.com", StringComparison.OrdinalIgnoreCase))
-        {
-            var https = GuardLocation(hookAddress, httpsPrefix, '/');
-            if (https is { } candidate && SameGuardLocation(candidate, expected))
-                return httpsPrefix + expectedRemote[httpsPrefix.Length..];
-            var ssh = GuardLocation(hookAddress, "ssh://git@", '/') ?? GuardLocation(hookAddress, "git@", ':');
-            if (ssh is { } secure && SameGuardLocation(secure, expected))
-                return hookAddress.StartsWith("git@", StringComparison.OrdinalIgnoreCase)
-                    ? "git@" + secure.Host + ":" + secure.Repository
-                    : "ssh://git@" + secure.Host + "/" + secure.Repository;
-        }
         throw WrongGuardRemote();
     }
-
-    private static (string Host, string Repository)? GuardLocation(string address, string prefix, char separator)
-    {
-        if (!address.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
-        int split = address.IndexOf(separator, prefix.Length);
-        if (split < 0) return null;
-        string host = address[prefix.Length..split];
-        string repository = address[(split + 1)..];
-        if (separator == '/' && repository.EndsWith('/')) repository = repository[..^1];
-        if (host.Length == 0 || !host.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-')
-            || !Patterns.GitHubRepository.IsMatch(repository) || repository.EndsWith("/.", StringComparison.Ordinal)
-            || repository.EndsWith("/..", StringComparison.Ordinal))
-            return null;
-        return (host, repository);
-    }
-
-    private static bool SameGuardLocation((string Host, string Repository) address, (string Host, string Repository) expected) =>
-        string.Equals(address.Host, expected.Host, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(WithoutGitSuffix(address.Repository), WithoutGitSuffix(expected.Repository), StringComparison.OrdinalIgnoreCase);
-
-    private static string WithoutGitSuffix(string repository) =>
-        repository.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? repository[..^4] : repository;
 
     private static GuardRefusedException WrongGuardRemote() =>
         new("guard.remote", "The push address does not name the registered repository. Push to its declared remote.");
@@ -93,19 +57,19 @@ public sealed partial class GitPushAdapter
     }
 
     /// <inheritdoc />
-    PushPlan? IPushGuardAdapter.PrepareGuard(string directory, string remote, GuardRefUpdate update, string target, IReadOnlyList<string> recorded)
+    PushPlan? IPushGuardAdapter.PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
     {
         ArgumentNullException.ThrowIfNull(update);
         ArgumentNullException.ThrowIfNull(recorded);
-        if (update.Branch == target)
+        if (update.Destination == target)
             throw new GuardRefusedException("guard.target", "The push guard protects the target branch. Push a topic branch and use checked merge.");
         try
         {
-            bool? valid = CheckBranch(directory, update.Branch);
+            bool? valid = CheckBranch(directory, update.Destination);
             if (valid is null) throw new ProviderRefusedException("Git could not verify the destination branch.");
             if (valid == false)
                 throw new GuardRefusedException("guard.ref", "The destination is not a valid branch. Specify a branch under refs/heads/.");
-            string? remoteHead = ObserveReference(remote, update.Reference, allowSsh: true);
+            string? remoteHead = ObserveReference(remote, "refs/heads/" + update.Destination, allowSsh: true);
             string targetHead = ObserveBranch(directory, remote, target, allowSsh: true)
                 ?? throw new ProviderRefusedException("The remote target branch does not exist.");
             if (remoteHead != update.RemoteHead)
@@ -115,7 +79,7 @@ public sealed partial class GitPushAdapter
             RequireCompleteHistory(directory);
             if (Read(directory, "rev-parse", "--verify", head + "^{commit}").Trim() != head)
                 throw new ProviderRefusedException("The proposed branch head is not an exact commit in this clone.");
-            return PrepareRange(directory, remote, update.Branch, target, head, recorded, remoteHead, targetHead, guarded: true);
+            return PrepareRange(directory, remote, update.Destination, target, head, recorded, remoteHead, targetHead, guarded: true);
         }
         catch (ProviderRefusedException error)
         {
@@ -124,6 +88,9 @@ public sealed partial class GitPushAdapter
     }
 
     /// <inheritdoc />
-    void IPushGuardAdapter.RequireWorktreeGuard(string directory, string estateRoot, string repository) =>
-        GitPushGuardHooks.RequirePresent(directory, estateRoot, repository);
+    void IPushGuardAdapter.RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository)
+    {
+        try { GitPushGuardHooks.RequirePresent(directory, registeredDirectory, registeredIdentity, estateRoot, repository); }
+        catch (ProviderRefusedException error) { throw ProviderRefusedException.WorktreeCheckout(error.Message, error); }
+    }
 }

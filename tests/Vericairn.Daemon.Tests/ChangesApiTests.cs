@@ -112,7 +112,12 @@ public sealed class ChangesApiTests
         }
         RepositoryClones.Register(estate.Estate.Id, repository, clone);
         if (worktree is not null)
-            GitPushGuardHooks.Install(GitPushGuardHooks.Locate(clone), estate.Root, repository, [Environment.ProcessPath!], keepExisting: false);
+        {
+            GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(clone);
+            GitPushGuardHooks.Install(location, estate.Root, repository, [Environment.ProcessPath!], keepExisting: false);
+            using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate.Estate.Id);
+            inventory.Register(repository, clone, repository, location.Identity);
+        }
 
         var provider = new MemoryPullRequestProvider { Checks = [new("tests", head, "completed", "success")] };
         var push = new LocalStandIn();
@@ -185,12 +190,12 @@ public sealed class ChangesApiTests
         }
         public string? Observe(string directory, string remote, string branch) => remoteHead;
 
-        public void RequireWorktreeGuard(string directory, string estateRoot, string repository) =>
-            guard.RequireWorktreeGuard(directory, estateRoot, repository);
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
+            guard.RequireWorktreeGuard(directory, registeredDirectory, registeredIdentity, estateRoot, repository);
 
         public string GuardRemote(string directory, string expectedRemote, string hookAddress) => throw new NotSupportedException();
         public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
-        public PushPlan? PrepareGuard(string directory, string remote, GuardRefUpdate update, string target, IReadOnlyList<string> recorded) =>
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
             throw new NotSupportedException();
     }
 }

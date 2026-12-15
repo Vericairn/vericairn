@@ -1463,7 +1463,7 @@ public sealed class ChangesFlowTests
         internal string GuardDefaultBranch { get; set; } = "main";
         internal int GuardDefaultReads { get; private set; }
 
-        public void RequireWorktreeGuard(string directory, string estateRoot, string repository) =>
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
             Assert.Equal(Worktree, directory);
 
         public string GuardRemote(string directory, string expectedRemote, string hookAddress) => expectedRemote == hookAddress
@@ -1475,10 +1475,10 @@ public sealed class ChangesFlowTests
             return GuardDefaultBranch;
         }
 
-        public PushPlan? PrepareGuard(string directory, string remote, GuardRefUpdate update, string target, IReadOnlyList<string> recorded)
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
         {
-            if (update.Branch == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
-            return update.Head is null ? null : Prepare(directory, remote, update.Branch, target, update.Head, recorded) with
+            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
+            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
             {
                 RemoteHead = update.RemoteHead,
             };

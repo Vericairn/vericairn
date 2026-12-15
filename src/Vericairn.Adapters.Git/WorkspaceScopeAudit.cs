@@ -50,7 +50,7 @@ internal static class WorkspaceScopeAudit
 
             identity = DirectoryIdentity(workspace);
             if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
-            if (branch is not null) guardHash = GitWorktreeWorkspaces.WorkspaceGuardHash(workspace, deadline - watch.Elapsed);
+            if (branch is not null) guardHash = GitWorktreeWorkspaces.WorkspaceGuardFingerprint(workspace, deadline - watch.Elapsed);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);

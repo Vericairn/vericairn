@@ -10,6 +10,10 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class GitPushGuardHookTests
 {
+    private const string AllowedLauncher = "#!/bin/sh\ncat\n"
+        + "if [ \"$7\" = --run-saved-hook ]; then\n"
+        + "    exec \"$(dirname -- \"$8\")/pre-push.before-vericairn\" \"${12}\" \"${13}\" < \"${10}\"\nfi\n";
+
     [Fact]
     public void GitRunsTheSameShimOnEveryPlatformAndOnlyChainsTheExistingHookAfterSuccess()
     {
@@ -22,7 +26,9 @@ public sealed class GitPushGuardHookTests
         GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(probe.Repository);
         string hook = Path.Combine(location.Hooks, GitPushGuardShim.Hook);
         Executable(hook, "#!/bin/sh\nprintf 'before:%s:%s\\n' \"$1\" \"$2\"\ncat\n");
-        Executable(launcher, "#!/bin/sh\nprintf 'guard:%s:%s:%s:%s:%s:%s:%s:%s:%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" \"$9\"\ncat\nexit 2\n");
+        Executable(launcher, "#!/bin/sh\n"
+            + "if [ \"$7\" = --run-saved-hook ]; then set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${11}\" \"${12}\" \"${13}\"; fi\n"
+            + "printf 'guard:%s:%s:%s:%s:%s:%s:%s:%s:%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" \"$9\"\ncat\nexit 2\n");
         GitPushGuardHooks.Install(location, estate, "repository", [launcher], keepExisting: true);
         string expectedEstate = OperatingSystem.IsWindows() ? estate.Replace('\\', '/') : estate;
 
@@ -31,7 +37,7 @@ public sealed class GitPushGuardHookTests
         Assert.Equal($"guard:changes:guard:--estate:{expectedEstate}:--repository:repository:--:origin:https://example.invalid/a.git\na b c d\ne f g h\n",
             refused.StandardError.Replace("\r\n", "\n", StringComparison.Ordinal));
 
-        File.WriteAllText(launcher, "#!/bin/sh\ncat\n");
+        File.WriteAllText(launcher, AllowedLauncher);
         ProcessResult allowed = Hook(probe.Repository, input);
         Assert.Equal(0, allowed.ExitCode);
         Assert.Equal("a b c d\ne f g h\nbefore:origin:https://example.invalid/a.git\na b c d\ne f g h\n",
@@ -65,6 +71,100 @@ public sealed class GitPushGuardHookTests
         File.WriteAllText(hook, foreign);
         Assert.Equal("missing", GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [current], repair: true).State);
         Assert.Equal(foreign, File.ReadAllText(hook));
+    }
+
+    [Fact]
+    public void MovingTheCloneChainsToItsOwnSavedHookAndLeavesTheOldPathAlone()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = Path.Combine(probe.Root, "command");
+        Executable(launcher, AllowedLauncher);
+        GitPushGuardHooks.Location original = GitPushGuardHooks.Locate(probe.Repository);
+        Executable(Path.Combine(original.Hooks, GitPushGuardShim.Hook), "#!/bin/sh\nprintf 'the moved clone\\n'\ncat\n");
+        GitPushGuardHooks.Install(original, probe.Root, "repository", [launcher], keepExisting: true);
+
+        string moved = Path.Combine(probe.Root, "moved clone");
+        Directory.Move(probe.Repository, moved);
+        Directory.CreateDirectory(original.Hooks);
+        Executable(Path.Combine(original.Hooks, GitPushGuardShim.Previous), "#!/bin/sh\nprintf 'the old location\\n'\nexit 19\n");
+        string input = Path.Combine(moved, "README.md");
+        ProcessResult invoked = Hook(moved, input);
+        Assert.Equal(0, invoked.ExitCode);
+        Assert.Contains("the moved clone", invoked.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain("the old location", invoked.StandardError, StringComparison.Ordinal);
+
+        GitPushGuardHooks.Location relocated = GitPushGuardHooks.Locate(moved);
+        Assert.Equal(original.Identity, relocated.Identity);
+        ProcessResult saved = GitPushGuardHooks.RunSavedHook(moved, Path.Combine(relocated.Hooks, GitPushGuardShim.Hook), input,
+            probe.Root, "repository", "origin", "https://example.invalid/a.git", TestContext.Current.CancellationToken);
+        Assert.Equal(0, saved.ExitCode);
+        Assert.Contains("the moved clone", saved.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AReplacementSavedHookWithTheSameBytesIsNotRun()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = Path.Combine(probe.Root, "command");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        string original = "#!/bin/sh\nprintf 'saved hook\\n'\n";
+        Executable(hook, original);
+        GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
+        string saved = Path.Combine(clone.Hooks, GitPushGuardShim.Previous);
+        File.Move(saved, saved + ".original");
+        Executable(saved, original);
+
+        Assert.Equal("missing", GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [launcher], repair: true).State);
+        Assert.Throws<ProviderRefusedException>(() => GitPushGuardHooks.RunSavedHook(probe.Repository, hook,
+            Path.Combine(probe.Repository, "README.md"), probe.Root, "repository", "origin", "https://example.invalid/a.git",
+            TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void DoctorRefusesUnchangedBytesWhenGitCannotExecuteTheHook()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            Assert.Skip("This test needs Unix owner execute permissions under an unprivileged account.");
+            return;
+        }
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = Path.Combine(probe.Root, "command");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(location.Hooks, GitPushGuardShim.Hook);
+        GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
+        byte[] unchanged = File.ReadAllBytes(hook);
+        File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupExecute);
+
+        ProcessResult refused = Hook(probe.Repository, Path.Combine(probe.Repository, "README.md"));
+        Assert.NotEqual(0, refused.ExitCode);
+        GitPushGuardHooks.Finding finding = GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [launcher], repair: false);
+        Assert.Equal("missing", finding.State);
+        Assert.Contains("not executable", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal(unchanged, File.ReadAllBytes(hook));
+    }
+
+    [Fact]
+    public void AFailedInventoryPublicationRestoresTheExactSavedHook()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = Path.Combine(probe.Root, "command");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(location.Hooks, GitPushGuardShim.Hook);
+        const string original = "#!/bin/sh\nprintf 'prior hook\\n'\n";
+        Executable(hook, original);
+
+        Assert.Throws<IOException>(() => GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: true,
+            publish: () => throw new IOException("Inventory publication failed.")));
+        Assert.Equal(original, File.ReadAllText(hook));
+        Assert.False(File.Exists(Path.Combine(location.Hooks, GitPushGuardShim.Previous)));
+        ProcessResult restored = Hook(probe.Repository, Path.Combine(probe.Repository, "README.md"));
+        Assert.Equal(0, restored.ExitCode);
+        Assert.Contains("prior hook", restored.StandardError, StringComparison.Ordinal);
     }
 
     private static ProcessResult Hook(string repository, string input)

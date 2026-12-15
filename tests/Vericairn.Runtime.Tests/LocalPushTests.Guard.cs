@@ -3,6 +3,8 @@
 
 using System.Diagnostics;
 using Vericairn.Adapters.Git;
+using Vericairn.Records.Estate;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -18,7 +20,7 @@ public sealed partial class LocalPushTests
     {
         (string basis, string first, string second) = GuardHistory();
         IPushGuardAdapter adapter = Adapter();
-        GuardRefUpdate update = RefUpdate("refs/heads/topic", second, first);
+        GuardUpdate update = RefUpdate("refs/heads/topic", second, first);
 
         Assert.Equal("main", Git(repository, "branch", "--show-current"));
         PushPlan continued = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, update, "main", [first]));
@@ -110,8 +112,8 @@ public sealed partial class LocalPushTests
     [InlineData("ssh://git@github.com/Example/widget.git", "ssh://git@github.com/Example/widget.git")]
     public void GuardMatchesTheRepositoryInHttpsAndSshAddresses(string address, string isolatedAddress)
     {
-        IPushGuardAdapter adapter = Adapter();
-        Assert.Equal(isolatedAddress, adapter.GuardRemote(repository, "https://github.com/Example/widget.git", address));
+        IGuardDestinationProvider provider = new GitHubPullRequestProvider();
+        Assert.Equal(isolatedAddress, provider.MatchGuardAddress("https://github.com/Example/widget.git", address));
     }
 
     [Fact]
@@ -131,13 +133,10 @@ public sealed partial class LocalPushTests
     [InlineData("https://github.com/Example%2fwidget.git")]
     [InlineData("ssh://git@github.com:2222/Example/widget.git")]
     [InlineData("https://git@github.com/Example/widget.git")]
-    public void GuardRefusesDifferentRemoteAddressesWithoutPrintingThem(string address)
+    public void GitHubGuardProviderRejectsDifferentRemoteAddresses(string address)
     {
-        IPushGuardAdapter adapter = Adapter();
-        GuardRefusedException exception = Assert.Throws<GuardRefusedException>(
-            () => adapter.GuardRemote(repository, "https://github.com/Example/widget.git", address));
-        Assert.Equal("guard.remote", exception.Code);
-        Assert.DoesNotContain(address, exception.Message, StringComparison.Ordinal);
+        IGuardDestinationProvider provider = new GitHubPullRequestProvider();
+        Assert.Null(provider.MatchGuardAddress("https://github.com/Example/widget.git", address));
     }
 
     [Fact]
@@ -170,10 +169,10 @@ public sealed partial class LocalPushTests
         string zero = new('0', 64);
         using var input = new StringReader($"HEAD {newHead} refs/heads/new {zero}\r\n(delete) {zero} refs/heads/old {oldHead}\n");
 
-        Assert.Collection(GuardRefUpdate.Read(input),
-            update => { Assert.Equal("new", update.Branch); Assert.Equal(newHead, update.Head); Assert.Null(update.RemoteHead); },
-            update => { Assert.Equal("old", update.Branch); Assert.Null(update.Head); Assert.Equal(oldHead, update.RemoteHead); });
-        Assert.Empty(GuardRefUpdate.Read(TextReader.Null));
+        Assert.Collection(GitPrePushUpdates.Read(input),
+            update => { Assert.Equal("new", update.Destination); Assert.Equal(newHead, update.Head); Assert.Null(update.RemoteHead); },
+            update => { Assert.Equal("old", update.Destination); Assert.Null(update.Head); Assert.Equal(oldHead, update.RemoteHead); });
+        Assert.Empty(GitPrePushUpdates.Read(TextReader.Null));
     }
 
     [Theory]
@@ -184,7 +183,7 @@ public sealed partial class LocalPushTests
     {
         using var input = new StringReader(
             $"HEAD {UnavailableCommit} refs/heads/topic {UnsentObject}\nHEAD {UnavailableCommit} {reference} {UnsentObject}\n");
-        Assert.Equal(code, Assert.Throws<GuardRefusedException>(() => GuardRefUpdate.Read(input)).Code);
+        Assert.Equal(code, Assert.Throws<GuardRefusedException>(() => GitPrePushUpdates.Read(input)).Code);
     }
 
     [Theory]
@@ -205,18 +204,23 @@ public sealed partial class LocalPushTests
             _ => valid + new string('a', 4097),
         };
         using var input = new StringReader(omittedOrMalformed);
-        Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(() => GuardRefUpdate.Read(input)).Code);
+        Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(() => GitPrePushUpdates.Read(input)).Code);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CheckedWorktreePushRefusesAMissingGuardBeforeDispatch(bool removedDuringScan)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CheckedWorktreePushRefusesAMissingGuardBeforeDispatch(bool removedDuringScan, bool embedded)
     {
         (string worktree, _, string head) = StartWorktree();
         using var fixture = new ChangesFlowTests.Fixture(clone: repository);
-        if (removedDuringScan) InstallRegisteredGuard(fixture);
+        RegisterGuardFixture(fixture, install: removedDuringScan);
         fixture.Provider.Remote = remote;
+        fixture.Service.HostsEmbedded = embedded;
+        var log = new List<string>();
+        fixture.Service.ChangeLog = log.Add;
         bool scanned = false;
         fixture.Service.Providers = new()
         {
@@ -232,9 +236,39 @@ public sealed partial class LocalPushTests
 
         var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
 
+        const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head.";
         Assert.False(result.Ok);
-        Assert.Contains("pre-push guard", result.Message, StringComparison.Ordinal);
+        Assert.Equal("known-failure", result.Status);
+        string detail = Assert.Single(log);
+        Assert.Contains("pre-push guard", detail, StringComparison.Ordinal);
+        Assert.Equal(embedded ? detail : summary, result.Message);
+        var receipt = fixture.Current("change-push");
+        Assert.Equal(summary, receipt.Body.GetProperty("observed").GetProperty("summary").GetString());
+        Assert.False(receipt.Body.TryGetProperty("dispatchedAt", out _));
         Assert.Equal(removedDuringScan, scanned);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Fact]
+    public void AGuardedWorktreeStillRequiresAVerifiedRegistration()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        string resource = Assert.Single(ProductChanges.Read(fixture.Estate.Load().ById[fixture.Product].Body)!).Repository;
+        GitPushGuardHooks.Install(GitPushGuardHooks.Locate(repository), fixture.Estate.Root, resource, [Environment.ProcessPath!], false);
+        fixture.Provider.Remote = remote;
+        bool scanned = false;
+        fixture.Service.Providers = new()
+        {
+            PushAdapter = Adapter(),
+            SecretScanner = new WorktreeScanner((_, _) => scanned = true),
+        };
+        fixture.Service.Providers.Register(fixture.Provider);
+
+        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+
+        Assert.False(scanned);
+        Assert.Equal("known-failure", result.Status);
         Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
     }
 
@@ -255,16 +289,21 @@ public sealed partial class LocalPushTests
         return (basis, first, second);
     }
 
-    private static GuardRefUpdate RefUpdate(string reference, string? head, string? remoteHead)
+    private static GuardUpdate RefUpdate(string reference, string? head, string? remoteHead)
     {
         string local = head is null ? "(delete)" : "HEAD";
         using var input = new StringReader($"{local} {head ?? UnsentObject} {reference} {remoteHead ?? UnsentObject}\n");
-        return Assert.Single(GuardRefUpdate.Read(input));
+        return Assert.Single(GitPrePushUpdates.Read(input));
     }
 
-    private void InstallRegisteredGuard(ChangesFlowTests.Fixture fixture)
+    private void InstallRegisteredGuard(ChangesFlowTests.Fixture fixture) => RegisterGuardFixture(fixture, install: true);
+
+    private void RegisterGuardFixture(ChangesFlowTests.Fixture fixture, bool install)
     {
         string resource = Assert.Single(ProductChanges.Read(fixture.Estate.Load().ById[fixture.Product].Body)!).Repository;
-        GitPushGuardHooks.Install(GitPushGuardHooks.Locate(repository), fixture.Estate.Root, resource, [Environment.ProcessPath!], false);
+        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(repository);
+        using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(fixture.Estate.Estate.Id);
+        if (install) GitPushGuardHooks.Install(location, fixture.Estate.Root, resource, [Environment.ProcessPath!], false);
+        inventory.Register(resource, repository, resource, location.Identity);
     }
 }

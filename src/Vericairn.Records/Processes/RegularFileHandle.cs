@@ -27,7 +27,7 @@ internal static partial class RegularFileHandle
         bool windows = OperatingSystem.IsWindows();
         var current = new OpenedDirectory(filesystem,
             windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem),
-            windowsRelativeEntries: windowsRelativeEntries,
+            windowsRelativeEntries: windows && windowsRelativeEntries,
             // Anchored workspace reads retain the sharing of the previous path-based reads.
             windowsRelativeFileShare: FileShare.ReadWrite | FileShare.Delete);
         try
@@ -70,26 +70,25 @@ internal static partial class RegularFileHandle
 
     // Case aliases are accepted only when the volume opens the very same file.
     internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
+        => Identity(first) == Identity(second);
+
+    internal static string Identity(SafeFileHandle file)
     {
         bool windows = OperatingSystem.IsWindows();
-        byte[] left = new byte[windows ? 24 : 256];
-        byte[] right = new byte[left.Length];
+        byte[] information = new byte[windows ? 24 : 256];
         if (windows)
         {
             // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
-            if (!GetFileInformationByHandleEx(first, 18, left, left.Length)
-                || !GetFileInformationByHandleEx(second, 18, right, right.Length))
+            if (!GetFileInformationByHandleEx(file, 18, information, information.Length))
                 throw new IOException("The observed file's identity is unavailable.");
-            return left.AsSpan().SequenceEqual(right);
+            return Convert.ToHexStringLower(information);
         }
 
-        int firstStatus = MacIntel ? FstatMac(first, left) : fstat(first, left);
-        int secondStatus = MacIntel ? FstatMac(second, right) : fstat(second, right);
-        if (firstStatus != 0 || secondStatus != 0)
+        int status = MacIntel ? FstatMac(file, information) : fstat(file, information);
+        if (status != 0)
             throw new IOException("The observed file's identity is unavailable.");
         int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
-        return left.AsSpan(0, deviceBytes).SequenceEqual(right.AsSpan(0, deviceBytes))
-            && left.AsSpan(8, 8).SequenceEqual(right.AsSpan(8, 8));
+        return Convert.ToHexStringLower(information.AsSpan(0, deviceBytes)) + Convert.ToHexStringLower(information.AsSpan(8, 8));
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
@@ -102,6 +101,11 @@ internal static partial class RegularFileHandle
         private SafeFileHandle DirectoryHandle => handle;
 
         private bool WindowsRelativeEntries => windowsRelativeEntries;
+
+        internal string Identity => RegularFileHandle.Identity(handle);
+
+        // Git tests X_OK using the process account. Git for Windows maps X_OK to an existence check.
+        internal bool CanExecute(string leaf) => OperatingSystem.IsWindows() || faccessat(Descriptor, leaf, 1, 0) == 0;
 
         internal bool HasEntry(string leaf)
         {
@@ -141,6 +145,15 @@ internal static partial class RegularFileHandle
             mode = RegularMode;
             if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink, windowsRelativeFileShare);
             return OpenWindows(full, directory: false, singleLink: singleLink);
+        }
+
+        // Keep a verified Windows entry readable and deny changes or renames while another process opens it.
+        internal SafeFileHandle OpenPinnedRead(string leaf)
+        {
+            Entry entry = Classify(leaf);
+            if (!OperatingSystem.IsWindows() || !windowsRelativeEntries) return OpenFile(leaf, entry, out _);
+            RequireRegular(entry, singleLink: true);
+            return OpenWindowsRelativeFile(leaf, Path.Combine(path, leaf), singleLink: true, FileShare.Read);
         }
 
         internal FileStream OpenSharedRead(string leaf, Entry before, out int mode, bool singleLink = false)
@@ -438,6 +451,7 @@ internal static partial class RegularFileHandle
     [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int FstatMac(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", SetLastError = true)] private static extern int fstatat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int faccessat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int mode, int flags);
     [DllImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true)] private static extern int FstatAtMac(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
     [DllImport("libc", SetLastError = true)] private static extern nint fdopendir(int descriptor);
     [DllImport("libc", EntryPoint = "fdopendir$INODE64", SetLastError = true)] private static extern nint FdOpenDirMac(int descriptor);

@@ -98,13 +98,15 @@ public sealed partial class EstateService
             string[] recorded = [.. covered.Select(c => c.Head)];
             PushPlan plan = adapter.Prepare(directory, remote, request.Branch, claim.Configuration.Target, request.Head, recorded, request.Worktree);
             string? guardedRepository = null;
+            string? guardedIdentity = null;
             IPushGuardAdapter? checkoutGuard = null;
             if (request.Worktree is not null)
             {
                 checkoutGuard = adapter as IPushGuardAdapter
                     ?? throw ProviderRefusedException.WorktreeCheckout("The push adapter cannot verify the worktree's pre-push guard.");
                 lock (gate) guardedRepository = session.Load().Chain(claim.Configuration.Repository)[0];
-                checkoutGuard.RequireWorktreeGuard(request.Worktree, session.Root, guardedRepository);
+                guardedIdentity = RegisteredGuardIdentity(claim.Configuration, directory);
+                checkoutGuard.RequireWorktreeGuard(request.Worktree, directory, guardedIdentity, session.Root, guardedRepository);
             }
             if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != claim.Configuration.Target
                 || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead))
@@ -137,9 +139,9 @@ public sealed partial class EstateService
             PresenceEffectAhead();
             if (request.Worktree is not null)
             {
-                if (ChangeClone(claim.Configuration) != directory)
+                if (RegisteredGuardIdentity(claim.Configuration, directory) != guardedIdentity)
                     throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
-                checkoutGuard!.RequireWorktreeGuard(request.Worktree, session.Root, guardedRepository!);
+                checkoutGuard!.RequireWorktreeGuard(request.Worktree, directory, guardedIdentity, session.Root, guardedRepository!);
             }
             DispatchChange(claim);
             claim.EffectMayHaveStarted = true;
@@ -1234,6 +1236,15 @@ public sealed partial class EstateService
     private string ChangeClone(ChangeConfiguration configuration) =>
         RepositoryClones.Find(session.Manifest.Estate, configuration.Repository.Id)
         ?? throw new ProviderRefusedException("No local clone is registered for the declared repository.");
+
+    private string? RegisteredGuardIdentity(ChangeConfiguration configuration, string directory)
+    {
+        RepositoryClones.KnownClone? registered = RepositoryClones.Known(session.Manifest.Estate).FirstOrDefault(clone =>
+            clone.Registered && clone.Repository == configuration.Repository.Id);
+        if (registered is null || registered.Path != directory)
+            throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
+        return registered.Identity;
+    }
 
     private static JsonObject ChangeIntent(ChangeConfiguration configuration, string action, string identity, string head) => new()
     {

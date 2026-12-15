@@ -16,7 +16,7 @@ namespace Vericairn.Adapters.Git;
 /// Workspaces with their own Git administration. The historical
 /// provider name is retained for compatibility. No agent-controlled Git configuration is loaded by the worker.
 /// </summary>
-public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider, IWorkspaceGuardObservation
+public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
 {
     private readonly IReadOnlyList<string>? auditCommand;
     private readonly Action? beforeReferenceUpdate;
@@ -120,11 +120,16 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider, IWorkspa
             if (head != checkout.Head || !SourceStillMatches(checkout, branch, configurationReviews))
                 throw new ProviderRefusedException("The branch moved during preparation. Preserve the workspace and reconcile the branch before retrying.");
             WorkspaceGitCommand.Require(view.Directory, "cat-file", "-e", head + "^{commit}");
-            if (reused && !clean && WorkspaceGuardHash(directory, WorkspaceScopeAudit.Deadline) != guardHash)
-                GuardReusedWorkspace(directory, view, settings, guard, guardHash);
+            WorkspaceGuardState? installedGuard = ObserveWorkspaceGuard(directory, WorkspaceScopeAudit.Deadline);
+            if (reused && !clean && installedGuard?.Content != guardHash)
+            {
+                GuardReusedWorkspace(directory, view, settings, guard);
+                installedGuard = ObserveWorkspaceGuard(directory, WorkspaceScopeAudit.Deadline);
+            }
+            if (installedGuard is null || installedGuard.Content != guardHash) throw StaleWorkspaceGuard();
             string preparation = Guid.NewGuid().ToString("N");
             workspace = new PreparedWorkspace(directory, branch, head, reused);
-            var review = new Review(clone, expected, git, registration, preparation, isolated, configurationReviews, guardHash)
+            var review = new Review(clone, expected, git, registration, preparation, isolated, configurationReviews, installedGuard.Fingerprint)
             {
                 Unused = unused,
                 PreparedGit = clean ? unused ?? WorkspaceScopeProbe.Capture(directory, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true) : null,

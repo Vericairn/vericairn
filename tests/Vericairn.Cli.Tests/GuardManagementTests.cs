@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
@@ -101,6 +103,246 @@ public sealed class GuardManagementTests
             Assert.False(File.Exists(Hook(probe.Repository)));
         }
         finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void TheInstalledCommandJudgesAndRunsTheSavedHookInAMovedClone()
+    {
+        const string remote = "https://example.invalid/owner/widget.git";
+        string estate = CliHarness.TempDirectory("guard-chain");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            probe.Git("remote", "add", "origin", remote);
+            string resource = Adopt(estate, probe.Repository);
+            WriteHook(Hook(probe.Repository), "printf 'moved hook: %s %s\\n' \"$1\" \"$2\"");
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
+            string moved = Path.Combine(probe.Root, "moved clone");
+            Directory.Move(probe.Repository, moved);
+            string old = Hook(probe.Repository) + ".before-vericairn";
+            Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+            WriteHook(old, "printf 'old location\\n'\nexit 19");
+
+            ProcessResult refused = Invoke("https://example.invalid/owner/other.git");
+            Assert.NotEqual(0, refused.ExitCode);
+            Assert.Contains("guard.remote", refused.StandardError, StringComparison.Ordinal);
+            Assert.DoesNotContain("moved hook", refused.StandardError, StringComparison.Ordinal);
+
+            ProcessResult allowed = Invoke(remote);
+            Assert.True(allowed.ExitCode == 0, allowed.StandardError);
+            Assert.Contains("moved hook: origin " + remote, allowed.StandardError, StringComparison.Ordinal);
+            Assert.DoesNotContain("old location", allowed.StandardError, StringComparison.Ordinal);
+
+            ProcessResult Invoke(string address)
+            {
+                var start = new ProcessStartInfo("git")
+                {
+                    UseShellExecute = false, WorkingDirectory = moved,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                foreach (string argument in new[] { "hook", "run", "pre-push", "--", "origin", address })
+                    start.ArgumentList.Add(argument);
+                return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+            }
+        }
+        finally { CliHarness.Delete(estate); }
+
+        static void WriteHook(string path, string body)
+        {
+            File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public void RemovalKeepsAnExistingCheckoutThatGitCannotReadInTheInventory()
+    {
+        string estate = CliHarness.TempDirectory("guard-unreadable");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource);
+            string hook = Hook(probe.Repository);
+            byte[] installed = File.ReadAllBytes(hook);
+            string head = Path.Combine(probe.Repository, ".git", "HEAD");
+            File.Move(head, head + ".saved");
+
+            Assert.Equal("unavailable", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+            RefusesRemoval(estate, probe.Repository, "stale or unreadable");
+            Assert.Equal(installed, File.ReadAllBytes(hook));
+            Assert.Equal("unavailable", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+
+            File.Move(head + ".saved", head);
+            Assert.Equal("present", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void RemovalOfAStaleRecordedPathLeavesTheReplacementAndBothInventoriesAlone(bool tracked, bool redirect)
+    {
+        string estate = CliHarness.TempDirectory("guard-path");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string recorded = probe.Repository;
+        string moved = Path.Combine(probe.Root, "moved");
+        string replacement = Path.Combine(probe.Root, "replacement");
+        try
+        {
+            string resource = Adopt(estate, recorded);
+            probe.Git("clone", "--no-hardlinks", "--", recorded, replacement);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", recorded, "--repository", resource);
+            if (tracked)
+                CliHarness.Ok("--estate", estate, "changes", "guard", "--install", replacement, "--repository", resource);
+            else
+                File.Copy(Hook(recorded), Hook(replacement));
+
+            byte[] original = File.ReadAllBytes(Hook(recorded));
+            byte[] other = File.ReadAllBytes(Hook(replacement));
+            Directory.Move(recorded, moved);
+            if (redirect)
+                EstateLinkJourneyTests.CreateDirectoryLink(recorded, replacement);
+            else
+                Directory.Move(replacement, recorded);
+
+            RefusesRemoval(estate, recorded, "stale or unreadable");
+            JsonElement[] findings = Doctor(estate, "--repair-guard");
+            Assert.Equal(tracked ? 2 : 1, findings.Length);
+            Assert.Equal("unavailable", Finding(findings, recorded).GetProperty("state").GetString());
+            Assert.Equal(original, File.ReadAllBytes(Hook(moved)));
+            Assert.Equal(other, File.ReadAllBytes(Hook(redirect ? replacement : recorded)));
+            if (tracked) Assert.Equal("present", Finding(findings, replacement).GetProperty("state").GetString());
+        }
+        finally
+        {
+            if (redirect && new DirectoryInfo(recorded).LinkTarget is not null) Directory.Delete(recorded);
+            CliHarness.Delete(estate);
+        }
+    }
+
+    [Fact]
+    public void DoctorAndRemovalRefuseAdministrationRedirectedIndependentlyOfTheCheckout()
+    {
+        string estate = CliHarness.TempDirectory("guard-admin-path");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string recorded = probe.Repository;
+            string resource = Adopt(estate, recorded);
+            string replacement = Path.Combine(probe.Root, "other");
+            probe.Git("clone", "--no-hardlinks", "--", recorded, replacement);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", recorded, "--repository", resource);
+            byte[] prior = File.ReadAllBytes(Hook(recorded));
+            File.Copy(Hook(recorded), Hook(replacement));
+
+            string administration = Path.Combine(recorded, ".git");
+            string moved = Path.Combine(recorded, "moved-admin");
+            Directory.Move(administration, moved);
+            File.WriteAllText(administration, "gitdir: ../other/.git\n");
+
+            Assert.Equal("unavailable", Finding(Doctor(estate, "--repair-guard"), recorded).GetProperty("state").GetString());
+            RefusesRemoval(estate, recorded, "stale or unreadable");
+            Assert.Equal(prior, File.ReadAllBytes(Hook(replacement)));
+            Assert.Equal(prior, File.ReadAllBytes(Path.Combine(moved, "hooks", "pre-push")));
+            Assert.Single(Doctor(estate));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void RemovalPreservesTrackingAndTheSavedHookWhenTheShimIsMissing()
+    {
+        const string original = "#!/bin/sh\nexit 0\n";
+        string estate = CliHarness.TempDirectory("guard-orphan");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string hook = Hook(probe.Repository);
+            File.WriteAllText(hook, original);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
+            File.Delete(hook);
+
+            RefusesRemoval(estate, probe.Repository, "saved");
+            Assert.Equal(original, File.ReadAllText(hook + ".before-vericairn"));
+            Assert.False(File.Exists(hook));
+            Assert.Equal("missing", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void AdditionalInstallLeavesTheOriginalHookAloneWhenTheInventoryCannotBeWritten()
+    {
+        const string original = "#!/bin/sh\nexit 0\n";
+        string estate = CliHarness.TempDirectory("guard-inventory-unwritable");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string inventory = EstateLocations.ClonesPath(EstateId(estate));
+            Directory.CreateDirectory(Path.GetDirectoryName(inventory)!);
+            string hook = Hook(probe.Repository);
+            File.WriteAllText(hook, original);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            using (File.Open(inventory + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                Assert.Equal(2, CliHarness.Run("--estate", estate, "changes", "guard", "--install", probe.Repository,
+                    "--repository", resource, "--keep-existing").Code);
+
+            Assert.Equal(original, File.ReadAllText(hook));
+            Assert.False(File.Exists(hook + ".before-vericairn"));
+            Assert.Empty(Doctor(estate));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void FailedAutomaticInstallKeepsThePreviousSourceRegistrationAndGuard()
+    {
+        string estate = CliHarness.TempDirectory("guard-install-unwritable");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            string replacement = Path.Combine(probe.Root, "replacement");
+            probe.Git("clone", "--no-hardlinks", "--", probe.Repository, replacement);
+            CliHarness.Ok("--estate", estate, "sources", "clone", probe.Repository, "--resource", resource);
+            byte[] original = File.ReadAllBytes(Hook(probe.Repository));
+            string hooks = Path.GetDirectoryName(Hook(replacement))!;
+            CliHarness.Delete(hooks);
+            File.WriteAllText(hooks, "This entry prevents creating the hooks directory.");
+
+            Assert.Equal(2, CliHarness.Run("--estate", estate, "sources", "clone", replacement, "--resource", resource).Code);
+
+            Assert.True(Finding(Doctor(estate), probe.Repository).GetProperty("registered").GetBoolean());
+            Assert.Equal(original, File.ReadAllBytes(Hook(probe.Repository)));
+            Assert.Equal("This entry prevents creating the hooks directory.", File.ReadAllText(hooks));
+            Assert.False(File.Exists(Hook(replacement)));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    private static void RefusesRemoval(string estate, string path, string detail)
+    {
+        CliHarness.Outcome result = CliHarness.Run("--estate", estate, "--json", "changes", "guard", "--remove", path);
+        Assert.Equal(2, result.Code);
+        JsonElement problem = result.Json.GetProperty("problem");
+        Assert.Equal("guard.unavailable", problem.GetProperty("code").GetString());
+        Assert.Contains(detail, problem.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string EstateId(string root)
+    {
+        using EstateService reader = EstateService.OpenReadOnly(root);
+        return reader.Health().Estate;
     }
 
     [Fact]

@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
@@ -60,10 +62,34 @@ public sealed class GuardJudgmentTests
         Assert.Equal(0, f.Adapter.Preparations);
     }
 
+    [Theory]
+    [InlineData("https://github.com/Example/tools.git")]
+    [InlineData("git@github.com:Example/tools.git")]
+    public void AnUndeclaredNamedRepositoryUsesItsInstalledDestinationProvider(string remote)
+    {
+        using var f = new Fixture();
+        f.Service.Providers.Register(new GitHubPullRequestProvider());
+        string repository = f.Estate.Add("resource", f.Estate.OperatorId, """
+            {"kind":"repository","name":"Tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}
+            """).Id;
+        f.Adapter.GuardDefaultBranch = "integration";
+
+        Assert.Empty(Judge(f, Update("work/change"), repository, remote));
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("integration"), repository, remote)).Code);
+        Assert.Equal(2, f.Adapter.GuardDefaultReads);
+
+        const string other = "https://github.com/Example/other.git";
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), repository, other));
+        Assert.Equal("guard.remote", refusal.Code);
+        Assert.DoesNotContain(other, refusal.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ASecondResourceForTheSameGitHubDestinationStillUsesTheDeclaredTarget()
     {
         using var f = new Fixture();
+        f.Service.Providers.Register(new GitHubPullRequestProvider());
         string repository = f.Estate.Add("resource", f.Estate.OperatorId, """
             {"kind":"repository","name":"Widget URL","role":"Source","location":{"url":"https://github.com/Example/widget.git"},"visibility":"private"}
             """).Id;
@@ -168,6 +194,6 @@ public sealed class GuardJudgmentTests
         using EstateService readOnly = EstateService.OpenReadOnly(fixture.Estate.Root);
         readOnly.Providers = fixture.Service.Providers;
         using var input = new StringReader(updates);
-        return readOnly.ChangesGuard(repository, fixture.Estate.Root, remote, input);
+        return readOnly.ChangesGuard(repository, fixture.Estate.Root, remote, GitPrePushUpdates.Read(input));
     }
 }

@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
+using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -35,17 +37,17 @@ public sealed partial class GitWorktreeWorkspaces
         WorkspaceGitCommand.Require(directory, "config", "--local", "core.hooksPath", WorkspaceHooksPath);
     }
 
-    private static void GuardReusedWorkspace(string workspace, AcquisitionGitView view, AcquisitionConfiguration settings, byte[] guard, string guardHash)
+    private static void GuardReusedWorkspace(string workspace, AcquisitionGitView view, AcquisitionConfiguration settings, byte[] guard)
     {
         // A workspace prepared before the guard has no local hooks setting. Preserve its worktree
         // and Git history. An altered configuration or a foreign hook needs a clean preparation.
         if (settings.HooksPaths.Count > 0 || settings.NonWorkingLayout || view.WorktreeConfig is not null || settings.Findings.Any(IsRedirect))
-            throw StaleGuard();
+            throw StaleWorkspaceGuard();
         using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: OperatingSystem.IsWindows());
         using OpenedDirectory git = root.OpenDirectory(".git");
         using OpenedDirectory hooks = git.OpenOrCreateDirectory("hooks", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         if (hooks.HasEntry(GitPushGuardShim.Hook) && !MatchesGuard(hooks, guard))
-            throw StaleGuard();
+            throw StaleWorkspaceGuard();
 
         // Edit only the worker's isolated copy through Git's configuration parser.
         string scratchConfig = Path.Combine(view.Directory, "workspace-guard-config");
@@ -73,7 +75,7 @@ public sealed partial class GitWorktreeWorkspaces
             if (!hooks.HasEntry(GitPushGuardShim.Hook))
                 GitPushGuardShim.Publish(hooks, GitPushGuardShim.Hook, guard, overwrite: false);
             else if (!MatchesGuard(hooks, guard))
-                throw StaleGuard();
+                throw StaleWorkspaceGuard();
             git.Move(locked, git, config, overwrite: true);
             ownsLock = false;
         }
@@ -82,18 +84,13 @@ public sealed partial class GitWorktreeWorkspaces
             if (ownsLock) git.Remove(locked);
         }
 
-        if (WorkspaceGuardHash(workspace, WorkspaceScopeAudit.Deadline) != guardHash) throw StaleGuard();
-
         static bool IsRedirect(string key) => key is "core.worktree" or "extensions.worktreeconfig"
             || key.StartsWith("include.", StringComparison.Ordinal) || key.StartsWith("includeif.", StringComparison.Ordinal);
 
-        static ProviderRefusedException StaleGuard() =>
-            new("The reused workspace's push guard is missing or stale. Preserve its uncommitted files before a clean preparation.");
-
         static bool MatchesGuard(OpenedDirectory hooks, byte[] expected)
         {
-            using var current = new FileStream(hooks.OpenFile(GitPushGuardShim.Hook, hooks.Classify(GitPushGuardShim.Hook), out int mode), FileAccess.Read);
-            return (OperatingSystem.IsWindows() || ((UnixFileMode)mode & UnixFileMode.UserExecute) != 0) && MatchesBytes(current, expected);
+            using var current = new FileStream(hooks.OpenFile(GitPushGuardShim.Hook, hooks.Classify(GitPushGuardShim.Hook), out _), FileAccess.Read);
+            return hooks.CanExecute(GitPushGuardShim.Hook) && MatchesBytes(current, expected);
         }
 
         static bool MatchesBytes(Stream current, byte[] expected)
@@ -104,18 +101,34 @@ public sealed partial class GitWorktreeWorkspaces
         }
     }
 
-    bool IWorkspaceGuardObservation.GuardChanged(PreparedWorkspace workspace) =>
-        reviews.TryGetValue(workspace, out Review? review) && review.GuardChanged;
+    /// <inheritdoc />
+    public IReadOnlyList<RunSignal> SettlementSignals(PreparedWorkspace workspace, DateTimeOffset observedAt) =>
+        reviews.TryGetValue(workspace, out Review? review) && review.GuardChanged
+            ? [new("workspace.guard-changed", "warning", RecordParser.FormatTimestamp(observedAt),
+                "The workspace push guard or its hooks path changed or could not be verified at settlement.")]
+            : [];
 
-    internal static string? WorkspaceGuardHash(string workspace, TimeSpan deadline)
+    private static ProviderRefusedException StaleWorkspaceGuard() =>
+        new("The workspace's push guard is missing or stale. Preserve its uncommitted files before a clean preparation.");
+
+    private sealed record WorkspaceGuardState(string Content, string Administration)
+    {
+        internal string Fingerprint => Content + ":" + Administration;
+    }
+
+    internal static string? WorkspaceGuardFingerprint(string workspace, TimeSpan deadline) =>
+        ObserveWorkspaceGuard(workspace, deadline)?.Fingerprint;
+
+    private static WorkspaceGuardState? ObserveWorkspaceGuard(string workspace, TimeSpan deadline)
     {
         try
         {
             var watch = Stopwatch.StartNew();
             using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
-            using SafeFileHandle? hook = WorkspaceGitScope.TryOpenFile(root, WorkspacePrePush, out int mode);
-            if (hook is null || (!OperatingSystem.IsWindows() && ((UnixFileMode)mode & UnixFileMode.UserExecute) == 0))
-                return null;
+            using OpenedDirectory administration = WorkspaceGitScope.OpenAdministration(root);
+            using OpenedDirectory hooks = administration.OpenDirectory("hooks");
+            using SafeFileHandle? hook = WorkspaceGitScope.TryOpenFile(hooks, GitPushGuardShim.Hook, out _);
+            if (hook is null || !hooks.CanExecute(GitPushGuardShim.Hook)) return null;
             using var stream = new FileStream(hook, FileAccess.Read);
             byte[] bytes = new byte[32 * 1024 + 1];
             int read = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
@@ -125,20 +138,24 @@ public sealed partial class GitWorktreeWorkspaces
             // that configuration unverified without opening any included file or loading Git settings.
             using GitHardening control = GitHardening.Create();
             string copy = Path.Combine(control.Control, "workspace-config");
-            string[] local = Configuration(".git/config");
+            string[] local = Configuration("config");
             if (!local.Where(HooksPath).SequenceEqual(["core.hookspath\n" + WorkspaceHooksPath]) || local.Any(CheckoutOverride))
                 return null;
             if (local.Any(WorktreeConfig) && ReadConfig("--type=bool", "--get", "extensions.worktreeConfig").TrimEnd('\r', '\n') == "true")
             {
-                string[] worktree = Configuration(".git/config.worktree");
+                string[] worktree = Configuration("config.worktree");
                 if (worktree.Any(entry => HooksPath(entry) || CheckoutOverride(entry))) return null;
             }
 
-            return Convert.ToHexString(SHA256.HashData(bytes.AsSpan(0, read)));
+            using OpenedDirectory currentRoot = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
+            using OpenedDirectory currentAdministration = WorkspaceGitScope.OpenAdministration(currentRoot);
+            if (root.Identity != currentRoot.Identity || administration.Identity != currentAdministration.Identity)
+                return null;
+            return new(Convert.ToHexString(SHA256.HashData(bytes.AsSpan(0, read))), administration.Identity);
 
             string[] Configuration(string entry)
             {
-                string? contents = WorkspaceGitScope.TryRead(workspace, entry, 64 * 1024);
+                string? contents = WorkspaceGitScope.TryRead(administration, entry, 64 * 1024);
                 if (contents is null) return [];
                 File.WriteAllText(copy, contents);
                 return ReadConfig("--null", "--list").Split('\0', StringSplitOptions.RemoveEmptyEntries);

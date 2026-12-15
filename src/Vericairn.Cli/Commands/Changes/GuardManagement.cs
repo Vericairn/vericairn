@@ -6,6 +6,7 @@ using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Cli.CommandContext;
@@ -22,8 +23,8 @@ internal sealed class GuardManagement(CommandContext context)
     internal int Install(string root, string? resourceId, string path, bool keepExisting, bool json) => Run(json, () =>
     {
         ISourceAdapter adapter = CommandProviders.Git(context, out _) ?? throw new ProviderRefusedException("guard.unavailable: the Git adapter is unavailable.");
-        RepositoryObservation observation = adapter.Inspect(path);
         GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(path);
+        RepositoryObservation observation = adapter.Inspect(location.Root);
         return context.WithApi(root, api =>
         {
             RecordResponse[] matches = resourceId is null
@@ -32,42 +33,96 @@ internal sealed class GuardManagement(CommandContext context)
             if (matches.Length != 1)
                 return Failure(json, "guard.remote", matches.Length == 0 ? "The working tree does not match a current repository resource."
                     : "Several repository resources match this working tree. Specify a repository resource ID.");
+            string current = matches[0].Id;
             string repository = Original(api, matches[0]);
-            string estate = api.Health().Estate;
-            GitPushGuardHooks.Install(location, root, repository, CommandLine(), keepExisting);
-            RepositoryClones.TrackGuard(estate, repository, location.Root);
+            InstallGuard(api.Health().Estate, root, repository, path, location, keepExisting, inventory =>
+            {
+                if (inventory.Known().Any(clone => clone.Registered && clone.Repository == current && Paths.Equals(clone.Path, location.Root)))
+                    inventory.Register(current, location.Root, repository, location.Identity);
+            });
             return Report(json, "installed", repository, location.Root);
         }, readOnly: true);
     });
 
+    internal static void InstallGuard(string estate, string root, string repository, string path, GitPushGuardHooks.Location location,
+        bool keepExisting, Action<RepositoryClones.Inventory>? publish = null)
+    {
+        using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
+        string requested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (inventory.Known().Any(clone => (Paths.Equals(clone.Path, requested) || Paths.Equals(clone.Path, location.Root))
+            && clone.Identity is not null && clone.Identity != location.Identity))
+            throw StaleClone();
+
+        IReadOnlyList<string> command = CommandLine();
+        GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting);
+        inventory.TrackGuard(repository, location.Root, location.Identity);
+        GitPushGuardHooks.Install(location, root, repository, command, keepExisting, publish is null ? null : () => publish(inventory));
+    }
+
     internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
     {
         string estate = api.Health().Estate;
-        IReadOnlyList<RepositoryClones.KnownClone> inventory = RepositoryClones.Known(estate);
-        string absolutePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        string clonePath = CanonicalRemovalPath(absolutePath);
-        GitPushGuardHooks.Location? location = LocateForRemoval(clonePath);
-        if (!inventory.Any(clone => Paths.Equals(clone.Path, clonePath)))
-            clonePath = inventory.Any(clone => Paths.Equals(clone.Path, absolutePath)) ? absolutePath : location?.Root ?? clonePath;
-        string[] known = inventory.Where(clone => Paths.Equals(clone.Path, clonePath))
-            .Select(clone => api.Record(clone.Repository) is { Type: "resource" } resource ? Original(api, resource) : clone.Repository)
-            .Distinct(StringComparer.Ordinal).ToArray();
+        using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
+        IReadOnlyList<RepositoryClones.KnownClone> known = inventory.Known();
+        string clonePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (!known.Any(clone => Paths.Equals(clone.Path, clonePath)))
+        {
+            clonePath = CanonicalRemovalPath(clonePath);
+            if (!known.Any(clone => Paths.Equals(clone.Path, clonePath)))
+                clonePath = GitPushGuardHooks.Locate(clonePath).Root;
+        }
+
+        var matches = known.Where(clone => Paths.Equals(clone.Path, clonePath))
+            .Select(clone => (Clone: clone, Repository: api.Record(clone.Repository) is { Type: "resource" } row ? Original(api, row) : clone.Repository))
+            .ToArray();
+        string[] repositories = matches.Select(match => match.Repository).Distinct(StringComparer.Ordinal).ToArray();
         string? repository = resourceId is null
-            ? known.Length == 1 ? known[0] : null
+            ? repositories.Length == 1 ? repositories[0] : null
             : api.Record(resourceId) is { Type: "resource" } requested ? Original(api, requested) : null;
-        if (repository is null || !known.Contains(repository, StringComparer.Ordinal))
+        if (repository is null || !repositories.Contains(repository, StringComparer.Ordinal))
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
-        if (location is not null && Paths.Equals(location.Root, clonePath))
+
+        // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
+        RepositoryClones.KnownClone[] selected = matches.Where(match => match.Repository == repository).Select(match => match.Clone).ToArray();
+        clonePath = selected[0].Path;
+        if (RecordedPathExists(clonePath))
+        {
+            GitPushGuardHooks.Location location;
+            try { location = GitPushGuardHooks.Locate(clonePath); }
+            catch (ProviderRefusedException exception) { throw StaleClone(exception); }
+            string[] identities = selected.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            if (identities.Length != 1 || identities[0] != location.Identity || !Paths.Equals(location.Root, clonePath))
+                throw StaleClone();
             GitPushGuardHooks.Remove(location, root, repository);
-        RepositoryClones.ForgetGuard(estate, repository, clonePath);
+        }
+        else if (selected.Any(clone => clone.Registered))
+        {
+            throw StaleClone();
+        }
+
+        inventory.ForgetGuard(repository, clonePath);
         return Report(json, "removed", repository, clonePath);
     }, readOnly: true));
 
-    private static GitPushGuardHooks.Location? LocateForRemoval(string path)
+    private static bool RecordedPathExists(string path)
     {
-        if (!Directory.Exists(path)) return null;
-        try { return GitPushGuardHooks.Locate(path); }
-        catch (ProviderRefusedException) { return null; }
+        try
+        {
+            using var checkout = RegularFileHandle.OpenUnredirectedRoot(path, windowsRelativeEntries: OperatingSystem.IsWindows());
+            return true;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (Path.Exists(path)) throw StaleClone(exception);
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { throw StaleClone(exception); }
+    }
+
+    private static ProviderRefusedException StaleClone(Exception? cause = null)
+    {
+        const string detail = "guard.unavailable: the recorded clone entry is stale or unreadable. Verify the original checkout and its Git administration before changing its guard.";
+        return cause is null ? new(detail) : new(detail, cause);
     }
 
     private static string CanonicalRemovalPath(string path)

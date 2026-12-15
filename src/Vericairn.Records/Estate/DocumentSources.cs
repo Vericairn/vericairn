@@ -91,77 +91,166 @@ public static class DocumentSources
 public static class RepositoryClones
 {
     private const string GuardedKey = "guarded";
+    private static readonly JsonSerializerOptions IndentedInventory = new() { WriteIndented = true };
+    private const string IdentitiesKey = "checkout-identities";
     private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    /// <summary>One clone to inspect for a pre-push guard.</summary>
-    internal sealed record KnownClone(string Repository, string Path, bool Registered);
+    /// <summary>One clone to inspect for a pre-push guard, with its observed local identity when available.</summary>
+    internal sealed record KnownClone(string Repository, string Path, bool Registered, string? Identity);
 
     /// <summary>The registered clone of a repository resource, or null.</summary>
     public static string? Find(string estateId, string resourceId) => All(estateId).GetValueOrDefault(resourceId);
 
     /// <summary>Every registered clone of the estate's repositories, by resource id.</summary>
-    public static IReadOnlyDictionary<string, string> All(string estateId) => Registered(Read(EstateLocations.ClonesPath(estateId)));
+    public static IReadOnlyDictionary<string, string> All(string estateId) => Registered(Read(EstateLocations.ClonesPath(estateId)))
+        .ToDictionary(clone => clone.Repository, clone => clone.Path, StringComparer.Ordinal);
 
     /// <summary>Every registered or additionally guarded clone this machine knows.</summary>
-    internal static IReadOnlyList<KnownClone> Known(string estateId)
+    internal static IReadOnlyList<KnownClone> Known(string estateId) => Known(Read(EstateLocations.ClonesPath(estateId)));
+
+    /// <summary>Registers a clone and retains the previous one in the guarded inventory.</summary>
+    public static void Register(string estateId, string resourceId, string clone)
     {
-        JsonObject state = Read(EstateLocations.ClonesPath(estateId));
-        Dictionary<string, string> registered = Registered(state);
-        return registered.Select(p => new KnownClone(p.Key, p.Value, true))
-            .Concat(Guarded(state).Where(clone => !registered.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
+        using Inventory inventory = OpenInventory(estateId);
+        inventory.Register(resourceId, clone, resourceId, identity: null);
+    }
+
+    internal static Inventory OpenInventory(string estateId) => new(EstateLocations.ClonesPath(estateId));
+
+    /// <summary>Serializes guard mutations and their inventory updates for this estate.</summary>
+    internal sealed class Inventory : IDisposable
+    {
+        private readonly string file;
+        private readonly FileStream held;
+        private JsonObject state;
+
+        internal Inventory(string file)
+        {
+            this.file = file;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            held = File.Open(file + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+            try { state = Read(file); }
+            catch { held.Dispose(); throw; }
+        }
+
+        internal IReadOnlyList<KnownClone> Known() => RepositoryClones.Known(state);
+
+        internal void Register(string resourceId, string clone, string guardRepository, string? identity)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(clone);
+            string full = Path.GetFullPath(clone);
+            Update(next =>
+            {
+                if (RegisteredClone(next, resourceId) is { } previous)
+                {
+                    if (Paths.Equals(previous.Path, full)) identity ??= previous.Identity;
+                    else AddGuard(next, guardRepository, previous.Path, previous.Identity);
+                }
+                identity ??= Guarded(next).FirstOrDefault(guard => guard.Repository == guardRepository && Paths.Equals(guard.Path, full))?.Identity;
+                next[resourceId] = full;
+                SetRegisteredIdentity(next, resourceId, full, identity);
+                RemoveGuard(next, guardRepository, full);
+            });
+        }
+
+        // Keep a candidate visible before the hook is changed. If the process stops between writes, the prior
+        // source registration is still active and doctor can inspect the candidate as an additional clone.
+        internal void TrackGuard(string resourceId, string clone, string identity)
+            => Update(next => AddGuard(next, resourceId, Path.GetFullPath(clone), identity));
+
+        internal void ForgetGuard(string resourceId, string clone)
+            => Update(next => RemoveGuard(next, resourceId, Path.GetFullPath(clone)));
+
+        private void Update(Action<JsonObject> edit)
+        {
+            var next = (JsonObject)state.DeepClone();
+            edit(next);
+            if (JsonNode.DeepEquals(state, next)) return;
+            string staging = file + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write))
+                {
+                    JsonSerializer.Serialize(stream, next, IndentedInventory);
+                    stream.Flush(flushToDisk: true);
+                }
+                File.Move(staging, file, overwrite: true);
+            }
+            catch
+            {
+                try { File.Delete(staging); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
+            state = next;
+        }
+
+        public void Dispose() => held.Dispose();
+    }
+
+    private static KnownClone[] Known(JsonObject state)
+    {
+        KnownClone[] registered = Registered(state).ToArray();
+        KnownClone[] guarded = Guarded(state).ToArray();
+        var registeredPaths = registered.ToDictionary(clone => clone.Repository, clone => clone.Path, StringComparer.Ordinal);
+        // An in-progress installation can verify a legacy registered path before its registration row is upgraded.
+        return registered.Select(clone => clone.Identity is not null ? clone : clone with
+            {
+                Identity = guarded.FirstOrDefault(guard => guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path))?.Identity
+            })
+            .Concat(guarded.Where(clone => !registeredPaths.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
             .OrderBy(clone => clone.Repository, StringComparer.Ordinal).ThenBy(clone => clone.Path, Paths).ToArray();
     }
 
-    /// <summary>Registers a clone and retains the previous one in the guarded inventory.</summary>
-    public static void Register(string estateId, string resourceId, string clone) => Register(estateId, resourceId, clone, resourceId);
-
-    internal static void Register(string estateId, string resourceId, string clone, string guardRepository)
+    private static void AddGuard(JsonObject state, string resource, string path, string? identity)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(clone);
-        string full = Path.GetFullPath(clone);
-        Update(estateId, state =>
-        {
-            if (state[resourceId] is JsonValue previous && previous.TryGetValue(out string? path) && !Paths.Equals(path, full))
-                AddGuard(state, guardRepository, path!);
-            state[resourceId] = full;
-        });
-    }
-
-    /// <summary>Remembers an additional guarded clone after its hook is installed.</summary>
-    internal static void TrackGuard(string estateId, string resourceId, string clone)
-        => Update(estateId, state => AddGuard(state, resourceId, Path.GetFullPath(clone)));
-
-    /// <summary>Forgets an additional guarded clone, leaving its source registration in place if present.</summary>
-    internal static void ForgetGuard(string estateId, string resourceId, string clone)
-        => Update(estateId, state =>
-        {
-            if (state[GuardedKey] is not JsonArray entries) return;
-            string full = Path.GetFullPath(clone);
-            for (int index = entries.Count - 1; index >= 0; index--)
-                if (Clone(entries[index]) is { } known && known.Repository == resourceId && Paths.Equals(known.Path, full))
-                    entries.RemoveAt(index);
-        });
-
-    private static void AddGuard(JsonObject state, string resource, string path)
-    {
-        if (Guarded(state).Any(clone => clone.Repository == resource && Paths.Equals(clone.Path, path))) return;
+        KnownClone? existing = Guarded(state).FirstOrDefault(clone => clone.Repository == resource && Paths.Equals(clone.Path, path));
+        if (existing is not null && (identity is null || existing.Identity == identity)) return;
+        RemoveGuard(state, resource, path);
         if (state[GuardedKey] is not JsonArray entries) state[GuardedKey] = entries = [];
-        entries.Add(new JsonObject { ["repository"] = resource, ["path"] = path });
+        entries.Add(new JsonObject { ["repository"] = resource, ["path"] = path, ["identity"] = identity });
     }
 
-    private static KnownClone? Clone(JsonNode? node) => node is JsonObject row
+    private static void RemoveGuard(JsonObject state, string resource, string path)
+    {
+        if (state[GuardedKey] is not JsonArray entries) return;
+        for (int index = entries.Count - 1; index >= 0; index--)
+            if (GuardedClone(entries[index]) is { } known && known.Repository == resource && Paths.Equals(known.Path, path))
+                entries.RemoveAt(index);
+    }
+
+    private static KnownClone? GuardedClone(JsonNode? node) => node is JsonObject row
         && Text(row["repository"]) is string repository && Text(row["path"]) is string path
-        ? new(repository, path, false) : null;
+        ? new(repository, path, false, Text(row["identity"])) : null;
+
+    private static KnownClone? RegisteredClone(JsonObject state, string repository)
+    {
+        if (Text(state[repository]) is not string path) return null;
+        string? identity = state[IdentitiesKey] is JsonObject identities && identities[repository] is JsonObject entry
+            && Paths.Equals(Text(entry["path"]), path) ? Text(entry["identity"]) : null;
+        return new(repository, path, true, identity);
+    }
+
+    private static void SetRegisteredIdentity(JsonObject state, string resource, string path, string? identity)
+    {
+        if (identity is null)
+        {
+            if (state[IdentitiesKey] is JsonObject old) old.Remove(resource);
+            return;
+        }
+        // Keep source paths readable by earlier clients and tie each identity to the path that supplied it.
+        if (state[IdentitiesKey] is not JsonObject identities) state[IdentitiesKey] = identities = new JsonObject();
+        identities[resource] = new JsonObject { ["path"] = path, ["identity"] = identity };
+    }
 
     private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
     private static IEnumerable<KnownClone> Guarded(JsonObject state)
-        => state[GuardedKey] is JsonArray entries ? entries.Select(Clone).OfType<KnownClone>() : [];
+        => state[GuardedKey] is JsonArray entries ? entries.Select(GuardedClone).OfType<KnownClone>() : [];
 
-    private static Dictionary<string, string> Registered(JsonObject state)
-        => state.Where(p => p.Key != GuardedKey && Text(p.Value) is not null)
-            .ToDictionary(p => p.Key, p => Text(p.Value)!, StringComparer.Ordinal);
+    private static IEnumerable<KnownClone> Registered(JsonObject state)
+        => state.Select(p => RegisteredClone(state, p.Key)).OfType<KnownClone>();
 
     private static JsonObject Read(string path)
     {
@@ -174,21 +263,5 @@ public static class RepositoryClones
         {
             return new();
         }
-    }
-
-    private static void Update(string estateId, Action<JsonObject> edit)
-    {
-        string file = EstateLocations.ClonesPath(estateId);
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        using var held = File.Open(file + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
-        JsonObject state = Read(file);
-        edit(state);
-        string staging = file + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(staging, state.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(staging, file, overwrite: true);
-        }
-        finally { File.Delete(staging); }
     }
 }

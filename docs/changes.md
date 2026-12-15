@@ -551,11 +551,15 @@ the same checks, and its commit ends with the estate's required trailer lines, s
 
 `sources clone` installs the guard when it registers the checkout. To add a further
 clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
-`--repository <resource-id>` if more than one resource matches. The installer
-refuses an existing pre-push hook unless you choose `--keep-existing`. In that
-case it retains the hook as `pre-push.before-vericairn` and runs it after the guard
-passes. The clone's own hooks directory must be effective. Remove an overriding
-`core.hooksPath` before installing. A linked worktree shares its clone's guard.
+`--repository <resource-id>` if more than one resource matches. With
+`--keep-existing`, the installer can retain an executable regular pre-push hook
+when the name `pre-push.before-vericairn` is free. The shim runs the verified saved
+hook beside it after the guard passes. The clone's own hooks directory must be
+effective. Remove an overriding `core.hooksPath` before installing. A verified
+linked worktree shares its registered clone's guard when that clone's hooks
+directory is also effective for the worktree. Re-enroll an original checkout
+with `sources clone` or `changes guard --install` if doctor reports that its
+registration lacks a verified checkout identity.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
@@ -567,12 +571,19 @@ no operation record. Use `changes push` for an exact, recorded checked push.
 
 `vericairn doctor` and `doctor --json` report the hook status of every known clone,
 including registrations that a newer checkout replaced. `doctor --repair-guard`
-reinstalls a stale Vericairn shim and preserves foreign hooks.
-`changes guard --remove <path>` removes the managed hook and restores a retained
-hook. A registered clone stays visible to doctor after removal.
+updates a stale launcher path in a verified shim with the current contract and
+preserves foreign hooks. An older shim format requires manual recovery.
+
+Use the recorded path with `changes guard --remove <path>`. In the verified
+original checkout, removal restores its retained hook. If the managed shim is
+missing and the saved hook remains, the entry stays tracked for recovery. When
+an additional clone's path is gone, removal can clear its inventory entry. A
+redirected path is reported as stale, with the entry retained. A registered
+clone stays visible to doctor after removal.
 
 Managed agent workspaces refuse every push through a separate guard and emit
-`workspace.guard-changed` at settlement if the hook or its setting changed.
+`workspace.guard-changed` at settlement if the hook, setting, or effective Git
+administration changed or could not be verified.
 Git can skip hooks and an untracked clone can push without this hook. The guard
 acts on Git invocations that run it. A checked push still covers unrecorded
 commits that reach the branch by another route.

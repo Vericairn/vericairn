@@ -10,7 +10,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>Pull requests over bounded gh processes using the user's own login. No credential or diagnostic output is retained.</summary>
-public sealed class GitHubPullRequestProvider : IPullRequestProvider
+public sealed partial class GitHubPullRequestProvider : IPullRequestProvider, IGuardDestinationProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 

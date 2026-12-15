@@ -161,19 +161,39 @@ internal sealed class MachineDiagnostics(CommandContext context)
             ? model.Chain(resource)[0] : repository;
         var declarations = model?.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
             .ToLookup(declaration => Original(declaration.Repository), StringComparer.Ordinal);
+        using RepositoryClones.Inventory? inventory = repair && model is not null ? TryOpenInventory(estate) : null;
         var guards = new List<GuardProbe>();
-        foreach (var clone in known.OrderByDescending(clone => clone.Registered).DistinctBy(clone => (Original(clone.Repository), clone.Path)))
+        foreach (var clone in (inventory?.Known() ?? known).GroupBy(clone => (Repository: Original(clone.Repository), clone.Path)))
         {
-            string repository = Original(clone.Repository);
-            GitPushGuardHooks.Finding finding = command is null ? new("unavailable", "the current command line's launch path is unknown")
-                : GitPushGuardHooks.Probe(clone.Path, root, repository, command, repair && model is not null);
+            string repository = clone.Key.Repository;
+            string path = clone.Key.Path;
+            string[] identities = clone.Select(row => row.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            GitPushGuardHooks.Finding finding = command is null
+                ? new("unavailable", "the current command line's launch path is unknown")
+                : identities.Length != 1 ? UnboundGuard(path, identities.Length)
+                : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
             string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
             string detail = off is null ? finding.Detail
                 : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}). The declaration takes effect with CODE-99.";
-            guards.Add(new(repository, clone.Path, clone.Registered, off is null ? finding.State : "off", detail));
+            if (repair && model is not null && inventory is null && finding.State != "present")
+                detail += " Repair could not acquire the clone inventory lock.";
+            guards.Add(new(repository, path, clone.Any(row => row.Registered), off is null ? finding.State : "off", detail));
         }
         return guards;
     }
+
+    private static RepositoryClones.Inventory? TryOpenInventory(string estate)
+    {
+        try { return RepositoryClones.OpenInventory(estate); }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static GitPushGuardHooks.Finding UnboundGuard(string path, int identities) => identities > 1
+        ? new("unavailable", "the clone inventory has conflicting checkout identities")
+        : new(Directory.Exists(path) ? "missing" : "unavailable", "the clone inventory has no verified checkout identity. Enroll the original clone with changes guard --install.");
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {

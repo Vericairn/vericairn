@@ -102,6 +102,21 @@ public class WorkspaceGuardTests
     }
 
     [Fact]
+    public void UnresolvedGitCommonDirectoryProducesASettlementWarning()
+    {
+        using var run = new RunEstate();
+        const string scenario = "workspace-guard-common";
+        RunResponse started = run.Start("generic", scenario, run.Report(scenario));
+        Assert.True(started.Ok, started.Message);
+
+        RunRow settled = run.Settled(started.Run);
+
+        RunSignal warning = Assert.Single(settled.Signals!, signal => signal.Code == "workspace.guard-changed");
+        Assert.Equal("warning", warning.Severity);
+        Assert.DoesNotContain(run.Scratch, warning.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnUnchangedGuardProducesNoWarning()
     {
         using var run = new RunEstate();

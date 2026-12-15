@@ -841,6 +841,7 @@ internal static partial class FakeHarness
                 Git("config", "--worktree", "core.hooksPath", ".git/other-hooks");
                 goto case "workspace-commit";
             case "workspace-guard-layout":
+            case "workspace-guard-common":
             case "workspace-commit":
             case "workspace-commit-ignored":
                 if (!Directory.Exists(".git")) return 2;
@@ -849,6 +850,8 @@ internal static partial class FakeHarness
                 Git("add", "widget/permitted.txt");
                 Git("commit", "-q", "-m", "Commit inside the workspace");
                 if (scenario == "workspace-guard-layout") Git("config", "--local", "core.bare", "true");
+                if (scenario == "workspace-guard-common")
+                    File.WriteAllText(Path.Combine(".git", "commondir"), "unavailable-administration\n");
                 if (scenario == "workspace-commit-ignored") WriteLargeIgnoredOutput(Environment.CurrentDirectory);
                 return 0;
             case "write-compatibility-fragment":

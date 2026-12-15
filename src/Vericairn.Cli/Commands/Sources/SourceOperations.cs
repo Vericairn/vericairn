@@ -96,16 +96,14 @@ internal sealed class SourceOperations(CommandContext context)
         {
             ISourceAdapter adapter = CommandProviders.Git(context, out int failure)
                 ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
-            observation = adapter.Inspect(path, boundary);
-            if (boundary is not null && observation.GitRedirections.Count > 0)
+            try { location = GitPushGuardHooks.Locate(path); }
+            catch (ProviderRefusedException)
             {
-                try { _ = adapter.Inspect(path); }
-                catch (ProviderRefusedException exception)
-                {
-                    return context.Fail("The clone could not be registered: later reads use the repository root as their boundary. " + exception.Message);
-                }
+                // Preserve the source boundary's more specific refusal if the path also fails source inspection.
+                _ = InspectClone(adapter, path, boundary);
+                throw;
             }
-            location = GitPushGuardHooks.Locate(path);
+            observation = InspectClone(adapter, location.Root, boundary);
         }
         catch (ProviderRefusedException exception)
         {
@@ -127,15 +125,15 @@ internal sealed class SourceOperations(CommandContext context)
             string original = GuardManagement.Original(api, resource);
             try
             {
-                IReadOnlyList<string> command = GuardManagement.CommandLine();
-                GitPushGuardHooks.CheckInstall(location, root, original, keepExisting);
-                if (RepositoryClones.Find(estate, resource.Id) is null)
-                    RepositoryBaselines.Remember(estate, observation);
-                RepositoryClones.Register(estate, resource.Id, location.Root, original);
-                GitPushGuardHooks.Install(location, root, original, command, keepExisting);
+                GuardManagement.InstallGuard(estate, root, original, path, location, keepExisting, inventory =>
+                {
+                    if (RepositoryClones.Find(estate, resource.Id) is null)
+                        RepositoryBaselines.Remember(estate, observation);
+                    inventory.Register(resource.Id, location.Root, original, location.Identity);
+                });
             }
             catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }
-            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
             {
                 return context.Fail("guard.unavailable: the clone inventory or pre-push hook could not be written.");
             }
@@ -151,6 +149,21 @@ internal sealed class SourceOperations(CommandContext context)
             }
             return Clean;
         }, readOnly: true);
+    }
+
+    private static RepositoryObservation InspectClone(ISourceAdapter adapter, string path, string? boundary)
+    {
+        RepositoryObservation observation = adapter.Inspect(path, boundary);
+        if (boundary is not null && observation.GitRedirections.Count > 0)
+        {
+            try { _ = adapter.Inspect(path); }
+            catch (ProviderRefusedException exception)
+            {
+                throw new ProviderRefusedException("The clone could not be registered: later reads use the repository root as their boundary. "
+                    + exception.Message, exception);
+            }
+        }
+        return observation;
     }
 
     public int SourcesObserve(string root, string path, string resourceId, string by, string? boundary, bool json)
