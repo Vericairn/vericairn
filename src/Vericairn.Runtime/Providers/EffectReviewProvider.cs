@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -17,6 +18,20 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     /// <summary>The target field that requires the effect's review provider to be installed before judgment.</summary>
     public const string RequiredField = "effectReview";
 
+    internal const string UnavailableField = "effectReviewUnavailable";
+    internal const string InvalidatedField = "effectReviewInvalidated";
+    internal const string ReconciliationField = "effectReconciliation";
+    internal const string InvalidatedMessage =
+        "The effect changed at the last check and the new material could not be rendered. Nothing was dispatched.";
+
+    internal static bool ApprovalInvalidated(RecordEnvelope current) =>
+        Flag(current.Body.GetProperty("target"), InvalidatedField);
+
+    internal static bool ReconciliationRequired(JsonElement target) => Flag(target, ReconciliationField);
+
+    private static bool Flag(JsonElement target, string name) =>
+        target.TryGetProperty(name, out JsonElement field) && field.ValueKind == JsonValueKind.String && field.ValueEquals("true");
+
     internal static bool IsRequired(RecordEnvelope operation) =>
         operation.Body.TryGetProperty("target", out var target) && target.ValueKind == JsonValueKind.Object
         && target.TryGetProperty(RequiredField, out var required) && required.ValueKind == JsonValueKind.String
@@ -28,7 +43,9 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
 /// <param name="Resume">The command to resume after a verified approval.</param>
 /// <param name="Cancel">The command to cancel the held effect.</param>
 /// <param name="ReviewProblem">A reason that a previous review no longer applies to this operation.</param>
-public sealed record EffectReviewStop(string Title, string Resume, string Cancel, string? ReviewProblem = null);
+/// <param name="Reconcile">The command to observe the original provider after possible dispatch, an empty string when reconciliation
+/// is required without an available command, or null when there is no reconciliation hold.</param>
+public sealed record EffectReviewStop(string Title, string? Resume, string? Cancel, string? ReviewProblem = null, string? Reconcile = null);
 
 /// <summary>A labeled exact byte sequence and the digest verified when it joins the canonical rendering.</summary>
 public sealed record EffectReviewFile(string Name, string Hash, byte[] Bytes)
@@ -58,6 +75,13 @@ public sealed record EffectReviewMaterial(IReadOnlyList<RecordReference> Records
     public static EffectReviewMaterial Empty { get; } = new([], []);
 }
 
+/// <summary>Supplies the verified review pins of a domain-specific preparation.</summary>
+public interface IEffectReviewPreparer<in TPreparation>
+{
+    /// <summary>Retains the exact material in the pack's custody and returns pins for the signed target.</summary>
+    JsonObject? Retain(string home, string estate, TPreparation preparation);
+}
+
 /// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
 public interface IEffectReviewProvider
 {
@@ -76,6 +100,12 @@ public interface IEffectReviewProvider
 
     /// <summary>Returns a verified availability issue for the held review, or null when material is available.</summary>
     string? ReviewProblem(string home, string estate, RecordEnvelope operation) => Read(home, estate, operation, judging: true).Problem;
+
+    /// <summary>Verifies that observation will address the receiving identity recorded for the effect.</summary>
+    bool DestinationMatches(RecordEnvelope operation, string destination, string identity) => false;
+
+    /// <summary>Checks whether a verified receiver observation confirms the effect under its recorded pins.</summary>
+    bool ObservationMatches(RecordEnvelope operation, JsonElement observation) => false;
 
     /// <summary>Describes the effect and its applicable operator routes when the pack exposes a held review.</summary>
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;

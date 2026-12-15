@@ -69,27 +69,32 @@ internal static partial class RegularFileHandle
     }
 
     // Case aliases are accepted only when the volume opens the very same file.
-    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
+    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second) =>
+        ReadIdentity(first) == ReadIdentity(second);
+
+    internal static string FileIdentity(SafeFileHandle file)
     {
-        bool windows = OperatingSystem.IsWindows();
-        byte[] left = new byte[windows ? 24 : 256];
-        byte[] right = new byte[left.Length];
-        if (windows)
+        (ulong device, ulong low, ulong high) = ReadIdentity(file);
+        return OperatingSystem.IsWindows() ? FormattableString.Invariant($"{device}:{low}:{high}")
+            : FormattableString.Invariant($"{device}:{low}");
+    }
+
+    private static (ulong Device, ulong Low, ulong High) ReadIdentity(SafeFileHandle file)
+    {
+        if (OperatingSystem.IsWindows())
         {
             // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
-            if (!GetFileInformationByHandleEx(first, 18, left, left.Length)
-                || !GetFileInformationByHandleEx(second, 18, right, right.Length))
+            byte[] identity = new byte[24];
+            if (!GetFileInformationByHandleEx(file, 18, identity, identity.Length))
                 throw new IOException("The observed file's identity is unavailable.");
-            return left.AsSpan().SequenceEqual(right);
+            return (BitConverter.ToUInt64(identity), BitConverter.ToUInt64(identity, 8), BitConverter.ToUInt64(identity, 16));
         }
 
-        int firstStatus = MacIntel ? FstatMac(first, left) : fstat(first, left);
-        int secondStatus = MacIntel ? FstatMac(second, right) : fstat(second, right);
-        if (firstStatus != 0 || secondStatus != 0)
+        byte[] info = new byte[256];
+        if ((MacIntel ? FstatMac(file, info) : fstat(file, info)) != 0)
             throw new IOException("The observed file's identity is unavailable.");
-        int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
-        return left.AsSpan(0, deviceBytes).SequenceEqual(right.AsSpan(0, deviceBytes))
-            && left.AsSpan(8, 8).SequenceEqual(right.AsSpan(8, 8));
+        ulong device = OperatingSystem.IsMacOS() ? BitConverter.ToUInt32(info) : BitConverter.ToUInt64(info);
+        return (device, BitConverter.ToUInt64(info, 8), 0);
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
@@ -102,6 +107,8 @@ internal static partial class RegularFileHandle
         private SafeFileHandle DirectoryHandle => handle;
 
         private bool WindowsRelativeEntries => windowsRelativeEntries;
+
+        internal string Identity => FileIdentity(handle);
 
         internal bool HasEntry(string leaf)
         {

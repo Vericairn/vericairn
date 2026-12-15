@@ -31,7 +31,7 @@ public sealed partial class EstateService
     internal Func<string, string, bool>? RenderedCutReview { get; set; }
 
     private CutRendering? RenderCut(EstateModel model, RecordDraft draft) =>
-        CutRendering.Render(model, draft, RepositoryCommitCoverage.ReviewWorkspace(Providers), session.Objects.Read,
+        CutRendering.Render(model, draft, workspace: null, session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
             effectReviews: new(Providers, session.Home, session.Manifest.Estate));
 
@@ -78,6 +78,8 @@ public sealed partial class EstateService
                 return (draft, null, new("refused", "The Domain Pack for the exact effect review is unavailable.", []));
             if (policy is not null && BodyText(effect.Request.Body, "to") != draft.By)
                 return (draft, null, new("refused", "Only the addressed operator can judge the exact effect.", []));
+            if (policy is not null && EffectApprovalProblem(model, draft.By, new(effect.Request, effect.Operation, provider)) is { } unavailable)
+                return (draft, null, unavailable);
             if (remote && policy?.LocalReviewMessage is { } message)
                 return (draft, null, new("refused", message, []));
             if (policy is not null && !eligible)
@@ -131,6 +133,9 @@ public sealed partial class EstateService
         if (expected is null || expected != acknowledged || plan.SigningDevice != signer
             || !CanRenderOn(model, signer, plan.Draft.By, remote: true))
             return new("refused", "The signing device must acknowledge the exact rendering prepared for it before signing this cut.", []);
+        if (CutRendering.JudgedEffect(model, plan.Draft) is { } effect && HeldEffectFor(model, effect.Request) is { } stop
+            && EffectApprovalProblem(model, plan.Draft.By, stop) is { } unavailable)
+            return unavailable;
         return RenderCut(model, plan.Draft)?.Hash == expected ? null : CutChanged();
     }
 }

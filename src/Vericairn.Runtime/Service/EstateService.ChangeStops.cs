@@ -38,8 +38,6 @@ public sealed partial class EstateService
                     return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
                 RequireChangeAuthority(request.By);
                 RequireResumableChange(model.Latest(stopped));
-                if (PushReviewPins.IsStandaloneStop(stopped) && PushReviewProblem(model, stopped) is { } unavailable)
-                    throw new ProviderRefusedException(unavailable + " Cancel the held intent before requesting a fresh checked push.");
                 RequireChangeStopApproval(model, stopped, request.By);
             }
 
@@ -109,7 +107,7 @@ public sealed partial class EstateService
             if (stopped.By != by) throw new ProviderRefusedException("Resume the reviewed operator action as its original author.");
             reviewer = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
         }
-        return CurrentOutwardStopApproval(model, stopped, reviewer)
+        return CurrentOutwardStopApproval(model, stopped, reviewer, requireUsableRoute: true)
             ?? throw new ProviderRefusedException("The addressed operator must close the exact request as done after rendering it and signing with verified presence on this runtime.");
     }
 
@@ -124,9 +122,17 @@ public sealed partial class EstateService
             && EstateModel.BodyString(request, "to") == reviewer ? request : null;
     }
 
-    private RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer)
+    private RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false)
     {
-        if (CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
+        if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
+        if (requireUsableRoute && HeldEffectFor(model, request) is { } exact)
+        {
+            if (EffectApprovalProblem(model, reviewer, exact) is { } refused)
+                throw new ProviderRefusedException(refused.Message);
+            if (exact.Provider?.ReviewProblem(session.Home, session.Manifest.Estate, stopped) is { } unavailable)
+                throw new ProviderRefusedException(unavailable + " Cancel the held intent if you no longer need it.");
+        }
+
         ExposureOrigins origins = runAdmission.Origins(model);
         return Requests.Closures(model, request).FirstOrDefault(close =>
             close.Type == "operator-request-close" && close.By == reviewer && close.Subject == request.Reference
@@ -239,12 +245,18 @@ public sealed partial class EstateService
         stopped.Body.GetProperty("target").EnumerateObject().All(pin =>
             target.TryGetProperty(pin.Name, out JsonElement value) && JsonElement.DeepEquals(pin.Value, value));
 
-    private static RecordEnvelope? UnresolvedChange(EstateModel model, ChangeConfiguration configuration, string action,
+    private bool ReviewedEffectMayHaveDispatched(EstateModel model, RecordEnvelope operation) =>
+        (EstateModel.BodyString(operation, "dispatchedAt") is not null
+            || EstateModel.BodyString(operation, "status") is "dispatched" or "uncertain")
+        && (EffectReviewPolicy.IsRequired(operation) || WantsExactEffectReview(model.ById[model.Chain(operation)[0]]));
+
+    private RecordEnvelope? UnresolvedChange(EstateModel model, ChangeConfiguration configuration, string action,
         string name, string identity, string? stoppedIdentity = null) =>
         model.Current("operation").FirstOrDefault(candidate => EstateModel.BodyString(candidate, "action") == action
             && !MergeRangeStop(candidate) && EstateModel.BodyString(candidate, "identity") is { } candidateIdentity
             && candidateIdentity != identity && candidateIdentity != stoppedIdentity
-            && EstateModel.BodyString(candidate, "status") is "not-started" or "dispatched" or "uncertain"
+            && (EstateModel.BodyString(candidate, "status") is "not-started" or "dispatched" or "uncertain"
+                || EstateModel.BodyString(candidate, "status") != "observed-success" && ReviewedEffectMayHaveDispatched(model, candidate))
             && candidate.Body.TryGetProperty("target", out JsonElement target)
             && (ChangeText(target, "repository") == configuration.Repository.Id
                 || EstateModel.BodyString(candidate, "provider") == configuration.Provider.Provider

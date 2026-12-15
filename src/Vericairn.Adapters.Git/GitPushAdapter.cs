@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -71,6 +72,11 @@ public sealed class GitPushAdapter : IPushAdapter
 
     /// <inheritdoc />
     public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
+        => Prepare(directory, remote, branch, target, head, recorded, worktree, reviewed: false);
+
+    /// <inheritdoc />
+    public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree,
+        bool reviewed)
     {
         ArgumentNullException.ThrowIfNull(recorded);
         if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("A push needs an exact head.");
@@ -80,26 +86,39 @@ public sealed class GitPushAdapter : IPushAdapter
         Branch(directory, target);
         if (string.Equals(branch, target, StringComparison.Ordinal))
             throw new ProviderRefusedException("A checked push never updates its target branch; push another branch and merge it through its pull request.");
-        string reference = "refs/heads/" + branch;
-        if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
-        string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
-        if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
-            throw new ProviderRefusedException("The local branch or checked-out head moved.");
-        string? remoteHead = Observe(directory, remote, branch);
-        string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
-        // From 0.9.6 (FIX-204): the range is computed from the target's head as the remote holds it now, never from the clone's
-        // remote-tracking ref. A clone that lacks that commit has a stale ref, as after a merge it has not fetched: the push refuses here,
-        // before any range is computed, and names the fetch that brings the target's head into the clone.
-        if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
-        if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
-            throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
-        // The newest complete recorded push of the branch that the remote branch still holds, else the merge base with the target: the
-        // range then holds every commit the target does not hold that no complete checked push covered, however it reached the branch.
-        string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
-            .FirstOrDefault(r => r is not null && Patterns.Commit.IsMatch(r) && Ancestor(directory, r, remoteHead) && Ancestor(directory, r, head));
-        basis ??= Read(directory, "merge-base", targetHead, head).Trim();
-        if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
-        return new(branch, target, head, basis, remoteHead, targetHead);
+        string? remoteHead;
+        string targetHead;
+        try
+        {
+            string reference = "refs/heads/" + branch;
+            if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
+            string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
+            if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
+                throw new ProviderRefusedException("The local branch or checked-out head moved.");
+            remoteHead = Observe(directory, remote, branch);
+            targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
+            // Use the live target head. The clone must hold that commit before it can establish the exact range.
+            if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
+            if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
+                throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
+        }
+        catch (ProviderRefusedException error) when (reviewed)
+        {
+            throw new PushPreparationChangedException("The approved checkout or receiving refs could not be confirmed. " + (error.SharedSummary ?? error.Message), error);
+        }
+        try
+        {
+            // A still-covered prior push supplies the scan base, otherwise use the observed target's merge base.
+            string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
+                .FirstOrDefault(r => r is not null && Patterns.Commit.IsMatch(r) && Ancestor(directory, r, remoteHead) && Ancestor(directory, r, head));
+            basis ??= Read(directory, "merge-base", targetHead, head).Trim();
+            if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
+            return new(branch, target, head, basis, remoteHead, targetHead);
+        }
+        catch (ProviderRefusedException error) when (reviewed)
+        {
+            throw new PushPreparationChangedException("The approved scan range could not be prepared.", error);
+        }
     }
 
     // Whether the clone holds the commit, by the real objects.
@@ -177,64 +196,292 @@ public sealed class GitPushAdapter : IPushAdapter
     public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
         bool requireTargetFence, Action dispatch)
     {
+        if (requireTargetFence)
+        {
+            if (Protocol(remote) != "file")
+                throw new ProviderRefusedException("This transport cannot hold the target ref throughout the receiving update.");
+            PushReviewed(directory, remote, plan, scan, recorded, worktree, IdentifyDestination(directory, remote), dispatch);
+        }
+        else
+            PushCore(directory, remote, plan, scan, recorded, worktree, destinationIdentity: null, dispatch);
+    }
+
+    /// <inheritdoc />
+    public void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
+        string destinationIdentity, Action dispatch) =>
+        PushCore(directory, remote, plan, scan, recorded, worktree, destinationIdentity, dispatch);
+
+    private void PushCore(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
+        string? destinationIdentity, Action dispatch)
+    {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(recorded);
         ArgumentNullException.ThrowIfNull(dispatch);
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
-        // A Git push lease only applies to a ref the client actually sends. Git skips an up-to-date target ref, so a
-        // second --force-with-lease or a same-tip refspec would leave the target free to move at a hosted provider.
-        if (requireTargetFence && Protocol(remote) != "file")
-            throw new ProviderRefusedException("This remote cannot enforce the reviewed target and topic expectations in one push. Nothing was pushed.");
-        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
+        bool reviewed = destinationIdentity is not null;
+        if (reviewed && Protocol(remote) == "https" && ResolveDestination(remote) != destinationIdentity)
+            throw new PushPreparationChangedException("The reviewed receiving repository changed.");
+        if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree, reviewed) != plan)
         {
             const string moved = "The push's remote expectation or scan range moved; prepare and scan again.";
-            if (requireTargetFence) throw new PushPreparationChangedException(moved);
+            if (reviewed) throw new PushPreparationChangedException(moved);
             throw new ProviderRefusedException(moved);
         }
         string objects = Objects(directory);
-        ProcessResult result = Remote(remote, objects, ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch],
-            info =>
+        if (!reviewed)
+        {
+            ProcessResult result = Remote(remote, objects, PushArguments(remote, plan, atomic: false), info =>
             {
-                using GitPushTargetFence? targetFence = requireTargetFence ? FenceTarget(directory, remote, plan) : null;
                 dispatch();
                 return run(info);
             });
+            RequireTransportResult(result);
+            return;
+        }
+        if (Protocol(remote) == "https")
+            PushHosted(directory, remote, objects, plan, dispatch);
+        else
+            PushLocal(directory, remote, plan, destinationIdentity!, dispatch);
+    }
+
+    private void PushHosted(string directory, string remote, string objects, PushPlan plan, Action dispatch)
+    {
+        ProcessResult result = Remote(remote, objects, PushArguments(remote, plan, atomic: true), info =>
+        {
+            // The topic lease reaches the receiving server. A lease for an unchanged target never reaches it.
+            ConfirmRefExpectations(directory, remote, plan);
+            dispatch();
+            info.Environment["LC_ALL"] = "C";
+            return run(info);
+        });
+        if (AtomicUnavailable(result, remote))
+        {
+            // Git refuses this capability while negotiating, before writing a ref. A single expected-old update
+            // still has compare-and-set semantics on a server with no multi-ref atomic capability.
+            result = Remote(remote, objects, PushArguments(remote, plan, atomic: false), info =>
+            {
+                ConfirmAfterHandoff(directory, remote, plan, plan.RemoteHead);
+                return run(info);
+            });
+        }
+
+        if (result.Started)
+            ConfirmAfterHandoff(directory, remote, plan, result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 } ? plan.Head : null,
+                compareTopic: result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 });
+        RequireTransportResult(result);
+        string topicRef = ":refs/heads/" + plan.Branch;
+        string[] confirmations = [.. result.StandardOutput.Split('\n').Where(line =>
+            line.Split('\t') is [_, string reference, ..] && reference.EndsWith(topicRef, StringComparison.Ordinal))];
+        if (confirmations is not [string confirmation] || confirmation[0] is not ('*' or ' ')
+            && !(confirmation[0] == '=' && plan.RemoteHead == plan.Head))
+            throw new PushOutcomeUncertainException("The hosted provider did not confirm the checked topic update. Observe the original receiver.");
+    }
+
+    private static bool AtomicUnavailable(ProcessResult result, string remote)
+    {
+        if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: 1 or 128, StandardOutput.Length: 0 }) return false;
+        string[] lines = result.StandardError.TrimEnd('\r', '\n').Split('\n');
+        return lines[0].TrimEnd('\r') == "fatal: the receiving end does not support --atomic push"
+            && lines.Skip(1).All(line => line.TrimEnd('\r') == "fatal: the remote end hung up unexpectedly"
+                || line.TrimEnd('\r') == $"error: failed to push some refs to '{remote}'");
+    }
+
+    private void ConfirmRefExpectations(string directory, string remote, PushPlan plan)
+    {
+        try
+        {
+            if (Observe(directory, remote, plan.Branch) != plan.RemoteHead || Observe(directory, remote, plan.Target) != plan.TargetHead)
+                throw new PushPreparationChangedException("The reviewed target or topic moved before the provider handoff. Nothing was pushed.");
+        }
+        catch (ProviderRefusedException error)
+        {
+            throw new PushPreparationChangedException("The reviewed target or topic could not be confirmed at handoff. Nothing was pushed.", error);
+        }
+    }
+
+    private void ConfirmAfterHandoff(string directory, string remote, PushPlan plan, string? topic, bool compareTopic = true)
+    {
+        try
+        {
+            if (Observe(directory, remote, plan.Target) == plan.TargetHead && (!compareTopic || Observe(directory, remote, plan.Branch) == topic))
+                return;
+        }
+        catch (ProviderRefusedException)
+        {
+            throw new PushOutcomeUncertainException("The hosted receiving refs could not be confirmed after handoff. Observe the original receiver.");
+        }
+        throw new PushOutcomeUncertainException("The hosted receiving refs changed at handoff. Observe the original receiver.");
+    }
+
+    private static string[] PushArguments(string remote, PushPlan plan, bool atomic) =>
+        ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", .. (atomic ? new[] { "--atomic" } : []),
+            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch];
+
+    private static void RequireTransportResult(ProcessResult result)
+    {
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
-        if (requireTargetFence && plan.RemoteHead != plan.Head
-            && result.StandardOutput.Split('\n').Any(line => line.StartsWith("=\t", StringComparison.Ordinal)))
-            throw new ProviderUncertainException("The topic already reached the proposed head at handoff; reconcile its original operation before any retry.");
     }
 
-    private GitPushTargetFence FenceTarget(string directory, string remote, PushPlan plan)
+    private void PushLocal(string directory, string remote, PushPlan plan, string destinationIdentity, Action dispatch)
     {
-        if (Read(remote, "--git-dir=" + remote, "rev-parse", "--is-bare-repository").Trim() != "true")
-            throw new ProviderRefusedException("The local remote cannot provide a reviewed push's target ref fence. Nothing was pushed.");
         using GitHardening hardening = Harden();
-        ProcessStartInfo info = Local(remote, hardening, ["--git-dir=" + remote, "update-ref", "--stdin"]);
-        string targetRef = "refs/heads/" + plan.Target;
-        GitPushTargetFence? fence = GitPushTargetFence.TryAcquire(info, targetRef, plan.TargetHead);
-        if (fence is not null)
+        using GitLocalPushReceiver receiver = OpenReceiverForDispatch(remote, destinationIdentity);
+        if (!receiver.SupportsTransaction(hardening, run))
+            throw new PushPreparationChangedException("The local receiving repository no longer supports a reviewed transaction. Nothing was pushed.");
+
+        string staged = Path.Combine(hardening.Control, "objects");
+        string stagedPack = Directory.CreateDirectory(Path.Combine(staged, "pack")).FullName;
+        string? pack = GitOutgoingPack.StagePack(Local(directory, hardening,
+            ["pack-objects", "--revs", "--quiet", Path.Combine(stagedPack, "pack")]), plan);
+        if (pack is null) throw new ProviderRefusedException("The reviewed outgoing objects could not be staged. Nothing was pushed.");
+
+        using GitLocalPushReceiver.RefLocation target = OpenReviewedRef(receiver, plan.Target);
+        using GitLocalPushReceiver.RefLocation topic = OpenReviewedRef(receiver, plan.Branch);
+        using GitLocalRefLock targetLock = AcquireRefLock(target.Parent!, target.Leaf);
+        using GitLocalRefLock topicLock = AcquireRefLock(topic.Parent!, topic.Leaf);
+        using GitLocalRefLock packedLock = AcquireRefLock(receiver.Root, "packed-refs");
+        if (ReadReviewedRef(receiver, target) != plan.TargetHead || ReadReviewedRef(receiver, topic, checkNamespace: true) != plan.RemoteHead)
+            throw new PushPreparationChangedException("The reviewed target or topic changed at the local receiver. Nothing was pushed.");
+        bool replaceLooseTopic = topic.Parent!.HasEntry(topic.Leaf);
+        ProcessStartInfo connected = receiver.Command(hardening, "rev-list", "--objects", "--quiet", plan.Head, "--not", "--all");
+        connected.Environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = staged;
+        if (run(connected) is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
+            throw new ProviderRefusedException("The local receiver could not verify the outgoing objects' connectivity. Nothing was pushed.");
+        receiver.ConfirmAddress();
+        if (!LocksHeld() || !receiver.SupportsTransaction(hardening, run))
+            throw new PushPreparationChangedException("The local receiver no longer proves the reviewed ref locks and receiving rules. Nothing was pushed.");
+        dispatch();
+        try
         {
-            try
-            {
-                if (Invoke(remote, ["--git-dir=" + remote, "symbolic-ref", "--quiet", targetRef])
-                    is not { Outcome: ProcessOutcome.Exited, ExitCode: 1 } || !fence.Held)
-                    throw new ProviderRefusedException("The local remote cannot hold the exact reviewed target ref. Nothing was pushed.");
-                return fence;
-            }
-            catch
-            {
-                fence.Dispose();
-                throw;
-            }
+            receiver.ConfirmAddress();
+            if (!LocksHeld() || !receiver.SupportsTransaction(hardening, run))
+                throw new IOException("The receiving repository's locks or rules changed.");
+            using IDisposable keep = receiver.PublishPack(stagedPack, pack);
+            topicLock.Place(plan.Head, replaceLooseTopic, () => targetLock.Held && packedLock.Held
+                && receiver.SupportsTransaction(hardening, run)
+                && ReadReviewedRef(receiver, target) == plan.TargetHead && ReadReviewedRef(receiver, topic, checkNamespace: true) == plan.RemoteHead);
         }
-        if (Observe(directory, remote, plan.Target) != plan.TargetHead)
-            throw new PushPreparationChangedException("The reviewed target moved at the provider handoff. Nothing was pushed.");
-        throw new ProviderRefusedException("The local remote could not hold the reviewed target ref at handoff. Nothing was pushed.");
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PushPreparationChangedException)
+        {
+            throw new ProviderUncertainException("The local receiver could not confirm the checked topic update. Observe the original receiver.", error);
+        }
+
+        bool LocksHeld() => targetLock.Held && topicLock.Held && packedLock.Held;
+    }
+
+    private static GitLocalPushReceiver OpenReceiverForDispatch(string remote, string destinationIdentity)
+    {
+        GitLocalPushReceiver receiver;
+        try { receiver = GitLocalPushReceiver.Open(remote); }
+        catch (ProviderRefusedException error)
+        {
+            throw new PushPreparationChangedException("The reviewed receiving repository is unavailable.", error);
+        }
+        if (receiver.Identity == destinationIdentity) return receiver;
+        receiver.Dispose();
+        throw new PushPreparationChangedException("The reviewed receiving repository changed.");
+    }
+
+    private static GitLocalPushReceiver.RefLocation OpenReviewedRef(GitLocalPushReceiver receiver, string branch)
+    {
+        try
+        {
+            GitLocalPushReceiver.RefLocation reference = receiver.OpenRef(branch, create: true);
+            if (reference.Parent is not null) return reference;
+            reference.Dispose();
+            throw new IOException("The receiving ref directory is unavailable.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new PushPreparationChangedException("The reviewed receiving ref directory could not be confirmed.", error);
+        }
+    }
+
+    private static GitLocalRefLock AcquireRefLock(RegularFileHandle.OpenedDirectory parent, string leaf)
+    {
+        try { return new(parent, leaf); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new ProviderRefusedException("The local receiver could not lock its reviewed refs. Nothing was pushed.", error);
+        }
+    }
+
+    private static string? ReadReviewedRef(GitLocalPushReceiver receiver, GitLocalPushReceiver.RefLocation reference, bool checkNamespace = false)
+    {
+        try { return receiver.ReadRef(reference, checkNamespace); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new PushPreparationChangedException("The reviewed receiving ref could not be confirmed.", error);
+        }
+    }
+
+    /// <inheritdoc />
+    public string IdentifyDestination(string directory, string remote)
+    {
+        if (Protocol(remote) == "https") return ResolveDestination(remote);
+        using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
+        return receiver.Identity;
+    }
+
+    /// <inheritdoc />
+    public bool SupportsReviewedPush(string directory, string remote)
+    {
+        if (Protocol(remote) == "https") return true;
+        try
+        {
+            using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
+            using GitHardening hardening = Harden();
+            return receiver.SupportsTransaction(hardening, run);
+        }
+        catch (ProviderRefusedException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool SupportsReviewedPush(string directory, string remote, PushPlan plan)
+    {
+        if (!SupportsReviewedPush(directory, remote)) return false;
+        if (Protocol(remote) == "https") return true;
+        try
+        {
+            using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
+            using GitLocalPushReceiver.RefLocation target = receiver.OpenRef(plan.Target, create: false);
+            using GitLocalPushReceiver.RefLocation topic = receiver.OpenRef(plan.Branch, create: false);
+            return receiver.ReadRef(target) == plan.TargetHead && receiver.ReadRef(topic, checkNamespace: true) == plan.RemoteHead;
+        }
+        catch (Exception error) when (error is ProviderRefusedException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public string? Observe(string directory, string remote, string branch, string destinationIdentity)
+    {
+        Branch(directory, branch);
+        if (Protocol(remote) == "https")
+        {
+            if (ResolveDestination(remote) != destinationIdentity)
+                throw new ProviderRefusedException("The original receiving repository could not be verified.");
+            return Observe(directory, remote, branch);
+        }
+        using GitLocalPushReceiver receiver = GitLocalPushReceiver.Open(remote);
+        if (receiver.Identity != destinationIdentity)
+            throw new ProviderRefusedException("The original receiving repository could not be verified.");
+        try
+        {
+            using GitLocalPushReceiver.RefLocation reference = receiver.OpenRef(branch, create: false);
+            return receiver.ReadRef(reference);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new ProviderRefusedException("The original receiving repository did not supply the branch ref.", error);
+        }
     }
 
     /// <inheritdoc />

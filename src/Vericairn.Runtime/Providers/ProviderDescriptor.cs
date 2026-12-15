@@ -71,7 +71,7 @@ public sealed class ProviderRefusedException : Exception
 }
 
 /// <summary>A provider cannot say whether an effect happened: the operation is uncertain and must be reconciled under its identity before any retry.</summary>
-public sealed class ProviderUncertainException : Exception
+public class ProviderUncertainException : Exception
 {
     /// <summary>Creates the exception.</summary>
     public ProviderUncertainException()

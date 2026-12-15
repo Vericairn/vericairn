@@ -272,7 +272,7 @@ public sealed class OperatorActApiTests
         foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
             Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());
         JsonElement held = schemas.GetProperty("OperatorHeldItem");
-        Assert.Equal(["outcome", "unreviewed", "review", "effect-review", "effect-resume", "effect-unavailable"],
+        Assert.Equal(["outcome", "unreviewed", "review", "effect-review", "effect-resume", "effect-unavailable", "effect-reconcile"],
             held.GetProperty("properties").GetProperty("hold").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal("boolean", held.GetProperty("properties").GetProperty("localPreviewAvailable").GetProperty("type").GetString());
         Assert.Equal(["id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews"], held.GetProperty("required").EnumerateArray().Select(v => v.GetString()));

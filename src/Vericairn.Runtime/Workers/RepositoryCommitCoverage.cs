@@ -8,15 +8,12 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
-using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
 /// <summary>Derives a workspace's reviewed commit coverage from its exact Git ancestry and the cuts this runtime recognizes.</summary>
 internal static class RepositoryCommitCoverage
 {
-    internal static IWorkspaceProvider? ReviewWorkspace(ProviderRegistry providers) => providers.Workspace("git");
-
     internal sealed record Coverage(IReadOnlyList<string> Uncovered, IReadOnlyList<RecordEnvelope> Reviews, string? Problem)
     {
         internal IReadOnlyList<RecordEnvelope> Observations { get; init; } = [];

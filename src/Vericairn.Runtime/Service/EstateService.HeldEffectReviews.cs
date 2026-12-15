@@ -29,11 +29,39 @@ public sealed partial class EstateService
         return EffectReviewPolicy.IsRequired(operation) ? new(request, operation, null) : null;
     }
 
+    private bool WantsExactEffectReview(RecordEnvelope operation) =>
+        EffectReviewPolicy.IsRequired(operation) || Providers.EffectReview(operation)?.Policy(operation) is not null;
+
     private static EffectReviewStop? DescribeHeldEffect(EstateModel model, string by, HeldEffectRequest stop)
     {
-        if (stop.Provider is { } provider) return provider.DescribeStop(model, stop.Operation, by);
-        return EffectStopIdentity.IsCurrentUndispatched(model, stop.Operation)
-            ? new("Held effect", "", "Restore the Domain Pack for this effect, then refresh the held items.") : null;
+        EffectReviewStop? disposition = stop.Provider?.DescribeStop(model, stop.Operation, by);
+        if (disposition?.Reconcile is not null) return disposition;
+        if (!EffectStopIdentity.IsCurrentUndispatched(model, stop.Operation)) return null;
+        if (disposition is not null) return disposition;
+        return stop.Provider is null
+            ? new("Held effect", null, null, "Restore the Domain Pack for this effect, then refresh the held items.")
+            : new("Held effect", null, null, "The Domain Pack supplies no checked route for this effect.");
+    }
+
+    private static string InactiveEffectReview(EstateModel model, RecordEnvelope operation)
+    {
+        if (EstateModel.BodyString(model.Latest(operation), "status") == "canceled") return "The effect was canceled.";
+        RecordEnvelope latest = EffectStopIdentity.Latest(model, EffectStopIdentity.Base(operation), operation);
+        return latest.Reference != operation.Reference ? $"The effect was replaced. Review the current stop {latest.Id}."
+            : "The effect is no longer awaiting the addressed operator's approval.";
+    }
+
+    private static Problem? EffectApprovalProblem(EstateModel model, string by, HeldEffectRequest stop)
+    {
+        EffectReviewStop? disposition = DescribeHeldEffect(model, by, stop);
+        if (disposition is null) return new("refused", InactiveEffectReview(model, stop.Operation), []);
+        if (disposition.Reconcile is { } reconcile)
+            return new("refused", "The original effect needs reconciliation." + (reconcile.Length == 0 ? "" : "\n" + reconcile), []);
+        if (disposition.ReviewProblem is null && !string.IsNullOrWhiteSpace(disposition.Resume)) return null;
+
+        string reason = disposition.ReviewProblem ?? "There is no checked resume route for this effect.";
+        return new("refused", "Exact review unavailable. " + reason
+            + (disposition.Cancel is { } cancel ? " Cancel the held intent with this command.\n" + cancel : ""), []);
     }
 
     private IEnumerable<OperatorHeldItem> HeldEffects(EstateModel model, string by)
@@ -58,13 +86,21 @@ public sealed partial class EstateService
         RecordEnvelope[] closures = [.. Requests.Closures(model, request)];
         CutRendering? rendering = null;
         bool? previewAvailable = null;
-        if (disposition.ReviewProblem is null && provider is not null && closures.Length > 0 && CurrentOutwardStopApproval(model, operation, by) is not null)
+        if (disposition.Reconcile is { } reconcile)
+        {
+            reason = disposition.ReviewProblem ?? "The original effect may have taken effect. Reconcile its outcome by observation.";
+            status = OperatorHeldItem.EffectReconcile;
+            next = reconcile;
+        }
+        else if (disposition.ReviewProblem is null && disposition.Resume is { Length: > 0 } resume && provider is not null
+            && closures.Length > 0 && CurrentOutwardStopApproval(model, operation, by) is not null)
         {
             reason = "The exact approval is recorded. A checked resume is required.";
             status = OperatorHeldItem.EffectResume;
-            next = disposition.Resume;
+            next = resume;
         }
-        else if (disposition.ReviewProblem is null && provider is not null && closures.Length == 0 && (rendering = RenderCut(model, new("operator-request-close", by,
+        else if (disposition.ReviewProblem is null && disposition.Resume is { Length: > 0 } && provider is not null
+            && closures.Length == 0 && (rendering = RenderCut(model, new("operator-request-close", by,
             JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference))) is not null)
         {
             previewAvailable = Encoding.UTF8.GetByteCount(rendering.Document.GetRawText()) <= DesktopEffectReviewByteLimit;
@@ -75,13 +111,14 @@ public sealed partial class EstateService
         }
         else
         {
-            string unavailable = disposition.ReviewProblem ?? (provider is null ? "The Domain Pack for the exact effect review is unavailable."
-                : provider.ReviewProblem(session.Home, session.Manifest.Estate, operation)
-                ?? (closures.Length > 0 ? "The request closed without a valid rendered approval."
-                    : "The complete rendering could not be verified from its pinned records and custody material."));
+            string unavailable = disposition.ReviewProblem ?? (string.IsNullOrWhiteSpace(disposition.Resume)
+                ? "There is no checked resume route for this effect."
+                : provider?.ReviewProblem(session.Home, session.Manifest.Estate, operation)
+                    ?? (closures.Length > 0 ? "The request closed without a valid rendered approval."
+                        : "The complete rendering could not be verified from its pinned records and custody material."));
             reason = "Exact review unavailable. " + unavailable;
             status = OperatorHeldItem.EffectUnavailable;
-            next = disposition.Cancel;
+            next = disposition.Cancel ?? "";
         }
 
         JsonElement exposure = RunExposure.Child(operation.Body, "exposure");
@@ -99,9 +136,10 @@ public sealed partial class EstateService
     {
         if (CloseModelProblem(model) is { } invalid) return new(by, [], invalid);
         if (!model.ById.TryGetValue(reviewRequest, out RecordEnvelope? request) || !model.IsCurrent(request) || !model.Counts(request)
-            || EstateModel.BodyString(request, "to") != by || HeldEffectFor(model, request) is not { } stop
-            || DescribeHeldEffect(model, by, stop) is not { } disposition)
+            || EstateModel.BodyString(request, "to") != by || HeldEffectFor(model, request) is not { } stop)
             return new(by, [], new("refused", "The exact request is unavailable or is no longer awaiting the addressed operator's approval.", []));
+        if (DescribeHeldEffect(model, by, stop) is not { } disposition)
+            return new(by, [], new("refused", InactiveEffectReview(model, stop.Operation), []));
 
         (OperatorHeldItem item, CutRendering? rendering) = InspectHeldEffect(model, by, stop, disposition);
         if (rendering is null || item.LocalPreviewAvailable != true)

@@ -41,6 +41,11 @@ public sealed class ProviderRegistry
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
         if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
+        return EffectReview(action);
+    }
+
+    internal IEffectReviewProvider? EffectReview(string action)
+    {
         lock (gate) return effectReviews.GetValueOrDefault(action);
     }
 

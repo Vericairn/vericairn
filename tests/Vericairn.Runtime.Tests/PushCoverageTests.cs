@@ -475,7 +475,8 @@ public sealed class PushCoverageTests : IDisposable
     // The adapter isolates its own git processes; only its read of the user's credential settings sees this test's stand-in for them.
     private GitPushAdapter Adapter() => new(info =>
     {
-        if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) Assert.Contains(remote, info.ArgumentList);
+        if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push"))
+            Assert.Contains(WorkspacePaths.Canonical(remote), info.ArgumentList);
         if (info.ArgumentList.Contains("config"))
         {
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";

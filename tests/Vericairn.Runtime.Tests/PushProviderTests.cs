@@ -531,20 +531,63 @@ public sealed class PushProviderTests
             call => Assert.Contains("http.followRedirects=false", call));
     }
 
-    [Fact]
-    public void AReviewedHttpsPushRefusesBeforeHandoffWithoutAnAtomicTargetCondition()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReviewedHttpsPushUsesATopicLeaseAndReadsTheTargetOnBothSidesOfHandoff(bool atomicUnavailable)
     {
         const string destination = "https://example.invalid/widget";
-        var scripted = new RecordedGit();
+        var scripted = new RecordedGit { SendReviewed = true, AtomicUnavailable = atomicUnavailable };
         var adapter = new GitPushAdapter(scripted.Run);
         PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
+        int handoffs = 0;
 
-        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => adapter.Push(Path.GetTempPath(), destination,
-            plan, new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, requireTargetFence: true,
-            () => throw new InvalidOperationException("An unfenced transport cannot dispatch.")));
+        adapter.PushReviewed(Path.GetTempPath(), destination, plan, new("scanner", "1.0.0", plan.Range, "passed", 0),
+            [], null, destination, () =>
+            {
+                Assert.Equal("refs/heads/main", scripted.Calls[^1][^1]);
+                handoffs++;
+            });
 
-        Assert.Contains("reviewed target and topic expectations", refusal.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(scripted.Calls, call => call.Contains("push"));
+        Assert.Equal(1, handoffs);
+        string[][] pushes = [.. scripted.Calls.Where(call => call.Contains("push"))];
+        Assert.Equal(atomicUnavailable ? 2 : 1, pushes.Length);
+        Assert.Contains("--atomic", pushes[0]);
+        if (atomicUnavailable) Assert.DoesNotContain("--atomic", pushes[1]);
+        Assert.All(pushes, call =>
+        {
+            Assert.Contains("--force-with-lease=refs/heads/work/change:" + Basis, call);
+            Assert.Equal(Head + ":refs/heads/work/change", call[^1]);
+            Assert.DoesNotContain(call, arg => arg.StartsWith("--force-with-lease=refs/heads/main", StringComparison.Ordinal));
+        });
+        Assert.Equal("refs/heads/main", scripted.Calls.Where(call => call.Contains("ls-remote")).ElementAt(^2)[^1]);
+        Assert.Equal("refs/heads/work/change", scripted.Calls.Where(call => call.Contains("ls-remote")).Last()[^1]);
+    }
+
+    [Theory]
+    [InlineData("moved")]
+    [InlineData("unavailable")]
+    [InlineData("already-at-head")]
+    public void AReviewedHttpsPushWithoutAConfirmedPinnedUpdateIsUncertain(string result)
+    {
+        const string destination = "https://example.invalid/widget";
+        var scripted = new RecordedGit
+        {
+            SendReviewed = true,
+            ChangeTargetOnPush = result is "moved" or "unavailable",
+            TargetUnavailable = result == "unavailable",
+            TopicAlreadyAtHead = result == "already-at-head",
+        };
+        var adapter = new GitPushAdapter(scripted.Run);
+        PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
+        int handoffs = 0;
+
+        Assert.Throws<PushOutcomeUncertainException>(() => adapter.PushReviewed(Path.GetTempPath(), destination, plan,
+            new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, destination, () => handoffs++));
+
+        Assert.Equal(1, handoffs);
+        Assert.Single(scripted.Calls, call => call.Contains("push"));
+        Assert.Equal(result == "already-at-head" ? "refs/heads/work/change" : "refs/heads/main", scripted.Calls[^1][^1]);
     }
 
     [Theory]
@@ -675,6 +718,12 @@ public sealed class PushProviderTests
         internal bool Divergent { get; set; }
         internal bool Shallow { get; set; }
         internal bool RedirectPush { get; set; }
+        internal bool SendReviewed { get; init; }
+        internal bool AtomicUnavailable { get; init; }
+        internal bool ChangeTargetOnPush { get; init; }
+        internal bool TargetUnavailable { get; init; }
+        internal bool TopicAlreadyAtHead { get; init; }
+        private bool pushed;
         internal bool FollowedRedirect { get; private set; }
         internal string? Moved { get; set; }
         internal string Settings { get; set; } = string.Empty;
@@ -693,6 +742,9 @@ public sealed class PushProviderTests
             if (args.Contains("ls-remote"))
             {
                 bool target = args[^1] == "refs/heads/main";
+                if (target && pushed && ChangeTargetOnPush)
+                    return TargetUnavailable ? new(ProcessOutcome.TimedOut, true, null, "", "") : Success(PushProviderTests.Moved + "\t" + args[^1] + "\n");
+                if (!target && pushed) return Success(Head + "\t" + args[^1] + "\n");
                 if (!target && NewBranch) return Success();
                 return Success((Moved == (target ? "target" : "remote") ? PushProviderTests.Moved : Basis) + "\t" + args[^1] + "\n");
             }
@@ -701,6 +753,15 @@ public sealed class PushProviderTests
             if (args.Contains("cat-file") && args.Contains("-e")) return Success();
             if (args.Contains("push"))
             {
+                if (SendReviewed)
+                {
+                    if (AtomicUnavailable && args.Contains("--atomic"))
+                        return new(ProcessOutcome.Exited, true, 128, "",
+                            "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly\n");
+                    pushed = true;
+                    return Success((TopicAlreadyAtHead ? "=" : NewBranch ? "*" : " ")
+                        + "\t" + args[^1] + "\tfixture topic result\n");
+                }
                 if (!RedirectPush) return Success();
                 // The HTTPS transport sends an initial redirect to a different repository. Git follows initial redirects
                 // by default and rejects them only when the adapter explicitly disables them.

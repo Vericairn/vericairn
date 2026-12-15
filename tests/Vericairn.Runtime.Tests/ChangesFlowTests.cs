@@ -1460,7 +1460,9 @@ public sealed class ChangesFlowTests
         internal int Pushes { get; private set; }
         internal string? RemoteHead { get; set; }
         internal string? PreparedRemoteHead { get; set; }
+        internal bool ReviewedPushSupported { get; set; } = true;
         internal string TargetHead { get; set; } = Basis;
+        private string? TargetBranch { get; set; }
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         internal string? Worktree { get; private set; }
@@ -1491,6 +1493,7 @@ public sealed class ChangesFlowTests
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             BeforePrepare?.Invoke(); Preparations++; Recorded.Add(recorded);
+            TargetBranch = target;
             return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, PreparedRemoteHead, TargetHead);
         }
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
@@ -1502,7 +1505,13 @@ public sealed class ChangesFlowTests
             if (Uncertain) throw new ProviderUncertainException("Unconfirmed request.");
             RemoteHead = plan.Head;
         }
+        public bool SupportsReviewedPush(string directory, string remote) => ReviewedPushSupported;
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        public string? Observe(string directory, string remote, string branch, string destinationIdentity)
+        {
+            Assert.Equal(remote, destinationIdentity);
+            return branch == TargetBranch ? TargetHead : RemoteHead;
+        }
         internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
         public string? RenderOutgoing(string directory, PushPlan plan) => Outgoing;
         internal string? Text { get; set; } = "";

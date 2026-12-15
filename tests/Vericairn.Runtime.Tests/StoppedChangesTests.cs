@@ -228,6 +228,112 @@ public sealed class StoppedChangesTests
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CancelingAPossiblePushObservesTheOriginalReceiverAndKeepsAnUnconfirmedBranchReserved(bool landed, bool targetMoved)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        const string receiver = "https://example.invalid/original.git";
+        f.Provider.Remote = receiver;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        string by = f.Estate.OperatorId;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+        f.Adapter.Uncertain = true;
+        Assert.Equal("uncertain", f.Service.ChangesObserve(new(operation, by) { Resume = true }).Status);
+        f.Adapter.RemoteHead = landed ? Head : null;
+        if (targetMoved) f.Adapter.TargetHead = Merged;
+
+        var cancel = new ChangesObserveRequest(operation, by, "I believe the send had no effect.");
+        f.Provider.Remote = "https://example.invalid/another.git";
+        ChangeResponse wrongReceiver = f.Service.ChangesObserve(cancel);
+        Assert.False(wrongReceiver.Ok);
+        Assert.Equal("uncertain", wrongReceiver.Status);
+        Assert.Null(wrongReceiver.Observation);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), record => EstateModel.BodyString(record, "action") == "change-observe");
+        ChangeResponse competing = f.Service.ChangesPush(f.Push with { Head = Merged });
+        Assert.Equal(stop.Identity, competing.Identity);
+        Assert.Equal("uncertain", competing.Status);
+
+        f.Provider.Remote = receiver;
+        ChangeResponse result = f.Service.ChangesObserve(cancel);
+
+        Assert.False(result.Ok);
+        bool confirmed = landed && !targetMoved;
+        Assert.Equal(confirmed ? "observed-success" : "uncertain", result.Status);
+        RecordEnvelope observation = f.Service.Session.Load().ById[result.Observation!.Id];
+        JsonElement observed = observation.Body.GetProperty("target");
+        Assert.Equal("push-head", observed.GetProperty("observation").GetString());
+        Assert.Equal(landed ? "present" : "absent", observed.GetProperty("state").GetString());
+        Assert.Equal(targetMoved ? Merged : Basis, observed.GetProperty("targetHead").GetString());
+        Assert.Equal(operation, f.Service.Session.Load().Chain(f.Current("change-push"))[0]);
+        if (!confirmed) Assert.Equal(stop.Identity, f.Service.ChangesPush(f.Push with { Head = Merged }).Identity);
+        if (targetMoved)
+        {
+            f.Adapter.TargetHead = Basis;
+            Assert.True(f.Service.ChangesObserve(new(operation, by)).Ok);
+        }
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AnUnsupportedReceiverDoesNotOfferApprovalOrCheckedResume()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        f.Adapter.ReviewedPushSupported = false;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        string by = f.Estate.OperatorId;
+
+        OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by).Held);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
+        Assert.Null(item.LocalPreviewAvailable);
+        Assert.EndsWith("--cancel <reason>", item.Clears, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", stop.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", stop.Message, StringComparison.Ordinal);
+        Assert.False(f.Service.ChangesObserve(new(operation, by) { Resume = true }).Ok);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public async Task ADesktopPushReviewAndDirectApprovalAgreeWhenTheStopIsCanceled()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        string by = f.Estate.OperatorId;
+        RecordEnvelope request = Assert.Single(f.Service.Session.Load().Current("operator-request"), record => record.Subject?.Id == operation);
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        using (f.Service.ForLocalSocketRequest())
+        using (f.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
+            Assert.NotNull((await f.Service.OperatorHeldReviewAsync(by, request.Id, token)).ExactReview);
+
+        Assert.True(f.Service.ChangesObserve(new(operation, by, "Cancel the unneeded topic push.")).Ok);
+        f.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("A canceled effect reached the signer.");
+        Assert.DoesNotContain(f.Service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+
+        using (f.Service.ForLocalSocketRequest())
+        using (f.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
+        {
+            OperatorActListResponse preview = await f.Service.OperatorHeldReviewAsync(by, request.Id, token);
+            Assert.Null(preview.ExactReview);
+            Assert.Contains("canceled", preview.Problem?.Message, StringComparison.Ordinal);
+        }
+        var done = f.Service.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash));
+        Assert.False(done.Ok);
+        Assert.Contains("canceled", done.Problem?.Message, StringComparison.Ordinal);
+        Assert.Empty(f.Service.Records("operator-request-close"));
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     [Fact]
     public void AResumedPushStillRefusesAnUnsuccessfulScanAndCanRetryBeforeDispatch()
     {
@@ -506,6 +612,27 @@ public sealed class StoppedChangesTests
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
+    [Fact]
+    public void ADirectPreparationRefusalInvalidatesAnApprovalEvenIfTheOldPinsReturn()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+        f.Adapter.BeforePrepare = () => throw new ProviderRefusedException("The reviewed target is unavailable.");
+
+        ChangeResponse refused = f.Service.ChangesObserve(resume);
+        Assert.Equal("known-failure", refused.Status);
+        f.Adapter.BeforePrepare = null;
+
+        ChangeResponse restored = f.Service.ChangesObserve(resume);
+        Assert.False(restored.Ok);
+        Assert.Contains("--cancel", restored.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     private static void AssertReplacedBeforeDispatch(Fixture f, ChangeResponse stop, ChangeResponse replacement)
     {
         Assert.StartsWith("operation.exposure", replacement.Problem?.Code, StringComparison.Ordinal);
@@ -539,7 +666,7 @@ public sealed class StoppedChangesTests
         else
         {
             Assert.Contains("could not be rendered", stop.Message, StringComparison.Ordinal);
-            Assert.Equal("unavailable", operation.Body.GetProperty("target").GetProperty("pushReview").GetString());
+            Assert.Equal("true", operation.Body.GetProperty("target").GetProperty("effectReviewUnavailable").GetString());
             f.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("Incomplete material reached the signer.");
             Assert.False(f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash)).Ok);
         }

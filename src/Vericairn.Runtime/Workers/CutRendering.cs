@@ -205,12 +205,22 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
         {
             if (history is { Problem: null } && history.Parents.ContainsKey(head) && RepositoryCommitCoverage.MatchesRepository(resource, history))
                 return history;
-            if (workspace is null || model.Manifest is not { } manifest) return null;
+            if (model.Manifest is not { } manifest) return null;
+            IEnumerable<IWorkspaceProvider> available = workspace is null
+                ? effectReviews?.Providers.Workspaces ?? [] : [workspace];
             IReadOnlyDictionary<string, string> clones = RepositoryClones.All(manifest.Estate);
             string? clone = model.Chain(resource).Reverse().Select(id => clones.GetValueOrDefault(id)).FirstOrDefault(Directory.Exists);
             if (clone is null) return null;
-            WorkspaceHistory local = workspace.CheckCommitHistory(clone, head);
-            return local is { Problem: null } && local.Parents.ContainsKey(head) && RepositoryCommitCoverage.MatchesRepository(resource, local) ? local : null;
+            WorkspaceHistory? match = null;
+            foreach (IWorkspaceProvider provider in available)
+            {
+                WorkspaceHistory local = provider.CheckCommitHistory(clone, head);
+                if (local.Problem is not null || !local.Parents.ContainsKey(head) || !RepositoryCommitCoverage.MatchesRepository(resource, local))
+                    continue;
+                if (match is not null) return null;
+                match = local;
+            }
+            return match;
         }
 
         JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();

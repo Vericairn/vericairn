@@ -119,7 +119,7 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
-    public void AReviewedPushDoesNotClaimThatItUpdatedAnAlreadyMovedTopic()
+    public void AReviewedPushLocksItsExpectedTopicAlongWithTheTarget()
     {
         (string worktree, string basis, string head) = StartWorktree();
         Git(worktree, "push", "--", remote, head + ":refs/heads/stand-in");
@@ -127,13 +127,112 @@ public sealed class LocalPushTests : IDisposable
         string destination = adapter.ResolveDestination(remote);
         PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
         Assert.Null(plan.RemoteHead);
+        int? concurrentExit = null;
+
+        adapter.Push(repository, destination, plan, new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree,
+            requireTargetFence: true, () =>
+            {
+                var move = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = remote, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                foreach (string argument in new[] { "update-ref", "refs/heads/work/change", head })
+                    move.ArgumentList.Add(argument);
+                concurrentExit = Run(move).ExitCode;
+            });
+
+        Assert.NotNull(concurrentExit);
+        Assert.NotEqual(0, concurrentExit.Value);
+        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+    }
+
+    [Fact]
+    public void AReviewedPushRefusesAReplacementRepositoryAtTheIdenticalAddress()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        string identity = adapter.IdentifyDestination(repository, destination);
+        string original = Path.Combine(directory, "original.git");
+        Directory.Move(remote, original);
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", original, destination);
+
+        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+        Assert.NotEqual(identity, adapter.IdentifyDestination(repository, destination));
+        Assert.Throws<ProviderRefusedException>(() => adapter.Observe(repository, destination, "main", identity));
+        int handoffs = 0;
+        Assert.Throws<PushPreparationChangedException>(() => adapter.PushReviewed(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, identity, () => handoffs++));
+        Assert.Equal(0, handoffs);
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+        Assert.Empty(Git(original, "for-each-ref", "refs/heads/work/change"));
+    }
+
+    [Fact]
+    public void AReviewedPushCannotUpdateItsTopicAfterTheReceivingFenceDies()
+    {
+        if (OperatingSystem.IsWindows()) return; // NTFS refuses removal while the lock handle is open.
+        (string worktree, _, string head) = StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        string targetLock = Path.Combine(destination, "refs", "heads", "main.lock");
+        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
+            {
+                Assert.True(File.Exists(targetLock));
+                File.Delete(targetLock);
+            }));
+
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+    }
+
+    [Fact]
+    public void AnUnavailableTargetAtFinalPreparationInvalidatesAReviewedPushWithoutHandoff()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        Git(remote, "update-ref", "-d", "refs/heads/main");
+
+        int handoffs = 0;
+        Assert.Throws<PushPreparationChangedException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => handoffs++));
+
+        Assert.Equal(0, handoffs);
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+    }
+
+    [Fact]
+    public void ReviewedLocalPushIsIneligibleWhenTheReceiverHasItsOwnReceivePolicy()
+    {
+        StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        Assert.True(adapter.SupportsReviewedPush(repository, destination));
+
+        Git(remote, "config", "receive.denyNonFastForwards", "true");
+
+        Assert.False(adapter.SupportsReviewedPush(repository, destination));
+    }
+
+    [Fact]
+    public void AReviewedLocalPushCannotIgnoreReceivePolicyAddedAtHandoff()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        Assert.True(adapter.SupportsReviewedPush(repository, destination, plan));
 
         Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
             new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true,
-            () => Git(remote, "update-ref", "refs/heads/work/change", head)));
+            () => File.WriteAllText(Path.Combine(destination, "hooks", "pre-receive"), "Receiver hook under installation\n")));
 
-        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
-        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
     }
 
     private string NewRemoteTarget(string basis) =>
