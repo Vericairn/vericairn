@@ -95,6 +95,8 @@ public sealed partial class EstateService
         RecordEnvelope[] closures = [.. Requests.Closures(model, request)];
         CutRendering? rendering = null;
         bool? previewAvailable = null;
+        string CompleteRead() => "The complete rendering exceeds Workbench's preview limit. On the runtime's desktop, run "
+            + $"vericairn operator act --review-request {request.Id} --device <device-id> --by {by} to read it.";
         if (disposition.Reconcile is { } reconcile)
         {
             reason = disposition.ReviewProblem ?? "The original effect may have taken effect. Reconcile its outcome by observation.";
@@ -108,7 +110,7 @@ public sealed partial class EstateService
             string previewDetail = previewAvailable switch
             {
                 true => "The exact recorded material is available on the runtime's desktop.",
-                false => "The complete recorded material exceeds Workbench's preview limit. Read it with 'vericairn operator review' on the runtime's desktop.",
+                false => CompleteRead(),
                 null => "Exact review unavailable. " + (provider.ReviewProblem(session.Home, session.Manifest.Estate, operation)
                     ?? "The complete rendering could not be verified from its pinned records and custody material."),
             };
@@ -129,7 +131,7 @@ public sealed partial class EstateService
         {
             previewAvailable = FitsDesktopPreview(rendering);
             reason = previewAvailable.Value ? "The exact approval material is available for review."
-                : "The complete rendering exceeds Workbench's preview limit. Read it with 'vericairn operator review' on the runtime's desktop.";
+                : CompleteRead();
             status = OperatorHeldItem.EffectReview;
             next = $"vericairn --embedded operator done {request.Id} --by {by} --expected {request.ComputedHash}";
         }

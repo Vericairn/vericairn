@@ -246,7 +246,12 @@ public sealed class OperatorActApiTests
             Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
             OperatorActListResponse preview = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, token);
             Assert.Equal(!tooLarge, preview.Ok);
-            if (tooLarge) Assert.Contains("exceeds Workbench's preview limit", preview.Problem?.Message, StringComparison.Ordinal);
+            if (tooLarge)
+            {
+                Assert.Contains("exceeds Workbench's preview limit", preview.Problem?.Message, StringComparison.Ordinal);
+                Assert.Contains($"vericairn operator act --review-request {stop.Request.Id} --device <device-id> --by {by}",
+                    preview.Problem?.Message, StringComparison.Ordinal);
+            }
 
             OperatorActListResponse complete = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token);
             Assert.True(complete.Ok, complete.Problem?.Message);
