@@ -86,7 +86,7 @@ internal sealed class ChangesGuardCommand : Command
         try
         {
             ProcessResult result = GitPushGuardHooks.RunSavedHook(directory, shim, input, root, repository, remoteName, address,
-                context.CancellationToken);
+                cancellationToken: context.CancellationToken);
             if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: int code })
                 return Refuse(context, json, "guard.unavailable", "The saved pre-push hook " + result.Description + ".");
             context.Output.Write(result.StandardOutput);

@@ -193,7 +193,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
 
     private static GitPushGuardHooks.Finding UnboundGuard(string path, int identities) => identities > 1
         ? new("unavailable", "the clone inventory has conflicting checkout identities")
-        : new(Directory.Exists(path) ? "missing" : "unavailable", "the clone inventory has no verified checkout identity. Enroll the original clone with changes guard --install.");
+        : new(Directory.Exists(path) ? "missing" : "unavailable", "the clone inventory has no verified checkout identity. Enroll a verified clone at a new root.");
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {

@@ -7,13 +7,16 @@
 > From 0.9.7, `sources clone` installs the pre-push guard. Install it in a further
 > matching checkout with `changes guard --install <path>`. If the existing hook
 > is an executable regular file and the backup name is free, `--keep-existing`
-> preserves it and runs it after the guard passes. `doctor` reports coverage for
+> preserves it and runs it after the guard passes. Retained hooks on macOS and
+> Linux require a native executable. `doctor` reports coverage for
 > registered and additional clones. `doctor --repair-guard` updates the launcher
 > path in a verified shim with the current contract. Older formats require manual
-> recovery. Use `changes guard --remove <path>` with the recorded clone path to
-> restore its saved hook in a verified live clone or clear a missing additional
-> clone's inventory entry. A displaced path or stranded backup stays tracked for
-> recovery. A checked push from a linked worktree requires the registered clone's
+> recovery. Use `changes guard --remove <path>` with the recorded clone root or
+> a verified system alias. Removal verifies the checkout and its Git
+> administration before restoring a saved hook. It can also clear a missing
+> additional clone's inventory entry. Redirected or unreadable entries and
+> entries with a stranded backup stay tracked for recovery. A checked push from
+> a linked worktree requires the registered clone's
 > executable guard to be effective there and bound to the estate and repository.
 > See [The pre-push guard](changes.md#the-pre-push-guard-097).
 

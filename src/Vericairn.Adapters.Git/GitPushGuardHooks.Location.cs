@@ -23,9 +23,18 @@ internal static partial class GitPushGuardHooks
 
     internal static Location Locate(string path)
     {
+        return LocateSelected(() => CheckoutContaining(WorkspacePaths.Canonical(path)));
+    }
+
+    // Inventory callers select a spelling before they consult Git. Opening a parent checkout
+    // or resolving an arbitrary link here would invalidate that selection.
+    internal static Location LocateExact(string root) => LocateSelected(() => root);
+
+    private static Location LocateSelected(Func<string> select)
+    {
         try
         {
-            string root = CheckoutContaining(WorkspacePaths.Canonical(path));
+            string root = select();
             using OpenedDirectory checkout = OpenUnredirectedRoot(root, windowsRelativeEntries: true);
             using OpenedDirectory administration = checkout.OpenDirectory(".git");
             using GitHardening isolated = GitHardening.Create();

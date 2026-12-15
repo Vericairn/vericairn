@@ -1466,9 +1466,6 @@ public sealed class ChangesFlowTests
         public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
             Assert.Equal(Worktree, directory);
 
-        public string GuardRemote(string directory, string expectedRemote, string hookAddress) => expectedRemote == hookAddress
-            ? expectedRemote : throw new GuardRefusedException("guard.remote", "The remote does not match the repository resource.");
-
         public string ObserveDefaultBranch(string directory, string remote)
         {
             GuardDefaultReads++;

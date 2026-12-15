@@ -9,36 +9,6 @@ namespace Vericairn.Adapters.Git;
 public sealed partial class GitPushAdapter
 {
     /// <inheritdoc />
-    string IPushGuardAdapter.GuardRemote(string directory, string expectedRemote, string hookAddress)
-    {
-        // Compare the full local path when the selected provider uses a local repository, as in headless tests.
-        if (Path.IsPathFullyQualified(expectedRemote) && RepositoryAddress.IsLocal(expectedRemote)
-            && RepositoryAddress.IsLocal(hookAddress))
-        {
-            try
-            {
-                string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(hookAddress, directory));
-                if (path == Path.TrimEndingDirectorySeparator(Path.GetFullPath(expectedRemote))) return path;
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-            {
-                throw WrongGuardRemote();
-            }
-        }
-
-        // A repository can be recorded directly by an HTTPS address.
-        const string httpsPrefix = "https://";
-        if (expectedRemote == hookAddress && expectedRemote.StartsWith(httpsPrefix, StringComparison.OrdinalIgnoreCase)
-            && RepositoryAddress.IsNetwork(expectedRemote))
-            return httpsPrefix + expectedRemote[httpsPrefix.Length..];
-
-        throw WrongGuardRemote();
-    }
-
-    private static GuardRefusedException WrongGuardRemote() =>
-        new("guard.remote", "The push address does not name the registered repository. Push to its declared remote.");
-
-    /// <inheritdoc />
     string IPushGuardAdapter.ObserveDefaultBranch(string directory, string remote)
     {
         ProcessResult result = Remote(remote, null, ["ls-remote", "--symref", "--", remote, "HEAD"], allowSsh: true);

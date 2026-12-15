@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+
 namespace Vericairn.Records.Types;
 
 /// <summary>A repository, service, storage or account the estate uses.</summary>
@@ -61,6 +63,25 @@ public sealed class ResourceType : IRecordType
         body.Enum("visibility", true, "public", "private", "n/a");
         body.Text("notes", false, 4000);
         body.NoOtherKeys();
+    }
+
+    // Preserve the version 3 record format's duplicate checks independently of the installed providers.
+    internal static IEnumerable<(string Kind, string Identity)> CheckedRepositoryLocationKeys(JsonElement location)
+    {
+        bool hasRemote = location.TryGetProperty("github", out _) || location.TryGetProperty("url", out _);
+        foreach (JsonProperty item in location.EnumerateObject())
+        {
+            if (item.Value.ValueKind != JsonValueKind.String
+                || item.Name is not ("github" or "url") && (hasRemote || !item.NameEquals("rootCommit"))) continue;
+            string value = item.Value.GetString()!;
+            string identity = item.Name switch
+            {
+                "github" => value.ToLowerInvariant(),
+                "url" when Uri.TryCreate(value, UriKind.Absolute, out Uri? url) => url.AbsoluteUri,
+                _ => value,
+            };
+            yield return (item.Name, identity);
+        }
     }
 
     /// <summary>The code of a repository change by an author without the operator role or the 'administer' scope.</summary>

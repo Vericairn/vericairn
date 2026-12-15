@@ -31,21 +31,17 @@ public sealed partial class EstateService
             || !model.IsCurrent(resource))
             throw new GuardRefusedException("guard.remote", "The hook's repository resource is unavailable. Check the registration with vericairn doctor.");
 
-        JsonElement location = GuardLocation(resource);
-        GuardDestination[] destinations = [.. Providers.GuardDestinationProviders
-            .Select(candidate => (Provider: candidate, Location: candidate.GuardDestination(location)))
-            .Where(match => match.Location is not null)
-            .Select(match => new GuardDestination(match.Provider, match.Location!))];
-        ChangeConfiguration? declaration = GuardDeclaration(model, resource, destinations);
-        (string expected, IGuardDestinationProvider? provider) = declaration is null
-            ? UndeclaredGuardRemote(location, destinations)
-            : (declaration.Provider.PushRemote(declaration.Destination), declaration.Provider as IGuardDestinationProvider);
+        GuardDeclaration? declaration = FindGuardDeclaration(model, resource);
+        (GuardDestination expected, IGuardDestinationProvider provider) = declaration is null
+            ? UndeclaredGuardRemote(GuardLocation(resource))
+            : (declaration.Destination, declaration.Provider);
         IPushGuardAdapter adapter = Providers.PushAdapter as IPushGuardAdapter
             ?? throw new GuardRefusedException("guard.unavailable", "The checked push adapter is unavailable.");
-        string remote = provider?.MatchGuardAddress(expected, address) ?? adapter.GuardRemote(directory, expected, address);
+        string remote = provider.MatchGuardAddress(expected.Address, address)
+            ?? throw new GuardRefusedException("guard.remote", "The push address does not name the registered repository. Push to its declared remote.");
         if (updates.Count == 0) return [];
-        string target = declaration?.Target ?? adapter.ObserveDefaultBranch(directory, remote);
-        string destination = declaration?.Destination ?? expected;
+        string target = declaration?.Entry.Target ?? adapter.ObserveDefaultBranch(directory, remote);
+        string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
         RecordEnvelope disclosureRepository = declaration?.Repository is { } declared
             && EstateModel.BodyString(declared, "visibility") == "public" ? declared : resource;
@@ -108,11 +104,13 @@ public sealed partial class EstateService
         return warnings;
     }
 
-    private sealed record GuardDestination(IGuardDestinationProvider Provider, GuardRepositoryLocation Location);
+    private sealed record GuardDeclaration(RecordEnvelope Product, RecordEnvelope Repository, ProductChangeDeclaration Entry,
+        IGuardDestinationProvider Provider, GuardDestination Destination);
 
-    private ChangeConfiguration? GuardDeclaration(EstateModel model, RecordEnvelope resource, IReadOnlyList<GuardDestination> destinations)
+    private GuardDeclaration? FindGuardDeclaration(EstateModel model, RecordEnvelope resource)
     {
-        (RecordEnvelope Product, ProductChangeDeclaration Entry)? selected = null;
+        GuardDeclaration? selected = null;
+        JsonElement location = GuardLocation(resource);
         foreach (RecordEnvelope product in model.Current("product"))
         {
             IReadOnlyList<ProductChangeDeclaration> entries = ProductChanges.Read(product.Body)
@@ -121,27 +119,30 @@ public sealed partial class EstateService
             {
                 if (!model.ById.TryGetValue(entry.Repository, out RecordEnvelope? declared))
                     throw new GuardRefusedException("guard.unavailable", "A checked-change declaration names an unavailable repository.");
-                bool sameResource = ProductChanges.RepositoryKeys(model, resource, entry.Provider)
-                    .Intersect(ProductChanges.RepositoryKeys(model, declared, entry.Provider)).Any();
-                if (!sameResource && !destinations.Any(match => match.Location.Identity == match.Provider.GuardDestination(GuardLocation(declared))?.Identity))
+                IGuardDestinationProvider provider = Providers.GuardDestination(entry.Provider)
+                    ?? throw new GuardRefusedException("guard.unavailable", "A checked-change declaration names a provider without an installed guard destination capability.");
+                JsonElement declaredLocation = GuardLocation(declared);
+                if (model.Latest(declared).Id != resource.Id && !provider.LocationsMatch(location, declaredLocation))
                     continue;
                 if (selected is not null)
                     throw new GuardRefusedException("guard.unavailable", "More than one declaration applies to this repository. Resolve the declaration conflict and retry.");
-                selected = (product, entry);
+                if (declared.Type != "resource" || EstateModel.BodyString(declared, "kind") != "repository" || !model.IsCurrent(declared))
+                    throw new GuardRefusedException("guard.unavailable", "The declared repository resource is unavailable or superseded.");
+                if (provider.Resolve(declaredLocation) is not { DeclarationKey: not null } destination)
+                    throw new GuardRefusedException("guard.remote", "The declared provider cannot identify a destination from this repository resource.");
+                selected = new(product, declared, entry, provider, destination);
             }
         }
-        return selected is { } entryMatch
-            ? ChangeConfigurationFor(model, entryMatch.Product.Id, entryMatch.Entry.Key, currentDeclaration: true)
-            : null;
+        return selected;
     }
 
-    private static (string Address, IGuardDestinationProvider? Provider) UndeclaredGuardRemote(JsonElement location,
-        IReadOnlyList<GuardDestination> destinations)
+    private (GuardDestination Destination, IGuardDestinationProvider Provider) UndeclaredGuardRemote(JsonElement location)
     {
-        if (destinations.Count > 1)
+        var matches = Providers.GuardDestinationProviders.Select(provider => (Destination: provider.Resolve(location), Provider: provider))
+            .Where(match => match.Destination is not null).ToArray();
+        if (matches.Length > 1)
             throw new GuardRefusedException("guard.remote", "More than one provider identifies the repository. Declare its provider before pushing.");
-        if (destinations.Count == 1) return (destinations[0].Location.Address, destinations[0].Provider);
-        if (ChangeText(location, "url") is string url) return (url, null);
+        if (matches.Length == 1) return (matches[0].Destination!, matches[0].Provider);
         throw new GuardRefusedException("guard.remote", "The repository resource has no usable network address. Record its location before pushing.");
     }
 

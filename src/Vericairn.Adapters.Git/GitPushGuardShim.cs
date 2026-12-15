@@ -16,6 +16,7 @@ internal static class GitPushGuardShim
     internal const string Hook = "pre-push";
     internal const string Previous = "pre-push.before-vericairn";
     private const string ContractPrefix = "#!/bin/sh\n# vericairn push guard contract ";
+    private const string WindowsConversion = "export MSYS2_ARG_CONV_EXCL='*'\n";
     private static readonly string Header = FormattableString.Invariant($"{ContractPrefix}{Contract}\n# ");
     private const UnixFileMode Executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
@@ -42,7 +43,7 @@ internal static class GitPushGuardShim
         string? savedHookIdentity)
         => Render(new(commandLine.ToArray(), Path.TrimEndingDirectorySeparator(Path.GetFullPath(estate)), repository, cloneIdentity, savedHookIdentity));
 
-    private static byte[] Render(Binding binding)
+    private static byte[] Render(Binding binding, bool legacyUnixLauncherEnvironment = false)
     {
         if (binding.Command is not { Length: 1 or 2 } || binding.Command.Any(p => !Absolute(p))
             || binding.Estate is not null && !Absolute(binding.Estate)
@@ -55,7 +56,7 @@ internal static class GitPushGuardShim
         string mode = binding.Estate is null ? " --workspace" : $" --estate {QuotePath(binding.Estate)} --repository {Quote(binding.Repository!)}";
         string invocation = $"{launcher} changes guard{mode} -- \"$@\"";
         string script = Header + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n"
-            + "export MSYS2_ARG_CONV_EXCL='*'\n"
+            + (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment ? WindowsConversion : string.Empty)
             + $"if [ ! -f {QuotePath(binding.Command[0])} ]; then\n"
             + "    printf '%s\\n' 'guard.unavailable: the installed command line is missing. Run vericairn doctor --repair-guard.' >&2\n"
             + "    exit 1\nfi\n";
@@ -96,13 +97,18 @@ internal static class GitPushGuardShim
         {
             Binding? binding = JsonSerializer.Deserialize<Binding>(Convert.FromBase64String(text[Header.Length..end]));
             return binding is not null && (binding.Estate is null) == (binding.Repository is null)
-                && bytes.AsSpan().SequenceEqual(Render(binding)) ? binding : null;
+                && (bytes.AsSpan().SequenceEqual(Render(binding))
+                    || !OperatingSystem.IsWindows() && bytes.AsSpan().SequenceEqual(Render(binding, legacyUnixLauncherEnvironment: true)))
+                ? binding : null;
         }
         catch (Exception exception) when (exception is JsonException or FormatException or ArgumentException)
         {
             return null;
         }
     }
+
+    internal static bool LegacyUnixLauncherEnvironment(byte[] bytes)
+        => !OperatingSystem.IsWindows() && Encoding.UTF8.GetString(bytes).Contains('\n' + WindowsConversion, StringComparison.Ordinal);
 
     internal static bool OlderContract(byte[] bytes)
     {
@@ -124,21 +130,23 @@ internal static class GitPushGuardShim
     internal static string Publish(RegularFileHandle.OpenedDirectory directory, string leaf, byte[] bytes, bool overwrite)
     {
         string temporary = TemporaryName();
+        string? identity = null;
         try
         {
-            string identity;
             using (var stream = new FileStream(directory.CreateFile(temporary, Executable, exactMode: true), FileAccess.Write))
             {
+                identity = RegularFileHandle.Identity(stream.SafeFileHandle);
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
-                identity = RegularFileHandle.Identity(stream.SafeFileHandle);
             }
-            directory.Move(temporary, directory, leaf, overwrite);
-            return identity;
+            directory.Move(temporary, directory, leaf, overwrite, sourceIdentity: identity);
+            string published = identity;
+            identity = null;
+            return published;
         }
         finally
         {
-            directory.Remove(temporary);
+            if (identity is not null && directory.HasEntry(temporary)) directory.Remove(temporary, identity);
         }
     }
 

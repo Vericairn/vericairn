@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
-using Vericairn.Providers.GitHub;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
@@ -63,14 +64,13 @@ public sealed class GuardJudgmentTests
     }
 
     [Theory]
-    [InlineData("https://github.com/Example/tools.git")]
-    [InlineData("git@github.com:Example/tools.git")]
+    [InlineData("https://github.com/Example/cover.git")]
+    [InlineData("git@github.com:Example/cover.git")]
     public void AnUndeclaredNamedRepositoryUsesItsInstalledDestinationProvider(string remote)
     {
         using var f = new Fixture();
-        f.Service.Providers.Register(new GitHubPullRequestProvider());
         string repository = f.Estate.Add("resource", f.Estate.OperatorId, """
-            {"kind":"repository","name":"Tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}
+            {"kind":"repository","name":"Book cover","role":"Source","location":{"github":"Example/cover"},"visibility":"private"}
             """).Id;
         f.Adapter.GuardDefaultBranch = "integration";
 
@@ -89,7 +89,6 @@ public sealed class GuardJudgmentTests
     public void ASecondResourceForTheSameGitHubDestinationStillUsesTheDeclaredTarget()
     {
         using var f = new Fixture();
-        f.Service.Providers.Register(new GitHubPullRequestProvider());
         string repository = f.Estate.Add("resource", f.Estate.OperatorId, """
             {"kind":"repository","name":"Widget URL","role":"Source","location":{"url":"https://github.com/Example/widget.git"},"visibility":"private"}
             """).Id;
@@ -97,6 +96,54 @@ public sealed class GuardJudgmentTests
         var refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("main"), repository));
         Assert.Equal("guard.target", refused.Code);
         Assert.Equal(0, f.Adapter.GuardDefaultReads);
+    }
+
+    [Fact]
+    public void ADeclaredBookEditionUsesItsTargetThroughAnAliasWithoutAPullRequestProvider()
+    {
+        using var f = new Fixture();
+        const string recorded = "https://press.example.invalid/books/first";
+        const string alias = "https://press.example.invalid/edition/first";
+        string resource = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+            {"kind":"repository","name":"Book destination","role":"Publication","location":{"url":"{{recorded}}"},"visibility":"private"}
+            """).Id;
+        string aliasResource = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+            {"kind":"repository","name":"Book edition","role":"Publication","location":{"url":"{{alias}}"},"visibility":"private"}
+            """).Id;
+        JsonObject entry = f.Entry("code");
+        entry["repository"] = resource;
+        entry["provider"] = "book-editions";
+        entry["target"] = "release";
+        f.Declare(f.Product, entry);
+        Assert.True(f.Service.Providers.RegisterIfAbsent(new BookGuardDestination()));
+        Assert.Null(f.Service.Providers.PullRequests("book-editions"));
+        f.Adapter.GuardDefaultBranch = "unrelated";
+
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("release"), aliasResource, alias)).Code);
+        Assert.Empty(Judge(f, Update("draft"), aliasResource, alias));
+        Assert.Equal("guard.remote", Assert.Throws<GuardRefusedException>(
+            () => Judge(f, Update("draft"), aliasResource, "https://press.example.invalid/books/another")).Code);
+        Assert.Equal(0, f.Adapter.GuardDefaultReads);
+    }
+
+    private sealed class BookGuardDestination : IGuardDestinationProvider
+    {
+        private const string Recorded = "https://press.example.invalid/books/first";
+        private const string Alias = "https://press.example.invalid/edition/first";
+
+        public string Provider => "book-editions";
+
+        public GuardDestination? Resolve(JsonElement location) =>
+            SoftwareGuardDestinations.Text(location, "url") is Recorded or Alias ? new(Recorded, "first") : null;
+
+        public bool LocationsMatch(JsonElement first, JsonElement second) =>
+            Resolve(first) is { } resolved && resolved == Resolve(second);
+
+        public bool MatchesSource(JsonElement location, string identity, string? address) =>
+            Resolve(location) is not null && address is Recorded or Alias;
+
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) =>
+            expectedAddress == Recorded && suppliedAddress is Recorded or Alias ? Recorded : null;
     }
 
     [Fact]
@@ -187,10 +234,31 @@ public sealed class GuardJudgmentTests
     private static string Update(string branch, string? head = null, string? remoteHead = null) =>
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";
 
+    // The fixture host only serves the widget and tools repositories that its checked changes configure.
+    private sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
+    {
+        private readonly GitHubGuardDestination names = new();
+
+        public string Provider => provider.Provider;
+
+        public GuardDestination? Resolve(JsonElement location) => names.Resolve(location)?.DeclarationKey is { } destination
+            && destination is "Example/widget" or "Example/tools"
+            ? new(provider.PushRemote(destination), destination) : null;
+
+        public bool LocationsMatch(JsonElement first, JsonElement second) => Resolve(second) is not null && names.LocationsMatch(first, second);
+
+        public bool MatchesSource(JsonElement location, string identity, string? address) => names.MatchesSource(location, identity, address);
+
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) =>
+            expectedAddress == suppliedAddress ? expectedAddress : null;
+    }
+
     private static IReadOnlyList<string> Judge(Fixture fixture, string updates, string? repository = null, string? remote = null)
     {
         repository ??= fixture.Entry("code")["repository"]!.GetValue<string>();
         remote ??= fixture.Provider.PushRemote("Example/widget");
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        fixture.Service.Providers.RegisterIfAbsent(new MemoryGuardDestination(fixture.Provider));
         using EstateService readOnly = EstateService.OpenReadOnly(fixture.Estate.Root);
         readOnly.Providers = fixture.Service.Providers;
         using var input = new StringReader(updates);

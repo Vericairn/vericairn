@@ -90,20 +90,16 @@ internal sealed class SourceOperations(CommandContext context)
     /// <summary>Registers this machine's clone of an adopted repository, for the sources that read it, such as living documents of other repositories; nothing is recorded.</summary>
     public int SourcesClone(string root, string resourceId, string path, string? boundary, bool keepExisting, bool json)
     {
-        RepositoryObservation observation;
-        GitPushGuardHooks.Location location;
+        ISourceAdapter adapter;
         try
         {
-            ISourceAdapter adapter = CommandProviders.Git(context, out int failure)
+            adapter = CommandProviders.Git(context, out _)
                 ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
-            try { location = GitPushGuardHooks.Locate(path); }
-            catch (ProviderRefusedException)
+            if (!IsEstate(root))
             {
-                // Preserve the source boundary's more specific refusal if the path also fails source inspection.
                 _ = InspectClone(adapter, path, boundary);
-                throw;
+                return context.Fail(NotAnEstate(root));
             }
-            observation = InspectClone(adapter, location.Root, boundary);
         }
         catch (ProviderRefusedException exception)
         {
@@ -118,14 +114,19 @@ internal sealed class SourceOperations(CommandContext context)
                 return context.Fail($"No current resource has id {resourceId}.");
             }
 
-            if (!GuardManagement.Matches(resource, observation))
-                return context.Fail($"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs.");
-
             string estate = api.Health().Estate;
             string original = GuardManagement.Original(api, resource);
+            RepositoryObservation observation;
             try
             {
-                GuardManagement.InstallGuard(estate, root, original, path, location, keepExisting, inventory =>
+                using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
+                GitPushGuardHooks.Location location = GuardManagement.LocateEnrollment(inventory, path,
+                    () => _ = InspectClone(adapter, path, boundary));
+                observation = InspectClone(adapter, location.Root, boundary);
+                if (!GuardManagement.Matches(ProviderRegistry.Current, resource, observation))
+                    return context.Fail($"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs.");
+
+                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, () =>
                 {
                     if (RepositoryClones.Find(estate, resource.Id) is null)
                         RepositoryBaselines.Remember(estate, observation);

@@ -3,12 +3,10 @@
 
 using System.Text.Json;
 using Vericairn.Adapters.Git;
-using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
-using Vericairn.Runtime.Workers;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -16,63 +14,68 @@ namespace Vericairn.Cli;
 /// <summary>Maintains a machine's hooks and clone inventory without authoring an estate record.</summary>
 internal sealed class GuardManagement(CommandContext context)
 {
-    private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
     internal static IReadOnlyList<string> CommandLine() => GitPushGuardShim.CommandLine(typeof(CommandContext).Assembly);
 
     internal int Install(string root, string? resourceId, string path, bool keepExisting, bool json) => Run(json, () =>
     {
         ISourceAdapter adapter = CommandProviders.Git(context, out _) ?? throw new ProviderRefusedException("guard.unavailable: the Git adapter is unavailable.");
-        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(path);
-        RepositoryObservation observation = adapter.Inspect(location.Root);
         return context.WithApi(root, api =>
         {
+            using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(api.Health().Estate);
+            GitPushGuardHooks.Location location = LocateEnrollment(inventory, path);
+            RepositoryObservation observation = adapter.Inspect(location.Root);
             RecordResponse[] matches = resourceId is null
-                ? api.Records("resource").Where(resource => Matches(resource, observation)).ToArray()
-                : NamedResource(api, resourceId) is { } named && Matches(named, observation) ? [named] : [];
+                ? api.Records("resource").Where(resource => Matches(ProviderRegistry.Current, resource, observation)).ToArray()
+                : NamedResource(api, resourceId) is { } named && Matches(ProviderRegistry.Current, named, observation) ? [named] : [];
             if (matches.Length != 1)
                 return Failure(json, "guard.remote", matches.Length == 0 ? "The working tree does not match a current repository resource."
                     : "Several repository resources match this working tree. Specify a repository resource ID.");
             string current = matches[0].Id;
             string repository = Original(api, matches[0]);
-            InstallGuard(api.Health().Estate, root, repository, path, location, keepExisting, inventory =>
+            bool registered = RecordedClones(path, inventory.Known()).Any(clone => clone.Registered && clone.Repository == current);
+            InstallGuard(inventory, root, repository, location, keepExisting, () =>
             {
-                if (inventory.Known().Any(clone => clone.Registered && clone.Repository == current && Paths.Equals(clone.Path, location.Root)))
+                if (registered)
                     inventory.Register(current, location.Root, repository, location.Identity);
             });
             return Report(json, "installed", repository, location.Root);
         }, readOnly: true);
     });
 
-    internal static void InstallGuard(string estate, string root, string repository, string path, GitPushGuardHooks.Location location,
-        bool keepExisting, Action<RepositoryClones.Inventory>? publish = null)
+    internal static GitPushGuardHooks.Location LocateEnrollment(RepositoryClones.Inventory inventory, string path, Action? inspectUntracked = null)
     {
-        using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
-        string requested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (inventory.Known().Any(clone => (Paths.Equals(clone.Path, requested) || Paths.Equals(clone.Path, location.Root))
-            && clone.Identity is not null && clone.Identity != location.Identity))
-            throw StaleClone();
+        RepositoryClones.KnownClone[] recorded = RecordedClones(path, inventory.Known());
+        GitPushGuardHooks.Location location;
+        try { location = GitPushGuardHooks.LocateExact(SystemAliases(recorded.FirstOrDefault()?.Path ?? path)); }
+        catch (ProviderRefusedException exception)
+        {
+            if (recorded.Length != 0) throw StaleClone(exception);
+            // The source boundary may have a more specific refusal for a new checkout.
+            inspectUntracked?.Invoke();
+            throw;
+        }
+        if (recorded.Length != 0)
+        {
+            string[] identities = recorded.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            if (identities.Length != 1 || identities[0] != location.Identity) throw StaleClone();
+        }
+        return location;
+    }
 
+    internal static void InstallGuard(RepositoryClones.Inventory inventory, string root, string repository, GitPushGuardHooks.Location location,
+        bool keepExisting, Action publish)
+    {
         IReadOnlyList<string> command = CommandLine();
         GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting);
         inventory.TrackGuard(repository, location.Root, location.Identity);
-        GitPushGuardHooks.Install(location, root, repository, command, keepExisting, publish is null ? null : () => publish(inventory));
+        GitPushGuardHooks.Install(location, root, repository, command, keepExisting, publish);
     }
 
     internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
     {
         string estate = api.Health().Estate;
         using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
-        IReadOnlyList<RepositoryClones.KnownClone> known = inventory.Known();
-        string clonePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (!known.Any(clone => Paths.Equals(clone.Path, clonePath)))
-        {
-            clonePath = CanonicalRemovalPath(clonePath);
-            if (!known.Any(clone => Paths.Equals(clone.Path, clonePath)))
-                clonePath = GitPushGuardHooks.Locate(clonePath).Root;
-        }
-
-        var matches = known.Where(clone => Paths.Equals(clone.Path, clonePath))
+        var matches = RecordedClones(path, inventory.Known())
             .Select(clone => (Clone: clone, Repository: api.Record(clone.Repository) is { Type: "resource" } row ? Original(api, row) : clone.Repository))
             .ToArray();
         string[] repositories = matches.Select(match => match.Repository).Distinct(StringComparer.Ordinal).ToArray();
@@ -84,14 +87,15 @@ internal sealed class GuardManagement(CommandContext context)
 
         // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
         RepositoryClones.KnownClone[] selected = matches.Where(match => match.Repository == repository).Select(match => match.Clone).ToArray();
-        clonePath = selected[0].Path;
-        if (RecordedPathExists(clonePath))
+        string clonePath = selected[0].Path;
+        string checkout = SystemAliases(clonePath);
+        if (RecordedPathExists(checkout))
         {
             GitPushGuardHooks.Location location;
-            try { location = GitPushGuardHooks.Locate(clonePath); }
+            try { location = GitPushGuardHooks.LocateExact(checkout); }
             catch (ProviderRefusedException exception) { throw StaleClone(exception); }
             string[] identities = selected.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            if (identities.Length != 1 || identities[0] != location.Identity || !Paths.Equals(location.Root, clonePath))
+            if (identities.Length != 1 || identities[0] != location.Identity)
                 throw StaleClone();
             GitPushGuardHooks.Remove(location, root, repository);
         }
@@ -114,6 +118,9 @@ internal sealed class GuardManagement(CommandContext context)
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             if (Path.Exists(path)) throw StaleClone(exception);
+            // Windows can report a non-directory component as a missing directory.
+            for (string? ancestor = Path.GetDirectoryName(path); ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+                if (File.Exists(ancestor)) throw StaleClone(exception);
             return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { throw StaleClone(exception); }
@@ -125,34 +132,76 @@ internal sealed class GuardManagement(CommandContext context)
         return cause is null ? new(detail) : new(detail, cause);
     }
 
-    private static string CanonicalRemovalPath(string path)
+    private static RepositoryClones.KnownClone[] RecordedClones(string path, IReadOnlyList<RepositoryClones.KnownClone> known)
     {
-        // Installation records the physical root. A deleted clone's surviving ancestors can still resolve path aliases.
-        for (string? ancestor = path; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
-        {
-            if (!Directory.Exists(ancestor)) continue;
-            try
-            {
-                string canonical = Path.GetFullPath(Path.GetRelativePath(ancestor, path), WorkspacePaths.Canonical(ancestor));
-                return Path.TrimEndingDirectorySeparator(canonical);
-            }
-            catch (ProviderRefusedException) { }
-        }
-        return path;
+        string full = FullPath(path);
+        RepositoryClones.KnownClone[] exact = known.Where(clone => FullPath(clone.Path) == full).ToArray();
+        if (exact.Length != 0 || known.Count == 0) return exact;
+
+        string key = SystemAliases(full);
+        RepositoryClones.KnownClone[] aliases = known.Where(clone => SystemAliases(clone.Path) == key).ToArray();
+        if (aliases.Select(clone => FullPath(clone.Path)).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            throw StaleClone();
+        return aliases;
     }
 
-    internal static bool Matches(RecordResponse resource, RepositoryObservation observation)
+    private static string SystemAliases(string path)
+    {
+        string full = FullPath(path);
+        if (OperatingSystem.IsMacOS() && (full is "/tmp" or "/var"
+            || full.StartsWith("/tmp/", StringComparison.Ordinal) || full.StartsWith("/var/", StringComparison.Ordinal)))
+            return RegularFileHandle.ResolveMacSystemAlias(full);
+        if (!OperatingSystem.IsWindows()) return full;
+
+        // Windows can expand an 8.3 name using a handle opened without traversing reparse points.
+        // An entry that redirects the walk can supply only its own name.
+        string volume = Path.GetPathRoot(full)!;
+        for (string? ancestor = full; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+        {
+            try
+            {
+                using var opened = RegularFileHandle.OpenUnredirectedRoot(ancestor, windowsRelativeEntries: true);
+                string? physical = opened.PhysicalPath();
+                string? longPath = physical switch
+                {
+                    not null when physical.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) => @"\\" + physical[8..],
+                    not null when physical.StartsWith(@"\\?\", StringComparison.Ordinal) => physical[4..],
+                    _ => null,
+                };
+                if (longPath is null || !string.Equals(volume, Path.GetPathRoot(longPath), StringComparison.OrdinalIgnoreCase)) return full;
+                string remainder = full[ancestor.Length..].TrimStart(Path.DirectorySeparatorChar);
+                if (remainder.Length != 0)
+                {
+                    int separator = remainder.IndexOf(Path.DirectorySeparatorChar);
+                    string leaf = separator < 0 ? remainder : remainder[..separator];
+                    try
+                    {
+                        if (opened.WindowsEntryName(leaf) is { } expanded)
+                            remainder = separator < 0 ? expanded : expanded + remainder[separator..];
+                    }
+                    catch (IOException) { }
+                }
+                return FullPath(Path.Combine(longPath, remainder));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+        return full;
+    }
+
+    private static string FullPath(string path)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        return OperatingSystem.IsWindows() && full.Length >= 2 && full[1] == ':'
+            ? char.ToUpperInvariant(full[0]) + full[1..] : full;
+    }
+
+    internal static bool Matches(ProviderRegistry registry, RecordResponse resource, RepositoryObservation observation)
     {
         if (resource.Type != "resource" || !resource.Current) return false;
         if (resource.Envelope.ValueKind != JsonValueKind.Object || !resource.Envelope.TryGetProperty("body", out JsonElement body)
             || body.ValueKind != JsonValueKind.Object || Text(body, "kind") != "repository"
             || !body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object) return false;
-        string? rootCommit = Text(location, "rootCommit");
-        string? github = Text(location, "github");
-        if (rootCommit is not null) return rootCommit == observation.RootCommit;
-        if (github is not null) return string.Equals(SourceAdoption.GitHubRepository(observation.Remote), github, StringComparison.OrdinalIgnoreCase);
-        return observation.Remote is string observed && observed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            && RepositoryAddress.IsNetwork(observed) && string.Equals(observed, Text(location, "url"), StringComparison.Ordinal);
+        return registry.GuardDestinationProviders.Any(provider => provider.MatchesSource(location, observation.RootCommit, observation.Remote));
     }
 
     private static string? Text(JsonElement body, string name)

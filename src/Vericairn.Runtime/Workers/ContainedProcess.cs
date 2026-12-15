@@ -73,6 +73,15 @@ internal sealed class ContainedProcess
         return StartUnix(info, program);
     }
 
+    // The caller verifies the absolute executable path and owns the input handle until launch completes.
+    // Forward the inherited environment unchanged for a program picked by the caller, outside harness discovery.
+    internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, string argumentZero, SafeFileHandle input)
+    {
+        if (OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
+            throw new ArgumentException("A verified Unix program needs an absolute path.", nameof(info));
+        return StartUnix(info, info.FileName, argumentZero, input);
+    }
+
     /// <summary>
     /// The application name and command line a Windows start of <paramref name="program"/>, a resolved absolute path, passes to
     /// CreateProcessW. A program is its own application name, so nothing is searched for, and the command line is its path and its
@@ -451,7 +460,7 @@ internal sealed class ContainedProcess
     // posix_spawn installs the group and redirections atomically, before the executable runs. addchdir_np is supplied by both
     // macOS and Linux's libc; there is no shell, fork of the managed runtime, or dependency on a setsid utility. The program is an
     // absolute path, so posix_spawnp searches no directory; it stays posix_spawnp so nothing else about the start changes.
-    private static ContainedProcess StartUnix(ProcessStartInfo info, string program)
+    private static ContainedProcess StartUnix(ProcessStartInfo info, string program, string? argumentZero = null, SafeFileHandle? input = null)
     {
         VerifyUnixHost(Environment.ProcessId);
         byte[] signalAction = new byte[256];
@@ -483,10 +492,13 @@ internal sealed class ContainedProcess
             Check(posix_spawn_file_actions_addchdir_np(actions, info.WorkingDirectory));
             int[] output = Pipe();
             int[] error = Pipe();
-            Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", UnixFileOpenFlags.ReadOnly, 0));
+            if (input is null)
+                Check(posix_spawn_file_actions_addopen(actions, 0, "/dev/null", UnixFileOpenFlags.ReadOnly, 0));
+            else
+                Check(posix_spawn_file_actions_adddup2(actions, input.DangerousGetHandle().ToInt32(), 0));
             Redirect(output, 1);
             Redirect(error, 2);
-            nint argv = Vector(new[] { program }.Concat(info.ArgumentList));
+            nint argv = Vector(new[] { argumentZero ?? program }.Concat(info.ArgumentList));
             nint env = Vector(info.Environment.Select(e => e.Key + "=" + e.Value));
             Check(posix_spawnp(out pid, program, actions, attributes, argv, env));
             created = true;

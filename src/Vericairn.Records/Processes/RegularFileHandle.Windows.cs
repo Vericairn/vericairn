@@ -20,6 +20,16 @@ internal static partial class RegularFileHandle
 
     internal sealed partial class OpenedDirectory
     {
+        internal string? WindowsEntryName(string leaf)
+        {
+            string full = Path.Combine(FullPath, leaf);
+            using SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsReadAttributes, share: 7, out _);
+            string? name = Path.GetFileName(GetWindowsPhysicalPath(child));
+            if (name is null || !SafeName(name)) return null;
+            using SafeFileHandle named = OpenWindowsRelative(DirectoryHandle, name, full, WindowsReadAttributes, share: 7, out _);
+            return SameFile(child, named) ? name : null;
+        }
+
         private Entry ClassifyWindowsRelative(string leaf, string full)
         {
             using SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsReadAttributes, share: 7, out WindowsFileInfo info);

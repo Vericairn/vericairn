@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
@@ -71,21 +72,19 @@ public sealed class GuardManagementTests
             string additional = Path.Combine(probe.Root, "additional");
             probe.Git("clone", "--no-hardlinks", "--", probe.Repository, additional);
             string hook = Hook(additional);
-            const string original = "#!/bin/sh\nexit 0\n";
-            File.WriteAllText(hook, original);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            byte[] original = WriteExistingHook(hook);
 
             CliHarness.Outcome withoutKeep = CliHarness.Run("--estate", estate, "changes", "guard", "--install", additional, "--repository", resource);
             Assert.Equal(2, withoutKeep.Code);
             Assert.Contains("--keep-existing", withoutKeep.Err, StringComparison.Ordinal);
-            Assert.Equal(original, File.ReadAllText(hook));
+            Assert.Equal(original, File.ReadAllBytes(hook));
             JsonElement installed = CliHarness.Ok("--estate", estate, "--json", "changes", "guard", "--install", additional, "--keep-existing").Json;
             Assert.Equal(resource, installed.GetProperty("repository").GetString());
-            Assert.Equal(original, File.ReadAllText(hook + ".before-vericairn"));
+            Assert.Equal(original, File.ReadAllBytes(hook + ".before-vericairn"));
             Assert.Equal("present", Finding(Doctor(estate), additional).GetProperty("state").GetString());
 
             CliHarness.Ok("--estate", estate, "changes", "guard", "--remove", additional);
-            Assert.Equal(original, File.ReadAllText(hook));
+            Assert.Equal(original, File.ReadAllBytes(hook));
             Assert.False(File.Exists(hook + ".before-vericairn"));
             Assert.Empty(Doctor(estate));
 
@@ -115,22 +114,23 @@ public sealed class GuardManagementTests
         {
             probe.Git("remote", "add", "origin", remote);
             string resource = Adopt(estate, probe.Repository);
-            WriteHook(Hook(probe.Repository), "printf 'moved hook: %s %s\\n' \"$1\" \"$2\"");
+            WriteExistingHook(Hook(probe.Repository), "printf 'remote=<%s> address=<%s>\\n' \"$1\" \"$2\"");
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
             string moved = Path.Combine(probe.Root, "moved clone");
             Directory.Move(probe.Repository, moved);
             string old = Hook(probe.Repository) + ".before-vericairn";
             Directory.CreateDirectory(Path.GetDirectoryName(old)!);
-            WriteHook(old, "printf 'old location\\n'\nexit 19");
+            WriteShellHook(old, "printf 'old location\\n'\nexit 19");
 
             ProcessResult refused = Invoke("https://example.invalid/owner/other.git");
             Assert.NotEqual(0, refused.ExitCode);
             Assert.Contains("guard.remote", refused.StandardError, StringComparison.Ordinal);
-            Assert.DoesNotContain("moved hook", refused.StandardError, StringComparison.Ordinal);
+            string savedOutput = $"remote=<origin> address=<{remote}>";
+            Assert.DoesNotContain(savedOutput, refused.StandardError, StringComparison.Ordinal);
 
             ProcessResult allowed = Invoke(remote);
             Assert.True(allowed.ExitCode == 0, allowed.StandardError);
-            Assert.Contains("moved hook: origin " + remote, allowed.StandardError, StringComparison.Ordinal);
+            Assert.Contains(savedOutput, allowed.StandardError, StringComparison.Ordinal);
             Assert.DoesNotContain("old location", allowed.StandardError, StringComparison.Ordinal);
 
             ProcessResult Invoke(string address)
@@ -146,13 +146,6 @@ public sealed class GuardManagementTests
             }
         }
         finally { CliHarness.Delete(estate); }
-
-        static void WriteHook(string path, string body)
-        {
-            File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
     }
 
     [Fact]
@@ -201,6 +194,8 @@ public sealed class GuardManagementTests
             else
                 File.Copy(Hook(recorded), Hook(replacement));
 
+            string inventory = EstateLocations.ClonesPath(EstateId(estate));
+            byte[] entries = File.ReadAllBytes(inventory);
             byte[] original = File.ReadAllBytes(Hook(recorded));
             byte[] other = File.ReadAllBytes(Hook(replacement));
             Directory.Move(recorded, moved);
@@ -210,16 +205,60 @@ public sealed class GuardManagementTests
                 Directory.Move(replacement, recorded);
 
             RefusesRemoval(estate, recorded, "stale or unreadable");
+            CliHarness.Outcome enrollment = CliHarness.Run("--estate", estate, "changes", "guard", "--install", recorded, "--repository", resource);
+            Assert.Equal(2, enrollment.Code);
+            Assert.Contains("stale or unreadable", enrollment.Err, StringComparison.Ordinal);
+            CliHarness.Outcome registration = CliHarness.Run("--estate", estate, "sources", "clone", recorded, "--resource", resource);
+            Assert.Equal(2, registration.Code);
+            Assert.Contains("stale or unreadable", registration.Err, StringComparison.Ordinal);
             JsonElement[] findings = Doctor(estate, "--repair-guard");
             Assert.Equal(tracked ? 2 : 1, findings.Length);
             Assert.Equal("unavailable", Finding(findings, recorded).GetProperty("state").GetString());
             Assert.Equal(original, File.ReadAllBytes(Hook(moved)));
             Assert.Equal(other, File.ReadAllBytes(Hook(redirect ? replacement : recorded)));
+            Assert.Equal(entries, File.ReadAllBytes(inventory));
             if (tracked) Assert.Equal("present", Finding(findings, replacement).GetProperty("state").GetString());
         }
         finally
         {
             if (redirect && new DirectoryInfo(recorded).LinkTarget is not null) Directory.Delete(recorded);
+            CliHarness.Delete(estate);
+        }
+    }
+
+    [Theory]
+    [InlineData("remove")]
+    [InlineData("install")]
+    [InlineData("register")]
+    public void AnUnrecordedDirectoryAliasCannotSelectAKnownCheckout(string action)
+    {
+        string estate = CliHarness.TempDirectory("guard-unknown-alias");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string alias = Path.Combine(probe.Root, "unrecorded alias");
+        try
+        {
+            string resource = Adopt(estate, probe.Repository);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource);
+            byte[] installed = File.ReadAllBytes(Hook(probe.Repository));
+            string inventory = EstateLocations.ClonesPath(EstateId(estate));
+            byte[] entries = File.ReadAllBytes(inventory);
+            EstateLinkJourneyTests.CreateDirectoryLink(alias, probe.Repository);
+
+            string[] command = action switch
+            {
+                "remove" => ["changes", "guard", "--remove", alias, "--repository", resource],
+                "install" => ["changes", "guard", "--install", alias, "--repository", resource],
+                _ => ["sources", "clone", alias, "--resource", resource],
+            };
+            CliHarness.Outcome result = CliHarness.Run(["--estate", estate, .. command]);
+            Assert.Equal(2, result.Code);
+            if (action == "remove") Assert.Contains("not known", result.Err, StringComparison.Ordinal);
+            Assert.Equal(installed, File.ReadAllBytes(Hook(probe.Repository)));
+            Assert.Equal(entries, File.ReadAllBytes(inventory));
+        }
+        finally
+        {
+            if (new DirectoryInfo(alias).LinkTarget is not null) Directory.Delete(alias);
             CliHarness.Delete(estate);
         }
     }
@@ -256,21 +295,18 @@ public sealed class GuardManagementTests
     [Fact]
     public void RemovalPreservesTrackingAndTheSavedHookWhenTheShimIsMissing()
     {
-        const string original = "#!/bin/sh\nexit 0\n";
         string estate = CliHarness.TempDirectory("guard-orphan");
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
         try
         {
             string resource = Adopt(estate, probe.Repository);
             string hook = Hook(probe.Repository);
-            File.WriteAllText(hook, original);
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            byte[] original = WriteExistingHook(hook);
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
             File.Delete(hook);
 
             RefusesRemoval(estate, probe.Repository, "saved");
-            Assert.Equal(original, File.ReadAllText(hook + ".before-vericairn"));
+            Assert.Equal(original, File.ReadAllBytes(hook + ".before-vericairn"));
             Assert.False(File.Exists(hook));
             Assert.Equal("missing", Finding(Doctor(estate), probe.Repository).GetProperty("state").GetString());
         }
@@ -280,7 +316,6 @@ public sealed class GuardManagementTests
     [Fact]
     public void AdditionalInstallLeavesTheOriginalHookAloneWhenTheInventoryCannotBeWritten()
     {
-        const string original = "#!/bin/sh\nexit 0\n";
         string estate = CliHarness.TempDirectory("guard-inventory-unwritable");
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
         try
@@ -289,15 +324,13 @@ public sealed class GuardManagementTests
             string inventory = EstateLocations.ClonesPath(EstateId(estate));
             Directory.CreateDirectory(Path.GetDirectoryName(inventory)!);
             string hook = Hook(probe.Repository);
-            File.WriteAllText(hook, original);
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            byte[] original = WriteExistingHook(hook);
 
             using (File.Open(inventory + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
                 Assert.Equal(2, CliHarness.Run("--estate", estate, "changes", "guard", "--install", probe.Repository,
                     "--repository", resource, "--keep-existing").Code);
 
-            Assert.Equal(original, File.ReadAllText(hook));
+            Assert.Equal(original, File.ReadAllBytes(hook));
             Assert.False(File.Exists(hook + ".before-vericairn"));
             Assert.Empty(Doctor(estate));
         }
@@ -416,7 +449,44 @@ public sealed class GuardManagementTests
         JsonElement body = JsonSerializer.SerializeToElement(new { body = new { kind = "repository", location = new Dictionary<string, string> { [kind] = declared } } });
         var resource = new RecordResponse("records/resource/fixture", "repository", "resource", "hash", true, body);
         var observation = new RepositoryObservation(Commit, "main", observed, Commit, true, 0, 0, [], [], "2026-01-01T00:00:00Z");
-        Assert.Equal(expected, GuardManagement.Matches(resource, observation));
+        var registry = new ProviderRegistry();
+        SoftwareGuardDestinations.Register(registry);
+        Assert.Equal(expected, GuardManagement.Matches(registry, resource, observation));
+    }
+
+    [Fact]
+    public void EnrollmentUsesAnIndependentlyRegisteredDestinationCapability()
+    {
+        JsonElement envelope = JsonSerializer.SerializeToElement(new
+        {
+            body = new { kind = "repository", location = new { url = "https://press.example.invalid/books/first" } },
+        });
+        var resource = new RecordResponse("records/resource/fixture", "repository", "resource", "hash", true, envelope);
+        var observation = new RepositoryObservation(Commit, "main", "https://press.example.invalid/edition/first", Commit,
+            true, 0, 0, [], [], "2026-01-01T00:00:00Z");
+        var registry = new ProviderRegistry();
+        SoftwareGuardDestinations.Register(registry);
+
+        Assert.False(GuardManagement.Matches(registry, resource, observation));
+        Assert.True(registry.RegisterIfAbsent(new EnrollmentBookDestination()));
+        Assert.Null(registry.PullRequests("book-editions"));
+        Assert.True(GuardManagement.Matches(registry, resource, observation));
+        Assert.False(GuardManagement.Matches(registry, resource,
+            observation with { Remote = "https://press.example.invalid/edition/other" }));
+    }
+
+    private sealed class EnrollmentBookDestination : IGuardDestinationProvider
+    {
+        public string Provider => "book-editions";
+
+        public GuardDestination? Resolve(JsonElement location) => null;
+
+        public bool LocationsMatch(JsonElement first, JsonElement second) => false;
+
+        public bool MatchesSource(JsonElement location, string identity, string? address) => location.GetProperty("url").ValueEquals("https://press.example.invalid/books/first")
+            && address == "https://press.example.invalid/edition/first";
+
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) => null;
     }
 
     private static string Adopt(string root, string repository)
@@ -436,4 +506,18 @@ public sealed class GuardManagementTests
             Path.GetFileName(path), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
 
     private static string Hook(string path) => Path.Combine(path, ".git", "hooks", "pre-push");
+
+    private static byte[] WriteExistingHook(string path, string shellBody = "exit 0")
+    {
+        if (OperatingSystem.IsWindows()) WriteShellHook(path, shellBody);
+        else NativeSavedHookProbe.Write(path);
+        return File.ReadAllBytes(path);
+    }
+
+    private static void WriteShellHook(string path, string body)
+    {
+        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
 }

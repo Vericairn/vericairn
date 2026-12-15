@@ -4,7 +4,7 @@
 using System.Diagnostics;
 using Vericairn.Adapters.Git;
 using Vericairn.Records.Estate;
-using Vericairn.Providers.GitHub;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -112,7 +112,7 @@ public sealed partial class LocalPushTests
     [InlineData("ssh://git@github.com/Example/widget.git", "ssh://git@github.com/Example/widget.git")]
     public void GuardMatchesTheRepositoryInHttpsAndSshAddresses(string address, string isolatedAddress)
     {
-        IGuardDestinationProvider provider = new GitHubPullRequestProvider();
+        var provider = new GitHubGuardDestination();
         Assert.Equal(isolatedAddress, provider.MatchGuardAddress("https://github.com/Example/widget.git", address));
     }
 
@@ -120,9 +120,9 @@ public sealed partial class LocalPushTests
     public void GuardAcceptsAnExactRecordedHttpsLocationOutsideGitHub()
     {
         const string address = "https://example.invalid/groups/project/source.git";
-        IPushGuardAdapter adapter = Adapter();
-        Assert.Equal(address, adapter.GuardRemote(repository, address, address));
-        Assert.Equal(remote, adapter.GuardRemote(repository, remote, remote));
+        var registry = new ProviderRegistry();
+        SoftwareGuardDestinations.Register(registry);
+        Assert.Equal(address, registry.GuardDestination("git")!.MatchGuardAddress(address, address));
     }
 
     [Theory]
@@ -135,7 +135,7 @@ public sealed partial class LocalPushTests
     [InlineData("https://git@github.com/Example/widget.git")]
     public void GitHubGuardProviderRejectsDifferentRemoteAddresses(string address)
     {
-        IGuardDestinationProvider provider = new GitHubPullRequestProvider();
+        var provider = new GitHubGuardDestination();
         Assert.Null(provider.MatchGuardAddress("https://github.com/Example/widget.git", address));
     }
 

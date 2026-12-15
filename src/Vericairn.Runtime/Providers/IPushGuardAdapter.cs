@@ -6,9 +6,6 @@ namespace Vericairn.Runtime.Providers;
 /// <summary>The checks that share a checked push adapter's range and readers.</summary>
 internal interface IPushGuardAdapter : IPushAdapter
 {
-    /// <summary>Confirms the supplied address identifies the expected remote and returns the address to observe in isolation.</summary>
-    string GuardRemote(string directory, string expectedRemote, string hookAddress);
-
     /// <summary>Observes the default branch for a guarded repository without a checked-change declaration.</summary>
     string ObserveDefaultBranch(string directory, string remote);
 

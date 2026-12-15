@@ -42,7 +42,7 @@ internal static class BoundedProcess
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(1);
 
     internal static ProcessResult Run(ProcessStartInfo info, TimeSpan timeout, int outputLimit = DefaultOutputLimit, TimeProvider? clock = null, Action? launched = null, Action? rootExited = null,
-        CancellationToken cancellationToken = default)
+        Func<ProcessStartInfo, ContainedProcess>? start = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
@@ -63,7 +63,7 @@ internal static class BoundedProcess
         ContainedProcess process;
         try
         {
-            process = ContainedProcess.Start(info);
+            process = start is null ? ContainedProcess.Start(info) : start(info);
         }
         catch (RunLaunchException)
         {

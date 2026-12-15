@@ -71,21 +71,10 @@ public static class ProductChanges
         yield return new("resource", "", model.Latest(resource).Id);
         if (!resource.Body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object) yield break;
 
-        // Compare the location the declaration actually pins. A later resource revision cannot change a historical destination.
-        bool hasRemote = location.TryGetProperty("github", out _) || location.TryGetProperty("url", out _);
-        foreach (JsonProperty item in location.EnumerateObject())
-        {
-            if (item.Value.ValueKind != JsonValueKind.String
-                || item.Name is not ("github" or "url") && (hasRemote || !item.NameEquals("rootCommit"))) continue;
-            string value = item.Value.GetString()!;
-            string destination = item.Name switch
-            {
-                "github" => value.ToLowerInvariant(),
-                "url" when Uri.TryCreate(value, UriKind.Absolute, out Uri? url) => url.AbsoluteUri,
-                _ => value,
-            };
-            yield return new(item.Name, provider, destination);
-        }
+        // These keys only validate the exact record-format location that a declaration pins. Routing a guard or a checked operation
+        // goes through its installed Domain Pack capability.
+        foreach ((string kind, string identity) in ResourceType.CheckedRepositoryLocationKeys(location))
+            yield return new(kind, provider, identity);
     }
 
     private static List<ProductChangeDeclaration> Read(BodyReader body, ValidationContext? context)
