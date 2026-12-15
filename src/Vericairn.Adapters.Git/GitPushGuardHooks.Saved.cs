@@ -82,7 +82,14 @@ internal static partial class GitPushGuardHooks
         start.ArgumentList.Add(remoteAddress);
         afterVerification?.Invoke();
         return BoundedProcess.Run(start, TimeSpan.FromMinutes(5), cancellationToken: cancellationToken,
-            start: info => ContainedProcess.StartVerifiedWindows(info, input));
+            start: info => ContainedProcess.StartVerifiedWindows(info, input, native ? null : QuoteMsysArgument));
+    }
+
+    // Git for Windows quotes MSYS arguments so the shell preserves interior backslashes as well as quotes.
+    internal static string QuoteMsysArgument(string argument)
+    {
+        string escaped = argument.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        return "\"" + escaped + "\"";
     }
 
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,

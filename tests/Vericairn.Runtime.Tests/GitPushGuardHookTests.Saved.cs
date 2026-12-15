@@ -182,6 +182,13 @@ public sealed partial class GitPushGuardHookTests
             .Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
     }
 
+    [Theory]
+    [InlineData(@"an interior \\ pair", "\"an interior \\\\\\\\ pair\"")]
+    [InlineData(@"name\with ""quote""", "\"name\\\\with \\\"quote\\\"\"")]
+    [InlineData(@"interior\and trailing\", "\"interior\\\\and trailing\\\\\"")]
+    public void WindowsSavedScriptArgumentsUseGitMsysQuoting(string argument, string expected)
+        => Assert.Equal(expected, GitPushGuardHooks.QuoteMsysArgument(argument));
+
     [Fact]
     public async Task CancelingAWindowsSavedScriptEndsItsNativeChildAndReleasesTheHook()
     {

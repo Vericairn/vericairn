@@ -86,11 +86,12 @@ internal sealed class ContainedProcess
         }
     }
 
-    internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle input)
+    internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle input,
+        Func<string, string>? encodeArgument = null)
     {
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Windows program needs an absolute path.", nameof(info));
-        string command = string.Join(' ', new[] { info.FileName }.Concat(info.ArgumentList).Select(Quote));
+        string command = string.Join(' ', new[] { Quote(info.FileName) }.Concat(info.ArgumentList.Select(encodeArgument ?? Quote)));
         return StartWindows(info, info.FileName, command, input);
     }
 

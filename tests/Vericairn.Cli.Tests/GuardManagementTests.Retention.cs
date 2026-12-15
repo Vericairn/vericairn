@@ -20,7 +20,7 @@ public sealed partial class GuardManagementTests
             return;
         }
         const string remote = "https://example.invalid/owner/widget.git";
-        const string remoteName = "quoted ' remote & name";
+        const string remoteName = @"quoted ' remote & name with \\ inside";
         const string argument = "/vericairn-fixture/a space/$literal";
         string estate = CliHarness.TempDirectory("guard-native-child");
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
@@ -62,6 +62,7 @@ public sealed partial class GuardManagementTests
                 };
                 start.Environment.Remove("GIT_CONFIG_PARAMETERS");
                 start.Environment.Remove("MSYS_NO_PATHCONV");
+                start.Environment["MSYS"] = "glob";
                 if (conversion is null) start.Environment.Remove("MSYS2_ARG_CONV_EXCL");
                 else start.Environment["MSYS2_ARG_CONV_EXCL"] = conversion;
                 start.Environment["VERICAIRN_NATIVE_TEST_MARKER"] = "fixture marker";
