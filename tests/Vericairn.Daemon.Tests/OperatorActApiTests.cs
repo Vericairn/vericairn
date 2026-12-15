@@ -84,13 +84,17 @@ public sealed class OperatorActApiTests
             Assert.True(held.LocalPreviewAvailable);
             Assert.Contains(stop.Operation.Id, held.Reason, StringComparison.Ordinal);
             Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);
-            Assert.Contains("--cancel", held.Clears, StringComparison.Ordinal);
+            Assert.Contains("admitted signing session", held.Clears, StringComparison.Ordinal);
+            Assert.DoesNotContain("--cancel", held.Clears, StringComparison.Ordinal);
             Assert.Null(listed.ExactReview);
 
             OperatorActListResponse unsigned = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
             Assert.Equal("denied", unsigned.Problem?.Code);
             Assert.Null(unsigned.ExactReview);
             using EstateService.RequestDeviceScope signedLocal = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+            OperatorActListResponse signedListing = await client.OperatorActItemsAsync(by, token);
+            Assert.EndsWith("--cancel <reason>", Assert.Single(signedListing.Held, item => item.Subject.Id == stop.Request.Id).Clears,
+                StringComparison.Ordinal);
             local = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
         }
         OperatorHeldReview review = Assert.IsType<OperatorHeldReview>(local.ExactReview);
