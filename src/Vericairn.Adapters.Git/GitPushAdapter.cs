@@ -186,7 +186,15 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter
         Push(directory, remote, plan, scan, recorded, null);
 
     /// <inheritdoc />
-    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree) =>
+        PushCore(directory, remote, plan, scan, recorded, worktree, null);
+
+    void IPushGuardAdapter.PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+        IReadOnlyList<string> recorded, string worktree, Action handoff) =>
+        PushCore(directory, remote, plan, scan, recorded, worktree, handoff);
+
+    private void PushCore(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
+        string? worktree, Action? handoff)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
@@ -196,7 +204,8 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter
             throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
         string objects = Objects(directory);
         ProcessResult result = Remote(remote, objects, ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch]);
+            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch],
+            handoff: handoff);
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
@@ -544,7 +553,7 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter
 
     // Remote access from a private bare repository with only the declared remote's protocol. It loads none of the clone's
     // configuration, attributes or hooks; a push reads the clone's objects through the object directory alone.
-    private ProcessResult Remote(string remote, string? objects, string[] arguments, bool allowSsh = false)
+    private ProcessResult Remote(string remote, string? objects, string[] arguments, bool allowSsh = false, Action? handoff = null)
     {
         string protocol = Protocol(remote, allowSsh);
         string control = Path.Combine(Path.GetTempPath(), "vericairn-push-" + Guid.NewGuid().ToString("N"));
@@ -564,6 +573,7 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter
                 info.Environment["GIT_SSH_VARIANT"] = "ssh";
             }
             if (objects is not null) info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
+            handoff?.Invoke();
             return run(info);
         }
         finally

@@ -177,6 +177,12 @@ public sealed class ChangesApiTests
             Assert.Equal(Worktree, worktree);
             Push(directory, remote, plan, scan, recorded);
         }
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff)
+        {
+            handoff();
+            Push(directory, remote, plan, scan, recorded, worktree);
+        }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded) => new(branch, target, head, Basis, null, Basis);

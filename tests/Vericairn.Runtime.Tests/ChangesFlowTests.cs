@@ -1492,6 +1492,13 @@ public sealed class ChangesFlowTests
             Push(directory, remote, plan, scan, recorded);
         }
 
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff)
+        {
+            handoff();
+            Push(directory, remote, plan, scan, recorded, worktree);
+        }
+
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");

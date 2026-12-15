@@ -135,18 +135,22 @@ public sealed partial class EstateService
             // choose one (FIX-154).
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
-            // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
-            PresenceEffectAhead();
-            if (request.Worktree is not null)
+            if (request.Worktree is { } worktree)
             {
-                if (RegisteredGuardIdentity(claim.Configuration, directory) != guardedIdentity)
-                    throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
-                checkoutGuard!.RequireWorktreeGuard(request.Worktree, directory, guardedIdentity, session.Root, guardedRepository!);
+                checkoutGuard!.PushWithGuardHandoff(directory, remote, plan, scan, recorded, worktree, () => Dispatch(() =>
+                {
+                    if (claim.Configuration.Provider.PushRemote(claim.Configuration.Destination) != remote)
+                        throw new ProviderRefusedException("The repository destination changed before the worktree push.");
+                    if (RegisteredGuardIdentity(claim.Configuration, directory) != guardedIdentity)
+                        throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
+                    checkoutGuard.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
+                }));
             }
-            DispatchChange(claim);
-            claim.EffectMayHaveStarted = true;
-            ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
-            adapter.Push(directory, remote, plan, scan, recorded, request.Worktree);
+            else
+            {
+                Dispatch();
+                adapter.Push(directory, remote, plan, scan, recorded, null);
+            }
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
             {
@@ -158,6 +162,15 @@ public sealed partial class EstateService
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned)) with { Observation = receipt };
+
+            void Dispatch(Action? verifyHandoff = null)
+            {
+                // The session must outlast the push's own two-minute bound (ID-16).
+                PresenceEffectAhead();
+                DispatchChange(claim, verifyHandoff: verifyHandoff);
+                claim.EffectMayHaveStarted = true;
+                ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
+            }
         }, stoppedOperation: stoppedOperation);
         // A stopped push can resume from the same checkout on this machine. Paths stay out of records and are rechecked by the adapter.
         if (request.Worktree is not null && response is { Status: "not-started", Operation: { } held }
@@ -1257,7 +1270,7 @@ public sealed partial class EstateService
         ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()), ["evidence"] = new JsonArray(),
     };
 
-    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true)
+    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true, Action? verifyHandoff = null)
     {
         // From 0.9.6 (FIX-204) the last safe point of an effect: after its dispatch record the effect and its observation run to their own
         // bounds, and the client waits for them however long the command has run.
@@ -1270,6 +1283,7 @@ public sealed partial class EstateService
                 RequireCurrentChangeDeclaration(session.Load(), claim.Configuration);
                 CheckChangeDispatchExposure(claim);
             }
+            verifyHandoff?.Invoke();
             claim.Body["dispatchedAt"] = Now();
             SaveChange(claim, "dispatched");
             claim.InFlight ??= ClientOperationActivity.Dispatched();

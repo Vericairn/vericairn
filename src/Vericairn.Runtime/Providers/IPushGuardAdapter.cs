@@ -14,4 +14,8 @@ internal interface IPushGuardAdapter : IPushAdapter
 
     /// <summary>Verifies the selected checkout shares the registered source's local guard.</summary>
     void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository);
+
+    /// <summary>Prepares the isolated worktree push and calls the handoff after its final checks, immediately before starting transport.</summary>
+    void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
+        string worktree, Action handoff);
 }

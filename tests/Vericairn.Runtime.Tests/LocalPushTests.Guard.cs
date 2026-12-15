@@ -250,6 +250,46 @@ public sealed partial class LocalPushTests
     }
 
     [Fact]
+    public void CheckedWorktreePushRechecksTheGuardInsideTheIsolatedTransportHandoff()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(fixture);
+        fixture.Provider.Remote = remote;
+        string hook = Path.Combine(GitPushGuardHooks.Locate(repository).Hooks, GitPushGuardShim.Hook);
+        bool scanned = false;
+        bool observedLateTarget = false;
+        bool changed = false;
+        bool pushed = false;
+        fixture.Service.Providers = new()
+        {
+            PushAdapter = Adapter((info, _) =>
+            {
+                if (info.ArgumentList.Contains("push")) pushed = true;
+                if (observedLateTarget && info.ArgumentList.Contains("--show-scope"))
+                {
+                    // The isolated transport has read its settings, after the late preparation observed both remote refs.
+                    File.Delete(hook);
+                    changed = true;
+                }
+                if (scanned && info.ArgumentList.Contains("ls-remote") && info.ArgumentList.Contains("refs/heads/main"))
+                    observedLateTarget = true;
+            }),
+            SecretScanner = new WorktreeScanner((_, _) => scanned = true),
+        };
+        fixture.Service.Providers.Register(fixture.Provider);
+
+        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+
+        Assert.True(changed);
+        Assert.False(pushed);
+        Assert.False(result.Ok);
+        Assert.Equal("known-failure", result.Status);
+        Assert.False(fixture.Current("change-push").Body.TryGetProperty("dispatchedAt", out _));
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Fact]
     public void AGuardedWorktreeStillRequiresAVerifiedRegistration()
     {
         (string worktree, _, string head) = StartWorktree();

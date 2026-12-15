@@ -462,7 +462,7 @@ public sealed partial class LocalPushTests : IDisposable
 
     // The adapter isolates its own git processes. Only its read of the user's credential settings sees this test's stand-in
     // for the user's global configuration.
-    private GitPushAdapter Adapter() => new(info =>
+    private GitPushAdapter Adapter(Action<ProcessStartInfo, ProcessResult>? afterRun = null) => new(info =>
     {
         // Every remote access in this test is to the bare repository this test just created.
         if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) Assert.Contains(remote, info.ArgumentList);
@@ -471,7 +471,9 @@ public sealed partial class LocalPushTests : IDisposable
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = configuration;
         }
-        return BoundedProcess.Run(info, TestTiming.HangTimeout);
+        ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+        afterRun?.Invoke(info, result);
+        return result;
     });
 
     private string Git(string workingDirectory, params string[] args)
