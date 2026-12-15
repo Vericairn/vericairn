@@ -26,17 +26,22 @@ public sealed partial class EstateService
             return null;
         IEffectReviewProvider? provider = Providers.EffectReview(operation);
         if (provider?.Policy(operation) is not null) return new(request, operation, provider);
-        return EffectReviewPolicy.IsRequired(operation) ? new(request, operation, null) : null;
+        return RequiresEffectReview(operation) ? new(request, operation, null) : null;
     }
 
+    private static bool RequiresEffectReview(RecordEnvelope operation) =>
+        EffectReviewPolicy.IsRequired(operation) || LegacyStandalonePushStop(operation);
+
     private bool WantsExactEffectReview(RecordEnvelope operation) =>
-        EffectReviewPolicy.IsRequired(operation) || Providers.EffectReview(operation)?.Policy(operation) is not null;
+        RequiresEffectReview(operation) || Providers.EffectReview(operation)?.Policy(operation) is not null;
 
     private static EffectReviewStop? DescribeHeldEffect(EstateModel model, string by, HeldEffectRequest stop)
     {
         EffectReviewStop? disposition = stop.Provider?.DescribeStop(model, stop.Operation, by);
         if (disposition?.Reconcile is not null) return disposition;
         if (!EffectStopIdentity.IsCurrentUndispatched(model, stop.Operation)) return null;
+        if (EffectReviewPolicy.ApprovalInvalidated(model.Latest(stop.Operation)))
+            return new(disposition?.Title ?? "Held effect", null, disposition?.Cancel, EffectReviewPolicy.InvalidatedMessage);
         if (disposition is not null) return disposition;
         return stop.Provider is null
             ? new("Held effect", null, null, "Restore the Domain Pack for this effect, then refresh the held items.")

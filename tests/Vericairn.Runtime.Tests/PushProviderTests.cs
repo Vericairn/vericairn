@@ -532,62 +532,46 @@ public sealed class PushProviderTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AReviewedHttpsPushUsesATopicLeaseAndReadsTheTargetOnBothSidesOfHandoff(bool atomicUnavailable)
+    [InlineData("moved")]
+    [InlineData("move-and-return")]
+    [InlineData("precondition-rejected")]
+    [InlineData("unknown")]
+    public void ReviewedHostedPushHoldsBeforeTransportEvenWhenReadbackCouldMatch(string providerBehavior)
     {
         const string destination = "https://example.invalid/widget";
-        var scripted = new RecordedGit { SendReviewed = true, AtomicUnavailable = atomicUnavailable };
+        var scripted = new RecordedGit { ReviewedProviderBehavior = providerBehavior };
         var adapter = new GitPushAdapter(scripted.Run);
-        PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
+        string directory = Path.GetTempPath();
+        PushPlan plan = adapter.Prepare(directory, destination, "work/change", "main", Head);
+        scripted.Calls.Clear();
         int handoffs = 0;
 
-        adapter.PushReviewed(Path.GetTempPath(), destination, plan, new("scanner", "1.0.0", plan.Range, "passed", 0),
-            [], null, destination, () =>
-            {
-                Assert.Equal("refs/heads/main", scripted.Calls[^1][^1]);
-                handoffs++;
-            });
+        ProviderRefusedException held = Assert.Throws<ProviderRefusedException>(() => adapter.PushReviewed(directory, destination, plan,
+            new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, destination, () => handoffs++));
 
-        Assert.Equal(1, handoffs);
-        string[][] pushes = [.. scripted.Calls.Where(call => call.Contains("push"))];
-        Assert.Equal(atomicUnavailable ? 2 : 1, pushes.Length);
-        Assert.Contains("--atomic", pushes[0]);
-        if (atomicUnavailable) Assert.DoesNotContain("--atomic", pushes[1]);
-        Assert.All(pushes, call =>
-        {
-            Assert.Contains("--force-with-lease=refs/heads/work/change:" + Basis, call);
-            Assert.Equal(Head + ":refs/heads/work/change", call[^1]);
-            Assert.DoesNotContain(call, arg => arg.StartsWith("--force-with-lease=refs/heads/main", StringComparison.Ordinal));
-        });
-        Assert.Equal("refs/heads/main", scripted.Calls.Where(call => call.Contains("ls-remote")).ElementAt(^2)[^1]);
-        Assert.Equal("refs/heads/work/change", scripted.Calls.Where(call => call.Contains("ls-remote")).Last()[^1]);
+        Assert.Contains("provider-enforced target fence", held.Message, StringComparison.Ordinal);
+        Assert.Equal(0, handoffs);
+        Assert.Empty(scripted.Calls);
+        Assert.False(adapter.SupportsReviewedPush(directory, destination));
+        Assert.False(adapter.SupportsReviewedPush(directory, destination, plan));
     }
 
     [Theory]
-    [InlineData("moved")]
-    [InlineData("unavailable")]
-    [InlineData("already-at-head")]
-    public void AReviewedHttpsPushWithoutAConfirmedPinnedUpdateIsUncertain(string result)
+    [InlineData("https://example.invalid/widget")]
+    [InlineData("fixture-provider-repository-id")]
+    public void HostedAddressCannotVerifyIdentityOrAuthoritativelyReconcile(string claimedIdentity)
     {
         const string destination = "https://example.invalid/widget";
-        var scripted = new RecordedGit
-        {
-            SendReviewed = true,
-            ChangeTargetOnPush = result is "moved" or "unavailable",
-            TargetUnavailable = result == "unavailable",
-            TopicAlreadyAtHead = result == "already-at-head",
-        };
+        var scripted = new RecordedGit();
         var adapter = new GitPushAdapter(scripted.Run);
-        PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
-        int handoffs = 0;
+        string directory = Path.GetTempPath();
 
-        Assert.Throws<PushOutcomeUncertainException>(() => adapter.PushReviewed(Path.GetTempPath(), destination, plan,
-            new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, destination, () => handoffs++));
+        Assert.Throws<ProviderRefusedException>(() => adapter.IdentifyDestination(directory, destination));
+        ProviderRefusedException held = Assert.Throws<ProviderRefusedException>(
+            () => adapter.Observe(directory, destination, "work/change", claimedIdentity));
 
-        Assert.Equal(1, handoffs);
-        Assert.Single(scripted.Calls, call => call.Contains("push"));
-        Assert.Equal(result == "already-at-head" ? "refs/heads/work/change" : "refs/heads/main", scripted.Calls[^1][^1]);
+        Assert.Contains("original hosted receiving repository cannot be verified", held.Message, StringComparison.Ordinal);
+        Assert.Empty(scripted.Calls);
     }
 
     [Theory]
@@ -663,6 +647,20 @@ public sealed class PushProviderTests
         Assert.Throws<ProviderRefusedException>(() => adapter.Push(Path.GetTempPath(), "https://example.invalid/widget", plan, new("scanner", "1.0.0", plan.Range, "passed", 0), []));
     }
 
+    [Fact]
+    public void AdapterWithoutIdentityBoundOperationsCannotActOnAnAddress()
+    {
+        const string destination = "https://example.invalid/widget";
+        IPushAdapter adapter = new OlderAdapter();
+        string directory = Path.GetTempPath();
+
+        Assert.Throws<ProviderRefusedException>(() => adapter.IdentifyDestination(directory, destination));
+        Assert.Throws<ProviderRefusedException>(() => adapter.Observe(directory, destination, "work/change", destination));
+        Assert.Throws<ProviderRefusedException>(() => adapter.PushReviewed(directory, destination, Plan,
+            new("scanner", "1.0.0", Plan.Range, "passed", 0), [], null, destination,
+            () => Assert.Fail("The adapter dispatched without a repository identity bound to its update.")));
+    }
+
     private sealed class OlderAdapter : IPushAdapter
     {
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) => new(branch, target, head, head, head, Basis);
@@ -718,12 +716,9 @@ public sealed class PushProviderTests
         internal bool Divergent { get; set; }
         internal bool Shallow { get; set; }
         internal bool RedirectPush { get; set; }
-        internal bool SendReviewed { get; init; }
-        internal bool AtomicUnavailable { get; init; }
-        internal bool ChangeTargetOnPush { get; init; }
-        internal bool TargetUnavailable { get; init; }
-        internal bool TopicAlreadyAtHead { get; init; }
+        internal string? ReviewedProviderBehavior { get; init; }
         private bool pushed;
+        private string hostedTargetHead = Basis;
         internal bool FollowedRedirect { get; private set; }
         internal string? Moved { get; set; }
         internal string Settings { get; set; } = string.Empty;
@@ -742,8 +737,8 @@ public sealed class PushProviderTests
             if (args.Contains("ls-remote"))
             {
                 bool target = args[^1] == "refs/heads/main";
-                if (target && pushed && ChangeTargetOnPush)
-                    return TargetUnavailable ? new(ProcessOutcome.TimedOut, true, null, "", "") : Success(PushProviderTests.Moved + "\t" + args[^1] + "\n");
+                if (target && pushed)
+                    return Success(hostedTargetHead + "\t" + args[^1] + "\n");
                 if (!target && pushed) return Success(Head + "\t" + args[^1] + "\n");
                 if (!target && NewBranch) return Success();
                 return Success((Moved == (target ? "target" : "remote") ? PushProviderTests.Moved : Basis) + "\t" + args[^1] + "\n");
@@ -753,14 +748,15 @@ public sealed class PushProviderTests
             if (args.Contains("cat-file") && args.Contains("-e")) return Success();
             if (args.Contains("push"))
             {
-                if (SendReviewed)
+                if (ReviewedProviderBehavior is { } behavior)
                 {
-                    if (AtomicUnavailable && args.Contains("--atomic"))
-                        return new(ProcessOutcome.Exited, true, 128, "",
-                            "fatal: the receiving end does not support --atomic push\nfatal: the remote end hung up unexpectedly\n");
+                    if (behavior == "precondition-rejected")
+                        return new(ProcessOutcome.Exited, true, 1, "", "provider rejected the ref precondition");
+                    if (behavior is "moved" or "move-and-return") hostedTargetHead = PushProviderTests.Moved;
                     pushed = true;
-                    return Success((TopicAlreadyAtHead ? "=" : NewBranch ? "*" : " ")
-                        + "\t" + args[^1] + "\tfixture topic result\n");
+                    if (behavior == "move-and-return") hostedTargetHead = Basis;
+                    if (behavior == "unknown") return new(ProcessOutcome.TimedOut, true, null, "", "");
+                    return Success(" \t" + args[^1] + "\tfixture topic result\n");
                 }
                 if (!RedirectPush) return Success();
                 // The HTTPS transport sends an initial redirect to a different repository. Git follows initial redirects

@@ -18,11 +18,17 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     /// <summary>The target field that requires the effect's review provider to be installed before judgment.</summary>
     public const string RequiredField = "effectReview";
 
+    /// <summary>A bounded reason supplied by the pack when preparation cannot offer a checked route.</summary>
+    public const string PreparationProblemField = "effectReviewProblem";
+
+    internal const string PreparationHashField = "effectPreparationHash";
+    internal const string PredecessorField = "effectPredecessor";
+    internal const string PredecessorHashField = "effectPredecessorHash";
     internal const string UnavailableField = "effectReviewUnavailable";
     internal const string InvalidatedField = "effectReviewInvalidated";
     internal const string ReconciliationField = "effectReconciliation";
     internal const string InvalidatedMessage =
-        "The effect changed at the last check and the new material could not be rendered. Nothing was dispatched.";
+        "The earlier approval was invalidated when the checked preparation changed. Nothing was dispatched.";
 
     internal static bool ApprovalInvalidated(RecordEnvelope current) =>
         Flag(current.Body.GetProperty("target"), InvalidatedField);
@@ -76,11 +82,17 @@ public sealed record EffectReviewMaterial(IReadOnlyList<RecordReference> Records
 }
 
 /// <summary>Supplies the verified review pins of a domain-specific preparation.</summary>
-public interface IEffectReviewPreparer<in TPreparation>
+public interface IEffectReviewPreparer<in TRequest>
 {
-    /// <summary>Retains the exact material in the pack's custody and returns pins for the signed target.</summary>
-    JsonObject? Retain(string home, string estate, TPreparation preparation);
+    /// <summary>Prepares and retains exact review material in the pack's custody.</summary>
+    EffectReviewPreparation Prepare(string home, string estate, TRequest request);
 }
+
+/// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
+public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null);
+
+/// <summary>A checked effect handoff that calls the runtime's authorization immediately before publication.</summary>
+public delegate void EffectReviewHandoff(Action authorize);
 
 /// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
 public interface IEffectReviewProvider
@@ -100,12 +112,6 @@ public interface IEffectReviewProvider
 
     /// <summary>Returns a verified availability issue for the held review, or null when material is available.</summary>
     string? ReviewProblem(string home, string estate, RecordEnvelope operation) => Read(home, estate, operation, judging: true).Problem;
-
-    /// <summary>Verifies that observation will address the receiving identity recorded for the effect.</summary>
-    bool DestinationMatches(RecordEnvelope operation, string destination, string identity) => false;
-
-    /// <summary>Checks whether a verified receiver observation confirms the effect under its recorded pins.</summary>
-    bool ObservationMatches(RecordEnvelope operation, JsonElement observation) => false;
 
     /// <summary>Describes the effect and its applicable operator routes when the pack exposes a held review.</summary>
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;

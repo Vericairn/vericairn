@@ -6,6 +6,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
@@ -302,6 +303,91 @@ public sealed class StoppedChangesTests
     }
 
     [Fact]
+    public void AHostedRouteHoldSuppliesTheReasonWithoutOfferingAnApprovalOrResume()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        const string reason = "Hosted reviewed pushes are held pending a provider-enforced target fence. Wait for hosted qualification.";
+        f.Adapter.ReviewedRouteHold = reason;
+        f.Adapter.BeforePrepare = () => Assert.Fail("An unavailable hosted route reached repository preparation.");
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        string by = f.Estate.OperatorId;
+
+        Assert.Contains(reason, stop.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", stop.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", stop.Message, StringComparison.Ordinal);
+        OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by).Held);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
+        Assert.Contains(reason, item.Reason, StringComparison.Ordinal);
+        Assert.Null(item.LocalPreviewAvailable);
+        Assert.EndsWith("--cancel <reason>", item.Clears, StringComparison.Ordinal);
+        Assert.False(f.Service.OperatorRequestDone(item.Subject.Id, new(by, Expected: item.Subject.Hash)).Ok);
+        Assert.False(f.Service.ChangesObserve(new(operation, by) { Resume = true }).Ok);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestoredHostedStopSuppressesCommandsWhenItsRecordedRouteIsUnavailable(bool possibleHandoff)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        string by = f.Estate.OperatorId;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        using (var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null))
+        {
+            Approve(f, operation, signer);
+            if (possibleHandoff)
+            {
+                f.Adapter.Uncertain = true;
+                Assert.Equal("uncertain", f.Service.ChangesObserve(new(operation, by) { Resume = true }).Status);
+            }
+        }
+
+        const string hold = "Wait for hosted qualification.";
+        f.Adapter.ReviewedRouteHold = hold;
+        f.Reopen();
+
+        OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by).Held);
+        Assert.Equal(possibleHandoff ? OperatorHeldItem.EffectReconcile : OperatorHeldItem.EffectUnavailable, item.Hold);
+        Assert.Null(item.LocalPreviewAvailable);
+        Assert.Contains(possibleHandoff ? "original provider repository" : hold, item.Reason, StringComparison.Ordinal);
+        if (possibleHandoff) Assert.Empty(item.Clears);
+        else Assert.EndsWith("--cancel <reason>", item.Clears, StringComparison.Ordinal);
+        Assert.False(f.Service.ChangesObserve(new(operation, by) { Resume = true }).Ok);
+        Assert.Equal(possibleHandoff ? 1 : 0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void MatchingHostedRefsAtAReplacedRepositoryDoNotReconcileAnUncertainPush()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        string by = f.Estate.OperatorId;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+        f.Adapter.Uncertain = true;
+        Assert.Equal("uncertain", f.Service.ChangesObserve(new(operation, by) { Resume = true }).Status);
+        f.Adapter.RemoteHead = Head;
+        string original = f.Adapter.ReceiverIdentity;
+        f.Adapter.ReceiverIdentity = "fixture-provider/widget/replacement";
+
+        ChangeResponse wrong = f.Service.ChangesObserve(new(operation, by));
+
+        Assert.False(wrong.Ok);
+        Assert.Equal("uncertain", wrong.Status);
+        Assert.Null(wrong.Observation);
+        f.Adapter.ReceiverIdentity = original;
+        Assert.True(f.Service.ChangesObserve(new(operation, by)).Ok);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
     public async Task ADesktopPushReviewAndDirectApprovalAgreeWhenTheStopIsCanceled()
     {
         using var f = new Fixture();
@@ -474,6 +560,9 @@ public sealed class StoppedChangesTests
             JsonElement target = operation.GetProperty("body").GetProperty("target");
             Assert.Equal("Example/widget", target.GetProperty("destination").GetString());
             Assert.Equal("https://example.invalid/Example/widget", target.GetProperty("effectiveDestination").GetString());
+            Assert.Equal("2", target.GetProperty("receiverIdentityVersion").GetString());
+            Assert.Equal(Vericairn.Records.Hashing.ContentHash.Sha256(Encoding.UTF8.GetBytes(f.Adapter.ReceiverIdentity)),
+                target.GetProperty("providerRepository").GetString());
             Assert.Equal(branch, target.GetProperty("branch").GetString());
             Assert.Equal("main", target.GetProperty("target").GetString());
             Assert.Equal(Basis, target.GetProperty("targetHead").GetString());
@@ -631,6 +720,47 @@ public sealed class StoppedChangesTests
         Assert.False(restored.Ok);
         Assert.Contains("--cancel", restored.Message, StringComparison.Ordinal);
         Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void FailedReplacementWriteLeavesTheEarlierApprovalInvalidatedWhenItsPinsReturn()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        string by = f.Estate.OperatorId;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        string operation = stop.Operation!.Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        RecordEnvelope approval = Approve(f, operation, signer);
+        var resume = new ChangesObserveRequest(operation, by) { Resume = true };
+        f.Adapter.TargetHead = Merged;
+
+        int interrupted = 0;
+        f.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope is { Type: "operation", Supersedes: null }
+                && EstateModel.BodyString(record.Envelope, "identity")?.EndsWith(":exposure:" + operation, StringComparison.Ordinal) == true))
+            {
+                interrupted++;
+                throw new IOException("The replacement operation could not be stored.");
+            }
+        };
+        Assert.False(f.Service.ChangesObserve(resume).Ok);
+        Assert.Equal(1, interrupted);
+        f.Service.BeforeValidatingRecords = null;
+
+        f.Adapter.TargetHead = Basis;
+        ChangeResponse refused = f.Service.ChangesObserve(resume);
+        Assert.False(refused.Ok);
+        Assert.Contains("--cancel", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope latest = model.Latest(model.ById[operation]);
+        Assert.Equal("known-failure", EstateModel.BodyString(latest, "status"));
+        Assert.True(latest.Body.GetProperty("target").GetProperty("effectReviewInvalidated").ValueEquals("true"));
+        Assert.All(model.Chain(latest), id => Assert.False(model.ById[id].Body.TryGetProperty("dispatchedAt", out _)));
+        Assert.Contains(model.Current("operator-request-close"), close => close.Reference == approval.Reference);
+        Assert.Single(model.OfType("operation"), candidate => OutwardExposure.IsStop(candidate));
     }
 
     private static void AssertReplacedBeforeDispatch(Fixture f, ChangeResponse stop, ChangeResponse replacement)

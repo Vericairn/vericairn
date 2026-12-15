@@ -24,13 +24,13 @@ internal sealed partial class GitLocalPushReceiver
                 parents.Add(current);
             }
             if (!SafeName(names[^1])) throw new IOException("The receiver ref has an unsafe name.");
-            return new(current, parents, names[^1], "refs/heads/" + branch);
+            return new(current, parents, names, "refs/heads/" + branch);
         }
         catch (Exception error)
         {
             foreach (OpenedDirectory parent in Enumerable.Reverse(parents)) parent.Dispose();
             if (error is not (FileNotFoundException or DirectoryNotFoundException)) throw;
-            return new(null, [], names[^1], "refs/heads/" + branch);
+            return new(null, [], names, "refs/heads/" + branch);
         }
     }
 
@@ -70,11 +70,24 @@ internal sealed partial class GitLocalPushReceiver
         return loose ?? found;
     }
 
-    internal sealed class RefLocation(OpenedDirectory? parent, IReadOnlyList<OpenedDirectory> parents, string leaf, string name) : IDisposable
+    internal sealed class RefLocation(OpenedDirectory? parent, IReadOnlyList<OpenedDirectory> parents, string[] components, string name) : IDisposable
     {
         internal OpenedDirectory? Parent { get; } = parent;
-        internal string Leaf { get; } = leaf;
+        internal string Leaf => components[^1];
         internal string Name { get; } = name;
+
+        internal bool ParentsAreCurrent(OpenedDirectory refsRoot)
+        {
+            if (Parent is null) return false;
+            OpenedDirectory current = refsRoot;
+            for (int i = 0; i < parents.Count; i++)
+            {
+                using OpenedDirectory named = current.OpenDirectory(components[i]);
+                if (named.Identity != parents[i].Identity) return false;
+                current = parents[i];
+            }
+            return true;
+        }
 
         public void Dispose()
         {

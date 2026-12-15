@@ -34,8 +34,8 @@ internal sealed class GitOutgoingPack : IDisposable
             staging.process.StandardInput.Close();
             using var budget = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             string? pack = staging.ReadLine(budget.Token);
-            return pack is not null && Patterns.Commit.IsMatch(pack) && staging.process.WaitForExit(TimeSpan.FromSeconds(5))
-                && staging.process.ExitCode == 0 ? "pack-" + pack : null;
+            return pack is not null && Patterns.Commit.IsMatch(pack) && staging.ReadLine(budget.Token) is null
+                && staging.process.WaitForExit(TimeSpan.FromSeconds(5)) && staging.process.ExitCode == 0 ? "pack-" + pack : null;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException)
         {

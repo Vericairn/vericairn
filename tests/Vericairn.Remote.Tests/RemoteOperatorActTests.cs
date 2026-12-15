@@ -75,6 +75,70 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task AReconciliationWithoutAnApplicableCommandShowsOnlyItsReason()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        OperatorHeldItem held = Reconciliation("The original receiver identity is unavailable.", string.Empty);
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+
+            string status = Assert.Single(model.ActEffectStops);
+            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
+            Assert.DoesNotContain("On the runtime's Mac", status, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task AChangedReadyListingPublishesItsCurrentHeldStatusBeforeNotifyingEitherHasChanged()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope first = Ask(estate, "First?", "Take the first.");
+        OperatorHeldItem previous = Reconciliation("The original receiver can be observed.", "vericairn changes observe");
+        OperatorHeldItem current = previous with { Reason = "The original receiver identity is unavailable.", Clears = string.Empty };
+        using var connections = new FakeConnections(estate.Root)
+        {
+            EnableSignedWrites = true,
+            RewriteActListing = list => list with { Held = [previous] },
+        };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+            Assert.Single(model.ActChoices);
+            Assert.Contains(previous.Reason, Assert.Single(model.ActEffectStops), StringComparison.Ordinal);
+            model.ActReviewed = true;
+            RecordEnvelope second = Ask(estate, "Second?", "Take the second.");
+            connections.RewriteActListing = list => list with { Held = [current] };
+
+            var observed = new List<(string[] Ready, string[] Held)>();
+            model.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName is nameof(RemoteViewModel.ActChoices) or nameof(RemoteViewModel.ActEffectStops))
+                    observed.Add(([.. model.ActChoices.Select(choice => choice.Item.Id)], [.. model.ActEffectStops]));
+            };
+
+            await model.SignActCommand.ExecuteAsync();
+
+            Assert.NotEmpty(observed);
+            Assert.All(observed, listing =>
+            {
+                Assert.Equal(["answer:" + first.Id, "answer:" + second.Id], listing.Ready);
+                string status = Assert.Single(listing.Held);
+                Assert.Contains(current.Reason, status, StringComparison.Ordinal);
+                Assert.DoesNotContain(previous.Clears, status, StringComparison.Ordinal);
+            });
+            Assert.Equal(0, connections.PreparedCalls);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task ReadingReadyItemsShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -198,6 +262,14 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         Assert.Equal("wait", choice.Choice);
         Assert.Equal("sign", new RemoteActChoice(acceptance with { Id = "answer:x", Kind = "answer", RecordType = "decision" }).Choice);
         Assert.Contains($"Review {review.Id} at {review.Hash} by {review.By}: pass, independent-agent, of {review.SubjectHash}", choice.Label, StringComparison.Ordinal);
+    }
+
+    private static OperatorHeldItem Reconciliation(string reason, string command)
+    {
+        string request = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        return new("request:" + request, OperatorHeldItem.EffectStop, null, "Push to Example/widget (work/topic)",
+            "operator-request", new(request, hash), OperatorHeldItem.EffectReconcile, reason, command, []);
     }
 
     private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation) => estate.Add("ask", estate.BuilderId,

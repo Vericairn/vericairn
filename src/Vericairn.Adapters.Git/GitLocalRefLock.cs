@@ -22,7 +22,7 @@ internal sealed class GitLocalRefLock : IDisposable
         this.directory = directory;
         this.leaf = leaf;
         name = leaf + ".lock";
-        handle = directory.CreateFile(name, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        handle = directory.CreateFile(name, UnixFileMode.UserRead | UnixFileMode.UserWrite, renameWhileOpen: true);
         try { identity = FileIdentity(handle); }
         catch
         {
@@ -34,17 +34,15 @@ internal sealed class GitLocalRefLock : IDisposable
 
     internal bool Held => !handle.IsClosed && (OperatingSystem.IsWindows() || OwnsEntry());
 
-    internal void Place(string commit, bool replaceLooseRef, Func<bool> otherLocksHeld)
+    internal void Prepare(string commit)
     {
-        using (var contents = new FileStream(handle, FileAccess.Write))
-        {
-            contents.Write(Encoding.ASCII.GetBytes(commit + "\n"));
-            contents.Flush(flushToDisk: true);
-        }
-        // All writes use the pinned directory. On Windows the retained directory handle also
-        // prevents path replacement. An absent ref gets an exclusive rename.
-        if (!OwnsEntry() || !otherLocksHeld()) throw new IOException("A receiving repository ref lock was lost.");
-        directory.Move(name, directory, leaf, overwrite: replaceLooseRef);
+        RandomAccess.Write(handle, Encoding.ASCII.GetBytes(commit + "\n"), fileOffset: 0);
+        RandomAccess.FlushToDisk(handle);
+    }
+
+    internal void Place(bool replaceLooseRef)
+    {
+        directory.MoveHeldFile(handle, name, leaf, overwrite: replaceLooseRef);
         published = true;
     }
 

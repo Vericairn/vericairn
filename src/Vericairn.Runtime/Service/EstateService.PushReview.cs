@@ -15,6 +15,11 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    // Stops written before effect-review markers existed still use the checked review route.
+    private static bool LegacyStandalonePushStop(RecordEnvelope operation) =>
+        EstateModel.BodyString(operation, "action") == "change-push" && OutwardExposure.IsStop(operation)
+        && !OperatorReviewStop(operation);
+
     private sealed record PendingPushStop(ChangeConfiguration Configuration, ChangesPushRequest Request, JsonObject Intent);
 
     private IReadOnlyList<PushCoverage.Covered> PushBases(ChangeConfiguration configuration, string branch, string? kept = null)
@@ -27,30 +32,9 @@ public sealed partial class EstateService
     private static string ResolvePushRemote(IPushAdapter adapter, ChangeConfiguration configuration) =>
         adapter.ResolveDestination(configuration.Provider.PushRemote(configuration.Destination));
 
-    private static PushEffectPreparation PreparePush(IPushAdapter adapter, string directory, ChangeConfiguration configuration,
-        ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> covered, IReadOnlyList<string> recorded, bool reviewed)
-    {
-        try
-        {
-            string destination = ResolvePushRemote(adapter, configuration);
-            string? receiver = reviewed ? adapter.IdentifyDestination(directory, destination) : null;
-            PushPlan plan = adapter.Prepare(directory, destination, request.Branch, configuration.Target, request.Head, recorded, request.Worktree, reviewed);
-            if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != configuration.Target
-                || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
-                || plan.RemoteHead is { } remoteHead && !Patterns.Commit.IsMatch(remoteHead))
-            {
-                if (reviewed) throw new PushPreparationChangedException("The prepared push no longer matches its exact head and branches.");
-                throw new ProviderRefusedException("The adapter's push plan does not match the requested head and branches.");
-            }
-            if (receiver is not null && adapter.IdentifyDestination(directory, destination) != receiver)
-                throw new PushPreparationChangedException("The receiving repository changed during preparation.");
-            return new(adapter, directory, destination, receiver, plan, covered.FirstOrDefault(c => c.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase);
-        }
-        catch (ProviderRefusedException error) when (reviewed)
-        {
-            throw new PushPreparationChangedException("The approved push preparation could not be verified.", error);
-        }
-    }
+    private ReviewedPushInputs PushReviewInputs(IPushAdapter adapter, string directory, ChangeConfiguration configuration,
+        ChangesPushRequest request) => new(adapter, directory, () => ResolvePushRemote(adapter, configuration), request.Branch,
+            configuration.Target, request.Head, request.Worktree, () => PushBases(configuration, request.Branch));
 
     private ChangeResponse PreparePushStop(PendingPushStop pending)
     {
@@ -62,11 +46,14 @@ public sealed partial class EstateService
         {
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             string directory = ChangeClone(configuration);
-            IReadOnlyList<PushCoverage.Covered> covered = PushBases(configuration, request.Branch);
-            PushEffectPreparation prepared = PreparePush(adapter, directory, configuration, request, covered,
-                [.. covered.Select(c => c.Head)], reviewed: true);
-            inputs = ChangeCommitInputs(configuration, request.Head, request.Branch, prepared.Plan.TargetHead, prepared.Plan.RemoteHead);
-            PinEffectReview(intent["target"]!.AsObject(), RetainEffectPins("change-push", prepared));
+            if (Providers.EffectReview("change-push") is IReviewedPush pack)
+            {
+                ReviewedPushMaterial prepared = pack.Prepare(session.Home, session.Manifest.Estate,
+                    PushReviewInputs(adapter, directory, configuration, request));
+                if (prepared.Plan is { } plan)
+                    inputs = ChangeCommitInputs(configuration, request.Head, request.Branch, plan.TargetHead, plan.RemoteHead);
+                PinEffectReview(intent["target"]!.AsObject(), prepared.Review);
+            }
         }
         catch (Exception error) when (error is PushPreparationChangedException or ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
         {

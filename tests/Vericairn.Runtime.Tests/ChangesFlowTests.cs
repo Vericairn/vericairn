@@ -1461,6 +1461,8 @@ public sealed class ChangesFlowTests
         internal string? RemoteHead { get; set; }
         internal string? PreparedRemoteHead { get; set; }
         internal bool ReviewedPushSupported { get; set; } = true;
+        internal string ReceiverIdentity { get; set; } = "fixture-provider/widget/original";
+        internal string? ReviewedRouteHold { get; set; }
         internal string TargetHead { get; set; } = Basis;
         private string? TargetBranch { get; set; }
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
@@ -1487,6 +1489,15 @@ public sealed class ChangesFlowTests
             Push(directory, remote, plan, scan, recorded, worktree);
         }
 
+        public void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
+            string? worktree, string destinationIdentity, Action dispatch) =>
+            Push(directory, remote, plan, scan, recorded, worktree, requireTargetFence: true, () =>
+            {
+                if (ReceiverIdentity != destinationIdentity)
+                    throw new PushPreparationChangedException("The reviewed receiving repository changed.");
+                dispatch();
+            });
+
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
@@ -1506,10 +1517,12 @@ public sealed class ChangesFlowTests
             RemoteHead = plan.Head;
         }
         public bool SupportsReviewedPush(string directory, string remote) => ReviewedPushSupported;
+        public string? ReviewedPushProblem(string remote) => ReviewedRouteHold;
+        public string IdentifyDestination(string directory, string remote) => ReceiverIdentity;
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
         public string? Observe(string directory, string remote, string branch, string destinationIdentity)
         {
-            Assert.Equal(remote, destinationIdentity);
+            Assert.Equal(ReceiverIdentity, destinationIdentity);
             return branch == TargetBranch ? TargetHead : RemoteHead;
         }
         internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";

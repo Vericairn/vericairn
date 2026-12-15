@@ -46,8 +46,8 @@ public sealed partial class EstateService
         internal string? MergeTargetHead { get; set; }
         internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
-        internal Func<JsonObject?>? PrepareEffectReview { get; set; }
-        internal JsonObject? EffectPins { get; set; }
+        internal Func<EffectReviewPreparation>? PrepareEffectReview { get; set; }
+        internal EffectReviewPreparation? EffectPreparation { get; set; }
         internal bool EffectPreparationChanged { get; set; }
         internal RecordEnvelope? PriorAttempt { get; init; }
         internal RecordEnvelope? StoppedIntent { get; init; }
@@ -89,52 +89,15 @@ public sealed partial class EstateService
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             ISecretScanner scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
             BeforeDispatch(claim, "observing the remote heads and computing the push range");
-            RecordEnvelope? reviewed = claim.StoppedIntent is { } stopped && WantsExactEffectReview(stopped) ? stopped : null;
+            RecordEnvelope? held = claim.StoppedIntent;
+            bool reviewed = held is not null && WantsExactEffectReview(held);
             string directory;
             try { directory = ChangeClone(claim.Configuration); }
-            catch (ProviderRefusedException) when (reviewed is not null) { throw InvalidateEffectReview(claim); }
-            // A regular retry keeps the scan basis FIX-154 requires. A changed reviewed preparation creates a new stop.
-            string? kept = reviewed is null ? claim.Body["target"]!["basis"]?.GetValue<string>() : null;
-            IReadOnlyList<PushCoverage.Covered> covered = PushBases(claim.Configuration, request.Branch, kept);
-            string[] recorded = [.. covered.Select(c => c.Head)];
-            PushEffectPreparation Prepare() => PreparePush(adapter, directory, claim.Configuration, request, covered, recorded, reviewed is not null);
-            void RefreshBasis()
-            {
-                covered = PushBases(claim.Configuration, request.Branch);
-                recorded = [.. covered.Select(c => c.Head)];
-            }
-            void PrepareReview(PushEffectPreparation candidate)
-            {
-                claim.PrepareEffectReview = () => RetainEffectPins(claim.Action, candidate);
-                if (reviewed is not null)
-                {
-                    claim.EffectPins = claim.PrepareEffectReview();
-                    claim.EffectPreparationChanged |= !EffectPinsMatch(reviewed, claim.EffectPins);
-                    if (claim.EffectPreparationChanged)
-                        MarkEffectReviewInvalidated(claim);
-                }
-                claim.ExposureInputs = ChangeCommitInputs(claim, candidate.Plan.Branch, candidate.Plan.TargetHead, candidate.Plan.RemoteHead, operatorCommit);
-                if (claim.EffectPreparationChanged)
-                    HoldPreparedEffect(claim);
-            }
+            catch (ProviderRefusedException) when (reviewed) { throw InvalidateEffectReview(claim); }
 
-            PushEffectPreparation preparation;
-            string? warned;
-            try
+            string? warned = null;
+            SecretScan CheckPush(PushPlan plan)
             {
-                preparation = Prepare();
-                PushPlan plan = preparation.Plan;
-                if (kept is not null && preparation.Basis != kept)
-                    throw new ProviderRefusedException("This retry continues the basis its earlier attempt recorded, which no longer applies: the remote branch no longer holds the push it continued. Nothing was pushed; push a new head of the branch, which scans from the merge base.");
-                JsonObject target = claim.Body["target"]!.AsObject();
-                if (reviewed is null)
-                {
-                    target["base"] = plan.Base;
-                    target["remoteHead"] = plan.RemoteHead ?? string.Empty;
-                    target["targetHead"] = plan.TargetHead;
-                }
-                else PrepareReview(preparation);
-
                 BeforeDispatch(claim, "scanning exactly the push's commits");
                 SecretScan scan = scanner.Scan(directory, plan);
                 claim.Body["scan"] = JsonSerializer.SerializeToNode(scan, ChangeJson);
@@ -143,79 +106,82 @@ public sealed partial class EstateService
                 warned = CheckPushedMessages(claim, adapter, directory, plan);
                 RefuseHeldDisclosure(claim, adapter, directory, plan);
                 RefusePublicOutsideRecords(claim, adapter, directory, plan);
-
-                // Record a scan basis only after the scan passes.
-                if (reviewed is null) target["basis"] = preparation.Basis;
-                else
-                {
-                    BeforeDispatch(claim, "rechecking the held push's remote heads");
-                    RefreshBasis();
-                    preparation = Prepare();
-                    claim.EffectPreparationChanged = preparation.Plan != plan;
-                }
-                PrepareReview(preparation);
-                PresenceEffectAhead();
-                if (request.Worktree is not null)
-                {
-                    try
-                    {
-                        if (ChangeClone(claim.Configuration) != directory)
-                            throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
-                    }
-                    catch (ProviderRefusedException error) when (reviewed is not null)
-                    {
-                        throw new PushPreparationChangedException("The registered checkout could not be confirmed before handoff.", error);
-                    }
-                }
-                void Dispatch()
-                {
-                    if (reviewed is not null)
-                    {
-                        try
-                        {
-                            if (ResolvePushRemote(adapter, claim.Configuration) != preparation.Destination)
-                                throw new PushPreparationChangedException("The effective push destination changed before handoff.");
-                        }
-                        catch (ProviderRefusedException error)
-                        {
-                            throw new PushPreparationChangedException("The effective push destination could not be confirmed before handoff.", error);
-                        }
-                    }
-                    DispatchChange(claim);
-                    claim.EffectMayHaveStarted = true;
-                    ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
-                }
-                if (reviewed is null)
-                    adapter.Push(directory, preparation.Destination, plan, scan, recorded, request.Worktree, requireTargetFence: false, Dispatch);
-                else
-                    adapter.PushReviewed(directory, preparation.Destination, plan, scan, recorded, request.Worktree, preparation.ReceiverIdentity!, Dispatch);
+                return scan;
             }
-            catch (PushPreparationChangedException changed) when (!claim.EffectMayHaveStarted)
+            void VerifyCheckout()
             {
-                if (reviewed is null)
-                    throw new ProviderRefusedException(changed.Message, changed);
-                claim.EffectPreparationChanged = true;
-                MarkEffectReviewInvalidated(claim);
-                RefreshBasis();
-                try
+                PresenceEffectAhead();
+                if (request.Worktree is not null && ChangeClone(claim.Configuration) != directory)
+                    throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
+            }
+            void Dispatch()
+            {
+                DispatchChange(claim);
+                claim.EffectMayHaveStarted = true;
+                ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
+            }
+
+            ReviewedPushInputs reviewInputs = PushReviewInputs(adapter, directory, claim.Configuration, request);
+            IReviewedPush? pack = Providers.EffectReview(claim.Action) as IReviewedPush;
+            Func<string?> observe;
+            if (reviewed)
+            {
+                if (pack is null) throw InvalidateEffectReview(claim);
+                void Prepared(ReviewedPushMaterial prepared, bool drift)
                 {
-                    preparation = Prepare();
-                    PrepareReview(preparation);
+                    claim.EffectPreparation = prepared.Review;
+                    claim.EffectPreparationChanged |= drift || !EffectPinsMatch(held!, prepared.Review.Pins);
+                    if (claim.EffectPreparationChanged)
+                        PersistEffectInvalidation(claim);
+                    if (prepared.Plan is { } plan)
+                        claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
+                    if (claim.EffectPreparationChanged)
+                        HoldPreparedEffect(claim);
                 }
-                catch (Exception error) when (error is PushPreparationChangedException or ProviderRefusedException or ProviderUncertainException
-                    or IOException or UnauthorizedAccessException)
-                {
-                    throw InvalidateEffectReview(claim);
-                }
-                throw InvalidateEffectReview(claim);
+
+                observe = pack.Execute(session.Home, session.Manifest.Estate, reviewInputs, CheckPush, Prepared,
+                    () => PersistEffectInvalidation(claim),
+                    () => BeforeDispatch(claim, "rechecking the held push's remote heads"),
+                    VerifyCheckout,
+                    handoff => DispatchReviewedEffect(held!, claim.StopApproval!.Reference, claim.By, claim.EffectPreparation!, handoff, Dispatch),
+                    () => claim.EffectMayHaveStarted);
+            }
+            else
+            {
+                string remote = ResolvePushRemote(adapter, claim.Configuration);
+                // A regular retry keeps the scan basis FIX-154 requires.
+                JsonObject target = claim.Body["target"]!.AsObject();
+                string? kept = target["basis"]?.GetValue<string>();
+                IReadOnlyList<PushCoverage.Covered> covered = PushBases(claim.Configuration, request.Branch, kept);
+                string[] recorded = [.. covered.Select(candidate => candidate.Head)];
+                PushPlan plan = adapter.Prepare(directory, remote, request.Branch, claim.Configuration.Target,
+                    request.Head, recorded, request.Worktree);
+                if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != claim.Configuration.Target
+                    || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
+                    || plan.RemoteHead is { } remoteHead && !Patterns.Commit.IsMatch(remoteHead))
+                    throw new ProviderRefusedException("The adapter's push plan does not match the requested head and branches.");
+                string basis = covered.FirstOrDefault(candidate => candidate.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase;
+                if (kept is not null && basis != kept)
+                    throw new ProviderRefusedException("This retry continues the basis its earlier attempt recorded, which no longer applies: the remote branch no longer holds the push it continued. Nothing was pushed; push a new head of the branch, which scans from the merge base.");
+                target["base"] = plan.Base;
+                target["remoteHead"] = plan.RemoteHead ?? string.Empty;
+                target["targetHead"] = plan.TargetHead;
+                SecretScan scan = CheckPush(plan);
+                target["basis"] = basis;
+                claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
+                claim.PrepareEffectReview = () => pack?.RetainCheckedPlan(session.Home, session.Manifest.Estate,
+                    reviewInputs, remote, plan, basis) ?? new(null);
+                VerifyCheckout();
+                try { adapter.Push(directory, remote, plan, scan, recorded, request.Worktree, requireTargetFence: false, Dispatch); }
+                catch (PushPreparationChangedException error) { throw new ProviderRefusedException(error.Message, error); }
+                observe = () => adapter.Observe(directory, remote, request.Branch);
             }
             if (!claim.EffectMayHaveStarted)
                 throw new ProviderRefusedException("The push adapter returned before the checked handoff.");
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
             {
-                string? head = reviewed is null ? adapter.Observe(directory, preparation.Destination, request.Branch)
-                    : adapter.Observe(directory, preparation.Destination, request.Branch, preparation.ReceiverIdentity!);
+                string? head = observe();
                 if (head is not null) observation.Body["target"]!["remoteObserved"] = head;
                 observation.Body["target"]!["state"] = head is null ? "absent" : "present";
                 return head;
@@ -990,36 +956,31 @@ public sealed partial class EstateService
             if (action == "change-push")
             {
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
-                string remote = ResolvePushRemote(adapter, claim.Configuration);
                 string directory = ChangeClone(claim.Configuration);
                 string branch = claim.Body["target"]!["branch"]!.GetValue<string>();
-                string? receiver = null;
-                IEffectReviewProvider? review = null;
                 if (reviewedStop is not null)
                 {
-                    review = Providers.EffectReview(reviewedStop);
-                    receiver = adapter.IdentifyDestination(directory, remote);
-                    if (review?.DestinationMatches(reviewedStop, remote, receiver) != true)
-                        return ChangeAnswer(claim, false, "The original push's verified receiver is unavailable. Restore it before observing this operation.")
-                            with { CheckStatus = "uncertain" };
+                    if (Providers.EffectReview(reviewedStop) is not IReviewedPush pack)
+                        throw new ProviderUncertainException("Restore the Domain Pack for the original effect before observing it.");
+                    var inputs = PushReviewInputs(adapter, directory, claim.Configuration, new("", branch, claim.Head, claim.By));
+                    Func<JsonObject, bool> observe = pack.ObserveOriginal(inputs, reviewedStop);
+                    confirmed = ObserveChange(claim, "push-head", observed =>
+                        observe(observed.Body["target"]!.AsObject()), out observation)
+                        && !EffectReviewPolicy.ReconciliationRequired(EstateServiceValues.Element(claim.Body["target"]!.AsObject()));
                 }
-                bool reviewedObservationMatches = false;
-                string? head = ObserveChange(claim, "push-head", observed =>
+                else
                 {
-                    JsonObject facts = observed.Body["target"]!.AsObject();
-                    string? value = receiver is null ? adapter.Observe(directory, remote, branch) : adapter.Observe(directory, remote, branch, receiver);
-                    if (value is not null) facts["remoteObserved"] = value;
-                    facts["state"] = value is null ? "absent" : "present";
-                    if (receiver is not null && reviewedStop is not null && review is not null)
+                    string remote = ResolvePushRemote(adapter, claim.Configuration);
+                    string? head = ObserveChange(claim, "push-head", observed =>
                     {
-                        string? targetHead = adapter.Observe(directory, remote, claim.Configuration.Target, receiver);
-                        if (targetHead is not null) facts["targetHead"] = targetHead;
-                        reviewedObservationMatches = review.ObservationMatches(reviewedStop, EstateServiceValues.Element(facts));
-                    }
-                    return value;
-                }, out observation);
-                confirmed = reviewedStop is null ? head == claim.Head
-                    : reviewedObservationMatches && !EffectReviewPolicy.ReconciliationRequired(EstateServiceValues.Element(claim.Body["target"]!.AsObject()));
+                        JsonObject facts = observed.Body["target"]!.AsObject();
+                        string? value = adapter.Observe(directory, remote, branch);
+                        if (value is not null) facts["remoteObserved"] = value;
+                        facts["state"] = value is null ? "absent" : "present";
+                        return value;
+                    }, out observation);
+                    confirmed = head == claim.Head;
+                }
             }
             else
             {
@@ -1075,7 +1036,8 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or ChangeWriteException or IOException or UnauthorizedAccessException)
         {
             return claim is null ? ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.")
-                : ChangeAnswer(claim, false, "The observation is incomplete; the original outcome has not been changed.") with { CheckStatus = "uncertain" };
+                : ChangeAnswer(claim, false, exception is ProviderRefusedException refusal ? refusal.SharedSummary ?? refusal.Message
+                    : "The observation is incomplete; the original outcome has not been changed.") with { CheckStatus = "uncertain" };
         }
         finally
         {
@@ -1175,6 +1137,8 @@ public sealed partial class EstateService
                         }
                         if (pushRequest is null)
                             return RecordChangeExposureStop(configuration, by, body, openingPayload);
+                        if (first is not null)
+                            EffectStopIdentity.PinPredecessor(first, body["target"]!.AsObject());
                         preparingPushStops.Add((configuration.Repository.Id, name));
                         pendingPush = new(configuration, pushRequest, body);
                     }
@@ -1462,12 +1426,12 @@ public sealed partial class EstateService
             problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
         }
         review?.Pin(intent);
-        if (claim.PrepareEffectReview is { } prepare && review is null
-            && (claim.StoppedIntent is null || WantsExactEffectReview(claim.StoppedIntent)))
+        if (review is null)
         {
-            if (claim.StoppedIntent is null && ChangeExposureProblem(problem))
-                claim.EffectPins = prepare();
-            problem = CheckPreparedEffectReview(claim, model, intent, problem);
+            if (claim.StoppedIntent is null && ChangeExposureProblem(problem) && claim.PrepareEffectReview is { } prepare)
+                claim.EffectPreparation = prepare();
+            if (claim.EffectPreparation is not null)
+                problem = CheckPreparedEffectReview(claim, intent, problem);
         }
         if (claim.StoppedIntent is { } stopped)
         {
@@ -1751,13 +1715,18 @@ public sealed partial class EstateService
         claim.Written, PullRequest: claim.Body["target"]!["pullRequest"]?.GetValue<string>(), Head: claim.Head,
         MergeCommit: claim.Body["target"]!["mergeCommit"]?.GetValue<string>());
 
-    private ChangeResponse HeldChangeResponse(RecordEnvelope stopped, RecordEnvelope current) =>
-        EstateModel.BodyString(current, "status") == "canceled"
-            && !(WantsExactEffectReview(stopped) && EstateModel.BodyString(current, "dispatchedAt") is not null)
-            ? ChangePriorRefusal(current, "The stopped intent was canceled and cannot be resumed.")
-            : EstateModel.BodyString(current, "dispatchedAt") is not null
-                ? ChangePriorRefusal(current, "This stopped intent has already entered dispatch. Observe its original operation.")
-                : ChangeExposureStop(stopped);
+    private ChangeResponse HeldChangeResponse(RecordEnvelope stopped, RecordEnvelope current)
+    {
+        bool enteredDispatch = EstateModel.BodyString(current, "dispatchedAt") is not null;
+        bool exact = WantsExactEffectReview(stopped);
+        if (EstateModel.BodyString(current, "status") == "canceled" && !(exact && enteredDispatch))
+            return ChangePriorRefusal(current, "The stopped intent was canceled and cannot be resumed.");
+        if (!enteredDispatch) return ChangeExposureStop(stopped);
+        if (exact && Providers.EffectReview(stopped)?.DescribeStop(session.Load(), stopped, current.By)
+            is { Reconcile: "", ReviewProblem: { } reason })
+            return ChangePriorRefusal(current, reason);
+        return ChangePriorRefusal(current, "This stopped intent has already entered dispatch. Observe its original operation.");
+    }
 
     private ChangeResponse HeldChangeResponse(EstateModel model, string identity, RecordEnvelope stopped)
     {
@@ -1789,7 +1758,7 @@ public sealed partial class EstateService
                         OperatorHeldItem.EffectResume => $" The exact approval is recorded. Run {held.Clears}.",
                         OperatorHeldItem.EffectReconcile => " The original effect needs reconciliation."
                             + (held.Clears.Length == 0 ? "" : $" Run {held.Clears}."),
-                        _ => " The exact outgoing push could not be rendered. "
+                        _ => " The effect remains held. "
                             + (disposition.ReviewProblem ?? effect.Provider?.ReviewProblem(session.Home, session.Manifest.Estate, stopped) ?? "It stays held."),
                     };
                     if (disposition.Cancel is { } cancel) route += $" To cancel it, run {cancel}.";

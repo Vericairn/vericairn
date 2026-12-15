@@ -122,8 +122,9 @@ public sealed partial class EstateService
             && EstateModel.BodyString(request, "to") == reviewer ? request : null;
     }
 
-    private RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false)
+    internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false)
     {
+        if (EffectReviewPolicy.ApprovalInvalidated(model.Latest(stopped)) && !requireUsableRoute) return null;
         if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
         if (requireUsableRoute && HeldEffectFor(model, request) is { } exact)
         {
@@ -182,6 +183,7 @@ public sealed partial class EstateService
             string prefix = ReplacementStopIdentity(identity, "");
             string earlierId = stoppedIdentity.StartsWith(prefix, StringComparison.Ordinal) ? stoppedIdentity[prefix.Length..] : "";
             if (!model.ById.TryGetValue(earlierId, out RecordEnvelope? earlier) || earlier.Supersedes is not null
+                || !EffectStopIdentity.KeepsPredecessor(stopped, earlier)
                 || !ChangeOperationRulesForRuntime(earlier)
                 || EstateModel.BodyString(model.Latest(earlier), "status") != "known-failure"
                 || !(EstateModel.BodyString(earlier, "identity") == identity

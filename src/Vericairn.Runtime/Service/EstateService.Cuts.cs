@@ -74,7 +74,7 @@ public sealed partial class EstateService
         {
             provider = Providers.EffectReview(effect.Operation);
             policy = provider?.Policy(effect.Operation);
-            if (policy is null && EffectReviewPolicy.IsRequired(effect.Operation))
+            if (policy is null && RequiresEffectReview(effect.Operation))
                 return (draft, null, new("refused", "The Domain Pack for the exact effect review is unavailable.", []));
             if (policy is not null && BodyText(effect.Request.Body, "to") != draft.By)
                 return (draft, null, new("refused", "Only the addressed operator can judge the exact effect.", []));

@@ -57,28 +57,52 @@ internal sealed partial class GitLocalPushReceiver : IDisposable
     }
 
     /// <summary>A reviewed local transaction supports standard bare repositories with no receiver-specific rules.</summary>
-    internal bool SupportsTransaction(GitHardening hardening, Func<ProcessStartInfo, ProcessResult> run)
+    internal bool SupportsTransaction(GitHardening hardening, Func<ProcessStartInfo, ProcessResult> run) =>
+        ReadTransactionRules(hardening, run) is not null;
+
+    internal byte[]? ReadTransactionRules(GitHardening hardening, Func<ProcessStartInfo, ProcessResult> run)
     {
         try
         {
-            if (root.HasEntry("commondir") || root.HasEntry("logs") || HasAlternates()) return false;
-            if (root.HasEntry("hooks"))
-            {
-                using OpenedDirectory hooks = root.OpenDirectory("hooks");
-                if (hooks.Names().Any(name => !name.EndsWith(".sample", StringComparison.Ordinal))) return false;
-            }
-
-            ProcessResult config = run(Command(hardening, "config", "--local", "--no-includes", "--null", "--list"));
-            if (config is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) return false;
+            if (!SupportsReceiverLayout()) return null;
+            byte[] contents = ReadConfig();
+            string copy = Path.Combine(hardening.Control, "receiver-config");
+            File.WriteAllBytes(copy, contents);
+            ProcessResult config = run(GitPushAdapter.Local(hardening.Control, hardening,
+                ["config", "--file", copy, "--no-includes", "--null", "--list"]));
+            if (config is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) return null;
             string[] entries = config.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             return entries.Contains("core.bare\ntrue") && entries.Contains("core.repositoryformatversion\n0")
                 && entries.All(SupportedConfig)
-                && entries.Select(entry => entry[..entry.IndexOf('\n', StringComparison.Ordinal)]).Distinct(StringComparer.Ordinal).Count() == entries.Length;
+                && entries.Select(entry => entry[..entry.IndexOf('\n', StringComparison.Ordinal)]).Distinct(StringComparer.Ordinal).Count() == entries.Length
+                ? SHA256.HashData(contents) : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
+    }
+
+    internal bool HasTransactionRules(byte[] rules) =>
+        SupportsReceiverLayout() && SHA256.HashData(ReadConfig()).AsSpan().SequenceEqual(rules);
+
+    private byte[] ReadConfig()
+    {
+        Entry entry = root.Classify("config");
+        if (entry.Length > 1024 * 1024) throw new IOException("The local receiver configuration exceeds the observation limit.");
+        using FileStream input = new(root.OpenFile("config", entry, out _), FileAccess.Read);
+        byte[] contents = new byte[entry.Length];
+        input.ReadExactly(contents);
+        if (input.ReadByte() != -1) throw new IOException("The local receiver configuration changed during observation.");
+        return contents;
+    }
+
+    private bool SupportsReceiverLayout()
+    {
+        if (root.HasEntry("commondir") || root.HasEntry("logs") || root.HasEntry("shallow") || HasAlternates()) return false;
+        if (!root.HasEntry("hooks")) return true;
+        using OpenedDirectory hooks = root.OpenDirectory("hooks");
+        return hooks.Names().All(name => name.EndsWith(".sample", StringComparison.Ordinal));
     }
 
     private bool HasAlternates()
@@ -137,67 +161,10 @@ internal sealed partial class GitLocalPushReceiver : IDisposable
         throw new PushPreparationChangedException("The reviewed receiving repository changed.");
     }
 
-    /// <summary>Install the only pack the runtime prepared for the approved receiver, keeping it from pruning until the ref commit.</summary>
-    internal IDisposable PublishPack(string stagedPack, string pack)
-    {
-        OpenedDirectory destination = objects.OpenOrCreateDirectory("pack");
-        string keep = pack + ".keep";
-        bool created = false;
-        try
-        {
-            if (!destination.HasEntry(keep))
-            {
-                // Git only requires the keep file's existence. Do not remove a keep file placed by another writer.
-                using var marker = destination.CreateFile(keep, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                created = true;
-            }
-            Publish(".pack");
-            Publish(".idx");
-            return new PackKeep(destination, keep, created);
-        }
-        catch
-        {
-            destination.Dispose();
-            throw;
-        }
+    internal bool NamedRefsAreCurrent(RefLocation target, RefLocation topic) =>
+        target.ParentsAreCurrent(refs) && topic.ParentsAreCurrent(refs);
 
-        void Publish(string extension)
-        {
-            string name = pack + extension;
-            using FileStream source = File.OpenRead(Path.Combine(stagedPack, name));
-            if (destination.HasEntry(name))
-            {
-                using FileStream existing = new(destination.OpenFile(name, destination.Classify(name), out _), FileAccess.Read);
-                if (!SHA256.HashData(source).SequenceEqual(SHA256.HashData(existing)))
-                    throw new IOException("The receiving repository already has different bytes for this pack.");
-                return;
-            }
-
-            string staging = "vericairn-" + Guid.NewGuid().ToString("N");
-            try
-            {
-                using (FileStream output = new(destination.CreateFile(staging, UnixFileMode.UserRead | UnixFileMode.UserWrite), FileAccess.Write))
-                {
-                    source.CopyTo(output);
-                    output.Flush(flushToDisk: true);
-                }
-                destination.Move(staging, destination, name, overwrite: false);
-            }
-            finally
-            {
-                destination.Remove(staging);
-            }
-        }
-    }
-
-    private sealed class PackKeep(OpenedDirectory directory, string name, bool created) : IDisposable
-    {
-        public void Dispose()
-        {
-            try { if (created) directory.Remove(name); }
-            finally { directory.Dispose(); }
-        }
-    }
+    internal PackQuarantine StagePack(string stagedPack, string pack) => PackQuarantine.Stage(objects, stagedPack, pack);
 
     public void Dispose()
     {

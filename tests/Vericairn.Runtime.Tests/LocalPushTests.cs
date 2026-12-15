@@ -190,6 +190,122 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
+    public void AReviewedPushRunsNoReceiverSubprocessAfterHandoff()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        string targetLock = Path.Combine(remote, "refs", "heads", "main.lock");
+        bool handedOff = false;
+        int finalCalls = 0;
+        var adapter = new GitPushAdapter(info =>
+        {
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+            if (handedOff && ++finalCalls == 2 && !OperatingSystem.IsWindows())
+                File.Delete(targetLock);
+            return result;
+        });
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+
+        adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
+            {
+                Assert.True(File.Exists(targetLock));
+                Assert.True(File.Exists(Path.Combine(remote, "refs", "heads", "work", "change.lock")));
+                Assert.True(File.Exists(Path.Combine(remote, "packed-refs.lock")));
+                handedOff = true;
+            });
+
+        Assert.True(handedOff);
+        Assert.Equal(0, finalCalls);
+        Assert.Equal(head, Git(remote, "rev-parse", "refs/heads/work/change"));
+    }
+
+    [Fact]
+    public void AReviewedPushRefusesAReplacedNestedTargetRefParent()
+    {
+        if (OperatingSystem.IsWindows()) return; // Held Windows directory handles prevent this move.
+        (string worktree, string basis, string head) = StartWorktree();
+        const string target = "base/nested/main";
+        Git(remote, "update-ref", "refs/heads/" + target, basis);
+        string moved = NewRemoteTarget(basis);
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", target, head, [], worktree);
+        string nested = Path.Combine(remote, "refs", "heads", "base", "nested");
+
+        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
+            {
+                Directory.Move(nested, Path.Combine(directory, "detached-target-refs"));
+                Directory.CreateDirectory(nested);
+                File.WriteAllText(Path.Combine(nested, "main"), moved + "\n");
+            }));
+
+        Assert.Equal(moved, adapter.Observe(repository, destination, target));
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+        Assert.Empty(ReceiverPacks());
+    }
+
+    [Fact]
+    public void FinalRefDriftDiscardsReceiverQuarantineWithoutExposingObjects()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        string moved = NewRemoteTarget(basis);
+        string objects = Path.Combine(remote, "objects");
+        bool stagedInReceiver = false;
+
+        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () =>
+            {
+                stagedInReceiver = Directory.GetDirectories(objects, "tmp_objdir-vericairn-*").Length == 1;
+                Assert.Empty(ReceiverPacks());
+                File.WriteAllText(Path.Combine(remote, "refs", "heads", "main"), moved + "\n");
+            }));
+
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+        Assert.Empty(ReceiverPacks());
+        Assert.True(stagedInReceiver);
+        Assert.Empty(Directory.GetDirectories(objects, "tmp_objdir-vericairn-*"));
+    }
+
+    [Fact]
+    public void AReviewedPushInstallsOneConnectedPackWhenTheSourceSplitsIntoFour()
+    {
+        (string worktree, _, _) = StartWorktree();
+        const int size = 800000;
+        string[] paths = ["first.bin", "second.bin", "third.bin", "fourth.bin"];
+        for (int i = 0; i < paths.Length; i++)
+        {
+            byte[] data = new byte[size];
+            new Random(137 + i).NextBytes(data);
+            File.WriteAllBytes(Path.Combine(worktree, paths[i]), data);
+        }
+        Git(worktree, ["add", "--", .. paths]);
+        Git(worktree, "commit", "-m", "Carry four independent binary blobs");
+        string head = Git(worktree, "rev-parse", "HEAD");
+        Git(repository, "config", "pack.packSizeLimit", "1m");
+        Git(repository, "repack", "-a", "-d");
+        Assert.Equal(4, Directory.GetFiles(Path.Combine(repository, ".git", "objects", "pack"), "*.pack").Length);
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+
+        adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => Assert.Empty(ReceiverPacks()));
+
+        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
+        Assert.Single(ReceiverPacks());
+        foreach (string path in paths)
+            Assert.Equal("800000", Git(remote, "cat-file", "-s", $"{head}:{path}"));
+        Git(remote, "fsck", "--connectivity-only", "--no-dangling", head);
+    }
+
+    private string[] ReceiverPacks() => Directory.GetFiles(Path.Combine(remote, "objects", "pack"), "*.pack");
+
+    [Fact]
     public void AnUnavailableTargetAtFinalPreparationInvalidatesAReviewedPushWithoutHandoff()
     {
         (string worktree, _, string head) = StartWorktree();
@@ -570,7 +686,7 @@ public sealed class LocalPushTests : IDisposable
         Git(repository, "init", "--initial-branch=main");
         Git(repository, "commit", "--allow-empty", "-m", "Initial content");
         string basis = Git(repository, "rev-parse", "HEAD");
-        Git(directory, "clone", "--bare", "--", repository, remote);
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
         string worktree = Path.Combine(directory, "linked checkout");
         Git(repository, "worktree", "add", "-b", "work/change", worktree);
         File.WriteAllText(Path.Combine(worktree, "addition.txt"), "Checked addition.\n");

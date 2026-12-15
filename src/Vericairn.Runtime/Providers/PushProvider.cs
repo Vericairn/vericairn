@@ -104,18 +104,16 @@ public interface IPushAdapter
     }
 
     /// <summary>Dispatches an approval pinned to this receiving repository and its observed refs.</summary>
-    /// <remarks>A hosted provider can condition the topic update and confirm the target around handoff.
-    /// Movement or incomplete confirmation requires reconciliation of the original provider outcome.</remarks>
+    /// <remarks>The receiver must enforce both ref expectations during the update to the identified repository.</remarks>
     void PushReviewed(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        string destinationIdentity, Action dispatch)
-    {
-        if (IdentifyDestination(directory, remote) != destinationIdentity)
-            throw new PushPreparationChangedException("The reviewed receiving repository changed.");
-        Push(directory, remote, plan, scan, recorded, worktree, requireTargetFence: true, dispatch);
-    }
+        string destinationIdentity, Action dispatch) =>
+        throw new ProviderRefusedException("The push adapter cannot bind the reviewed repository identity to its update.");
 
     /// <summary>Resolves the actual repository endpoint the adapter will observe and send to.</summary>
     string ResolveDestination(string remote) => remote;
+
+    /// <summary>Reports a known route hold before preparing a reviewed push.</summary>
+    string? ReviewedPushProblem(string remote) => null;
 
     /// <summary>Whether this adapter can carry a reviewed push to the specified receiver.</summary>
     bool SupportsReviewedPush(string directory, string remote) => false;
@@ -123,19 +121,16 @@ public interface IPushAdapter
     /// <summary>Whether the receiver supports the exact reviewed update.</summary>
     bool SupportsReviewedPush(string directory, string remote, PushPlan plan) => SupportsReviewedPush(directory, remote);
 
-    /// <summary>Identifies the actual receiving repository independently of its local pathname.</summary>
-    string IdentifyDestination(string directory, string remote) => remote;
+    /// <summary>Identifies the actual receiving repository independently of its address.</summary>
+    string IdentifyDestination(string directory, string remote) =>
+        throw new ProviderRefusedException("The push adapter cannot verify the receiving repository identity.");
 
     /// <summary>The remote branch's current head, or null when it does not exist.</summary>
     string? Observe(string directory, string remote, string branch);
 
     /// <summary>Reads a branch only from the verified receiving repository.</summary>
-    string? Observe(string directory, string remote, string branch, string destinationIdentity)
-    {
-        if (IdentifyDestination(directory, remote) != destinationIdentity)
-            throw new ProviderRefusedException("The original receiving repository could not be verified.");
-        return Observe(directory, remote, branch);
-    }
+    string? Observe(string directory, string remote, string branch, string destinationIdentity) =>
+        throw new ProviderRefusedException("The push adapter cannot bind observation to the original receiving repository.");
 
     /// <summary>
     /// Renders the complete ordered outgoing commits and their payload for a prepared push, excluding ancestry already held by

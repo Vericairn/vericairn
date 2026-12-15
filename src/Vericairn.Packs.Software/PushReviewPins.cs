@@ -13,7 +13,10 @@ internal static class PushReviewPins
 {
     internal const string Action = "change-push";
     internal const string PayloadHash = "pushPayloadHash";
+    internal const string ProviderRepository = "providerRepository";
     internal const string ReceiverIdentityVersion = "receiverIdentityVersion";
+    internal const string LocalIdentityVersion = "1";
+    internal const string HostedIdentityVersion = "2";
     internal const string EffectiveDestination = "effectiveDestination";
     internal static bool IsStandaloneStop(RecordEnvelope operation) =>
         operation.Type == "operation" && EstateModel.BodyString(operation, "action") == Action && OutwardExposure.IsStop(operation)

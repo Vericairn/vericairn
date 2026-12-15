@@ -12,8 +12,10 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectReviewPreparer<PushEffectPreparation>
+internal sealed partial class PushEffectReview(ProviderRegistry registry) : IEffectReviewProvider
 {
+    private readonly ProviderRegistry providers = registry;
+
     private static readonly EffectReviewPolicy Presence = new(
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
         "Review and sign the held push with verified presence on the runtime's Mac.");
@@ -29,7 +31,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
 
         JsonElement target = operation.Body.GetProperty("target");
         if (Text(target, PushReviewPins.PayloadHash) is not { } hash)
-            return Unavailable("The exact outgoing material was unavailable during preparation.");
+            return Unavailable("The exact outgoing material could not be rendered during preparation.");
         if (!ContentHash.IsValid(hash))
             return Unavailable("The stopped push has an invalid custody digest.");
         if (!CompletePins(target))
@@ -38,7 +40,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
         try
         {
             if (PushReviewCustody.Read(home, estate, hash) is not { } bytes)
-                return Unavailable("The retained outgoing material is missing from custody.");
+                return Unavailable("The exact outgoing material could not be rendered because the retained payload is missing from custody.");
             var file = new EffectReviewFile("Outgoing commit range and payload", hash, bytes);
             return file.VerifiedText() is null
                 ? Unavailable("The retained outgoing material cannot be rendered as review text.")
@@ -54,16 +56,17 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
         }
     }
 
-    public JsonObject? Retain(string home, string estate, PushEffectPreparation preparation)
+    private static JsonObject? Retain(string home, string estate, PushEffectPreparation preparation)
     {
         (IPushAdapter adapter, string directory, string destination, string? identity, PushPlan plan, string basis) = preparation;
         try
         {
             if (!adapter.SupportsReviewedPush(directory, destination, plan)) return null;
-            string? pin = DestinationPin(destination, identity ?? adapter.IdentifyDestination(directory, destination));
+            bool local = Path.IsPathFullyQualified(destination);
+            string? pin = ReceiverPin(destination, identity ?? adapter.IdentifyDestination(directory, destination));
             if (pin is null) return null;
             if (adapter.RenderOutgoing(directory, plan) is not { Length: > 0 } text) return null;
-            if (Path.IsPathFullyQualified(destination))
+            if (local)
                 text = $"Receiving repository: {destination}\nReceiver identity digest: {pin}\n\n{text}";
             if (text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))) return null;
             byte[] bytes = new UTF8Encoding(false, true).GetBytes(text);
@@ -73,10 +76,11 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
                 ["remoteHead"] = plan.RemoteHead ?? string.Empty,
                 ["targetHead"] = plan.TargetHead,
                 ["basis"] = basis,
-                [PushReviewPins.EffectiveDestination] = pin,
+                [PushReviewPins.EffectiveDestination] = local ? pin : destination,
+                [PushReviewPins.ReceiverIdentityVersion] = local ? PushReviewPins.LocalIdentityVersion : PushReviewPins.HostedIdentityVersion,
                 [PushReviewPins.PayloadHash] = PushReviewCustody.Put(home, estate, bytes),
             };
-            if (Path.IsPathFullyQualified(destination)) pins[PushReviewPins.ReceiverIdentityVersion] = "1";
+            if (!local) pins[PushReviewPins.ProviderRepository] = pin;
             return pins;
         }
         catch (Exception error) when (error is PushPreparationChangedException or ProviderRefusedException or IOException or UnauthorizedAccessException or EncoderFallbackException)
@@ -85,25 +89,37 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
         }
     }
 
-    public bool DestinationMatches(RecordEnvelope operation, string destination, string identity) =>
-        DestinationPin(destination, identity) is { } pin
-        && (!Path.IsPathFullyQualified(destination) || Text(operation.Body.GetProperty("target"), PushReviewPins.ReceiverIdentityVersion) == "1")
-        && Text(operation.Body.GetProperty("target"), PushReviewPins.EffectiveDestination) == pin;
+    private static bool DestinationMatches(RecordEnvelope operation, string destination, string identity)
+    {
+        if (ReceiverPin(destination, identity) is not { } pin) return false;
+        JsonElement target = operation.Body.GetProperty("target");
+        return Path.IsPathFullyQualified(destination)
+            ? Text(target, PushReviewPins.ReceiverIdentityVersion) == PushReviewPins.LocalIdentityVersion && Text(target, PushReviewPins.EffectiveDestination) == pin
+            : HasProviderRepository(target) && Text(target, PushReviewPins.EffectiveDestination) == destination
+                && Text(target, PushReviewPins.ProviderRepository) == pin;
+    }
 
-    public bool ObservationMatches(RecordEnvelope operation, JsonElement observation)
+    private static bool HasProviderRepository(JsonElement target) =>
+        Text(target, PushReviewPins.ReceiverIdentityVersion) == PushReviewPins.HostedIdentityVersion && ContentHash.IsValid(Text(target, PushReviewPins.ProviderRepository));
+
+    private static bool ObservationMatches(RecordEnvelope operation, JsonElement observation)
     {
         JsonElement target = operation.Body.GetProperty("target");
         return Text(target, "head") is { } head && head == Text(observation, "remoteObserved")
             && Text(target, "targetHead") is { } targetHead && targetHead == Text(observation, "targetHead");
     }
 
-    private static string? DestinationPin(string destination, string identity)
+    private static string? ReceiverPin(string destination, string identity)
     {
-        if (Path.IsPathFullyQualified(destination))
-            return string.IsNullOrWhiteSpace(identity) || identity == destination ? null : ContentHash.Sha256(Encoding.UTF8.GetBytes(identity));
-        return Uri.TryCreate(destination, UriKind.Absolute, out Uri? endpoint) && endpoint.Scheme == Uri.UriSchemeHttps
-            && endpoint.UserInfo.Length == 0 && endpoint.Query.Length == 0 && endpoint.Fragment.Length == 0
-            && !destination.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) && identity == destination ? destination : null;
+        if (string.IsNullOrWhiteSpace(identity) || identity == destination || identity.Any(c => char.IsControl(c) || char.IsSurrogate(c)))
+            return null;
+        if (!Path.IsPathFullyQualified(destination)
+            && (!Uri.TryCreate(destination, UriKind.Absolute, out Uri? endpoint) || endpoint.Scheme != Uri.UriSchemeHttps
+                || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
+                || destination.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))
+                || Uri.TryCreate(identity, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps))
+            return null;
+        return ContentHash.Sha256(Encoding.UTF8.GetBytes(identity));
     }
 
     private static bool CompletePins(JsonElement target) =>
