@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
@@ -18,6 +20,46 @@ namespace Vericairn.Remote.Tests;
 /// </summary>
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task AStandalonePushShowsItsHoldAndDesktopRouteWithoutAChoiceToSign()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        string request = Ulid.NewUlid().Value;
+        string operation = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        var held = new OperatorHeldItem("request:" + request, "push-stop", null, "Push to Example/widget (work/topic)", "operator-request",
+            new(request, hash), "push-review", "Operation " + operation + " holds private material and reads outside text.",
+            "vericairn --embedded operator done " + request, []);
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+
+                ItemsControl stops = Assert.Single(view.GetVisualDescendants().OfType<ItemsControl>(),
+                    control => AutomationProperties.GetName(control) == "Held pushes");
+                SelectableTextBlock card = Assert.Single(stops.GetVisualDescendants().OfType<SelectableTextBlock>());
+                Assert.True(card.IsEffectivelyVisible);
+                Assert.Contains(operation, card.Text, StringComparison.Ordinal);
+                Assert.Contains(held.Title, card.Text, StringComparison.Ordinal);
+                Assert.Contains("open the exact push review in Workbench's Operator act", card.Text, StringComparison.Ordinal);
+                Assert.Contains(held.Clears, card.Text, StringComparison.Ordinal);
+                Assert.Empty(model.ActChoices);
+                Assert.False(model.SignActCommand.CanExecute(null));
+                Assert.Equal(0, connections.PreparedCalls);
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally { window.Close(); }
+            return true;
+        });
+    }
+
     [Fact]
     public async Task ReadingReadyItemsShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
     {

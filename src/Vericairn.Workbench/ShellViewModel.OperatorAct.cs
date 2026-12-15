@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Hashing;
+using Vericairn.Sdk;
+
 namespace Vericairn.Workbench;
 
 public sealed partial class ShellViewModel
@@ -19,6 +25,31 @@ public sealed partial class ShellViewModel
     /// <summary>Reads the ready items again; reading signs nothing.</summary>
     public Task RefreshOperatorActAsync(OperatorActDocument? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Read ready operator items", token => page!.RefreshAsync(token), false, cancellationToken: cancellationToken);
+
+    /// <summary>Opens the runtime's complete rendering for one held push without writing or dispatching.</summary>
+    public Task<TextDocument?> OpenHeldPushAsync(OperatorPushStopRow row, CancellationToken cancellationToken = default) =>
+        RunCommandAsync<TextDocument?>("Open exact push review", async token =>
+        {
+            if (!row.CanOpen || SelectedDocument is not OperatorActDocument act || !act.PushStops.Contains(row)
+                || ActingPrincipalId is not { } by || act.By != by || connection?.Api is not { } api)
+                return null;
+
+            using VericairnClient? signed = api is VericairnClient && connection is not PairedEstateConnection ? SignedDesktopClient(api, by) : null;
+            OperatorActListResponse answer = signed is not null
+                ? await Task.Run(() => signed.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token), token).ConfigureAwait(true)
+                : api is VericairnClient
+                    ? new(by, [], new("denied", "Select the addressed operator's admitted device in Workbench on the runtime's Mac to open the exact push review.", []))
+                    : await api.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
+            if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act) return null;
+            string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject
+                && review.Rendering.ValueKind == JsonValueKind.Object
+                && review.Hash == ContentHash.Sha256(CutRenderingJson.SerializeUtf8(review.Rendering))
+                ? $"Rendering {review.Hash}\n\n{CutRenderingJson.Serialize(review.Rendering, pretty: true)}\n\n{row.Item.Clears}"
+                : answer.Problem?.Message ?? "The exact request changed or its complete rendering is unavailable. Refresh the held items.";
+            var page = new TextDocument("Exact push review", text, "push-review");
+            Open(page);
+            return page;
+        }, cancellationToken);
 
     /// <summary>Signs the reviewed act, following the runtime's presence notices while it signs.</summary>
     public Task SignOperatorActAsync(OperatorActDocument? page, CancellationToken cancellationToken = default) =>

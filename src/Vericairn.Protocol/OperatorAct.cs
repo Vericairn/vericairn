@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+
 namespace Vericairn.Protocol;
 
 /// <summary>
@@ -41,7 +43,13 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
     /// A held item is never chosen.
     /// </summary>
     public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];
+
+    /// <summary>The canonical approval rendering, returned only for a supported request on a local desktop connection.</summary>
+    public OperatorHeldReview? ExactReview { get; init; }
 }
+
+/// <summary>The exact effect and request rendered for the addressed operator.</summary>
+public sealed record OperatorHeldReview(OperatorClosePin Request, OperatorClosePin Effect, string Hash, JsonElement Rendering);
 
 /// <summary>One listed item's choice: sign its record, wait (sign nothing) or dismiss it with a reason, pinned to what was shown.</summary>
 public sealed record OperatorActChoice(string Item, string Choice, OperatorClosePin Subject, IReadOnlyList<OperatorClosePin> Basis, string? RecommendationHash = null, string? Reason = null);
@@ -73,6 +81,10 @@ public partial interface IEstateApi
     /// <summary>Cancellable read of the ready operator items.</summary>
     Task<OperatorActListResponse> OperatorActItemsAsync(string? principal = null, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Read the exact rendering for one held request on the runtime's desktop.</summary>
+    Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
+        Task.FromResult(new OperatorActListResponse(principal, [], new("unsupported", "This runtime does not open exact held reviews in Workbench.", [])));
 
     /// <summary>Cancellable act; cancellation after submission does not undo the records.</summary>
     Task<OperatorActResponse> OperatorActAsync(OperatorActRequest request, CancellationToken cancellationToken = default) =>

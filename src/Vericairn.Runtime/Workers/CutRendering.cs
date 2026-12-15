@@ -19,6 +19,7 @@ namespace Vericairn.Runtime.Workers;
 internal sealed record CutRendering(JsonElement Document, string Hash)
 {
     internal const string Field = "renderedHash";
+    internal const string PushPayloadHash = "pushPayloadHash";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static bool IsCut(string type, JsonElement body, string? supersedes) =>
@@ -36,12 +37,12 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
 
     internal static CutRendering? Render(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
-        Func<string, byte[]?>? readOpening = null)
+        Func<string, byte[]?>? readOpening = null, Func<string, byte[]?>? readPush = null)
     {
         if (draft.Body.ValueKind != JsonValueKind.Object) return null;
         try
         {
-            return RenderCore(model, draft, workspace, readObject, readDocument, history, readOpening);
+            return RenderCore(model, draft, workspace, readObject, readDocument, history, readOpening, readPush);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException)
@@ -52,7 +53,7 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
 
     private static CutRendering? RenderCore(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history,
-        Func<string, byte[]?>? readOpening)
+        Func<string, byte[]?>? readOpening, Func<string, byte[]?>? readPush)
     {
         var records = new SortedDictionary<string, object>(StringComparer.Ordinal);
         var files = new List<RenderedFile>();
@@ -183,6 +184,10 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                     JsonElement pins = Property(requested.Body, "target");
                     if (Text(pins, "contentHash") is string payload && !AddObject("Outward payload", payload,
                         Text(requested.Body, "action") == "change-open" ? readOpening : null)) return false;
+                    if (StandalonePushStop(requested) && (draft.Type == "review" || Text(draft.Body, "outcome") == "done")
+                        && (draft.By != Text(request.Body, "to") || !PushPinsComplete(pins) || readPush is null
+                            || !AddObject("Outgoing commit range and payload", Text(pins, PushPayloadHash), readPush)))
+                        return false;
                     if (Text(pins, "operatorRecord") is string actionRecord
                         && (Text(pins, "operatorRecordHash") is not { } hash || Add(actionRecord, hash) is null)) return false;
                 }
@@ -214,6 +219,27 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             repository,
         }, Protocol.ProtocolJson.Options);
         return new(document, ContentHash.Sha256(CutRenderingJson.SerializeUtf8(document)));
+    }
+
+    internal static bool StandalonePushStop(RecordEnvelope operation) =>
+        operation.Type == "operation" && Text(operation.Body, "action") == "change-push" && OutwardExposure.IsStop(operation)
+        && Text(Property(operation.Body, "target"), "operatorRecord") is null;
+
+    private static bool PushPinsComplete(JsonElement target) =>
+        Text(target, "base") is string @base && Patterns.Commit.IsMatch(@base)
+        && Text(target, "targetHead") is string targetHead && Patterns.Commit.IsMatch(targetHead)
+        && Text(target, "remoteHead") is string topicHead && (topicHead.Length == 0 || Patterns.Commit.IsMatch(topicHead))
+        && Text(target, "basis") is not null;
+
+    internal static RecordEnvelope? PushStopJudgedBy(EstateModel model, RecordDraft draft)
+    {
+        if (!(draft.Type == "review" || draft.Type == "operator-request-close" && Text(draft.Body, "outcome") == "done")
+            || draft.Subject is not { Type: "operator-request" } requestPin
+            || !model.ById.TryGetValue(requestPin.Id, out RecordEnvelope? request) || request.Reference != requestPin
+            || request.Subject is not { Type: "operation" } operationPin
+            || !model.ById.TryGetValue(operationPin.Id, out RecordEnvelope? operation) || operation.Reference != operationPin)
+            return null;
+        return StandalonePushStop(operation) ? operation : null;
     }
 
     private sealed record RenderedFile(string Name, string Hash, string Text);

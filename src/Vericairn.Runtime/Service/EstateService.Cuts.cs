@@ -32,7 +32,8 @@ public sealed partial class EstateService
     private CutRendering? RenderCut(EstateModel model, RecordDraft draft) =>
         CutRendering.Render(model, draft, Providers.Workspace("git"), session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
-            readOpening: hash => ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash));
+            readOpening: hash => ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash),
+            readPush: hash => ChangePayload.ReadPush(session.Home, session.Manifest.Estate, hash));
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch
@@ -66,6 +67,13 @@ public sealed partial class EstateService
     {
         JsonElement stated = CutRendering.Property(draft.Body, CutRendering.Field);
         bool explicitlyRequested = stated.ValueKind != JsonValueKind.Undefined;
+        if (CutRendering.PushStopJudgedBy(model, draft) is not null)
+        {
+            if (remote)
+                return (draft, null, new("refused", "Review the held push's exact outgoing commits and payload on the runtime's Mac.", []));
+            if (!eligible)
+                return (draft, null, new("refused", "Review and sign the held push with verified presence on the runtime's Mac.", []));
+        }
         if (!CanCarryCut(model, draft) || !eligible && !explicitlyRequested) return (draft, null, null);
         if (remote && CutRendering.NeedsDesktopRepositoryReview(draft))
             return (draft, null, new("refused", "This cut needs repository material. Render and sign it on the runtime's Mac. Remote repository review is planned under DESIGN-70 and CODE-20.", []));

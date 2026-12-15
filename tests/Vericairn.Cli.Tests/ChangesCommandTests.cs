@@ -4,6 +4,7 @@
 using System.CommandLine;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
@@ -109,5 +110,50 @@ public sealed class ChangesCommandTests
         Assert.Equal("operator-request.duplicate-stop", problem.GetProperty("code").GetString());
         Assert.Equal(fixture.Duplicate.ExpectedPath, Assert.Single(problem.GetProperty("findings").EnumerateArray()).GetProperty("location").GetString());
         Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void HeldPushShowsItsExactReviewAndRequiresExplicitResumeAfterApproval()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture();
+        string root = fixture.Service.Session.Root;
+        ChangesPushRequest push = fixture.Push;
+        string by = fixture.Resume.By;
+        string operation = fixture.Operation.Id;
+        string request = fixture.Request.Id;
+        CliHarness.Outcome held = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "changes", "push",
+            "--product", push.Product, "--branch", push.Branch, "--head", push.Head, "--by", push.By);
+
+        Assert.Equal(1, held.Code);
+        Assert.Contains($"vericairn --embedded operator done {request} --by {by}", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+        Assert.Contains($"vericairn changes observe --operation {operation} --by {by} --resume", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+
+        using WritePresenceSigner signer = fixture.DesktopSigner();
+        fixture.Service.RenderedCutReview = new CommandContext().ShowRenderedCut;
+        string[] done = ["--estate", root, "--embedded", "operator", "done", request, "--by", by, "--expected", fixture.Request.ComputedHash];
+        CliHarness.Outcome preview = CliHarness.RunWithApi(fixture.Service, "\n", done);
+
+        Assert.NotEqual(0, preview.Code);
+        Assert.Contains("Review the exact material for signing device " + signer.Device, preview.Err, StringComparison.Ordinal);
+        Assert.Contains("Outgoing commit range and payload", preview.Err, StringComparison.Ordinal);
+        Assert.Contains("Exact test push payload.", preview.Err, StringComparison.Ordinal);
+        Assert.Contains("Example/widget", preview.Err, StringComparison.Ordinal);
+        Assert.Contains(push.Head, preview.Err, StringComparison.Ordinal);
+        Assert.Contains(fixture.Operation.ComputedHash, preview.Err, StringComparison.Ordinal);
+        Assert.Equal(0, signer.Signatures);
+        Assert.Equal(0, fixture.Pushes);
+
+        CliHarness.Outcome approved = CliHarness.RunWithApi(fixture.Service, "yes\n", done);
+        Assert.True(approved.Code == 0, approved.Out + approved.Err);
+        Assert.Equal(1, signer.Signatures);
+        Assert.Equal(0, fixture.Pushes);
+
+        CliHarness.Outcome resumed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "--json", "changes", "observe",
+            "--operation", operation, "--by", by, "--resume");
+        Assert.True(resumed.Code == 0, resumed.Out + resumed.Err);
+        Assert.Equal("observed-success", resumed.Json.GetProperty("status").GetString());
+        Assert.Equal(1, fixture.Pushes);
     }
 }

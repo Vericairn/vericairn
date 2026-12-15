@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Buffers.Text;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -9,7 +10,9 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
@@ -53,6 +56,81 @@ public sealed class OperatorActApiTests
         OperatorActListResponse remaining = await new CancellationBoundApi(client, TestContext.Current.CancellationToken).OperatorActItemsAsync(f.Estate.OperatorId, TestContext.Current.CancellationToken);
         Assert.Equal("answer", Assert.Single(remaining.Items).Kind);
         Assert.Equal(0, f.Api.Validate().Errors);
+    }
+
+    [Fact]
+    public async Task AnAddressedOperatorsHeldPushOpensAsTheCanonicalRenderingOnlyFromTheLocalSocket()
+    {
+        using var stop = new StoppedChangeFixture();
+        EstateService runtime = stop.Service;
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        ApiRoutes.Map(routes, runtime, () => Assert.Fail("A held push review cannot shut down the runtime."));
+        using var client = new VericairnClient(new HttpClient(new RouteTransport(routes, services)) { BaseAddress = new Uri("http://localhost/") });
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string by = stop.Resume.By;
+        OperatorActListResponse local;
+        using var signer = stop.DesktopSigner();
+        using (runtime.ForLocalSocketRequest())
+        {
+            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
+            Assert.DoesNotContain(listed.Items, item => item.Subject.Id == stop.Request.Id);
+            OperatorHeldItem held = Assert.Single(listed.Held, item => item.Kind == "push-stop");
+            Assert.Equal(("push-review", stop.Request.Id), (held.Hold, held.Subject.Id));
+            Assert.Contains(stop.Operation.Id, held.Reason, StringComparison.Ordinal);
+            Assert.Contains("operator done " + stop.Request.Id, held.Clears, StringComparison.Ordinal);
+            Assert.Null(listed.ExactReview);
+
+            OperatorActListResponse unsigned = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+            Assert.Equal("denied", unsigned.Problem?.Code);
+            Assert.Null(unsigned.ExactReview);
+            using EstateService.RequestDeviceScope signedLocal = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+            local = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+        }
+        OperatorHeldReview review = Assert.IsType<OperatorHeldReview>(local.ExactReview);
+        Assert.Equal(new OperatorClosePin(stop.Request.Id, stop.Request.ComputedHash), review.Request);
+        Assert.Equal(new OperatorClosePin(stop.Operation.Id, stop.Operation.ComputedHash), review.Effect);
+        Assert.Equal(ContentHash.Sha256(CutRenderingJson.SerializeUtf8(review.Rendering)), review.Hash);
+        JsonElement file = Assert.Single(review.Rendering.GetProperty("files").EnumerateArray());
+        Assert.Equal("Outgoing commit range and payload", file.GetProperty("name").GetString());
+        Assert.Contains("Exact test push payload.", file.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Contains(stop.Operation.Body.GetProperty("target").GetProperty("destination").GetString()!,
+            review.Rendering.GetRawText(), StringComparison.Ordinal);
+
+        using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey, "local-network"))
+        {
+            OperatorActListResponse phone = await client.OperatorActItemsAsync(by, token);
+            Assert.Contains(phone.Held, item => item.Subject.Id == stop.Request.Id);
+            Assert.Null(phone.ExactReview);
+            OperatorActListResponse denied = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+            Assert.Equal("denied", denied.Problem?.Code);
+            Assert.Null(denied.ExactReview);
+        }
+        Assert.Empty(runtime.Records("operator-request-close"));
+        Assert.Equal(0, stop.Pushes);
+    }
+
+    [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
+    public async Task TheLocalListenerAuthenticatesTheOpeningDeviceBeforeServingTheExactReview()
+    {
+        using var stop = new StoppedChangeFixture();
+        using WritePresenceSigner signer = stop.DesktopSigner();
+        string root = stop.Service.Root;
+        stop.Service.Dispose();
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await using DaemonHost host = await DaemonTestHome.StartAsync(root, loopback: false, cancellationToken: token);
+        using var unsigned = new VericairnClient(host.Endpoint);
+        using var signed = new VericairnClient(host.Endpoint, new DesktopRequestSigner(signer));
+        string by = stop.Resume.By;
+
+        ClientRefusedException refused = await Assert.ThrowsAsync<ClientRefusedException>(
+            () => unsigned.OperatorHeldReviewAsync(by, stop.Request.Id, token));
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Contains("admitted Workbench device", refused.Message, StringComparison.Ordinal);
+        OperatorActListResponse reviewed = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+        Assert.Equal(stop.Operation.Id, reviewed.ExactReview?.Effect.Id);
+        Assert.Equal(1, signer.Signatures);
+        Assert.Empty(host.Service.Records("operator-request-close"));
     }
 
     [Theory]
@@ -130,6 +208,7 @@ public sealed class OperatorActApiTests
         using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
         JsonElement path = contract.RootElement.GetProperty("paths").GetProperty("/v1/operator/act");
         Assert.Equal("by", path.GetProperty("get").GetProperty("parameters")[0].GetProperty("name").GetString());
+        Assert.Equal("reviewRequest", path.GetProperty("get").GetProperty("parameters")[1].GetProperty("name").GetString());
         Assert.Equal("#/components/schemas/OperatorActRequest", path.GetProperty("post").GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
@@ -138,7 +217,8 @@ public sealed class OperatorActApiTests
         foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
             Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());
         JsonElement held = schemas.GetProperty("OperatorHeldItem");
-        Assert.Equal(["outcome", "unreviewed", "review"], held.GetProperty("properties").GetProperty("hold").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal(["outcome", "unreviewed", "review", "push-review", "push-resume", "push-unavailable"],
+            held.GetProperty("properties").GetProperty("hold").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal(["id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews"], held.GetProperty("required").EnumerateArray().Select(v => v.GetString()));
     }
 
@@ -174,4 +254,10 @@ public sealed class OperatorActApiTests
     }
 
     private sealed record BodyDetection(bool CanHaveBody) : IHttpRequestBodyDetectionFeature;
+
+    private sealed class DesktopRequestSigner(WritePresenceSigner signer) : IRequestSigner
+    {
+        public string DeviceId => signer.Device;
+        public byte[] Sign(ReadOnlySpan<byte> digest) => Base64Url.DecodeFromChars(signer.Sign(digest));
+    }
 }

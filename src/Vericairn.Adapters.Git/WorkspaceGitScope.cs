@@ -14,6 +14,8 @@ namespace Vericairn.Adapters.Git;
 /// <summary>Reads committed paths in an isolated observer, without loading the workspace's Git configuration or replacement refs.</summary>
 internal static class WorkspaceGitScope
 {
+    internal const int OutputLimit = 32 * 1024 * 1024;
+
     internal static string DirectoryOf(string workspace)
     {
         try
@@ -189,7 +191,7 @@ internal static class WorkspaceGitScope
         int read;
         while ((read = await reader.ReadAsync(buffer).ConfigureAwait(false)) != 0)
         {
-            if (output.Length + read > 32 * 1024 * 1024)
+            if (output.Length + read > OutputLimit)
             {
                 throw new IOException("Git output exceeded the scope limit.");
             }

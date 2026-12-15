@@ -338,7 +338,9 @@ public static class OpenApiDocument
                     ["description"] = "One principal's sessions; every principal's when omitted." });
 
             if (method == "GET" && path == "/v1/operator/act")
-                operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." });
+                operation["parameters"] = new JsonArray(
+                    new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." },
+                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held request to render. Requires the addressed operator's admitted device over the runtime's local socket. Standalone push requests are supported." });
 
             if (method == "GET" && path is "/v1/asks" or "/v1/operator/requests" or "/v1/operator/answers")
             {
@@ -982,7 +984,7 @@ public static class OpenApiDocument
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
             ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"));
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review");
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", "push-review", "push-resume", "push-unavailable");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         JsonObject closeResponse = Object(("written", "array"), ("ok", "boolean"), ("problem", "object"));
@@ -1015,9 +1017,14 @@ public static class OpenApiDocument
         actItem["properties"]!["kind"]!["enum"] = new JsonArray("close", "answer", "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance", "request");
         actItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         actItem["properties"]!["basis"]!["items"] = SchemaReference("OperatorClosePin");
-        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"));
+        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"), ("exactReview", "object"));
         actList["properties"]!["items"]!["items"] = SchemaReference("OperatorActItem");
         actList["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
+        actList["properties"]!["exactReview"] = SchemaReference("OperatorHeldReview");
+        JsonObject exactReview = Object(("request", "object"), ("effect", "object"), ("hash", "string"), ("rendering", "object"));
+        exactReview["properties"]!["request"] = SchemaReference("OperatorClosePin");
+        exactReview["properties"]!["effect"] = SchemaReference("OperatorClosePin");
+        exactReview["required"] = new JsonArray("request", "effect", "hash", "rendering");
         JsonObject actChoice = Object(("item", "string"), ("choice", "string"), ("subject", "object"), ("basis", "array"), ("recommendationHash", "string"), ("reason", "string"));
         actChoice["required"] = new JsonArray("item", "choice", "subject", "basis");
         actChoice["properties"]!["choice"]!["enum"] = new JsonArray("sign", "wait", "dismiss");
@@ -1329,6 +1336,7 @@ public static class OpenApiDocument
             ["OperatorActItem"] = actItem,
             ["OperatorActReview"] = Object(("id", "string"), ("hash", "string"), ("by", "string"), ("outcome", "string"), ("independence", "string"), ("subjectHash", "string")),
             ["OperatorActListResponse"] = actList,
+            ["OperatorHeldReview"] = exactReview,
             ["OperatorActChoice"] = actChoice,
             ["OperatorActRequest"] = actRequest,
             ["OperatorActReceipt"] = actReceipt,

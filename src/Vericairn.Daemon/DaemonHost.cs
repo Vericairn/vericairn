@@ -930,17 +930,21 @@ public sealed class DaemonHost : IAsyncDisposable
         bool localNetwork = items?.ContainsKey(LocalNetworkMarker) == true;
         bool localSocket = OverLocalSocket(items);
         // These explicit Workbench observations require the opening person's device, even on the same-user socket.
-        bool signedHandoff = localSocket && RequestAuthenticator.Operation(context) is
-            "POST /v1/handoff/desktop/open" or "POST /v1/handoff/desktop/remove";
+        string? localSignature = localSocket ? RequestAuthenticator.Operation(context) switch
+        {
+            "POST /v1/handoff/desktop/open" or "POST /v1/handoff/desktop/remove" =>
+                "Use your admitted Workbench device on this desktop to open or remove this handoff.",
+            "GET /v1/operator/act" when context.Request.Query.ContainsKey("reviewRequest") =>
+                "Use your admitted Workbench device on the runtime's desktop to open the exact review.",
+            _ => null,
+        } : null;
         bool viaRelay = items?.ContainsKey(RelayMarker) == true;
         Problem? denied = viaRelay
             ? await Authenticator.VerifyLocalNetworkAsync(context, RequestAuthenticator.RelayProfile, items![RelayListener.TicketDevice] as string).ConfigureAwait(false)
             : localNetwork
                 ? await Authenticator.VerifyLocalNetworkAsync(context).ConfigureAwait(false)
-            : signedHandoff || items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
-                ? await Authenticator.VerifyAsync(context, signedHandoff
-                    ? "Use your admitted Workbench device on this desktop to open or remove this handoff."
-                    : null).ConfigureAwait(false)
+            : localSignature is not null || items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
+                ? await Authenticator.VerifyAsync(context, localSignature).ConfigureAwait(false)
                 : null;
         if (denied is not null)
         {

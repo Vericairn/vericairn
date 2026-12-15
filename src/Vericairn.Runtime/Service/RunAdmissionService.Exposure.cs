@@ -243,7 +243,8 @@ internal sealed partial class RunAdmissionService
             RenderedAtWrite = record => (ReceiptFor(record)?.RenderedDevice, ReceiptFor(record)?.RenderedHash),
             RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), Providers.Workspace("git"),
                 session.Objects.Read, path => GeneratedDocumentVerification.ReadFile(session.Root, path), history,
-                hash => ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash))?.Hash,
+                hash => ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash),
+                hash => ChangePayload.ReadPush(session.Home, session.Manifest.Estate, hash))?.Hash,
             WrittenEvidence = record =>
             {
                 if (ReceiptFor(record) is { } receipt) return receipt.Evidence;

@@ -56,6 +56,168 @@ public sealed class LocalPushTests : IDisposable
         Assert.Empty(Git(remote, "tag", "--list"));
     }
 
+    [Theory]
+    [InlineData("records/batch", false)]
+    [InlineData("work/change", true)]
+    public void ThePushReviewShowsTheOrderedPayloadBeyondBothObservedRefs(string branch, bool existingBranch)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        File.WriteAllText(Path.Combine(repository, "base.txt"), "Already held by the target.\n");
+        File.WriteAllText(Path.Combine(repository, ".gitattributes"), "*.bin diff\n*.txt -diff\n");
+        Git(repository, "add", "base.txt", ".gitattributes");
+        Git(repository, "commit", "-m", "Target history");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "-b", branch);
+        File.WriteAllText(Path.Combine(repository, "prior.txt"), "Prior topic material.\n");
+        Git(repository, "add", "prior.txt");
+        Git(repository, "commit", "-m", "Prior topic commit");
+        string topic = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        if (!existingBranch) Git(remote, "update-ref", "-d", "refs/heads/" + branch);
+
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), "Exact outgoing material.\n");
+        File.WriteAllBytes(Path.Combine(repository, "outgoing.bin"), Enumerable.Range(0, 256).Select(value => (byte)value).ToArray());
+        Git(repository, "add", "outgoing.txt", "outgoing.bin");
+        Git(repository, "commit", "-m", "Payload commit");
+        string outgoing = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "rm", "outgoing.txt");
+        Git(repository, "commit", "-m", "Remove the outgoing text");
+        string head = Git(repository, "rev-parse", "HEAD");
+        // A clone-local attribute cannot hide the exact binary payload by changing the diff's representation.
+        string info = Directory.CreateDirectory(Path.Combine(repository, ".git", "info")).FullName;
+        File.WriteAllText(Path.Combine(info, "attributes"), "*.bin diff\n*.txt -diff\n");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, branch, "main", head);
+
+        string? rendered = adapter.RenderOutgoing(repository, plan);
+
+        Assert.NotNull(rendered);
+        Assert.Equal(basis + ".." + head, plan.Range);
+        Assert.DoesNotContain("commit " + basis, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("Already held by the target.", rendered, StringComparison.Ordinal);
+        Assert.Equal(!existingBranch, rendered.Contains("commit " + topic, StringComparison.Ordinal));
+        Assert.Equal(!existingBranch, rendered.Contains("Prior topic material.", StringComparison.Ordinal));
+        Assert.Contains("commit " + outgoing, rendered, StringComparison.Ordinal);
+        Assert.Contains("commit " + head, rendered, StringComparison.Ordinal);
+        Assert.True(rendered.IndexOf("commit " + outgoing, StringComparison.Ordinal) < rendered.IndexOf("commit " + head, StringComparison.Ordinal));
+        Assert.Contains("Payload commit", rendered, StringComparison.Ordinal);
+        Assert.Contains("+Exact outgoing material.", rendered, StringComparison.Ordinal);
+        Assert.Contains("-Exact outgoing material.", rendered, StringComparison.Ordinal);
+        Assert.Contains("GIT binary patch", rendered, StringComparison.Ordinal);
+        Assert.Equal(existingBranch ? topic : null, adapter.Observe(repository, remote, branch));
+        Assert.Equal(rendered, adapter.RenderOutgoing(repository, plan));
+    }
+
+    [Theory]
+    [InlineData("records/reviewed-batch", true)]
+    [InlineData("work/reviewed-topic", false)]
+    public void ARenderedStandaloneStopCanCarryTheExactPayloadToAScratchRemote(string branch, bool estateRecord)
+    {
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        var grant = fixture.Grant();
+        fixture.Provider.Remote = remote;
+        var adapter = Adapter();
+        fixture.Service.Providers.PushAdapter = adapter;
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Checked target");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", branch);
+        string path = estateRecord ? grant.ExpectedPath : "topic.txt";
+        string changed = Path.Combine(repository, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(changed)!);
+        if (estateRecord)
+            File.Copy(Path.Combine(fixture.Estate.Root, path), changed);
+        else
+            File.WriteAllText(changed, "Exact reviewed product material.\n");
+        Git(repository, "add", "--", path);
+        Git(repository, "commit", "-m", "Carry the exact reviewed material");
+        string head = Git(repository, "rev-parse", "HEAD");
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push with { Branch = branch, Head = head, By = fixture.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        Assert.Null(adapter.Observe(repository, remote, branch));
+        var request = Assert.Single(fixture.Service.Session.Load().Current("operator-request"), item => item.Subject?.Id == stopped.Operation!.Id);
+        using var signer = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null);
+        fixture.Service.RenderedCutReview = (device, rendering) =>
+        {
+            Assert.Equal(signer.Device, device);
+            Assert.Contains(stopped.Operation!.Hash, rendering, StringComparison.Ordinal);
+            Assert.Contains("Outgoing commit range and payload", rendering, StringComparison.Ordinal);
+            Assert.Contains("commit " + head, rendering, StringComparison.Ordinal);
+            Assert.Contains(estateRecord ? grant.ComputedHash : "+Exact reviewed product material.", rendering, StringComparison.Ordinal);
+            return true;
+        };
+        WriteOutcome approved = fixture.Service.OperatorRequestDone(request.Id, new(fixture.Estate.OperatorId, Expected: request.ComputedHash));
+        Assert.True(approved.Ok, approved.Problem?.Message);
+        Assert.Null(adapter.Observe(repository, remote, branch));
+        ChangeResponse pushed = fixture.Service.ChangesObserve(new(stopped.Operation!.Id, fixture.Estate.OperatorId) { Resume = true });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(head, adapter.Observe(repository, remote, branch));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void ThePushReviewShowsAMergesOwnChangesAgainstBothObservedParents()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "topic.txt"), "A topic change.\n");
+        Git(repository, "add", "topic.txt");
+        Git(repository, "commit", "-m", "Topic already at the remote");
+        string topic = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "main");
+        File.WriteAllText(Path.Combine(repository, "target.txt"), "A target change.\n");
+        Git(repository, "add", "target.txt");
+        Git(repository, "commit", "-m", "Target already at the remote");
+        string target = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "work/change");
+        Git(repository, "merge", "--no-ff", "--no-commit", "main");
+        File.WriteAllText(Path.Combine(repository, "merge.txt"), "Add material during the merge.\n");
+        Git(repository, "add", "merge.txt");
+        Git(repository, "commit", "-m", "Merge the target");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+
+        string? rendered = adapter.RenderOutgoing(repository, plan);
+
+        Assert.NotNull(rendered);
+        Assert.DoesNotContain("commit " + topic, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("commit " + target, rendered, StringComparison.Ordinal);
+        Assert.Contains($"commit {head} (from {topic})", rendered, StringComparison.Ordinal);
+        Assert.Contains($"commit {head} (from {target})", rendered, StringComparison.Ordinal);
+        Assert.Contains("+Add material during the merge.", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MissingOrUnrenderablePushMaterialDoesNotProduceAPreview()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), "A complete and readable change.\n");
+        Git(repository, "add", "outgoing.txt");
+        Git(repository, "commit", "-m", "Outgoing payload");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+        Assert.Contains("A complete and readable change.", adapter.RenderOutgoing(repository, plan), StringComparison.Ordinal);
+
+        Assert.Null(adapter.RenderOutgoing(repository, plan with { TargetHead = new string('f', 40) }));
+        var bounded = new GitPushAdapter(info => BoundedProcess.Run(info, TestTiming.HangTimeout,
+            info.ArgumentList.Contains("log") ? 64 : BoundedProcess.DefaultOutputLimit));
+        Assert.Null(bounded.RenderOutgoing(repository, plan));
+
+        File.WriteAllBytes(Path.Combine(repository, "outgoing.txt"), [0x41, 0xff, 0x42, 0x0a]);
+        Git(repository, "commit", "-am", "Bytes a text preview cannot show");
+        string invalidText = Git(repository, "rev-parse", "HEAD");
+        Assert.Null(adapter.RenderOutgoing(repository, plan with { Head = invalidText }));
+    }
+
     [Fact]
     public void AStaleRemoteTrackingRefOfTheTargetRefusesWithFetchFirstAndTheExactCommand()
     {

@@ -228,7 +228,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         return operation(api);
     }
 
-    private bool ShowRenderedCut(string device, string rendering)
+    internal bool ShowRenderedCut(string device, string rendering)
     {
         using JsonDocument document = JsonDocument.Parse(rendering);
         Error.WriteLine("Review the exact material for signing device " + device + ".");

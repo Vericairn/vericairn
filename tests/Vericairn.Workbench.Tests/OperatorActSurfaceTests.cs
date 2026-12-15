@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Runtime.Service;
 
@@ -16,6 +19,57 @@ namespace Vericairn.Workbench.Tests;
 [Collection("workbench")]
 public class OperatorActSurfaceTests(HeadlessFixture fixture)
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheHeldPushCardOpensOnlyItsVerifiedRenderingAsARead(bool matchesHash)
+    {
+        string root = Seed.Temp("wb-held-push");
+        string person = Seed.Init(root);
+        using var runtime = new ServiceConnection(root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, PushReviewApi>();
+        var proxy = (PushReviewApi)api;
+        proxy.Target = runtime.Api!;
+        proxy.MatchesHash = matchesHash;
+        var shell = new ShellViewModel(_ => new PushReviewConnection(runtime, api), new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-held-push-prefs"))) { ActingOverride = person };
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            OperatorActDocument act = Assert.IsType<OperatorActDocument>(await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken)));
+            OperatorPushStopRow held = Assert.Single(act.PushStops);
+            Assert.Empty(act.Rows);
+            Assert.False(act.CanSign);
+            Assert.Equal(0, proxy.PreviewReads);
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                var button = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(),
+                    item => Equals(item.Content, "Open exact push review"));
+                Assert.True(button.IsEffectivelyVisible);
+                Assert.Contains(held.Item.Clears, held.Label, StringComparison.Ordinal);
+            });
+
+            TextDocument review = Assert.IsType<TextDocument>(
+                await fixture.UiAsync(() => shell.OpenHeldPushAsync(held, TestContext.Current.CancellationToken)));
+            Assert.Same(review, shell.SelectedDocument);
+            Assert.Equal(1, proxy.PreviewReads);
+            if (matchesHash)
+            {
+                Assert.Contains("Exact outgoing lines", review.Text, StringComparison.Ordinal);
+                Assert.Contains(held.Item.Clears, review.Text, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("complete rendering is unavailable", review.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain("Exact outgoing lines", review.Text, StringComparison.Ordinal);
+            }
+            Assert.Empty(runtime.Api!.Records("operator-request-close"));
+        }
+        finally { await fixture.Ui(window.Close); }
+    }
+
     [Fact]
     public async Task RefreshShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
     {
@@ -132,5 +186,45 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             JsonSerializer.SerializeToElement(new { to = person, question, recommendation, consequence = "The work waits.", state = "open" })));
         Assert.True(written.Ok, written.Problem?.Message);
         return written.Written!.Id;
+    }
+
+    private sealed class PushReviewConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
+    {
+        public string Root => runtime.Root;
+        public IEstateApi Api => api;
+        public string Mode => runtime.Mode;
+        public string Where => runtime.Where;
+        public void Refresh() => runtime.Refresh();
+        public void Dispose() { }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy generates a subclass at runtime.")]
+    public class PushReviewApi : FirstLaunchTests.ApiMeter
+    {
+        private readonly OperatorClosePin request = new(Ulid.NewUlid().Value, "sha256:" + new string('a', 64));
+        public int PreviewReads { get; private set; }
+        public bool MatchesHash { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name is not (nameof(IEstateApi.OperatorActItemsAsync) or nameof(IEstateApi.OperatorHeldReviewAsync)))
+                return base.Invoke(targetMethod, args);
+            string by = Assert.IsType<string>(args![0]);
+            if (targetMethod.Name == nameof(IEstateApi.OperatorActItemsAsync))
+                return Task.FromResult(new OperatorActListResponse(by, [])
+                {
+                    Held = [new("request:" + request.Id, "push-stop", null, "Push to Example/widget (work/topic)", "operator-request",
+                        request, "push-review", "The effect holds private material and reads outside text.", "vericairn --embedded operator done " + request.Id, [])],
+                });
+
+            Assert.Equal(request.Id, Assert.IsType<string>(args[1]));
+            PreviewReads++;
+            JsonElement rendered = JsonSerializer.SerializeToElement(new { files = new[] { new { text = "Exact outgoing lines" } } });
+            string hash = MatchesHash ? ContentHash.Sha256(CutRenderingJson.SerializeUtf8(rendered)) : request.Hash;
+            return Task.FromResult(new OperatorActListResponse(by, [])
+            {
+                ExactReview = new(request, new(Ulid.NewUlid().Value, request.Hash), hash, rendered),
+            });
+        }
     }
 }

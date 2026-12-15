@@ -187,6 +187,62 @@ public sealed class GitPushAdapter : IPushAdapter
     }
 
     /// <inheritdoc />
+    public string? RenderOutgoing(string directory, PushPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.Head) || !Patterns.Commit.IsMatch(plan.TargetHead)
+            || plan.RemoteHead is not null && !Patterns.Commit.IsMatch(plan.RemoteHead)) return null;
+
+        string control = Path.Combine(Path.GetTempPath(), "vericairn-push-review-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string objects = Objects(directory);
+            PreparePrivateRepository(control);
+            string[] range = plan.RemoteHead is { } topicTip
+                ? [plan.Head, "^" + plan.Base, "^" + plan.TargetHead, "^" + topicTip, "--"]
+                : [plan.Head, "^" + plan.Base, "^" + plan.TargetHead, "--"];
+
+            // The scanner's base can precede the remote topic or the target tip. Review exactly the commits that neither
+            // observed ref holds. Read the same objects as the transport through a bare repository with its own configuration.
+            ProcessResult inventory = ReadPayload(run, ["rev-list", "--topo-order", "--reverse", .. range]);
+            if (!Complete(inventory)) return null;
+            string[] expected = inventory.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (expected.Any(commit => !Patterns.Commit.IsMatch(commit))) return null;
+            if (expected.Length == 0) return "No outgoing commits.\n";
+
+            ProcessResult log = ReadPayload(textRun, ["-c", "core.quotePath=true", "log", "--format=raw", "--encoding=none", "--topo-order", "--reverse",
+                "--always", "--root", "--no-notes", "--no-decorate", "--no-show-signature", "--patch", "--full-index", "--binary", "--no-renames",
+                "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--diff-merges=separate", "--unified=3",
+                "--src-prefix=a/", "--dst-prefix=b/", .. range]);
+            // Reader replacement characters and controls can represent material the reviewer couldn't see faithfully.
+            if (!Complete(log) || log.StandardOutput.Length > WorkspaceGitScope.OutputLimit || log.StandardOutput.Any(character => character == '\uFFFD'
+                || char.IsControl(character) && character is not ('\n' or '\r' or '\t'))) return null;
+            // Separate merge diffs can repeat a commit's header. Every commit must appear in inventory order.
+            IEnumerable<string> rendered = log.StandardOutput.Split('\n').Where(line => line.StartsWith("commit ", StringComparison.Ordinal))
+                .Select(line => line.Split(' ', 3)[1]).Distinct(StringComparer.Ordinal);
+            return expected.SequenceEqual(rendered, StringComparer.Ordinal) ? log.StandardOutput : null;
+
+            ProcessResult ReadPayload(Func<ProcessStartInfo, ProcessResult> read, string[] arguments)
+            {
+                ProcessStartInfo info = Start(control, ["--git-dir=" + control, .. arguments]);
+                Isolate(info, []);
+                info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
+                return read(info);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ProviderRefusedException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (Directory.Exists(control)) WorkspaceCleanup.Delete(control);
+        }
+
+        static bool Complete(ProcessResult result) => result is { Outcome: ProcessOutcome.Exited, ExitCode: 0, StandardError.Length: 0 };
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// Every added line and every message of every commit the push carries that its target branch does not already hold is read,
     /// whatever the clone's settings and attributes, or the read returns null (FIX-137):
@@ -519,10 +575,7 @@ public sealed class GitPushAdapter : IPushAdapter
         string control = Path.Combine(Path.GetTempPath(), "vericairn-push-" + Guid.NewGuid().ToString("N"));
         try
         {
-            Directory.CreateDirectory(Path.Combine(control, "objects"));
-            Directory.CreateDirectory(Path.Combine(control, "refs"));
-            File.WriteAllText(Path.Combine(control, "HEAD"), "ref: refs/heads/unused\n");
-            File.WriteAllText(Path.Combine(control, "config"), "[core]\nrepositoryformatversion = 0\nbare = true\n");
+            PreparePrivateRepository(control);
             List<KeyValuePair<string, string>> settings = Settings(control);
             ProcessStartInfo info = Start(control, ["--git-dir=" + control, "-c", "core.hooksPath=" + Path.Combine(control, "hooks"),
                 "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", .. arguments]);
@@ -534,6 +587,14 @@ public sealed class GitPushAdapter : IPushAdapter
         {
             if (Directory.Exists(control)) WorkspaceCleanup.Delete(control);
         }
+    }
+
+    private static void PreparePrivateRepository(string control)
+    {
+        Directory.CreateDirectory(Path.Combine(control, "objects"));
+        Directory.CreateDirectory(Path.Combine(control, "refs"));
+        File.WriteAllText(Path.Combine(control, "HEAD"), "ref: refs/heads/unused\n");
+        File.WriteAllText(Path.Combine(control, "config"), "[core]\nrepositoryformatversion = 0\nbare = true\n");
     }
 
     // A checked push goes to GitHub over https or, for local work and tests, to a repository on this machine.

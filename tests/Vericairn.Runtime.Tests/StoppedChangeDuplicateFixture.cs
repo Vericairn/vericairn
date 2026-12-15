@@ -7,28 +7,52 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-/// <summary>A real checked push exposed by its signer, with a duplicate request imported after the runtime's own request.</summary>
-public sealed class StoppedChangeDuplicateFixture : IDisposable
+/// <summary>A checked push exposed by its signer with an operator request for the exact stop.</summary>
+public sealed class StoppedChangeFixture : IDisposable
 {
     private readonly ChangesFlowTests.Fixture fixture = new();
 
-    public StoppedChangeDuplicateFixture()
+    public StoppedChangeFixture()
     {
         fixture.Grant();
-        ChangeResponse stopped = Service.ChangesPush(fixture.Push with { By = fixture.Estate.BuilderId });
+        Push = fixture.Push with { By = fixture.Estate.BuilderId };
+        ChangeResponse stopped = Service.ChangesPush(Push);
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
         var model = Service.Session.Load();
-        RecordEnvelope operation = model.ById[stopped.Operation!.Id];
-        RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject == operation.Reference);
-        fixture.Estate.SetClock(request.AtTime);
-        Duplicate = fixture.Estate.Add("operator-request", request.By, request.Body.GetRawText(), operation.Reference);
-        Resume = new(operation.Id, fixture.Estate.OperatorId) { Resume = true };
+        Operation = model.ById[stopped.Operation!.Id];
+        Request = Assert.Single(model.Current("operator-request"), item => item.Subject == Operation.Reference);
+        Resume = new(Operation.Id, fixture.Estate.OperatorId) { Resume = true };
     }
 
     public EstateService Service => fixture.Service;
-    public RecordEnvelope Duplicate { get; }
+    public ChangesPushRequest Push { get; }
+    public RecordEnvelope Operation { get; }
+    public RecordEnvelope Request { get; }
     public ChangesObserveRequest Resume { get; }
     public int Pushes => fixture.Adapter.Pushes;
+
+    public WritePresenceSigner DesktopSigner() => new(fixture.Estate, Service, "desktop", charterPresence: null);
+
+    internal RecordEnvelope ImportDuplicateRequest()
+    {
+        fixture.Estate.SetClock(Request.AtTime);
+        return fixture.Estate.Add("operator-request", Request.By, Request.Body.GetRawText(), Operation.Reference);
+    }
+
+    public void Dispose() => fixture.Dispose();
+}
+
+/// <summary>Imports a duplicate after the runtime's own request.</summary>
+public sealed class StoppedChangeDuplicateFixture : IDisposable
+{
+    private readonly StoppedChangeFixture fixture = new();
+
+    public StoppedChangeDuplicateFixture() => Duplicate = fixture.ImportDuplicateRequest();
+
+    public EstateService Service => fixture.Service;
+    public RecordEnvelope Duplicate { get; }
+    public ChangesObserveRequest Resume => fixture.Resume;
+    public int Pushes => fixture.Pushes;
 
     public void Dispose() => fixture.Dispose();
 }

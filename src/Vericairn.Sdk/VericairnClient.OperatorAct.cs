@@ -15,7 +15,14 @@ public sealed partial class VericairnClient
 
     /// <summary>The cancellable OperatorActItems operation.</summary>
     public Task<OperatorActListResponse> OperatorActItemsAsync(string? principal = null, CancellationToken cancellationToken = default) =>
-        RunOperationAsync<OperatorActListResponse>(nameof(OperatorActItems), async token => (await GetAsync<OperatorActListResponse>(ActPath(principal), cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(OperatorActItems)), cancellationToken);
+        ReadActAsync(ActPath(principal), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
+        ReadActAsync(ActPath(principal) + (principal is null ? "?" : "&") + "reviewRequest=" + Uri.EscapeDataString(reviewRequest), cancellationToken);
+
+    private Task<OperatorActListResponse> ReadActAsync(string path, CancellationToken cancellationToken) =>
+        RunOperationAsync<OperatorActListResponse>(nameof(OperatorActItems), async token => (await GetAsync<OperatorActListResponse>(path, cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(OperatorActItems)), cancellationToken);
 
     /// <inheritdoc />
     public OperatorActResponse OperatorAct(OperatorActRequest request) => ActOutcome(request, Post<OperatorActRequest, OperatorActResponse>("/v1/operator/act", request));

@@ -35,7 +35,8 @@ public sealed record OperatorCloseCandidatesResponse(IReadOnlyList<OperatorClose
 /// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is the work-order key of a step, a milestone or a milestone result, and null for
 /// a release candidate. <see cref="Hold"/> is <c>outcome</c> (the result
 /// is not completed), <c>unreviewed</c> (no current review of the exact subject) or <c>review</c> (a current review of it does not
-/// pass); <see cref="Reviews"/> are the current reviews that hold it, <see cref="Reason"/> says why in words and <see cref="Clears"/>
+/// pass). A standalone push waits for <c>push-review</c> or <c>push-resume</c>, or is <c>push-unavailable</c>.
+/// <see cref="Reviews"/> are the current reviews that hold it, <see cref="Reason"/> says why in words and <see cref="Clears"/>
 /// what clears it, one way to a line, a line that gives the exact command ending with it.
 /// </summary>
 public sealed record OperatorHeldItem(string Id, string Kind, string? Key, string Title, string SubjectType, OperatorClosePin Subject,

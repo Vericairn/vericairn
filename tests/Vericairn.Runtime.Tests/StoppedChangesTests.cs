@@ -68,7 +68,7 @@ public sealed class StoppedChangesTests
 
         Assert.False(refused.Ok);
         Assert.Contains("outside an agent session", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(0, f.Adapter.Preparations);
+        Assert.Equal(1, f.Adapter.Preparations);
         Assert.Equal(0, f.Adapter.Pushes);
         Assert.True(f.Service.ChangesObserve(resume).Ok);
     }
@@ -113,12 +113,23 @@ public sealed class StoppedChangesTests
                 Assert.NotEqual(approved.Reference, Approve(f, operation, signer).Reference);
             };
         else
+        {
             f.Adapter.TargetHead = Merged;
+            f.Scanner.BeforeScan = () => Assert.Fail("A changed preparation needs review before scanning for dispatch.");
+        }
 
         ChangeResponse resumed = f.Service.ChangesObserve(new ChangesObserveRequest(operation, f.Estate.OperatorId) { Resume = true });
 
         Assert.False(resumed.Ok);
-        Assert.Contains("approval or pinned target changed", resumed.Message, StringComparison.Ordinal);
+        if (changed == "approval")
+            Assert.Contains("approval or pinned target changed", resumed.Message, StringComparison.Ordinal);
+        else
+        {
+            Assert.Equal("operation.exposure", resumed.Problem?.Code);
+            Assert.NotEqual(operation, resumed.Operation!.Id);
+            RecordEnvelope replacement = f.Service.Session.Load().ById[resumed.Operation.Id];
+            Assert.Equal(Merged, replacement.Body.GetProperty("target").GetProperty("targetHead").GetString());
+        }
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
@@ -274,7 +285,12 @@ public sealed class StoppedChangesTests
         Assert.Contains(widened.Operation.Id, f.Service.ChangesObserve(resume).Message, StringComparison.Ordinal);
         Assert.Equal(widened.Operation.Id, f.Service.ChangesPush(f.Push).Operation?.Id);
         Assert.False(f.Service.ChangesObserve(resume with { Operation = widened.Operation.Id }).Ok);
-        Approve(f, widened.Operation.Id, signer);
+        Approve(f, widened.Operation.Id, signer, rendering =>
+        {
+            Assert.Contains(widened.Operation.Hash, rendering, StringComparison.Ordinal);
+            Assert.Contains(ask.Reference.ToString(), rendering, StringComparison.Ordinal);
+            Assert.Contains("Exact test push payload.", rendering, StringComparison.Ordinal);
+        });
         ChangeResponse complete = f.Service.ChangesObserve(resume with { Operation = widened.Operation.Id });
         Assert.True(complete.Ok, complete.Message);
         Assert.Equal(1, f.Adapter.Pushes);
@@ -325,11 +341,134 @@ public sealed class StoppedChangesTests
         Assert.Equal(1, f.Adapter.Pushes);
     }
 
-    private static RecordEnvelope Approve(Fixture f, string stopped, WritePresenceSigner signer)
+    [Theory]
+    [InlineData("records/batch", "Add the signed estate record.", false)]
+    [InlineData("work/topic", "Change the product topic.", true)]
+    public void AStandalonePushPresentsItsExactRangePayloadAndDestinationBeforeApproval(string branch, string payload, bool existingTopic)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        string? remoteHead = existingTopic ? Basis : null;
+        f.Adapter.PreparedRemoteHead = remoteHead;
+        string patch = $"commit {Head}\n+{payload}\n";
+        f.Adapter.Outgoing = patch;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { Branch = branch, By = f.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        var resume = new ChangesObserveRequest(stop.Operation!.Id, f.Estate.OperatorId) { Resume = true };
+        Assert.False(f.Service.ChangesObserve(resume).Ok);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        RecordEnvelope close = Approve(f, stop.Operation.Id, signer, rendering =>
+        {
+            using JsonDocument document = JsonDocument.Parse(rendering);
+            JsonElement operation = Assert.Single(document.RootElement.GetProperty("records").EnumerateArray(),
+                value => value.GetProperty("id").ValueEquals(stop.Operation.Id));
+            Assert.Equal(stop.Operation.Hash, operation.GetProperty("hash").GetString());
+            JsonElement target = operation.GetProperty("body").GetProperty("target");
+            Assert.Equal("Example/widget", target.GetProperty("destination").GetString());
+            Assert.Equal(branch, target.GetProperty("branch").GetString());
+            Assert.Equal("main", target.GetProperty("target").GetString());
+            Assert.Equal(Basis, target.GetProperty("targetHead").GetString());
+            Assert.Equal(Basis, target.GetProperty("base").GetString());
+            Assert.Equal(remoteHead ?? "", target.GetProperty("remoteHead").GetString());
+            Assert.Equal(Head, target.GetProperty("head").GetString());
+            JsonElement file = Assert.Single(document.RootElement.GetProperty("files").EnumerateArray());
+            Assert.Equal("Outgoing commit range and payload", file.GetProperty("name").GetString());
+            Assert.Equal(patch, file.GetProperty("text").GetString());
+            Assert.Equal(file.GetProperty("hash").GetString(), target.GetProperty("pushPayloadHash").GetString());
+        });
+        Assert.Equal(0, f.Adapter.Pushes);
+        ChangeResponse completed = f.Service.ChangesObserve(resume);
+        Assert.True(completed.Ok, completed.Message);
+        Assert.Contains(f.Service.Session.Load().ById[completed.Operation!.Id].Body.GetProperty("evidence").EnumerateArray(),
+            evidence => evidence.TryGetProperty("hash", out JsonElement hash) && hash.ValueEquals(close.ComputedHash));
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangedPreparationReplacesTheStopBeforeAnotherApproval(bool changeHeads)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+
+        f.Scanner.BeforeScan = () =>
+        {
+            if (changeHeads)
+            {
+                f.Adapter.TargetHead = Merged;
+                f.Adapter.PreparedRemoteHead = Basis;
+            }
+            f.Adapter.Outgoing = $"commit {Head}\n+Replacement push material.\n";
+            f.Scanner.BeforeScan = null;
+        };
+        ChangeResponse replacement = f.Service.ChangesObserve(resume);
+        Assert.StartsWith("operation.exposure", replacement.Problem?.Code, StringComparison.Ordinal);
+        Assert.NotEqual(stop.Operation.Id, replacement.Operation!.Id);
+        Assert.Equal(replacement.Operation.Id, f.Service.ChangesPush(f.Push).Operation!.Id);
+        Assert.Equal(replacement.Operation.Id, f.Service.ChangesObserve(resume with { Resume = false }).Operation!.Id);
+        Assert.Contains(replacement.Operation.Id, f.Service.ChangesObserve(resume).Message, StringComparison.Ordinal);
+        var fresh = resume with { Operation = replacement.Operation.Id };
+        Assert.False(f.Service.ChangesObserve(fresh).Ok);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Approve(f, replacement.Operation.Id, signer, rendering =>
+        {
+            Assert.Contains(replacement.Operation.Hash, rendering, StringComparison.Ordinal);
+            Assert.Contains("Replacement push material.", rendering, StringComparison.Ordinal);
+            Assert.DoesNotContain("Exact test push payload.", rendering, StringComparison.Ordinal);
+            if (changeHeads) Assert.Contains(Merged, rendering, StringComparison.Ordinal);
+        });
+        ChangeResponse complete = f.Service.ChangesObserve(fresh);
+        Assert.True(complete.Ok, complete.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingPayloadHoldsThePushBeforeOrAfterApproval(bool afterApproval)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        if (!afterApproval) f.Adapter.Outgoing = null;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        RecordEnvelope operation = f.Service.Session.Load().ById[stop.Operation!.Id];
+        RecordEnvelope request = Assert.Single(f.Service.Session.Load().Current("operator-request"), item => item.Subject == operation.Reference);
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        if (afterApproval)
+        {
+            Approve(f, operation.Id, signer);
+            string hash = operation.Body.GetProperty("target").GetProperty("pushPayloadHash").GetString()!;
+            File.Delete(Path.Combine(f.Service.Session.Home, "estates", f.Estate.Estate.Id, "change-push-payloads", hash["sha256:".Length..]));
+        }
+        else
+        {
+            Assert.Contains("could not be rendered", stop.Message, StringComparison.Ordinal);
+            Assert.Equal("unavailable", operation.Body.GetProperty("target").GetProperty("pushReview").GetString());
+            f.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("Incomplete material reached the signer.");
+            Assert.False(f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash)).Ok);
+        }
+
+        Assert.False(f.Service.ChangesObserve(new(operation.Id, f.Estate.OperatorId) { Resume = true }).Ok);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    private static RecordEnvelope Approve(Fixture f, string stopped, WritePresenceSigner signer, Action<string>? inspect = null)
     {
         EstateModel model = f.Service.Session.Load();
         RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject?.Id == stopped);
-        f.Service.RenderedCutReview = (device, _) => device == signer.Device;
+        f.Service.RenderedCutReview = (device, rendering) =>
+        {
+            inspect?.Invoke(rendering);
+            return device == signer.Device;
+        };
         WriteOutcome closed = f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash));
         Assert.True(closed.Ok, closed.Problem?.Message);
         model = f.Service.Session.Load();

@@ -52,7 +52,7 @@ public sealed partial class EstateService
                     return ChangesPush(new(product, branch!, head, request.By) { Worktree = worktree }, stopped.Id);
                 case "change-open":
                     string? hash = ChangeText(target, "contentHash");
-                    byte[]? bytes = hash is null ? null : ChangeOpeningPayload.Read(session.Home, session.Manifest.Estate, hash);
+                    byte[]? bytes = hash is null ? null : ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash);
                     if (bytes is null || JsonSerializer.Deserialize<OpeningPayload>(bytes) is not { Title: not null, Body: not null } payload)
                         return ChangeProblem("The exact stopped opening payload is unavailable. Cancel the intent before preparing a new opening.");
                     return ChangesOpen(new(product, branch!, head, payload.Title, payload.Body, request.By), stopped.Id);
@@ -203,6 +203,13 @@ public sealed partial class EstateService
     }
 
     private static string ReplacementStopIdentity(string identity, string earlierId) => identity + ":exposure:" + earlierId;
+
+    private static string BaseStopIdentity(RecordEnvelope stopped)
+    {
+        string identity = EstateModel.BodyString(stopped, "identity")!;
+        int replacement = identity.IndexOf(":exposure:", StringComparison.Ordinal);
+        return replacement < 0 ? identity : identity[..replacement];
+    }
 
     private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped)
     {

@@ -209,7 +209,7 @@ public sealed class ChangesFlowTests
         EstateModel after = f.Service.Session.Load();
         Assert.Equal(operation.Id, after.Latest(operation).Id);
         Assert.Equal(request.Id, Assert.Single(after.Current("operator-request")).Id);
-        Assert.Equal(preparations, f.Adapter.Preparations);
+        Assert.Equal(preparations + (action == "change-push" ? 1 : 0), f.Adapter.Preparations);
         Assert.Equal(pushes, f.Adapter.Pushes);
         Assert.Equal(0, reads);
         Assert.Equal(0, f.Provider.Calls);
@@ -1456,6 +1456,7 @@ public sealed class ChangesFlowTests
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
         internal string? RemoteHead { get; set; }
+        internal string? PreparedRemoteHead { get; set; }
         internal string TargetHead { get; set; } = Basis;
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
@@ -1477,7 +1478,7 @@ public sealed class ChangesFlowTests
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             BeforePrepare?.Invoke(); Preparations++; Recorded.Add(recorded);
-            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, null, TargetHead);
+            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, PreparedRemoteHead, TargetHead);
         }
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
@@ -1489,6 +1490,8 @@ public sealed class ChangesFlowTests
             RemoteHead = plan.Head;
         }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
+        public string? RenderOutgoing(string directory, PushPlan plan) => Outgoing;
         internal string? Text { get; set; } = "";
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];
