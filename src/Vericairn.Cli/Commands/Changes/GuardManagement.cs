@@ -45,9 +45,8 @@ internal sealed class GuardManagement(CommandContext context)
         string estate = api.Health().Estate;
         IReadOnlyList<RepositoryClones.KnownClone> inventory = RepositoryClones.Known(estate);
         string absolutePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        string canonicalPath = CanonicalRemovalPath(absolutePath);
-        string clonePath = canonicalPath;
-        GitPushGuardHooks.Location? location = LocateForRemoval(canonicalPath);
+        string clonePath = CanonicalRemovalPath(absolutePath);
+        GitPushGuardHooks.Location? location = LocateForRemoval(clonePath);
         if (!inventory.Any(clone => Paths.Equals(clone.Path, clonePath)))
             clonePath = inventory.Any(clone => Paths.Equals(clone.Path, absolutePath)) ? absolutePath : location?.Root ?? clonePath;
         string[] known = inventory.Where(clone => Paths.Equals(clone.Path, clonePath))
@@ -58,7 +57,7 @@ internal sealed class GuardManagement(CommandContext context)
             : api.Record(resourceId) is { Type: "resource" } requested ? Original(api, requested) : null;
         if (repository is null || !known.Contains(repository, StringComparer.Ordinal))
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
-        if (location is not null && (Paths.Equals(location.Root, canonicalPath) || Paths.Equals(location.Root, clonePath)))
+        if (location is not null && Paths.Equals(location.Root, clonePath))
             GitPushGuardHooks.Remove(location, root, repository);
         RepositoryClones.ForgetGuard(estate, repository, clonePath);
         return Report(json, "removed", repository, clonePath);
