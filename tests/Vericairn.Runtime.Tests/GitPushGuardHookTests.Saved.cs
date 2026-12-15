@@ -111,7 +111,7 @@ public sealed partial class GitPushGuardHookTests
         Environment.SetEnvironmentVariable(marker, "inherited ' marker");
         try
         {
-            ProcessResult control = Hook(probe.Repository, input, remoteName, remoteAddress);
+            ProcessResult control = Hook(probe.Repository, input, remoteName, remoteAddress, environment: (marker, "inherited ' marker"));
             Assert.True(control is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, control.StandardError);
             string[] direct = control.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.Equal("name=<.git/hooks/pre-push>", direct[0]);

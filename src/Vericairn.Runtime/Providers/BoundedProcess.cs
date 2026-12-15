@@ -42,7 +42,7 @@ internal static class BoundedProcess
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(1);
 
     internal static ProcessResult Run(ProcessStartInfo info, TimeSpan timeout, int outputLimit = DefaultOutputLimit, TimeProvider? clock = null, Action? launched = null, Action? rootExited = null,
-        Func<ProcessStartInfo, ContainedProcess>? start = null, CancellationToken cancellationToken = default)
+        Func<ProcessStartInfo, ContainedProcess>? start = null, Func<Task>? feedInput = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
@@ -82,6 +82,7 @@ internal static class BoundedProcess
         var error = new Capture(outputLimit);
         Task outputTask = Task.CompletedTask;
         Task errorTask = Task.CompletedTask;
+        Task inputTask = Task.CompletedTask;
         ProcessOutcome outcome = ProcessOutcome.Failed;
         int? exitCode = null;
         try
@@ -89,6 +90,7 @@ internal static class BoundedProcess
             // Native pipe handles are synchronous. Dedicated readers keep both pipes draining even if the pool is busy.
             outputTask = Task.Factory.StartNew(() => output.Drain(process.StandardOutput), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             errorTask = Task.Factory.StartNew(() => error.Drain(process.StandardError), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            inputTask = feedInput?.Invoke() ?? Task.CompletedTask;
             launched?.Invoke();
             bool sawExit = false;
             while (true)
@@ -105,7 +107,7 @@ internal static class BoundedProcess
                     break;
                 }
 
-                if (output.Failed || error.Failed)
+                if (output.Failed || error.Failed || inputTask.IsFaulted || inputTask.IsCanceled)
                 {
                     break;
                 }
@@ -123,11 +125,11 @@ internal static class BoundedProcess
                     break;
                 }
 
-                if (exited && outputTask.IsCompleted && errorTask.IsCompleted)
+                if (exited && outputTask.IsCompleted && errorTask.IsCompleted && inputTask.IsCompleted)
                 {
                     // Recheck capture failures after joining the readers; neither partial nor oversized output is success.
                     outcome = output.Overflow || error.Overflow ? ProcessOutcome.OutputLimitExceeded
-                        : output.Failed || error.Failed ? ProcessOutcome.Failed : ProcessOutcome.Exited;
+                        : output.Failed || error.Failed || inputTask.IsFaulted || inputTask.IsCanceled ? ProcessOutcome.Failed : ProcessOutcome.Exited;
                     exitCode = outcome == ProcessOutcome.Exited ? process.ExitCode : null;
                     break;
                 }
@@ -155,7 +157,7 @@ internal static class BoundedProcess
                 do
                 {
                     exited = process.WaitForExit(TimeSpan.Zero);
-                    if (exited && outputTask.IsCompleted && errorTask.IsCompleted)
+                    if (exited && outputTask.IsCompleted && errorTask.IsCompleted && inputTask.IsCompleted)
                     {
                         break;
                     }
@@ -174,7 +176,8 @@ internal static class BoundedProcess
             }
             finally
             {
-                if (exited && outputTask.IsCompleted && errorTask.IsCompleted)
+                if (inputTask.IsFaulted) _ = inputTask.Exception;
+                if (exited && outputTask.IsCompleted && errorTask.IsCompleted && inputTask.IsCompleted)
                 {
                     process.Close();
                 }

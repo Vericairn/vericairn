@@ -31,19 +31,8 @@ internal static partial class GitPushGuardHooks
 
         (Replacement intent, string journal) = StageReplacement(hooks, plan, shim, checkpoint);
         PublishReplacement(hooks, location, intent, shim, checkpoint);
-        if (publish is not null) checkpoint?.Invoke("registering");
-        try { publish?.Invoke(); }
-        catch
-        {
-            if (intent.Parked is { } backup)
-                hooks.Move(backup, hooks, Hook, overwrite: true, sourceIdentity: intent.Prior, targetIdentity: intent.Next);
-            else
-                hooks.Remove(Hook, intent.Next);
-            hooks.Remove(StagingName, staging);
-            hooks.Remove(IntentName, journal);
-            throw;
-        }
-        if (publish is not null) checkpoint?.Invoke("registered");
+        // A registration failure leaves the verified shim and journals available to the same enrollment.
+        PublishRegistration(publish, checkpoint);
         FinishReplacement(hooks, intent, journal, staging, checkpoint);
     }
 
@@ -69,6 +58,7 @@ internal static partial class GitPushGuardHooks
         string journal;
         using (var output = new FileStream(hooks.CreateFile(plan.Stage, mode, exactMode: true), FileAccess.Write))
         {
+            checkpoint?.Invoke("stage-created");
             intent = plan with { Next = Identity(output.SafeFileHandle) };
             journal = Publish(hooks, IntentName, JsonSerializer.SerializeToUtf8Bytes(intent), overwrite: false);
             checkpoint?.Invoke("stage-opened");
@@ -90,7 +80,7 @@ internal static partial class GitPushGuardHooks
 
     private static void PublishReplacement(OpenedDirectory hooks, Location location, Replacement intent, byte[] bytes, Action<string>? checkpoint)
     {
-        RequireUnshadowed(location);
+        RequireUnshadowed(location, hooks);
         if (ReadHook(hooks, intent.Stage) is not { Executable: true } stage || stage.Identity != intent.Next
             || !stage.Bytes.AsSpan().SequenceEqual(bytes))
             throw new ProviderRefusedException(RecoverOriginal);
@@ -167,12 +157,12 @@ internal static partial class GitPushGuardHooks
             return registering;
         }
 
-        HookFile? stage = ReadHook(hooks, intent.Stage);
+        HookFile? stage = readyJournal is null ? null : ReadHook(hooks, intent.Stage);
         bool incomplete = false;
         if (stage is not null)
         {
             // Only the stage identity recorded before writing the payload can be recovered or discarded.
-            if (readyJournal is null || stage.Identity != intent.Next || !stage.Executable || stage.Truncated)
+            if (stage.Identity != intent.Next || !stage.Executable || stage.Truncated)
                 throw new ProviderRefusedException(RecoverOriginal);
             incomplete = Digest(stage.Bytes) != intent.Digest;
             if (!incomplete || plan is null) VerifyReplacement(stage, intent, location, estate, repository);
@@ -204,6 +194,7 @@ internal static partial class GitPushGuardHooks
 
         byte[] bytes;
         string journal;
+        string? staging = stagedJournal?.Identity;
         if (readyJournal is null || stage is null || incomplete)
         {
             if (commandLine is null || !installing && intent.Parked == Previous)
@@ -214,6 +205,14 @@ internal static partial class GitPushGuardHooks
                 throw new ProviderRefusedException(RecoverOriginal);
             if (stage is not null) hooks.Remove(intent.Stage, intent.Next);
             if (readyJournal is not null) hooks.Remove(IntentName, readyJournal.Identity);
+            else
+            {
+                // A stop before identity publication may have left an entry at the old name.
+                // Leave that name alone and bind the same plan to a fresh stage.
+                plan = intent with { Stage = TemporaryName() };
+                staging = Publish(hooks, StagingName, JsonSerializer.SerializeToUtf8Bytes(plan),
+                    overwrite: true, targetIdentity: stagedJournal!.Identity);
+            }
             (intent, journal) = StageReplacement(hooks, plan!, bytes, checkpoint);
         }
         else
@@ -224,7 +223,7 @@ internal static partial class GitPushGuardHooks
         PublishReplacement(hooks, location, intent, bytes, checkpoint);
         bool registered = intent.Registration is not null;
         if (registered) PublishRegistration(publish, checkpoint);
-        FinishReplacement(hooks, intent, journal, stagedJournal?.Identity, checkpoint);
+        FinishReplacement(hooks, intent, journal, staging, checkpoint);
         return registered;
     }
 

@@ -21,8 +21,8 @@ internal static partial class GitPushGuardHooks
     internal static void CheckInstall(Location location, string estate, string repository, bool keepExisting,
         string? registration = null) => Manage(location, () =>
     {
-        RequireUnshadowed(location);
         using OpenedDirectory? hooks = OpenHooks(location);
+        RequireUnshadowed(location, hooks);
         if (hooks is not null)
         {
             if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
@@ -35,8 +35,9 @@ internal static partial class GitPushGuardHooks
         bool keepExisting, Action? publish = null, Action<string>? checkpoint = null, string? registration = null) => Manage(location, () =>
     {
         if (registration is not null && publish is null) throw new ArgumentNullException(nameof(publish));
-        RequireUnshadowed(location);
+        using (OpenedDirectory? existing = OpenHooks(location)) RequireUnshadowed(location, existing);
         using OpenedDirectory hooks = OpenHooks(location, create: true)!;
+        RequireUnshadowed(location, hooks);
         if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
             commandLine, keepExisting, publish, checkpoint)) return;
         HookFile? current = ReadHook(hooks, Hook);
@@ -89,8 +90,8 @@ internal static partial class GitPushGuardHooks
         Location location;
         try
         {
-            location = Locate(path);
-            if (requireIdentity && (!SamePath(path, location.Root) || location.Identity != expectedIdentity))
+            location = requireIdentity ? LocateExact(path) : Locate(path);
+            if (requireIdentity && location.Identity != expectedIdentity)
                 return new("unavailable", "the recorded checkout or its Git administration could not be verified");
         }
         catch (ProviderRefusedException exception) { return new("unavailable", exception.Message); }
@@ -99,8 +100,8 @@ internal static partial class GitPushGuardHooks
         {
             Finding Inspect()
             {
-                if (!EffectiveHooks(location.Root, location.Hooks)) return new("missing", Shadowed);
                 using OpenedDirectory? hooks = OpenHooks(location);
+                if (!EffectiveHooks(location.Root, location, hooks)) return new("missing", Shadowed);
                 if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false, commandLine: commandLine);
                 HookFile? current = hooks is null ? null : ReadHook(hooks, Hook);
                 if (hooks is null || current is null)
@@ -147,8 +148,8 @@ internal static partial class GitPushGuardHooks
             Location parent = Locate(registeredDirectory);
             if (parent.Identity != registeredIdentity) throw ChangedCheckout();
             VerifyCheckout(directory, parent);
-            if (!EffectiveHooks(directory, parent.Hooks)) throw new ProviderRefusedException(Shadowed);
             using OpenedDirectory? hooks = OpenHooks(parent);
+            if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
             if (hooks is not null && ReadHook(hooks, Hook) is { Executable: true, Binding: { } binding }
                 && Matches(binding, parent, estate, repository) && binding.Command.All(File.Exists))
             {
@@ -163,16 +164,16 @@ internal static partial class GitPushGuardHooks
         throw new ProviderRefusedException("The worktree must share the registered clone's current executable pre-push guard. Run vericairn doctor.");
     }
 
-    private static void RequireUnshadowed(Location location)
+    private static void RequireUnshadowed(Location location, OpenedDirectory? hooks)
     {
-        if (location.Shadowed || !EffectiveHooks(location.Root, location.Hooks))
+        if (location.Shadowed || !EffectiveHooks(location.Root, location, hooks))
             throw new ProviderRefusedException("guard.unavailable: " + Shadowed + ".");
     }
 
     private static void RequirePublished(Location location, string identity, byte[] expected)
     {
-        RequireUnshadowed(location);
         using OpenedDirectory? hooks = OpenHooks(location);
+        RequireUnshadowed(location, hooks);
         if (hooks is null || ReadHook(hooks, Hook) is not { Executable: true } installed || installed.Identity != identity
             || !installed.Bytes.AsSpan().SequenceEqual(expected))
             throw new ProviderRefusedException("guard.unavailable: the installed shim is unavailable or its execution is denied.");

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.TestSupport;
 
@@ -32,7 +33,8 @@ public sealed partial class GuardManagementTests
             string script = Path.Combine(probe.Root, "native argument ' probe.ps1");
             File.WriteAllText(script, "[Console]::WriteLine('native=<' + $args[0] + '>')");
             WriteShellHook(hook, """
-                printf 'name=<%s>\nremote=<%s> address=<%s>\nmarker=<%s>\nconversion=<%s>\nconfig=<%s>\n' "$0" "$1" "$2" "$VERICAIRN_NATIVE_TEST_MARKER" "${MSYS2_ARG_CONV_EXCL-unset}" "${GIT_CONFIG_PARAMETERS-unset}"
+                [ "${GIT_CONFIG_PARAMETERS+x}" != x ] || exit 41
+                printf 'name=<%s>\nremote=<%s> address=<%s>\nmarker=<%s>\nconversion-present=<%s>\n' "$0" "$1" "$2" "$VERICAIRN_NATIVE_TEST_MARKER" "${MSYS2_ARG_CONV_EXCL+x}"
                 "$VERICAIRN_NATIVE_TEST_PROGRAM" -NoLogo -NoProfile -NonInteractive -File "$VERICAIRN_NATIVE_TEST_SCRIPT" "$VERICAIRN_NATIVE_TEST_ARGUMENT"
                 """);
             ProcessResult direct = Invoke();
@@ -40,7 +42,7 @@ public sealed partial class GuardManagementTests
             string[] original = direct.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.StartsWith("name=<", original[0], StringComparison.Ordinal);
             Assert.Equal("pre-push", Path.GetFileName(original[0][6..^1]));
-            Assert.Contains($"remote=<{remoteName}> address=<{remote}>\nmarker=<fixture marker>\nconversion=<{conversion ?? "unset"}>\nconfig=<unset>\n",
+            Assert.Contains($"remote=<{remoteName}> address=<{remote}>\nmarker=<fixture marker>\nconversion-present=<{(conversion is null ? "" : "x")}>\n",
                 original[1], StringComparison.Ordinal);
             if (conversion is null) Assert.DoesNotContain($"native=<{argument}>", original[1], StringComparison.Ordinal);
             else Assert.Contains($"native=<{argument}>", original[1], StringComparison.Ordinal);
@@ -60,8 +62,8 @@ public sealed partial class GuardManagementTests
                     UseShellExecute = false, WorkingDirectory = probe.Repository,
                     RedirectStandardOutput = true, RedirectStandardError = true,
                 };
-                start.Environment.Remove("GIT_CONFIG_PARAMETERS");
-                start.Environment.Remove("MSYS_NO_PATHCONV");
+                RepositoryProgramProbe.Allowlist(start);
+                start.Environment[VericairnHome.EnvironmentVariable] = VericairnHome.Path();
                 start.Environment["MSYS"] = "glob";
                 if (conversion is null) start.Environment.Remove("MSYS2_ARG_CONV_EXCL");
                 else start.Environment["MSYS2_ARG_CONV_EXCL"] = conversion;

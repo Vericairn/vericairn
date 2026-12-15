@@ -33,17 +33,18 @@ public sealed partial class GitPushGuardHookTests
             + (OperatingSystem.IsWindows()
                 ? "case \"$8:${10}:${12}\" in [a-zA-Z]:/*:[a-zA-Z]:/*:[a-zA-Z]:/*) ;; *) exit 42 ;; esac\n"
                     + "[ \"${13}:${14}\" = --saved-hook-conversion:set:inherited ] || exit 43\n"
+                    + "[ \"$MSYS2_ARG_CONV_EXCL\" = '*' ] || exit 44\n"
                     + "set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${15}\" \"${16}\" \"${17}\"\n"
-                : "set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${11}\" \"${12}\" \"${13}\"\n")
+                : "[ \"$MSYS2_ARG_CONV_EXCL\" = inherited ] || exit 44\n"
+                    + "set -- \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${11}\" \"${12}\" \"${13}\"\n")
             + "printf 'guard:%s:%s:%s:%s:%s:%s:%s:%s:%s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" \"$9\"\n"
-            + "printf 'conversion:%s\\n' \"$MSYS2_ARG_CONV_EXCL\"\ncat\nexit 2\n");
+            + "cat\nexit 2\n");
         GitPushGuardHooks.Install(location, estate, "repository", [launcher], keepExisting: true);
         string expectedEstate = OperatingSystem.IsWindows() ? estate.Replace('\\', '/') : estate;
 
         ProcessResult refused = Hook(probe.Repository, input, remoteName, remoteAddress, argumentConversion: "inherited");
         Assert.Equal(2, refused.ExitCode);
-        string expectedConversion = OperatingSystem.IsWindows() ? "*" : "inherited";
-        Assert.Equal($"guard:changes:guard:--estate:{expectedEstate}:--repository:repository:--:{remoteName}:{remoteAddress}\nconversion:{expectedConversion}\na b c d\ne f g h\n",
+        Assert.Equal($"guard:changes:guard:--estate:{expectedEstate}:--repository:repository:--:{remoteName}:{remoteAddress}\na b c d\ne f g h\n",
             refused.StandardError.Replace("\r\n", "\n", StringComparison.Ordinal));
 
         File.WriteAllText(launcher, AllowedLauncher);
@@ -157,30 +158,12 @@ public sealed partial class GitPushGuardHookTests
         Assert.Equal(unchanged, File.ReadAllBytes(hook));
     }
 
-    [Fact]
-    public void AFailedInventoryPublicationRestoresTheExactSavedHook()
-    {
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
-        string launcher = Path.Combine(probe.Root, "command");
-        Executable(launcher, "#!/bin/sh\nexit 0\n");
-        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(probe.Repository);
-        string hook = Path.Combine(location.Hooks, GitPushGuardShim.Hook);
-        (string remoteName, string remoteAddress) = RetainedHook(hook, "printf 'prior hook\\n'", "prior hook");
-        byte[] original = File.ReadAllBytes(hook);
-
-        Assert.Throws<IOException>(() => GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: true,
-            publish: () => throw new IOException("Inventory publication failed.")));
-        Assert.Equal(original, File.ReadAllBytes(hook));
-        Assert.False(File.Exists(Path.Combine(location.Hooks, GitPushGuardShim.Previous)));
-        ProcessResult restored = Hook(probe.Repository, Path.Combine(probe.Repository, "README.md"), remoteName, remoteAddress);
-        Assert.Equal(0, restored.ExitCode);
-        Assert.Contains("prior hook", restored.StandardError, StringComparison.Ordinal);
-    }
-
     private static ProcessResult Hook(string repository, string input, string remoteName = "origin", string remoteAddress = "https://example.invalid/a.git",
-        string? argumentConversion = null)
+        string? argumentConversion = null, (string Name, string Value)? environment = null)
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = repository, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        RepositoryProgramProbe.Allowlist(info);
+        if (environment is { } marker) info.Environment[marker.Name] = marker.Value;
         if (argumentConversion is not null) info.Environment["MSYS2_ARG_CONV_EXCL"] = argumentConversion;
         foreach (string argument in new[] { "hook", "run", "--to-stdin=" + input, "pre-push", "--", remoteName, remoteAddress })
             info.ArgumentList.Add(argument);

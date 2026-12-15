@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Runtime.Providers;
@@ -25,13 +26,12 @@ internal static partial class GitPushGuardHooks
             string administration = Path.GetDirectoryName(Path.GetDirectoryName(path))!;
             if (Path.GetDirectoryName(administration) is not string root) throw ChangedCheckout();
             Location parent = Locate(root);
-            if (!SamePath(path, Path.Combine(parent.Hooks, Hook))) throw ChangedCheckout();
             return Manage(parent, () =>
             {
                 VerifyCheckout(directory, parent);
-                if (!EffectiveHooks(directory, parent.Hooks)) throw new ProviderRefusedException(Shadowed);
                 using OpenedDirectory? hooks = OpenHooks(parent);
-                if (hooks is null || ReadHook(hooks, Hook) is not { Executable: true, Binding: { } binding } active
+                if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
+                if (hooks is null || !SamePointer(hooks, Hook, path) || ReadHook(hooks, Hook) is not { Executable: true, Binding: { } binding } active
                     || !Matches(binding, parent, estate, repository) || PreviousHook(hooks, binding) is not { } previous)
                     throw new ProviderRefusedException(RecoverOriginal);
                 if (LegacyLauncherEnvironment(active.Bytes))
@@ -42,7 +42,7 @@ internal static partial class GitPushGuardHooks
                     throw new ProviderRefusedException(RecoverOriginal);
                 RequireEntry(hooks, Previous, previous.Identity);
 
-                using var replay = Open(Path.GetFullPath(input, directory));
+                using var replay = new FileStream(Open(Path.GetFullPath(input, directory)), FileAccess.Read);
                 if (OperatingSystem.IsWindows())
                 {
                     // The anchored directory handles and the saved file's share-read handle deny renames,
@@ -63,7 +63,7 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunWindowsSavedHook(FileStream saved, string directory, string path,
-        SafeFileHandle input, string remoteName, string remoteAddress, WindowsSavedHookLaunch launch,
+        Stream input, string remoteName, string remoteAddress, WindowsSavedHookLaunch launch,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // Keep native arguments away from the MSYS shell's path conversion. For scripts, let Git's shell
@@ -81,8 +81,8 @@ internal static partial class GitPushGuardHooks
         start.ArgumentList.Add(remoteName);
         start.ArgumentList.Add(remoteAddress);
         afterVerification?.Invoke();
-        return BoundedProcess.Run(start, TimeSpan.FromMinutes(5), cancellationToken: cancellationToken,
-            start: info => ContainedProcess.StartVerifiedWindows(info, input, native ? null : QuoteMsysArgument));
+        return RunSavedHookWithPipe(start, input,
+            (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, native ? null : QuoteMsysArgument), cancellationToken);
     }
 
     // Git for Windows quotes MSYS arguments so the shell preserves interior backslashes as well as quotes.
@@ -93,7 +93,7 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,
-        SafeFileHandle input, string remoteName, string remoteAddress,
+        Stream input, string remoteName, string remoteAddress,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // The private directory is outside the checkout. A replacement at the saved hook path cannot
@@ -119,12 +119,47 @@ internal static partial class GitPushGuardHooks
             start.ArgumentList.Add(remoteName);
             start.ArgumentList.Add(remoteAddress);
             afterVerification?.Invoke();
-            return BoundedProcess.Run(start, TimeSpan.FromMinutes(5), cancellationToken: cancellationToken,
-                start: info => ContainedProcess.StartVerifiedUnix(info, input));
+            return RunSavedHookWithPipe(start, input, ContainedProcess.StartVerifiedUnix, cancellationToken);
         }
         finally
         {
             scratch.Delete(recursive: true);
+        }
+    }
+
+    private static ProcessResult RunSavedHookWithPipe(ProcessStartInfo start, Stream input,
+        Func<ProcessStartInfo, SafeFileHandle, ContainedProcess> launch, CancellationToken cancellationToken)
+    {
+        using var pipe = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+        return BoundedProcess.Run(start, TimeSpan.FromMinutes(5), cancellationToken: cancellationToken,
+            start: info =>
+            {
+                using var client = new SafeFileHandle(pipe.ClientSafePipeHandle.DangerousGetHandle(), ownsHandle: false);
+                return launch(info, client);
+            },
+            feedInput: () =>
+            {
+                pipe.DisposeLocalCopyOfClientHandle();
+                return Task.Factory.StartNew(() => Feed(input, pipe), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            });
+    }
+
+    private static void Feed(Stream source, Stream destination)
+    {
+        using (destination)
+        {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = source.Read(buffer)) != 0)
+            {
+                try { destination.Write(buffer.AsSpan(0, count)); }
+                catch (IOException)
+                {
+                    // A hook can finish without reading every ref. A closed read end is normal.
+                    break;
+                }
+            }
         }
     }
 

@@ -89,9 +89,17 @@ public sealed partial class GuardManagementTests
             Assert.Empty(Doctor(estate));
 
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", additional, "--keep-existing");
+            CliHarness.Outcome liveInventoryOnly = CliHarness.Run("--estate", estate, "changes", "guard", "--remove", additional, "--inventory-only");
+            Assert.Equal(2, liveInventoryOnly.Code);
+            Assert.Contains("requires an absent additional clone", liveInventoryOnly.Err, StringComparison.Ordinal);
+            Assert.True(File.Exists(hook + ".before-vericairn"));
             CliHarness.Delete(additional);
             Assert.Equal("unavailable", Finding(Doctor(estate), additional).GetProperty("state").GetString());
-            CliHarness.Ok("--estate", estate, "changes", "guard", "--remove", additional);
+            RefusesRemoval(estate, additional, "stays tracked for recovery");
+            Assert.Equal("unavailable", Finding(Doctor(estate), additional).GetProperty("state").GetString());
+            JsonElement forgotten = CliHarness.Ok("--estate", estate, "--json", "changes", "guard", "--remove", additional, "--inventory-only").Json;
+            Assert.Equal("inventory-only", forgotten.GetProperty("state").GetString());
+            Assert.Contains("verified nothing", forgotten.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Empty(Doctor(estate));
 
             probe.Git("checkout", "--orphan", "different-root");
@@ -102,6 +110,13 @@ public sealed partial class GuardManagementTests
             Assert.False(File.Exists(Hook(probe.Repository)));
         }
         finally { CliHarness.Delete(estate); }
+    }
+
+    [Fact]
+    public void SourceCloneHelpStatesTheSavedHookName()
+    {
+        string help = CliHarness.Ok("sources", "clone", "--help").Out;
+        Assert.Matches(@"The\s+hook\s+sees\s+the\s+saved\s+copy's\s+path\s+as\s+its\s+name\.", help);
     }
 
     [Fact]

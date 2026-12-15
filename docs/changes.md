@@ -554,9 +554,12 @@ clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
 `--repository <resource-id>` if more than one resource matches. With
 `--keep-existing`, the installer can retain an executable regular pre-push hook
 when the name `pre-push.before-vericairn` is free. After the guard passes, it
-runs the verified saved copy of the script or native hook with Git's arguments,
-ref input, and inherited environment. The hook sees the saved copy's path as its
-own name. Adapt hooks that depend on their own name or location. The clone's
+runs the verified saved copy of the script or native hook with Git's arguments
+and replays the exact bytes of Git's standard input through a pipe. The hook
+receives the launcher environment, with the shim's incoming Windows argument
+conversion setting restored. Shell initialization can change inherited
+entries before the shim runs. The hook sees the saved copy's path as its own
+name. Adapt hooks that depend on their own name or location. The clone's
 own hooks directory must be effective. Remove an overriding `core.hooksPath`
 before installing. A verified linked worktree shares its registered clone's
 guard when that clone's hooks directory is also effective for the worktree. If doctor reports a registration
@@ -579,7 +582,7 @@ interrupted replacement of a verified managed hook. If source enrollment was
 interrupted, rerun the original enrollment command at the same checkout with
 the same resource and options so the source registration can finish. If the
 interruption happened before the staging file's identity was saved, enrollment
-leaves the unverified file for manual recovery.
+retries at a fresh staging name and leaves the unverified entry for manual recovery.
 `doctor --repair-guard` updates a verified shim with a stale launcher or a
 recognized prior contract. It preserves foreign hooks. An unrecognized older
 shim format requires manual recovery.
@@ -590,9 +593,11 @@ parent component (`..`), and checks the recorded checkout and its Git
 administration before restoring a retained hook. An unknown path is refused.
 A redirected or unreadable recorded path stays tracked and is reported as stale
 or unreadable. If the managed shim is missing and the saved hook remains, the
-entry stays tracked for recovery. When an additional clone's path is gone,
-removal can clear its inventory entry. If removal stopped after restoring the
-hook, retry the same removal command to finish the inventory update. A
+entry stays tracked for recovery. An absent additional clone stays tracked too.
+Use `changes guard --remove <path> --inventory-only` to explicitly forget an
+absent additional clone with no pending removal. This changes the inventory
+and verifies nothing about the former checkout or hook. If removal stopped
+after restoring the hook, retry the same removal command to finish the inventory update. A
 registered clone stays visible to doctor after removal.
 
 Managed agent workspaces refuse every push through a separate guard and emit

@@ -91,7 +91,7 @@ internal sealed class GuardManagement(CommandContext context)
         }, registration: registration);
     }
 
-    internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
+    internal int Remove(string root, string? resourceId, string path, bool json, bool inventoryOnly) => Run(json, () => context.WithApi(root, api =>
     {
         string estate = api.Health().Estate;
         using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
@@ -106,11 +106,15 @@ internal sealed class GuardManagement(CommandContext context)
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
 
         RepositoryClones.KnownClone[] selected = matches.Where(match => match.Repository == repository).Select(match => match.Clone).ToArray();
-        return Report(json, "removed", repository, RemoveGuard(inventory, root, repository, selected));
+        string clonePath = RemoveGuard(inventory, root, repository, selected, inventoryOnly: inventoryOnly);
+        if (!inventoryOnly) return Report(json, "removed", repository, clonePath);
+        const string message = "Only the inventory entry was removed. This verified nothing about the former checkout or hook.";
+        context.Output.WriteLine(json ? JsonSerializer.Serialize(new { state = "inventory-only", repository, path = clonePath, message }, ProtocolJson.Options) : message);
+        return Clean;
     }, readOnly: true));
 
     internal static string RemoveGuard(RepositoryClones.Inventory inventory, string root, string repository,
-        IReadOnlyList<RepositoryClones.KnownClone> selected, Action? beforeInventoryWrite = null)
+        IReadOnlyList<RepositoryClones.KnownClone> selected, Action? beforeInventoryWrite = null, bool inventoryOnly = false)
     {
         // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
         string clonePath = selected[0].Path;
@@ -118,6 +122,8 @@ internal sealed class GuardManagement(CommandContext context)
         string? evidence = inventory.RemovalEvidence(clonePath, selected);
         if (RecordedPathExists(checkout))
         {
+            if (inventoryOnly)
+                throw new ProviderRefusedException("guard.unavailable: --inventory-only requires an absent additional clone.");
             GitPushGuardHooks.Location location;
             try { location = GitPushGuardHooks.LocateExact(checkout); }
             catch (ProviderRefusedException exception) { throw StaleClone(exception); }
@@ -130,6 +136,8 @@ internal sealed class GuardManagement(CommandContext context)
         else
         {
             if (evidence is not null || selected.Any(clone => clone.Registered)) throw StaleClone();
+            if (!inventoryOnly)
+                throw new ProviderRefusedException("guard.unavailable: the additional clone is absent and stays tracked for recovery. Use --inventory-only with --remove to forget its inventory entry without verifying the former checkout or hook.");
             Finish();
         }
         return clonePath;

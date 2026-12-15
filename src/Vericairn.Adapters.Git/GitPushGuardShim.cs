@@ -141,7 +141,8 @@ internal static class GitPushGuardShim
 
     internal static string TemporaryName() => ".vericairn-guard-" + Guid.NewGuid().ToString("N");
 
-    internal static string Publish(RegularFileHandle.OpenedDirectory directory, string leaf, byte[] bytes, bool overwrite)
+    internal static string Publish(RegularFileHandle.OpenedDirectory directory, string leaf, byte[] bytes, bool overwrite,
+        string? targetIdentity = null)
     {
         string temporary = TemporaryName();
         string? identity = null;
@@ -153,7 +154,7 @@ internal static class GitPushGuardShim
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
-            directory.Move(temporary, directory, leaf, overwrite, sourceIdentity: identity);
+            directory.Move(temporary, directory, leaf, overwrite, sourceIdentity: identity, targetIdentity: targetIdentity);
             string published = identity;
             identity = null;
             return published;

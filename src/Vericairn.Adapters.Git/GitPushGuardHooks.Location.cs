@@ -11,9 +11,6 @@ namespace Vericairn.Adapters.Git;
 
 internal static partial class GitPushGuardHooks
 {
-    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
-        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     internal sealed record Location(string Root, string CheckoutIdentity, string AdministrationIdentity, bool Shadowed)
     {
         internal string Administration => Path.Combine(Root, ".git");
@@ -38,13 +35,13 @@ internal static partial class GitPushGuardHooks
             using OpenedDirectory checkout = OpenUnredirectedRoot(root, windowsRelativeEntries: true);
             using OpenedDirectory administration = checkout.OpenDirectory(".git");
             using GitHardening isolated = GitHardening.Create();
-            string expected = Path.Combine(root, ".git");
             if (administration.HasEntry("commondir")
-                || !SamePath(root, GitPath(root, isolated, "--show-toplevel"))
-                || !SamePath(expected, GitPath(root, isolated, "--absolute-git-dir"))
-                || !SamePath(expected, GitPath(root, isolated, "--git-common-dir")))
+                || !SameDirectory(checkout, GitPath(root, isolated, "--show-toplevel"))
+                || !SameDirectory(administration, GitPath(root, isolated, "--absolute-git-dir"))
+                || !SameDirectory(administration, GitPath(root, isolated, "--git-common-dir")))
                 throw new ProviderRefusedException("guard.unavailable: the clone does not own its Git administration directory.");
-            return new(root, checkout.Identity, administration.Identity, !EffectiveHooks(root, Path.Combine(expected, "hooks")));
+            using OpenedDirectory? hooks = OpenDefaultHooks(administration);
+            return new(root, checkout.Identity, administration.Identity, !EffectiveHooks(root, administration, hooks));
         }
         catch (Exception exception) when (exception is IOException or ArgumentException or UnauthorizedAccessException)
         {
@@ -69,33 +66,48 @@ internal static partial class GitPushGuardHooks
 
     private static void VerifyCheckout(string path, Location parent)
     {
-        string checkout = WorkspacePaths.Canonical(path);
-        if (SamePath(checkout, parent.Root)) return;
+        string checkout = Path.GetFullPath(path);
+        using OpenedDirectory root = OpenUnredirectedRoot(checkout, windowsRelativeEntries: true);
+        if (root.Identity == parent.CheckoutIdentity) return;
 
+        using OpenedDirectory administration = OpenAdministration(parent);
         using GitHardening isolated = GitHardening.Create();
-        if (!SamePath(checkout, GitPath(checkout, isolated, "--show-toplevel"))
-            || !SamePath(parent.Administration, GitPath(checkout, isolated, "--git-common-dir")))
+        if (!SameDirectory(root, GitPath(checkout, isolated, "--show-toplevel"))
+            || !SameDirectory(administration, GitPath(checkout, isolated, "--git-common-dir")))
             throw new ProviderRefusedException("guard.unavailable: the worktree does not share the registered clone's Git administration.");
 
         // Git's two pointers must identify one another, and the worktree administration must be an ordinary
         // directory directly under the registered parent's own worktrees directory.
         string adminPath = Path.GetFullPath(GitPath(checkout, isolated, "--absolute-git-dir"));
-        string worktreesPath = Path.Combine(parent.Administration, "worktrees");
         string leaf = Path.GetFileName(adminPath);
-        if (!SafeName(leaf) || !SamePath(Path.GetDirectoryName(adminPath)!, worktreesPath))
+        using OpenedDirectory worktrees = administration.OpenDirectory("worktrees");
+        if (!SafeName(leaf) || !SameDirectory(worktrees, Path.GetDirectoryName(adminPath)!))
             throw new ProviderRefusedException("guard.unavailable: the worktree's administration is outside the registered clone.");
 
-        using OpenedDirectory root = OpenUnredirectedRoot(checkout, windowsRelativeEntries: true);
-        using OpenedDirectory administration = OpenAdministration(parent);
-        using OpenedDirectory worktrees = administration.OpenDirectory("worktrees");
         using OpenedDirectory linked = worktrees.OpenDirectory(leaf);
         string pointer = ReadPointer(root, ".git");
         const string prefix = "gitdir: ";
-        if (!pointer.StartsWith(prefix, StringComparison.Ordinal)
-            || !SamePath(adminPath, Path.GetFullPath(pointer[prefix.Length..], checkout))
-            || !SamePath(Path.Combine(checkout, ".git"), Path.GetFullPath(ReadPointer(linked, "gitdir"), adminPath))
-            || !SamePath(parent.Administration, Path.GetFullPath(ReadPointer(linked, "commondir"), adminPath)))
+        if (!SameDirectory(linked, adminPath) || !pointer.StartsWith(prefix, StringComparison.Ordinal)
+            || !SameDirectory(linked, Path.GetFullPath(pointer[prefix.Length..], checkout))
+            || !SamePointer(root, ".git", Path.GetFullPath(ReadPointer(linked, "gitdir"), adminPath))
+            || !SameDirectory(administration, Path.GetFullPath(ReadPointer(linked, "commondir"), adminPath)))
             throw new ProviderRefusedException("guard.unavailable: the worktree and the registered clone do not identify each other.");
+    }
+
+    private static bool SameDirectory(OpenedDirectory verified, string reported)
+    {
+        using OpenedDirectory directory = OpenUnredirectedRoot(reported, windowsRelativeEntries: true);
+        return verified.Identity == directory.Identity;
+    }
+
+    private static bool SamePointer(OpenedDirectory verified, string name, string reported)
+    {
+        using OpenedDirectory directory = OpenUnredirectedRoot(Path.GetDirectoryName(reported)!, windowsRelativeEntries: true);
+        if (verified.Identity != directory.Identity) return false;
+        string leaf = Path.GetFileName(reported);
+        using var expected = verified.OpenFile(name, verified.Classify(name), out _);
+        using var actual = directory.OpenFile(leaf, directory.Classify(leaf), out _);
+        return SameFile(expected, actual);
     }
 
     private static string ReadPointer(OpenedDirectory directory, string name)
@@ -109,7 +121,13 @@ internal static partial class GitPushGuardHooks
         return value;
     }
 
-    private static bool EffectiveHooks(string checkout, string expected)
+    private static bool EffectiveHooks(string checkout, Location location, OpenedDirectory? hooks)
+    {
+        using OpenedDirectory administration = OpenAdministration(location);
+        return EffectiveHooks(checkout, administration, hooks);
+    }
+
+    private static bool EffectiveHooks(string checkout, OpenedDirectory administration, OpenedDirectory? hooks)
     {
         // Only this probe reads effective configuration. Git evaluates its scopes and include conditions as data.
         var info = new ProcessStartInfo("git") { WorkingDirectory = checkout, RedirectStandardOutput = true,
@@ -118,7 +136,17 @@ internal static partial class GitPushGuardHooks
             info.Environment.Remove(name);
         foreach (string argument in new[] { "--no-pager", "rev-parse", "--path-format=absolute", "--git-path", "hooks" })
             info.ArgumentList.Add(argument);
-        return SamePath(Read(info), expected);
+        string effective = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Read(info)));
+        try
+        {
+            if (hooks is not null) return SameDirectory(hooks, effective);
+            // There is no identity to compare on first install. Only an absent entry with the exact
+            // default name under the verified administrative directory can be created.
+            return Path.GetFileName(effective) == "hooks"
+                && Path.GetDirectoryName(effective) is string parent && SameDirectory(administration, parent)
+                && !administration.HasEntry("hooks");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static string Read(ProcessStartInfo info)
@@ -175,10 +203,14 @@ internal static partial class GitPushGuardHooks
         catch { administration.Dispose(); throw; }
     }
 
+    private static OpenedDirectory? OpenDefaultHooks(OpenedDirectory administration)
+        => administration.HasEntry("hooks") ? administration.OpenDirectory("hooks") : null;
+
     private static ProviderRefusedException ChangedCheckout()
         => new("guard.unavailable: the recorded checkout or its Git administration has changed.");
 
     private static bool SamePath(string first, string second)
         => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)), PathComparison);
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

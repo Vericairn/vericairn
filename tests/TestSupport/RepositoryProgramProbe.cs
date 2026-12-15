@@ -165,12 +165,25 @@ internal sealed class RepositoryProgramProbe : IDisposable
     {
         var info = new ProcessStartInfo("git") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, WorkingDirectory = Repository };
         foreach (string argument in Identity.Concat(arguments)) info.ArgumentList.Add(argument);
-        info.Environment.Remove("GIT_OPTIONAL_LOCKS");
+        Allowlist(info);
         using Process process = Process.Start(info) ?? throw new InvalidOperationException("git did not start.");
         Task<string> diagnostics = process.StandardError.ReadToEndAsync();
         output = process.StandardOutput.ReadToEnd();
         Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The fixture process did not exit.");
         error = diagnostics.Result;
         return process.ExitCode;
+    }
+
+    internal static void Allowlist(ProcessStartInfo info)
+    {
+        info.Environment.Clear();
+        foreach (string name in new[]
+        {
+            "PATH", "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
+            "LANG", "LC_ALL", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM",
+            "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64", "DOTNET_CLI_HOME",
+        })
+            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        info.Environment["VERICAIRN_TEST_PROCESS_MARKER"] = "probe";
     }
 }

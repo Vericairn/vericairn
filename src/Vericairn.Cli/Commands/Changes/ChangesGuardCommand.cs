@@ -20,6 +20,10 @@ internal sealed class ChangesGuardCommand : Command
         var repository = new Option<string?>("--repository") { Description = "Repository resource id." };
         var install = new Option<string?>("--install") { Description = "Install the guard in a matching clone." };
         var remove = new Option<string?>("--remove") { Description = "Remove this estate's guard and restore any retained hook." };
+        var inventoryOnly = new Option<bool>("--inventory-only")
+        {
+            Description = "With --remove, forget an absent additional clone. This verifies nothing about the former checkout or hook.",
+        };
         var keep = new Option<bool>("--keep-existing") { Description = "Run the verified saved copy of the current pre-push hook after the guard passes. The hook sees the saved copy's path as its name. Adapt hooks that depend on their own name or location." };
         var workspace = new Option<bool>("--workspace") { Description = "Refuse a push from a managed workspace." };
         var savedHook = new Option<string?>("--run-saved-hook") { Hidden = true };
@@ -31,6 +35,7 @@ internal sealed class ChangesGuardCommand : Command
         Options.Add(repository);
         Options.Add(install);
         Options.Add(remove);
+        Options.Add(inventoryOnly);
         Options.Add(keep);
         Options.Add(workspace);
         Options.Add(savedHook);
@@ -60,6 +65,8 @@ internal sealed class ChangesGuardCommand : Command
                 result.AddError("Use a clone path with --install or --remove. Git's remote arguments apply to the hook.");
             else if (result.GetValue(keep) && !installing)
                 result.AddError("--keep-existing requires --install.");
+            else if (result.GetValue(inventoryOnly) && !removing)
+                result.AddError("--inventory-only requires --remove.");
         });
         SetAction(result =>
         {
@@ -72,7 +79,7 @@ internal sealed class ChangesGuardCommand : Command
             if (result.GetValue(install) is string destination)
                 return new GuardManagement(context).Install(root, resource, destination, result.GetValue(keep), json);
             if (result.GetValue(remove) is string path)
-                return new GuardManagement(context).Remove(root, resource, path, json);
+                return new GuardManagement(context).Remove(root, resource, path, json, result.GetValue(inventoryOnly));
             string? name = result.GetValue(remoteName);
             if (string.IsNullOrWhiteSpace(resource) || string.IsNullOrWhiteSpace(name)
                 || result.GetValue(remoteAddress) is not { Length: > 0 } address)
