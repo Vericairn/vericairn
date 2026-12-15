@@ -109,14 +109,29 @@ public sealed partial class EstateService
             if (stopped.By != by) throw new ProviderRefusedException("Resume the reviewed operator action as its original author.");
             reviewer = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
         }
-        RecordEnvelope? root = OperatorRequestType.StopRequestRoots(model, stopped)
-            .Where(candidate => model.Counts(candidate) && candidate.By == stopped.By && EstateModel.BodyString(candidate, "askedBy") == stopped.By
-                && EstateModel.BodyString(candidate, "to") == reviewer)
-            .OrderBy(candidate => candidate.At, StringComparer.Ordinal).ThenBy(candidate => candidate.Id, StringComparer.Ordinal).FirstOrDefault();
-        if (root is not null && model.Latest(root) is { } request && model.Counts(request)
-            && CurrentRenderedEffectApproval(model, request, reviewer, Requests.Closures(model, request)) is { } approval)
-            return approval;
-        throw new ProviderRefusedException("The addressed operator must close the exact request as done after rendering it and signing with verified presence on this runtime.");
+        return CurrentOutwardStopApproval(model, stopped, reviewer)
+            ?? throw new ProviderRefusedException("The addressed operator must close the exact request as done after rendering it and signing with verified presence on this runtime.");
+    }
+
+    private static RecordEnvelope? CurrentOutwardStopRequest(EstateModel model, RecordEnvelope stopped, string? reviewer)
+    {
+        RecordEnvelope[] roots = [.. OperatorRequestType.StopRequestRoots(model, stopped).Where(model.Counts)];
+        if (roots.Length != 1 || DuplicateChangeStopRequests(model, stopped) is not null) return null;
+        RecordEnvelope root = roots[0];
+        RecordEnvelope request = model.Latest(root);
+        return root.By == stopped.By && EstateModel.BodyString(root, "askedBy") == stopped.By
+            && model.Counts(request) && request.Subject == stopped.Reference
+            && EstateModel.BodyString(request, "to") == reviewer ? request : null;
+    }
+
+    private RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer)
+    {
+        if (CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
+        ExposureOrigins origins = runAdmission.Origins(model);
+        return Requests.Closures(model, request).FirstOrDefault(close =>
+            close.Type == "operator-request-close" && close.By == reviewer && close.Subject == request.Reference
+            && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close)
+            && origins.CanCut(close));
     }
 
     private void RequireChangeStopOperator(EstateModel model, string by)

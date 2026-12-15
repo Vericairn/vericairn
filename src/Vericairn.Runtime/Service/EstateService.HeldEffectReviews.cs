@@ -7,7 +7,6 @@ using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
-using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Requests = Vericairn.Records.Estate.OperatorRequests;
@@ -37,14 +36,6 @@ public sealed partial class EstateService
             ? new("Held effect", "", "Restore the Domain Pack for this effect, then refresh the held items.") : null;
     }
 
-    private RecordEnvelope? CurrentRenderedEffectApproval(EstateModel model, RecordEnvelope request, string? by,
-        IEnumerable<RecordEnvelope> closures)
-    {
-        ExposureOrigins origins = runAdmission.Origins(model);
-        return closures.FirstOrDefault(close => close.Type == "operator-request-close" && close.By == by && close.Subject == request.Reference
-            && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close) && origins.CanCut(close));
-    }
-
     private IEnumerable<OperatorHeldItem> HeldEffects(EstateModel model, string by)
     {
         foreach (RecordEnvelope request in model.Current("operator-request"))
@@ -67,7 +58,7 @@ public sealed partial class EstateService
         RecordEnvelope[] closures = [.. Requests.Closures(model, request)];
         CutRendering? rendering = null;
         bool? previewAvailable = null;
-        if (disposition.ReviewProblem is null && provider is not null && closures.Length > 0 && CurrentRenderedEffectApproval(model, request, by, closures) is not null)
+        if (disposition.ReviewProblem is null && provider is not null && closures.Length > 0 && CurrentOutwardStopApproval(model, operation, by) is not null)
         {
             reason = "The exact approval is recorded. A checked resume is required.";
             status = OperatorHeldItem.EffectResume;
