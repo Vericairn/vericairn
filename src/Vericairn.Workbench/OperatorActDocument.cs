@@ -11,11 +11,11 @@ using Vericairn.Records.Canonical;
 
 namespace Vericairn.Workbench;
 
-/// <summary>A stopped push and the next step the runtime allows.</summary>
-public sealed record OperatorPushStopRow(OperatorHeldItem Item)
+/// <summary>A stopped effect and the next step the runtime allows.</summary>
+public sealed record OperatorEffectStopRow(OperatorHeldItem Item)
 {
-    /// <summary>Whether the stopped operation pins evidence for the exact review.</summary>
-    public bool CanOpen => Item.Hold == "push-review";
+    /// <summary>Whether the runtime verified that the exact review is available.</summary>
+    public bool CanOpen => Item.Hold == OperatorHeldItem.EffectReview && Item.LocalPreviewAvailable == true;
 
     /// <summary>The exact request, stopped operation and next step.</summary>
     public string Label => CutRenderingJson.EscapeInvisibleCharacters(
@@ -75,8 +75,8 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     /// <summary>The ready items and the choices made for them.</summary>
     public ObservableCollection<OperatorActRow> Rows { get; } = [];
 
-    /// <summary>Standalone pushes awaiting an exact rendered judgment or a checked resume.</summary>
-    public ObservableCollection<OperatorPushStopRow> PushStops { get; } = [];
+    /// <summary>Stopped effects awaiting a rendered judgment or a checked resume.</summary>
+    public ObservableCollection<OperatorEffectStopRow> EffectStops { get; } = [];
 
     /// <summary>The operator whose items these are.</summary>
     public string? By { get => by; private set => Set(ref by, value); }
@@ -180,12 +180,12 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     private void Show(OperatorActListResponse listing)
     {
         Rows.Clear();
-        PushStops.Clear();
+        EffectStops.Clear();
         By = listing.By;
         current = listing.Ok;
         foreach (OperatorActItem item in listing.Ok ? listing.Items : []) Rows.Add(new OperatorActRow(item, Changed));
-        foreach (OperatorHeldItem item in listing.Ok ? listing.Held.Where(item => item.Kind == "push-stop") : [])
-            PushStops.Add(new OperatorPushStopRow(item));
+        foreach (OperatorHeldItem item in listing.Ok ? listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop) : [])
+            EffectStops.Add(new OperatorEffectStopRow(item));
         Changed();
     }
 

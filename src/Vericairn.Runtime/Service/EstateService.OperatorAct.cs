@@ -42,18 +42,18 @@ public sealed partial class EstateService
             EstateModel model = session.Read();
             string? by = principal ?? Routing.RootOperator(model);
             if (ActorRefusal(model, by) is Problem refused) return new(by, [], refused);
-            bool mayReadPushHolds = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null
+            bool mayReadEffectHolds = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null
                 && (requestDevice.Value is not { Closed: false } device ||
                     RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == by);
             if (reviewRequest is not null)
-                return mayReadPushHolds && PresenceProfile == LocalSocketProfile && requestDevice.Value is { Closed: false }
-                    ? OpenPushStopReview(model, by!, reviewRequest)
-                    : new(by, [], new("denied", "Open the exact push rendering with the addressed operator's admitted device on the runtime's desktop.", []));
+                return mayReadEffectHolds && PresenceProfile == LocalSocketProfile && requestDevice.Value is { Closed: false }
+                    ? OpenHeldEffectReview(model, by!, reviewRequest)
+                    : new(by, [], new("denied", "Open the exact effect rendering with the addressed operator's admitted device on the runtime's desktop.", []));
 
             var held = new List<OperatorHeldItem>();
             List<OperatorActItem> ready = ReadyItems(model, by!, held);
-            if (mayReadPushHolds && !model.Findings.HasErrors)
-                held.AddRange(PushStopRequests(model, by!).Select(stop => DescribePushStop(model, by!, stop)));
+            if (mayReadEffectHolds && !model.Findings.HasErrors)
+                held.AddRange(HeldEffects(model, by!));
             return new(by, ready, CloseModelProblem(model)) { Held = held };
         }
     }
@@ -258,7 +258,7 @@ public sealed partial class EstateService
         }
 
         foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
-            .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && PushStopFor(model, r) is null))
+            .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && HeldEffectFor(model, r) is null))
             items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
                 $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
                 "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));

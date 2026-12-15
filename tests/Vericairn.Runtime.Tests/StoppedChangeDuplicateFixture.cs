@@ -33,6 +33,15 @@ public sealed class StoppedChangeFixture : IDisposable
 
     public WritePresenceSigner DesktopSigner() => new(fixture.Estate, Service, "desktop", charterPresence: null);
 
+    public void LoseReviewMaterial(bool corrupt)
+    {
+        string hash = Operation.Body.GetProperty("target").GetProperty("pushPayloadHash").GetString()!;
+        string path = Path.Combine(Service.Session.Home, "estates", fixture.Estate.Estate.Id, "change-push-payloads", hash["sha256:".Length..]);
+        Assert.True(File.Exists(path));
+        if (corrupt) File.WriteAllText(path, "These are not the exact review bytes.");
+        else File.Delete(path);
+    }
+
     internal RecordEnvelope ImportDuplicateRequest()
     {
         fixture.Estate.SetClock(Request.AtTime);

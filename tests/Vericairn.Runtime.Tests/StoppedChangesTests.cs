@@ -367,6 +367,7 @@ public sealed class StoppedChangesTests
             Assert.Equal(stop.Operation.Hash, operation.GetProperty("hash").GetString());
             JsonElement target = operation.GetProperty("body").GetProperty("target");
             Assert.Equal("Example/widget", target.GetProperty("destination").GetString());
+            Assert.Equal("https://example.invalid/Example/widget", target.GetProperty("effectiveDestination").GetString());
             Assert.Equal(branch, target.GetProperty("branch").GetString());
             Assert.Equal("main", target.GetProperty("target").GetString());
             Assert.Equal(Basis, target.GetProperty("targetHead").GetString());
@@ -433,6 +434,93 @@ public sealed class StoppedChangesTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void AChangedEffectiveDestinationRequiresReviewEvenWithIdenticalRefs(bool atHandoff)
+    {
+        using var f = new Fixture();
+        f.Grant();
+        const string first = "https://example.invalid/first.git";
+        const string second = "https://example.invalid/second.git";
+        f.Provider.Remote = first;
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer, rendering => Assert.Contains(first, rendering, StringComparison.Ordinal));
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+        if (atHandoff)
+            f.Adapter.BeforeHandoff = () => f.Provider.Remote = second;
+        else
+            f.Provider.Remote = second;
+
+        ChangeResponse replacement = f.Service.ChangesObserve(resume);
+
+        AssertReplacedBeforeDispatch(f, stop, replacement);
+        Approve(f, replacement.Operation!.Id, signer, rendering => Assert.Contains(second, rendering, StringComparison.Ordinal));
+        ChangeResponse complete = f.Service.ChangesObserve(resume with { Operation = replacement.Operation.Id });
+        Assert.True(complete.Ok, complete.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void ATargetMoveDetectedByTheAdapterSettlesWithoutDispatchAndCreatesAReview()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+        f.Adapter.BeforeHandoff = () => f.Adapter.TargetHead = Merged;
+
+        ChangeResponse replacement = f.Service.ChangesObserve(resume);
+
+        AssertReplacedBeforeDispatch(f, stop, replacement);
+        Approve(f, replacement.Operation!.Id, signer, rendering => Assert.Contains(Merged, rendering, StringComparison.Ordinal));
+        ChangeResponse complete = f.Service.ChangesObserve(resume with { Operation = replacement.Operation.Id });
+        Assert.True(complete.Ok, complete.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void AnUnrenderableLateMoveRequiresCancellationEvenIfTheOldPinsReturn()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId });
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, stop.Operation!.Id, signer);
+        var resume = new ChangesObserveRequest(stop.Operation.Id, f.Estate.OperatorId) { Resume = true };
+        string? outgoing = f.Adapter.Outgoing;
+        f.Adapter.BeforeHandoff = () =>
+        {
+            f.Adapter.TargetHead = Merged;
+            f.Adapter.Outgoing = null;
+        };
+
+        ChangeResponse refused = f.Service.ChangesObserve(resume);
+
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Contains("Nothing was dispatched", refused.Message, StringComparison.Ordinal);
+        f.Adapter.BeforeHandoff = null;
+        f.Adapter.TargetHead = Basis;
+        f.Adapter.Outgoing = outgoing;
+        Assert.Contains("Cancel the held intent", f.Service.ChangesObserve(resume).Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    private static void AssertReplacedBeforeDispatch(Fixture f, ChangeResponse stop, ChangeResponse replacement)
+    {
+        Assert.StartsWith("operation.exposure", replacement.Problem?.Code, StringComparison.Ordinal);
+        Assert.NotEqual(stop.Operation!.Id, replacement.Operation!.Id);
+        Assert.Equal(0, f.Adapter.Pushes);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope settled = model.Latest(model.ById[stop.Operation.Id]);
+        Assert.Equal("known-failure", EstateModel.BodyString(settled, "status"));
+        Assert.All(model.Chain(settled), id => Assert.False(model.ById[id].Body.TryGetProperty("dispatchedAt", out _)));
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void MissingPayloadHoldsThePushBeforeOrAfterApproval(bool afterApproval)
     {
         using var f = new Fixture();
@@ -456,6 +544,10 @@ public sealed class StoppedChangesTests
             Assert.False(f.Service.OperatorRequestDone(request.Id, new(f.Estate.OperatorId, Expected: request.ComputedHash)).Ok);
         }
 
+        ChangeResponse held = f.Service.ChangesObserve(new(operation.Id, f.Estate.OperatorId));
+        Assert.Contains("could not be rendered", held.Message, StringComparison.Ordinal);
+        Assert.Contains("--cancel", held.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", held.Message, StringComparison.Ordinal);
         Assert.False(f.Service.ChangesObserve(new(operation.Id, f.Estate.OperatorId) { Resume = true }).Ok);
         Assert.Equal(0, f.Adapter.Pushes);
     }

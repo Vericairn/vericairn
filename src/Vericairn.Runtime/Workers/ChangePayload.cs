@@ -19,8 +19,8 @@ internal static class ChangePayload
     internal static string PutPush(string home, string estate, byte[] bytes) =>
         Put(home, estate, "change-push-payloads", bytes);
 
-    internal static byte[]? ReadPush(string home, string estate, string hash) =>
-        Read(home, estate, "change-push-payloads", hash);
+    internal static string PushDirectory(string home, string estate) =>
+        DirectoryAt(home, estate, "change-push-payloads");
 
     private static string Put(string home, string estate, string kind, byte[] bytes)
     {

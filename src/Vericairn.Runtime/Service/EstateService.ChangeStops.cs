@@ -9,6 +9,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -37,6 +38,8 @@ public sealed partial class EstateService
                     return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
                 RequireChangeAuthority(request.By);
                 RequireResumableChange(model.Latest(stopped));
+                if (PushReviewPins.IsStandaloneStop(stopped) && PushReviewProblem(model, stopped) is { } unavailable)
+                    throw new ProviderRefusedException(unavailable + " Cancel the held intent before requesting a fresh checked push.");
                 RequireChangeStopApproval(model, stopped, request.By);
             }
 
@@ -110,15 +113,9 @@ public sealed partial class EstateService
             .Where(candidate => model.Counts(candidate) && candidate.By == stopped.By && EstateModel.BodyString(candidate, "askedBy") == stopped.By
                 && EstateModel.BodyString(candidate, "to") == reviewer)
             .OrderBy(candidate => candidate.At, StringComparer.Ordinal).ThenBy(candidate => candidate.Id, StringComparer.Ordinal).FirstOrDefault();
-        if (root is not null && model.Latest(root) is { } request && model.Counts(request))
-        {
-            ExposureOrigins origins = runAdmission.Origins(model);
-            RecordEnvelope? approval = Requests.Closures(model, request).FirstOrDefault(close =>
-                close.Type == "operator-request-close" && close.By == reviewer && close.Subject == request.Reference
-                && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close)
-                && origins.CanCut(close));
-            if (approval is not null) return approval;
-        }
+        if (root is not null && model.Latest(root) is { } request && model.Counts(request)
+            && CurrentRenderedEffectApproval(model, request, reviewer, Requests.Closures(model, request)) is { } approval)
+            return approval;
         throw new ProviderRefusedException("The addressed operator must close the exact request as done after rendering it and signing with verified presence on this runtime.");
     }
 
@@ -202,26 +199,12 @@ public sealed partial class EstateService
             { StoppedIntent = stopped, StopApproval = approval, StopBaseIdentity = identity, OpeningPayload = openingPayload, PriorAttempt = retry ? current : null };
     }
 
-    private static string ReplacementStopIdentity(string identity, string earlierId) => identity + ":exposure:" + earlierId;
+    private static string ReplacementStopIdentity(string identity, string earlierId) => EffectStopIdentity.Replacement(identity, earlierId);
 
-    private static string BaseStopIdentity(RecordEnvelope stopped)
-    {
-        string identity = EstateModel.BodyString(stopped, "identity")!;
-        int replacement = identity.IndexOf(":exposure:", StringComparison.Ordinal);
-        return replacement < 0 ? identity : identity[..replacement];
-    }
+    private static string BaseStopIdentity(RecordEnvelope stopped) => EffectStopIdentity.Base(stopped);
 
-    private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped)
-    {
-        var stops = model.OfType("operation").Where(candidate => OutwardExposure.IsStop(candidate)
-            && EstateModel.BodyString(candidate, "identity")?.StartsWith(ReplacementStopIdentity(identity, ""), StringComparison.Ordinal) == true)
-            .ToLookup(candidate => EstateModel.BodyString(candidate, "identity"));
-        // The signed operation identities are unique. Also bound the walk when inspecting invalid imported records.
-        var visited = new HashSet<string>(StringComparer.Ordinal) { stopped.Id };
-        while (stops[ReplacementStopIdentity(identity, stopped.Id)].FirstOrDefault(next => visited.Add(next.Id)) is { } next)
-            stopped = next;
-        return stopped;
-    }
+    private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped) =>
+        EffectStopIdentity.Latest(model, identity, stopped);
 
     private static bool IsStoppedChangeCancellation(EstateModel model, RecordEnvelope cancellation) =>
         ChangeOperationRulesForRuntime(cancellation)

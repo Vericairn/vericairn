@@ -47,6 +47,7 @@ public sealed partial class EstateService
         internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
         internal PreparedPush? PushPreparation { get; set; }
+        internal bool PushHandoffChanged { get; set; }
         internal RecordEnvelope? PriorAttempt { get; init; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
@@ -88,14 +89,13 @@ public sealed partial class EstateService
             ISecretScanner scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
             BeforeDispatch(claim, "observing the remote heads and computing the push range");
             string directory = ChangeClone(claim.Configuration);
-            string remote = claim.Configuration.Provider.PushRemote(claim.Configuration.Destination);
-            RecordEnvelope? standaloneStop = claim.StoppedIntent is { } stopped && CutRendering.StandalonePushStop(stopped) ? stopped : null;
+            RecordEnvelope? standaloneStop = claim.StoppedIntent is { } stopped && PushReviewPins.IsStandaloneStop(stopped) ? stopped : null;
             // An ordinary retry keeps the scan basis FIX-154 requires. A stopped approval must instead see
             // a replacement stop if a fresh plan selects a different basis.
             string? kept = standaloneStop is not null ? null : claim.Body["target"]!["basis"]?.GetValue<string>();
             IReadOnlyList<PushCoverage.Covered> covered = PushBases(claim.Configuration, request.Branch, kept);
             string[] recorded = [.. covered.Select(c => c.Head)];
-            PreparedPush Prepare() => PreparePush(adapter, directory, remote, claim.Configuration, request, covered, recorded);
+            PreparedPush Prepare() => PreparePush(adapter, directory, claim.Configuration, request, covered, recorded);
 
             PreparedPush preparation = Prepare();
             PushPlan plan = preparation.Plan;
@@ -131,19 +131,44 @@ public sealed partial class EstateService
             }
             claim.PushPreparation = preparation;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, preparation.Plan.TargetHead, preparation.Plan.RemoteHead, operatorCommit);
-            if (preparation.Plan != plan) HoldPreparedPush(claim);
-            // The dispatch record precedes the push, which runs within its two-minute bound: the session must outlast it (ID-16).
+            if (preparation.Plan != plan || standaloneStop is not null && !preparation.Matches(standaloneStop))
+                HoldPreparedPush(claim);
             PresenceEffectAhead();
             if (request.Worktree is not null && ChangeClone(claim.Configuration) != directory)
                 throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
-            DispatchChange(claim);
-            claim.EffectMayHaveStarted = true;
-            ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
-            adapter.Push(directory, remote, plan, scan, recorded, request.Worktree);
+            try
+            {
+                adapter.Push(directory, preparation.Remote, plan, scan, recorded, request.Worktree, standaloneStop is not null, () =>
+                {
+                    if (standaloneStop is not null && ResolvePushRemote(adapter, claim.Configuration) != preparation.Remote)
+                        throw new PushPreparationChangedException("The effective push destination changed before handoff.");
+                    DispatchChange(claim);
+                    claim.EffectMayHaveStarted = true;
+                    ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
+                });
+            }
+            catch (PushPreparationChangedException changed) when (!claim.EffectMayHaveStarted)
+            {
+                if (standaloneStop is null)
+                    throw new ProviderRefusedException(changed.Message, changed);
+                covered = PushBases(claim.Configuration, request.Branch);
+                recorded = [.. covered.Select(c => c.Head)];
+                claim.PushHandoffChanged = true;
+                try { claim.PushPreparation = Prepare(); }
+                catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
+                {
+                    throw UnrenderableLatePush(claim);
+                }
+                PushPlan fresh = claim.PushPreparation.Plan;
+                claim.ExposureInputs = ChangeCommitInputs(claim, fresh.Branch, fresh.TargetHead, fresh.RemoteHead);
+                HoldPreparedPush(claim);
+            }
+            if (!claim.EffectMayHaveStarted)
+                throw new ProviderRefusedException("The push adapter returned before the checked handoff.");
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
             {
-                string? head = adapter.Observe(directory, remote, request.Branch);
+                string? head = adapter.Observe(directory, preparation.Remote, request.Branch);
                 if (head is not null) observation.Body["target"]!["remoteObserved"] = head;
                 observation.Body["target"]!["state"] = head is null ? "absent" : "present";
                 return head;
@@ -864,7 +889,7 @@ public sealed partial class EstateService
                     return ChangePriorRefusal(current, "The original effect is still in progress; observe it after it returns.");
                 if (OutwardExposure.IsStop(first) && EstateModel.BodyString(current, "dispatchedAt") is null)
                 {
-                    if (CutRendering.StandalonePushStop(first) && LatestChangeStop(model, BaseStopIdentity(first), first) is { } latest
+                    if (PushReviewPins.IsStandaloneStop(first) && LatestChangeStop(model, BaseStopIdentity(first), first) is { } latest
                         && latest.Reference != first.Reference)
                     {
                         if (request.Cancel is null) return HeldChangeResponse(latest, model.Latest(latest));
@@ -913,10 +938,12 @@ public sealed partial class EstateService
             if (action == "change-push")
             {
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
+                string remote = ResolvePushRemote(adapter, claim.Configuration);
+                if (claim.Body["target"]![PushReviewPins.EffectiveDestination] is { } pin && pin.GetValue<string>() != PushDestinationPin(remote))
+                    throw new ProviderRefusedException("The original push's effective destination is unavailable. Restore it before observing this operation.");
                 string? head = ObserveChange(claim, "push-head", observed =>
                 {
-                    string? value = adapter.Observe(ChangeClone(claim.Configuration), claim.Configuration.Provider.PushRemote(claim.Configuration.Destination),
-                        claim.Body["target"]!["branch"]!.GetValue<string>());
+                    string? value = adapter.Observe(ChangeClone(claim.Configuration), remote, claim.Body["target"]!["branch"]!.GetValue<string>());
                     if (value is not null) observed.Body["target"]!["remoteObserved"] = value;
                     observed.Body["target"]!["state"] = value is null ? "absent" : "present";
                     return value;
@@ -1345,7 +1372,7 @@ public sealed partial class EstateService
         }
         review?.Pin(intent);
         if (claim.Action == "change-push" && review is null
-            && (claim.StoppedIntent is null || CutRendering.StandalonePushStop(claim.StoppedIntent)))
+            && (claim.StoppedIntent is null || PushReviewPins.IsStandaloneStop(claim.StoppedIntent)))
             problem = CheckStandalonePushReview(claim, model, intent, problem);
         if (claim.StoppedIntent is { } stopped)
         {
@@ -1649,17 +1676,19 @@ public sealed partial class EstateService
         if (OperatorReviewStop(stopped))
             problem = problem with { Message = problem.Message + " The review covers the exact operator action's push, opening and merge. "
                 + "After the addressed operator signs the rendered request as done, rerun the original operator record command." };
-        else if (CutRendering.StandalonePushStop(stopped))
+        else if (PushReviewPins.IsStandaloneStop(stopped))
         {
             RecordEnvelope? request;
+            string? unavailable;
             lock (gate)
             {
                 EstateModel model = session.Load();
                 request = OperatorRequestType.StopRequestRoots(model, stopped).Where(model.Counts).Select(model.Latest).FirstOrDefault();
+                unavailable = PushReviewProblem(model, stopped);
             }
             string cancel = $"vericairn changes observe --operation {stopped.Id} --by <operator-id> --cancel <reason>";
-            if (ChangeText(target, CutRendering.PushPayloadHash) is null)
-                problem = problem with { Message = problem.Message + $" The exact outgoing push could not be rendered. It stays held. To cancel it, run {cancel}." };
+            if (unavailable is not null)
+                problem = problem with { Message = problem.Message + $" The exact outgoing push could not be rendered. {unavailable} It stays held. To cancel it, run {cancel}." };
             else if (request is not null && EstateModel.BodyString(request, "to") is string addressed)
                 problem = problem with { Message = problem.Message
                     + $" On the runtime's Mac, run vericairn --embedded operator done {request.Id} --by {addressed} --expected {request.ComputedHash} to review before signing."

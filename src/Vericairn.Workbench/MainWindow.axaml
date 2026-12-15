@@ -895,12 +895,12 @@
                     <Button Content="Refresh the ready items" Click="OnRefreshOperatorAct" HorizontalAlignment="Left" AutomationProperties.Name="Read the ready operator items again; reading signs nothing" />
                     <SelectableTextBlock AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite" Focusable="True" TextWrapping="Wrap"
                                          Text="{Binding UnfinishedActionStatus}" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                    <ItemsControl ItemsSource="{Binding PushStops}" AutomationProperties.Name="Held pushes">
+                    <ItemsControl ItemsSource="{Binding EffectStops}" AutomationProperties.Name="Held effects">
                       <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="local:OperatorPushStopRow">
+                        <DataTemplate x:DataType="local:OperatorEffectStopRow">
                           <StackPanel Spacing="4" Margin="0,0,0,8">
                             <SelectableTextBlock Text="{Binding Label}" TextWrapping="Wrap" Focusable="True" />
-                            <Button Content="Open exact push review" Click="OnOpenHeldPush" IsVisible="{Binding CanOpen}" HorizontalAlignment="Left" />
+                            <Button Content="Open exact effect review" Click="OnOpenHeldEffect" IsVisible="{Binding CanOpen}" HorizontalAlignment="Left" />
                           </StackPanel>
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>

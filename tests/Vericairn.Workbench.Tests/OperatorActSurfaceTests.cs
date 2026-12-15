@@ -20,9 +20,11 @@ namespace Vericairn.Workbench.Tests;
 public class OperatorActSurfaceTests(HeadlessFixture fixture)
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TheHeldPushCardOpensOnlyItsVerifiedRenderingAsARead(bool matchesHash)
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    public async Task TheHeldPushCardOpensOnlyItsVerifiedRenderingAsARead(bool available, bool localPreviewAvailable, bool matchesHash)
     {
         string root = Seed.Temp("wb-held-push");
         string person = Seed.Init(root);
@@ -30,6 +32,8 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         IEstateApi api = DispatchProxy.Create<IEstateApi, PushReviewApi>();
         var proxy = (PushReviewApi)api;
         proxy.Target = runtime.Api!;
+        proxy.Available = available;
+        proxy.LocalPreviewAvailable = localPreviewAvailable;
         proxy.MatchesHash = matchesHash;
         var shell = new ShellViewModel(_ => new PushReviewConnection(runtime, api), new FakeRuntimeManager(),
             new Preferences(Seed.Temp("wb-held-push-prefs"))) { ActingOverride = person };
@@ -38,7 +42,7 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         {
             await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
             OperatorActDocument act = Assert.IsType<OperatorActDocument>(await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken)));
-            OperatorPushStopRow held = Assert.Single(act.PushStops);
+            OperatorEffectStopRow held = Assert.Single(act.EffectStops);
             Assert.Empty(act.Rows);
             Assert.False(act.CanSign);
             Assert.Equal(0, proxy.PreviewReads);
@@ -46,13 +50,22 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             {
                 window.UpdateLayout();
                 var button = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(),
-                    item => Equals(item.Content, "Open exact push review"));
-                Assert.True(button.IsEffectivelyVisible);
+                    item => Equals(item.Content, "Open exact effect review"));
+                Assert.Equal(localPreviewAvailable, button.IsEffectivelyVisible);
                 Assert.Contains(held.Item.Clears, held.Label, StringComparison.Ordinal);
             });
 
+            if (!localPreviewAvailable)
+            {
+                Assert.Contains(available ? "exceeds Workbench's preview limit" : "missing from custody", held.Label, StringComparison.Ordinal);
+                Assert.Contains(available ? "operator done" : "--cancel <reason>", held.Label, StringComparison.Ordinal);
+                Assert.Null(await fixture.UiAsync(() => shell.OpenHeldEffectAsync(held, TestContext.Current.CancellationToken)));
+                Assert.Equal(0, proxy.PreviewReads);
+                return;
+            }
+
             TextDocument review = Assert.IsType<TextDocument>(
-                await fixture.UiAsync(() => shell.OpenHeldPushAsync(held, TestContext.Current.CancellationToken)));
+                await fixture.UiAsync(() => shell.OpenHeldEffectAsync(held, TestContext.Current.CancellationToken)));
             Assert.Same(review, shell.SelectedDocument);
             Assert.Equal(1, proxy.PreviewReads);
             if (matchesHash)
@@ -203,6 +216,8 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
     {
         private readonly OperatorClosePin request = new(Ulid.NewUlid().Value, "sha256:" + new string('a', 64));
         public int PreviewReads { get; private set; }
+        public bool Available { get; set; }
+        public bool LocalPreviewAvailable { get; set; }
         public bool MatchesHash { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
@@ -213,8 +228,13 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             if (targetMethod.Name == nameof(IEstateApi.OperatorActItemsAsync))
                 return Task.FromResult(new OperatorActListResponse(by, [])
                 {
-                    Held = [new("request:" + request.Id, "push-stop", null, "Push to Example/widget (work/topic)", "operator-request",
-                        request, "push-review", "The effect holds private material and reads outside text.", "vericairn --embedded operator done " + request.Id, [])],
+                    Held = [new("request:" + request.Id, "effect-stop", null, "Push to Example/widget (work/topic)", "operator-request",
+                        request, Available ? "effect-review" : "effect-unavailable",
+                        Available
+                            ? LocalPreviewAvailable ? "The exact approval material is available for review." : "The rendering exceeds Workbench's preview limit."
+                            : "Exact review unavailable. Material is missing from custody.",
+                        Available ? "vericairn --embedded operator done " + request.Id : "vericairn changes observe --cancel <reason>", [])
+                        { LocalPreviewAvailable = LocalPreviewAvailable }],
                 });
 
             Assert.Equal(request.Id, Assert.IsType<string>(args[1]));

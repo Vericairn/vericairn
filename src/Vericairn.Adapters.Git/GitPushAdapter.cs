@@ -171,19 +171,84 @@ public sealed class GitPushAdapter : IPushAdapter
 
     /// <inheritdoc />
     public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+        => Push(directory, remote, plan, scan, recorded, worktree, requireTargetFence: false, static () => { });
+
+    /// <inheritdoc />
+    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
+        bool requireTargetFence, Action dispatch)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(recorded);
+        ArgumentNullException.ThrowIfNull(dispatch);
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
+        // A Git push lease only applies to a ref the client actually sends. Git skips an up-to-date target ref, so a
+        // second --force-with-lease or a same-tip refspec would leave the target free to move at a hosted provider.
+        if (requireTargetFence && Protocol(remote) != "file")
+            throw new ProviderRefusedException("This remote cannot enforce the reviewed target and topic expectations in one push. Nothing was pushed.");
         if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
-            throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
+        {
+            const string moved = "The push's remote expectation or scan range moved; prepare and scan again.";
+            if (requireTargetFence) throw new PushPreparationChangedException(moved);
+            throw new ProviderRefusedException(moved);
+        }
         string objects = Objects(directory);
         ProcessResult result = Remote(remote, objects, ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch]);
+            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch],
+            info =>
+            {
+                using GitPushTargetFence? targetFence = requireTargetFence ? FenceTarget(directory, remote, plan) : null;
+                dispatch();
+                return run(info);
+            });
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
+        if (requireTargetFence && plan.RemoteHead != plan.Head
+            && result.StandardOutput.Split('\n').Any(line => line.StartsWith("=\t", StringComparison.Ordinal)))
+            throw new ProviderUncertainException("The topic already reached the proposed head at handoff; reconcile its original operation before any retry.");
+    }
+
+    private GitPushTargetFence FenceTarget(string directory, string remote, PushPlan plan)
+    {
+        if (Read(remote, "--git-dir=" + remote, "rev-parse", "--is-bare-repository").Trim() != "true")
+            throw new ProviderRefusedException("The local remote cannot provide a reviewed push's target ref fence. Nothing was pushed.");
+        using GitHardening hardening = Harden();
+        ProcessStartInfo info = Local(remote, hardening, ["--git-dir=" + remote, "update-ref", "--stdin"]);
+        string targetRef = "refs/heads/" + plan.Target;
+        GitPushTargetFence? fence = GitPushTargetFence.TryAcquire(info, targetRef, plan.TargetHead);
+        if (fence is not null)
+        {
+            try
+            {
+                if (Invoke(remote, ["--git-dir=" + remote, "symbolic-ref", "--quiet", targetRef])
+                    is not { Outcome: ProcessOutcome.Exited, ExitCode: 1 } || !fence.Held)
+                    throw new ProviderRefusedException("The local remote cannot hold the exact reviewed target ref. Nothing was pushed.");
+                return fence;
+            }
+            catch
+            {
+                fence.Dispose();
+                throw;
+            }
+        }
+        if (Observe(directory, remote, plan.Target) != plan.TargetHead)
+            throw new PushPreparationChangedException("The reviewed target moved at the provider handoff. Nothing was pushed.");
+        throw new ProviderRefusedException("The local remote could not hold the reviewed target ref at handoff. Nothing was pushed.");
+    }
+
+    /// <inheritdoc />
+    public string ResolveDestination(string remote)
+    {
+        if (Protocol(remote) == "file")
+        {
+            try { return WorkspacePaths.Canonical(remote); }
+            catch (ProviderRefusedException error) { throw new ProviderRefusedException("The local push destination could not be resolved.", error); }
+        }
+        if (!Uri.TryCreate(remote, UriKind.Absolute, out Uri? endpoint) || endpoint.Host.Length == 0 || endpoint.UserInfo.Length != 0
+            || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || remote.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '\\'))
+            throw new ProviderRefusedException("The checked push needs a fixed HTTPS repository address without credentials, a query or a fragment.");
+        return endpoint.AbsoluteUri;
     }
 
     /// <inheritdoc />
@@ -569,7 +634,7 @@ public sealed class GitPushAdapter : IPushAdapter
 
     // Remote access from a private bare repository with only the declared remote's protocol. It loads none of the clone's
     // configuration, attributes or hooks; a push reads the clone's objects through the object directory alone.
-    private ProcessResult Remote(string remote, string? objects, string[] arguments)
+    private ProcessResult Remote(string remote, string? objects, string[] arguments, Func<ProcessStartInfo, ProcessResult>? runner = null)
     {
         string protocol = Protocol(remote);
         string control = Path.Combine(Path.GetTempPath(), "vericairn-push-" + Guid.NewGuid().ToString("N"));
@@ -578,10 +643,10 @@ public sealed class GitPushAdapter : IPushAdapter
             PreparePrivateRepository(control);
             List<KeyValuePair<string, string>> settings = Settings(control);
             ProcessStartInfo info = Start(control, ["--git-dir=" + control, "-c", "core.hooksPath=" + Path.Combine(control, "hooks"),
-                "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", .. arguments]);
+                "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", "-c", "http.followRedirects=false", .. arguments]);
             Isolate(info, settings);
             if (objects is not null) info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
-            return run(info);
+            return (runner ?? run)(info);
         }
         finally
         {

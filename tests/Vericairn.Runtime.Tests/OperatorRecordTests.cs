@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -1633,6 +1634,7 @@ public sealed class OperatorRecordTests
             EstateService service = EstateService.Open(Estate.Root);
             service.Providers = new() { RecordCommitAdapter = Local, PushAdapter = Remote, SecretScanner = Remote };
             service.Providers.Register(Remote);
+            SoftwareEffectReviews.Register(service.Providers);
             return service;
         }
         // From 0.9.6 (FIX-204): told each step as it begins, as a slow step is.

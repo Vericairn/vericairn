@@ -241,10 +241,9 @@ internal sealed partial class RunAdmissionService
             IsUnlaunchedWrite = record => sessionWrites.Value?.Contains(ExposureOrigins.SessionWriteKey(record)) == true,
             SettlementsSeenAtWrite = record => ReceiptFor(record)?.Settlements ?? [],
             RenderedAtWrite = record => (ReceiptFor(record)?.RenderedDevice, ReceiptFor(record)?.RenderedHash),
-            RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), Providers.Workspace("git"),
+            RenderCutHash = (record, history) => CutRendering.Render(model, CutRendering.DraftOf(record), RepositoryCommitCoverage.ReviewWorkspace(Providers),
                 session.Objects.Read, path => GeneratedDocumentVerification.ReadFile(session.Root, path), history,
-                hash => ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash),
-                hash => ChangePayload.ReadPush(session.Home, session.Manifest.Estate, hash))?.Hash,
+                new(Providers, session.Home, session.Manifest.Estate))?.Hash,
             WrittenEvidence = record =>
             {
                 if (ReceiptFor(record) is { } receipt) return receipt.Evidence;

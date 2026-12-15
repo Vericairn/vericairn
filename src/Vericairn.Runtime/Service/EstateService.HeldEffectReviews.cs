@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text;
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
+using Requests = Vericairn.Records.Estate.OperatorRequests;
+
+namespace Vericairn.Runtime.Service;
+
+public sealed partial class EstateService
+{
+    private const int DesktopEffectReviewByteLimit = 512 * 1024;
+
+    private sealed record HeldEffectRequest(RecordEnvelope Request, RecordEnvelope Operation, IEffectReviewProvider? Provider);
+
+    private HeldEffectRequest? HeldEffectFor(EstateModel model, RecordEnvelope request)
+    {
+        if (request is not { Type: "operator-request", Subject: { Type: "operation" } pin }
+            || !model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin)
+            return null;
+        IEffectReviewProvider? provider = Providers.EffectReview(operation);
+        if (provider?.Policy(operation) is not null) return new(request, operation, provider);
+        return EffectReviewPolicy.IsRequired(operation) ? new(request, operation, null) : null;
+    }
+
+    private static EffectReviewStop? DescribeHeldEffect(EstateModel model, string by, HeldEffectRequest stop)
+    {
+        if (stop.Provider is { } provider) return provider.DescribeStop(model, stop.Operation, by);
+        return EffectStopIdentity.IsCurrentUndispatched(model, stop.Operation)
+            ? new("Held effect", "", "Restore the Domain Pack for this effect, then refresh the held items.") : null;
+    }
+
+    private RecordEnvelope? CurrentRenderedEffectApproval(EstateModel model, RecordEnvelope request, string? by,
+        IEnumerable<RecordEnvelope> closures)
+    {
+        ExposureOrigins origins = runAdmission.Origins(model);
+        return closures.FirstOrDefault(close => close.Type == "operator-request-close" && close.By == by && close.Subject == request.Reference
+            && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close) && origins.CanCut(close));
+    }
+
+    private IEnumerable<OperatorHeldItem> HeldEffects(EstateModel model, string by)
+    {
+        foreach (RecordEnvelope request in model.Current("operator-request"))
+        {
+            if (EstateModel.BodyString(request, "to") != by || !model.Counts(request) || HeldEffectFor(model, request) is not { } stop
+                || DescribeHeldEffect(model, by, stop) is not { } disposition)
+                continue;
+
+            yield return InspectHeldEffect(model, by, stop, disposition).Item;
+        }
+    }
+
+    private (OperatorHeldItem Item, CutRendering? Rendering) InspectHeldEffect(EstateModel model, string by, HeldEffectRequest stop,
+        EffectReviewStop disposition)
+    {
+        (RecordEnvelope request, RecordEnvelope operation, IEffectReviewProvider? provider) = stop;
+        string reason;
+        string next;
+        string status;
+        RecordEnvelope[] closures = [.. Requests.Closures(model, request)];
+        CutRendering? rendering = null;
+        bool? previewAvailable = null;
+        if (disposition.ReviewProblem is null && provider is not null && closures.Length > 0 && CurrentRenderedEffectApproval(model, request, by, closures) is not null)
+        {
+            reason = "The exact approval is recorded. A checked resume is required.";
+            status = OperatorHeldItem.EffectResume;
+            next = disposition.Resume;
+        }
+        else if (disposition.ReviewProblem is null && provider is not null && closures.Length == 0 && (rendering = RenderCut(model, new("operator-request-close", by,
+            JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference))) is not null)
+        {
+            previewAvailable = Encoding.UTF8.GetByteCount(rendering.Document.GetRawText()) <= DesktopEffectReviewByteLimit;
+            reason = previewAvailable.Value ? "The exact approval material is available for review."
+                : "Review this complete rendering with the runtime's command line. It exceeds Workbench's preview limit.";
+            status = OperatorHeldItem.EffectReview;
+            next = $"vericairn --embedded operator done {request.Id} --by {by} --expected {request.ComputedHash}";
+        }
+        else
+        {
+            string unavailable = disposition.ReviewProblem ?? (provider is null ? "The Domain Pack for the exact effect review is unavailable."
+                : provider.ReviewProblem(session.Home, session.Manifest.Estate, operation)
+                ?? (closures.Length > 0 ? "The request closed without a valid rendered approval."
+                    : "The complete rendering could not be verified from its pinned records and custody material."));
+            reason = "Exact review unavailable. " + unavailable;
+            status = OperatorHeldItem.EffectUnavailable;
+            next = disposition.Cancel;
+        }
+
+        JsonElement exposure = RunExposure.Child(operation.Body, "exposure");
+        // The addressed operator gets the recorded exposure states. Custody content is only sent by the local preview.
+        IEnumerable<string> facts = RunExposure.Items(RunExposure.Child(exposure, "facts"))
+            .Where(fact => RunExposure.Text(fact, "state") != "absent")
+            .Select(fact => $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")} is {RunExposure.Text(fact, "state")}.")
+            .Distinct(StringComparer.Ordinal);
+        string detail = string.Join('\n', new[] { $"Operation {operation.Id} at {operation.ComputedHash}.", reason }.Concat(facts));
+        return (new("request:" + request.Id, OperatorHeldItem.EffectStop, null, disposition.Title, request.Type,
+            new(request.Id, request.ComputedHash), status, detail, next, []) { LocalPreviewAvailable = previewAvailable }, rendering);
+    }
+
+    private OperatorActListResponse OpenHeldEffectReview(EstateModel model, string by, string reviewRequest)
+    {
+        if (CloseModelProblem(model) is { } invalid) return new(by, [], invalid);
+        if (!model.ById.TryGetValue(reviewRequest, out RecordEnvelope? request) || !model.IsCurrent(request) || !model.Counts(request)
+            || EstateModel.BodyString(request, "to") != by || HeldEffectFor(model, request) is not { } stop
+            || DescribeHeldEffect(model, by, stop) is not { } disposition)
+            return new(by, [], new("refused", "The exact request is unavailable or is no longer awaiting the addressed operator's approval.", []));
+
+        (OperatorHeldItem item, CutRendering? rendering) = InspectHeldEffect(model, by, stop, disposition);
+        if (rendering is null || item.LocalPreviewAvailable != true)
+            return new(by, [], new("refused", item.Reason + "\n" + item.Clears, []));
+
+        return new(by, [])
+        {
+            ExactReview = new(new(request.Id, request.ComputedHash), new(stop.Operation.Id, stop.Operation.ComputedHash),
+                rendering.Hash, rendering.Document),
+        };
+    }
+}

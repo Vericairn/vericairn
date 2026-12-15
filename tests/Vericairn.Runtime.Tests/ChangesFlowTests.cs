@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Canonical;
@@ -1435,6 +1436,7 @@ public sealed class ChangesFlowTests
             var service = EstateService.Open(Estate.Root);
             service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
+            SoftwareEffectReviews.Register(service.Providers);
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }
@@ -1452,6 +1454,7 @@ public sealed class ChangesFlowTests
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
+        internal Action? BeforeHandoff { get; set; }
         internal bool Uncertain { get; set; }
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
@@ -1470,6 +1473,16 @@ public sealed class ChangesFlowTests
         {
             Assert.Equal(Worktree, worktree);
             Push(directory, remote, plan, scan, recorded);
+        }
+
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
+            string? worktree, bool requireTargetFence, Action dispatch)
+        {
+            BeforeHandoff?.Invoke();
+            if (requireTargetFence && (plan.TargetHead != TargetHead || plan.RemoteHead != PreparedRemoteHead))
+                throw new PushPreparationChangedException("The remote expectation changed at the last preparation.");
+            dispatch();
+            Push(directory, remote, plan, scan, recorded, worktree);
         }
 
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }

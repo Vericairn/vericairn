@@ -35,12 +35,29 @@ public sealed record OperatorCloseCandidatesResponse(IReadOnlyList<OperatorClose
 /// under, such as <c>close:FIX-12</c>; <see cref="Key"/> is the work-order key of a step, a milestone or a milestone result, and null for
 /// a release candidate. <see cref="Hold"/> is <c>outcome</c> (the result
 /// is not completed), <c>unreviewed</c> (no current review of the exact subject) or <c>review</c> (a current review of it does not
-/// pass). A standalone push waits for <c>push-review</c> or <c>push-resume</c>, or is <c>push-unavailable</c>.
+/// pass). A stopped effect reports whether its exact review is available, approved for checked resume, or unavailable.
 /// <see cref="Reviews"/> are the current reviews that hold it, <see cref="Reason"/> says why in words and <see cref="Clears"/>
 /// what clears it, one way to a line, a line that gives the exact command ending with it.
 /// </summary>
 public sealed record OperatorHeldItem(string Id, string Kind, string? Key, string Title, string SubjectType, OperatorClosePin Subject,
-    string Hold, string Reason, string Clears, IReadOnlyList<OperatorActReview> Reviews);
+    string Hold, string Reason, string Clears, IReadOnlyList<OperatorActReview> Reviews)
+{
+    /// <summary>For an available effect review, whether the local desktop can display the entire rendering.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LocalPreviewAvailable { get; init; }
+
+    /// <summary>The item is a stopped effect.</summary>
+    public const string EffectStop = "effect-stop";
+
+    /// <summary>The runtime verified the exact material for review.</summary>
+    public const string EffectReview = "effect-review";
+
+    /// <summary>The runtime verified the recorded approval. A checked resume is still required.</summary>
+    public const string EffectResume = "effect-resume";
+
+    /// <summary>The exact review or its approval is unavailable. The item gives the reason and any settlement route.</summary>
+    public const string EffectUnavailable = "effect-unavailable";
+}
 
 /// <summary>One selected step, pinned to its displayed work order, result and complete passing-review basis.</summary>
 public sealed record OperatorCloseSelection(string Key, OperatorClosePin WorkOrder, OperatorClosePin Result, IReadOnlyList<OperatorClosePin> Reviews);

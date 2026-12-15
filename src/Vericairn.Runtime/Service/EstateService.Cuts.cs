@@ -11,6 +11,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -30,10 +31,9 @@ public sealed partial class EstateService
     internal Func<string, string, bool>? RenderedCutReview { get; set; }
 
     private CutRendering? RenderCut(EstateModel model, RecordDraft draft) =>
-        CutRendering.Render(model, draft, Providers.Workspace("git"), session.Objects.Read,
+        CutRendering.Render(model, draft, RepositoryCommitCoverage.ReviewWorkspace(Providers), session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
-            readOpening: hash => ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash),
-            readPush: hash => ChangePayload.ReadPush(session.Home, session.Manifest.Estate, hash));
+            effectReviews: new(Providers, session.Home, session.Manifest.Estate));
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch
@@ -67,12 +67,21 @@ public sealed partial class EstateService
     {
         JsonElement stated = CutRendering.Property(draft.Body, CutRendering.Field);
         bool explicitlyRequested = stated.ValueKind != JsonValueKind.Undefined;
-        if (CutRendering.PushStopJudgedBy(model, draft) is not null)
+        var judged = CutRendering.JudgedEffect(model, draft);
+        IEffectReviewProvider? provider = null;
+        EffectReviewPolicy? policy = null;
+        if (judged is { } effect)
         {
-            if (remote)
-                return (draft, null, new("refused", "Review the held push's exact outgoing commits and payload on the runtime's Mac.", []));
-            if (!eligible)
-                return (draft, null, new("refused", "Review and sign the held push with verified presence on the runtime's Mac.", []));
+            provider = Providers.EffectReview(effect.Operation);
+            policy = provider?.Policy(effect.Operation);
+            if (policy is null && EffectReviewPolicy.IsRequired(effect.Operation))
+                return (draft, null, new("refused", "The Domain Pack for the exact effect review is unavailable.", []));
+            if (policy is not null && BodyText(effect.Request.Body, "to") != draft.By)
+                return (draft, null, new("refused", "Only the addressed operator can judge the exact effect.", []));
+            if (remote && policy?.LocalReviewMessage is { } message)
+                return (draft, null, new("refused", message, []));
+            if (policy is not null && !eligible)
+                return (draft, null, new("refused", policy.PresenceRequiredMessage, []));
         }
         if (!CanCarryCut(model, draft) || !eligible && !explicitlyRequested) return (draft, null, null);
         if (remote && CutRendering.NeedsDesktopRepositoryReview(draft))
@@ -80,7 +89,16 @@ public sealed partial class EstateService
 
         CutRendering? rendering = RenderCut(model, draft);
         if (rendering is null)
+        {
+            if (policy is not null && provider is not null && judged is { } held
+                && provider.ReviewProblem(session.Home, session.Manifest.Estate, held.Operation) is { } detail)
+            {
+                string? cancel = provider.DescribeStop(model, held.Operation, draft.By)?.Cancel;
+                string message = "Exact review unavailable. " + detail;
+                return (draft, null, new("refused", cancel is null ? message : message + "\n" + cancel, []));
+            }
             return (draft, null, new("refused", "The complete cut could not be rendered from its exact records, files or custody objects.", []));
+        }
 
         if (explicitlyRequested && stated.ValueKind == JsonValueKind.String && stated.GetString() != rendering.Hash
             && !MatchesRangePreview(stated.GetString(), rendering))

@@ -340,7 +340,7 @@ public static class OpenApiDocument
             if (method == "GET" && path == "/v1/operator/act")
                 operation["parameters"] = new JsonArray(
                     new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." },
-                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held request to render. Requires the addressed operator's admitted device over the runtime's local socket. Standalone push requests are supported." });
+                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held effect request to render. Requires the addressed operator's admitted device over the runtime's local socket and an available local preview." });
 
             if (method == "GET" && path is "/v1/asks" or "/v1/operator/requests" or "/v1/operator/answers")
             {
@@ -982,9 +982,9 @@ public static class OpenApiDocument
         closeCandidates["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
         // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
-            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"));
+            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"));
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", "push-review", "push-resume", "push-unavailable");
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable);
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         JsonObject closeResponse = Object(("written", "array"), ("ok", "boolean"), ("problem", "object"));

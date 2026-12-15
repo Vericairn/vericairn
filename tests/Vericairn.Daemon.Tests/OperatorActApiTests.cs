@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -75,8 +76,9 @@ public sealed class OperatorActApiTests
         {
             OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
             Assert.DoesNotContain(listed.Items, item => item.Subject.Id == stop.Request.Id);
-            OperatorHeldItem held = Assert.Single(listed.Held, item => item.Kind == "push-stop");
-            Assert.Equal(("push-review", stop.Request.Id), (held.Hold, held.Subject.Id));
+            OperatorHeldItem held = Assert.Single(listed.Held, item => item.Kind == "effect-stop");
+            Assert.Equal(("effect-review", stop.Request.Id), (held.Hold, held.Subject.Id));
+            Assert.True(held.LocalPreviewAvailable);
             Assert.Contains(stop.Operation.Id, held.Reason, StringComparison.Ordinal);
             Assert.Contains("operator done " + stop.Request.Id, held.Clears, StringComparison.Ordinal);
             Assert.Null(listed.ExactReview);
@@ -110,6 +112,57 @@ public sealed class OperatorActApiTests
         Assert.Equal(0, stop.Pushes);
     }
 
+    [Theory]
+    [InlineData(false, "missing from custody")]
+    [InlineData(true, "is corrupt")]
+    public async Task HeldEffectStatusRefusesUnavailableCustodyAndOffersCancellation(bool corrupt, string detail)
+    {
+        using var stop = new StoppedChangeFixture();
+        EstateService runtime = stop.Service;
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        ApiRoutes.Map(routes, runtime, () => Assert.Fail("A held effect review cannot shut down the runtime."));
+        using var client = new VericairnClient(new HttpClient(new RouteTransport(routes, services)) { BaseAddress = new Uri("http://localhost/") });
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string by = stop.Resume.By;
+        using var signer = stop.DesktopSigner();
+        string cancel = $"vericairn changes observe --operation {stop.Operation.Id} --by {by} --cancel <reason>";
+        using (runtime.ForLocalSocketRequest())
+        using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey))
+        {
+            OperatorActListResponse available = await client.OperatorActItemsAsync(by, token);
+            Assert.Equal("effect-review", Assert.Single(available.Held, item => item.Subject.Id == stop.Request.Id).Hold);
+            stop.LoseReviewMaterial(corrupt);
+
+            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
+            AssertUnavailable(listed);
+            OperatorActListResponse opened = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
+            Assert.Null(opened.ExactReview);
+            Assert.Equal("refused", opened.Problem?.Code);
+            Assert.Contains(detail, opened.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains(cancel, opened.Problem?.Message, StringComparison.Ordinal);
+        }
+
+        using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey, "local-network"))
+            AssertUnavailable(await client.OperatorActItemsAsync(by, token));
+        Assert.Empty(runtime.Records("operator-request-close"));
+        Assert.Equal(0, stop.Pushes);
+
+        void AssertUnavailable(OperatorActListResponse listing)
+        {
+            Assert.True(listing.Ok, listing.Problem?.Message);
+            Assert.DoesNotContain(listing.Items, item => item.Subject.Id == stop.Request.Id);
+            OperatorHeldItem hold = Assert.Single(listing.Held, item => item.Subject.Id == stop.Request.Id);
+            Assert.Equal("effect-unavailable", hold.Hold);
+            Assert.Null(hold.LocalPreviewAvailable);
+            Assert.Contains("Exact review unavailable", hold.Reason, StringComparison.Ordinal);
+            Assert.Contains(detail, hold.Reason, StringComparison.Ordinal);
+            Assert.Contains("unknown", hold.Reason, StringComparison.Ordinal);
+            Assert.Equal(cancel, hold.Clears);
+            Assert.Null(listing.ExactReview);
+        }
+    }
+
     [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
     public async Task TheLocalListenerAuthenticatesTheOpeningDeviceBeforeServingTheExactReview()
     {
@@ -119,6 +172,8 @@ public sealed class OperatorActApiTests
         stop.Service.Dispose();
         CancellationToken token = TestContext.Current.CancellationToken;
         await using DaemonHost host = await DaemonTestHome.StartAsync(root, loopback: false, cancellationToken: token);
+        host.Service.Providers = new();
+        SoftwareEffectReviews.Register(host.Service.Providers);
         using var unsigned = new VericairnClient(host.Endpoint);
         using var signed = new VericairnClient(host.Endpoint, new DesktopRequestSigner(signer));
         string by = stop.Resume.By;
@@ -217,8 +272,9 @@ public sealed class OperatorActApiTests
         foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
             Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());
         JsonElement held = schemas.GetProperty("OperatorHeldItem");
-        Assert.Equal(["outcome", "unreviewed", "review", "push-review", "push-resume", "push-unavailable"],
+        Assert.Equal(["outcome", "unreviewed", "review", "effect-review", "effect-resume", "effect-unavailable"],
             held.GetProperty("properties").GetProperty("hold").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal("boolean", held.GetProperty("properties").GetProperty("localPreviewAvailable").GetProperty("type").GetString());
         Assert.Equal(["id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews"], held.GetProperty("required").EnumerateArray().Select(v => v.GetString()));
     }
 

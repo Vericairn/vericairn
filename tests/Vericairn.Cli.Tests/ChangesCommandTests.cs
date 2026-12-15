@@ -156,4 +156,30 @@ public sealed class ChangesCommandTests
         Assert.Equal("observed-success", resumed.Json.GetProperty("status").GetString());
         Assert.Equal(1, fixture.Pushes);
     }
+
+    [Fact]
+    public void HeldPushWithMissingCustodyShowsCancellationInStatusAndObservation()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture();
+        string root = fixture.Service.Session.Root;
+        string by = fixture.Resume.By;
+        fixture.LoseReviewMaterial(corrupt: false);
+        string cancel = $"vericairn changes observe --operation {fixture.Operation.Id} --by {by} --cancel <reason>";
+
+        CliHarness.Outcome listed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "operator", "act", "--ready", "--by", by);
+        Assert.Equal(0, listed.Code);
+        Assert.Contains("Exact review unavailable", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.Contains("missing from custody", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.Contains(cancel, CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", listed.Out, StringComparison.Ordinal);
+
+        CliHarness.Outcome observed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "changes", "observe",
+            "--operation", fixture.Operation.Id, "--by", by);
+        Assert.Equal(1, observed.Code);
+        Assert.Contains("missing from custody", CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.Contains("--cancel <reason>", CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", observed.Out, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
 }

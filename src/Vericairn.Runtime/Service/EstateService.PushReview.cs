@@ -19,7 +19,7 @@ public sealed partial class EstateService
 {
     private sealed record PendingPushStop(ChangeConfiguration Configuration, ChangesPushRequest Request, JsonObject Intent);
 
-    private sealed record PreparedPush(IPushAdapter Adapter, string Directory, PushPlan Plan, string Basis)
+    private sealed record PreparedPush(IPushAdapter Adapter, string Directory, string Remote, string DestinationPin, PushPlan Plan, string Basis)
     {
         internal void PinHeads(JsonObject target)
         {
@@ -28,10 +28,19 @@ public sealed partial class EstateService
             target["targetHead"] = Plan.TargetHead;
         }
 
+        internal void PinReview(JsonObject target)
+        {
+            PinHeads(target);
+            target["basis"] = Basis;
+            target[PushReviewPins.EffectiveDestination] = DestinationPin;
+            target[EffectReviewPolicy.RequiredField] = "required";
+        }
+
         internal bool Matches(RecordEnvelope stopped)
         {
             JsonElement target = stopped.Body.GetProperty("target");
-            return ChangeText(target, "base") == Plan.Base && ChangeText(target, "remoteHead") == (Plan.RemoteHead ?? string.Empty)
+            return ChangeText(target, PushReviewPins.EffectiveDestination) == DestinationPin
+                && ChangeText(target, "base") == Plan.Base && ChangeText(target, "remoteHead") == (Plan.RemoteHead ?? string.Empty)
                 && ChangeText(target, "targetHead") == Plan.TargetHead && ChangeText(target, "basis") == Basis;
         }
 
@@ -57,15 +66,32 @@ public sealed partial class EstateService
         return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
     }
 
-    private static PreparedPush PreparePush(IPushAdapter adapter, string directory, string remote, ChangeConfiguration configuration,
+    private static string ResolvePushRemote(IPushAdapter adapter, ChangeConfiguration configuration) =>
+        adapter.ResolveDestination(configuration.Provider.PushRemote(configuration.Destination));
+
+    private static string PushDestinationPin(string remote)
+    {
+        // Review the HTTPS address itself. A local destination has a stable pin without a machine path in the records.
+        if (Path.IsPathFullyQualified(remote))
+            return ContentHash.Sha256(Encoding.UTF8.GetBytes(remote));
+        if (!Uri.TryCreate(remote, UriKind.Absolute, out Uri? endpoint) || endpoint.Scheme != Uri.UriSchemeHttps
+            || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
+            || remote.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            throw new ProviderRefusedException("The effective push destination is not a reviewable HTTPS address or local repository.");
+        return remote;
+    }
+
+    private static PreparedPush PreparePush(IPushAdapter adapter, string directory, ChangeConfiguration configuration,
         ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> covered, IReadOnlyList<string> recorded)
     {
+        string remote = ResolvePushRemote(adapter, configuration);
+        string destinationPin = PushDestinationPin(remote);
         PushPlan plan = adapter.Prepare(directory, remote, request.Branch, configuration.Target, request.Head, recorded, request.Worktree);
         if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != configuration.Target
             || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
             || plan.RemoteHead is { } remoteHead && !Patterns.Commit.IsMatch(remoteHead))
             throw new ProviderRefusedException("The adapter's push plan does not match the requested head and branches.");
-        return new(adapter, directory, plan, covered.FirstOrDefault(c => c.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase);
+        return new(adapter, directory, remote, destinationPin, plan, covered.FirstOrDefault(c => c.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase);
     }
 
     private ChangeResponse PreparePushStop(PendingPushStop pending)
@@ -78,12 +104,10 @@ public sealed partial class EstateService
         {
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             string directory = ChangeClone(configuration);
-            string remote = configuration.Provider.PushRemote(configuration.Destination);
             IReadOnlyList<PushCoverage.Covered> covered = PushBases(configuration, request.Branch);
-            PreparedPush prepared = PreparePush(adapter, directory, remote, configuration, request, covered, [.. covered.Select(c => c.Head)]);
+            PreparedPush prepared = PreparePush(adapter, directory, configuration, request, covered, [.. covered.Select(c => c.Head)]);
             JsonObject target = intent["target"]!.AsObject();
-            prepared.PinHeads(target);
-            target["basis"] = prepared.Basis;
+            prepared.PinReview(target);
             inputs = ChangeCommitInputs(configuration, request.Head, request.Branch, prepared.Plan.TargetHead, prepared.Plan.RemoteHead);
             RetainPushPayload(target, prepared.Render());
         }
@@ -129,19 +153,20 @@ public sealed partial class EstateService
         byte[]? payload = null;
         if (claim.PushPreparation is { } prepared)
         {
-            prepared.PinHeads(target);
-            target["basis"] = prepared.Basis;
+            prepared.PinReview(target);
             payload = prepared.Render();
         }
 
-        target.Remove(CutRendering.PushPayloadHash);
-        if (payload is not null) target[CutRendering.PushPayloadHash] = ContentHash.Sha256(payload);
+        target.Remove(PushReviewPins.PayloadHash);
+        if (payload is not null) target[PushReviewPins.PayloadHash] = ContentHash.Sha256(payload);
         RecordEnvelope? stopped = claim.StoppedIntent;
-        bool changed = stopped is not null && (payload is null || !KeepsStoppedTarget(stopped, EstateServiceValues.Element(target)));
+        bool changed = stopped is not null && (claim.PushHandoffChanged || payload is null || !KeepsStoppedTarget(stopped, EstateServiceValues.Element(target)));
         if (stopped is not null && !changed && !WidenedChangeExposure(stopped, intent, retainEarlierFacts: false))
             return problem;
 
         RetainPushPayload(target, payload);
+        if (claim.PushHandoffChanged && target[PushReviewPins.PayloadHash] is null)
+            throw UnrenderableLatePush(claim);
         MarkMissingPushPayload(target);
         if (stopped is not null)
         {
@@ -162,19 +187,34 @@ public sealed partial class EstateService
         throw new ChangeExposureStopException(RecordChangeExposureStop(claim.Configuration, claim.By, intent, openingPayload: null));
     }
 
+    private static ProviderRefusedException UnrenderableLatePush(ChangeClaim claim)
+    {
+        claim.Body["target"]![PushReviewPins.Invalidated] = "true";
+        return new(PushReviewPins.LateReviewUnavailable + " Cancel the held intent before requesting a fresh checked push.");
+    }
+
+    private string? PushReviewProblem(EstateModel model, RecordEnvelope stopped)
+    {
+        if (PushReviewPins.ApprovalInvalidated(model.Latest(stopped))) return PushReviewPins.LateReviewUnavailable;
+        IEffectReviewProvider? review = Providers.EffectReview(stopped);
+        return review is null ? "The Domain Pack for the exact effect review is unavailable."
+            : review.ReviewProblem(session.Home, session.Manifest.Estate, stopped);
+    }
+
     private void RetainPushPayload(JsonObject target, byte[]? payload)
     {
         if (payload is null) return;
-        try { target[CutRendering.PushPayloadHash] = ChangePayload.PutPush(session.Home, session.Manifest.Estate, payload); }
+        try { target[PushReviewPins.PayloadHash] = ChangePayload.PutPush(session.Home, session.Manifest.Estate, payload); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            target.Remove(CutRendering.PushPayloadHash);
+            target.Remove(PushReviewPins.PayloadHash);
         }
     }
 
     // A runtime that predates push rendering cannot preserve this target pin at dispatch.
     private static void MarkMissingPushPayload(JsonObject target)
     {
-        if (target[CutRendering.PushPayloadHash] is null) target["pushReview"] = "unavailable";
+        target[EffectReviewPolicy.RequiredField] = "required";
+        if (target[PushReviewPins.PayloadHash] is null) target["pushReview"] = "unavailable";
     }
 }

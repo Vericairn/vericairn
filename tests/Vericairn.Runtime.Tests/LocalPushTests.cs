@@ -56,6 +56,89 @@ public sealed class LocalPushTests : IDisposable
         Assert.Empty(Git(remote, "tag", "--list"));
     }
 
+    [Fact]
+    public void AReviewedPushRefusesTargetMovementAtProviderHandoff()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        string moved = NewRemoteTarget(basis);
+        bool moveAtHandoff = false;
+        int dispatches = 0;
+        var adapter = new GitPushAdapter(info =>
+        {
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+            if (moveAtHandoff && info.ArgumentList.Contains("ls-remote") && info.ArgumentList[^1] == "refs/heads/main")
+            {
+                moveAtHandoff = false;
+                // The adapter has read the reviewed target tip. The receiving repository moves it before accepting the push.
+                Git(remote, "update-ref", "refs/heads/main", moved, basis);
+            }
+            return result;
+        });
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        moveAtHandoff = true;
+
+        Assert.Throws<PushPreparationChangedException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => dispatches++));
+
+        Assert.False(moveAtHandoff);
+        Assert.Equal(0, dispatches);
+        Assert.Equal(moved, adapter.Observe(repository, destination, "main"));
+        Assert.Null(adapter.Observe(repository, destination, "work/change"));
+    }
+
+    [Fact]
+    public void AReviewedPushHoldsTheVerifiedTargetUntilTheTopicUpdateCompletes()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        string moved = NewRemoteTarget(basis);
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        int dispatches = 0;
+        adapter.Push(repository, destination, plan, new("test-scanner", "1.0.0", plan.Range, "passed", 0), [],
+            worktree, requireTargetFence: true, () =>
+            {
+                dispatches++;
+                var move = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = remote, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                foreach (string argument in new[] { "update-ref", "refs/heads/main", moved, basis })
+                    move.ArgumentList.Add(argument);
+                ProcessResult attempt = Run(move);
+                Assert.Equal(ProcessOutcome.Exited, attempt.Outcome);
+                Assert.NotEqual(0, attempt.ExitCode);
+            });
+
+        Assert.Equal(1, dispatches);
+        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+        Git(remote, "update-ref", "refs/heads/main", moved, basis);
+        Assert.Equal(moved, adapter.Observe(repository, destination, "main"));
+    }
+
+    [Fact]
+    public void AReviewedPushDoesNotClaimThatItUpdatedAnAlreadyMovedTopic()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        Git(worktree, "push", "--", remote, head + ":refs/heads/stand-in");
+        var adapter = Adapter();
+        string destination = adapter.ResolveDestination(remote);
+        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
+        Assert.Null(plan.RemoteHead);
+
+        Assert.Throws<ProviderUncertainException>(() => adapter.Push(repository, destination, plan,
+            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true,
+            () => Git(remote, "update-ref", "refs/heads/work/change", head)));
+
+        Assert.Equal(head, adapter.Observe(repository, destination, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+    }
+
+    private string NewRemoteTarget(string basis) =>
+        Git(remote, "commit-tree", Git(remote, "rev-parse", basis + "^{tree}"), "-p", basis, "-m", "Advance the target independently");
+
     [Theory]
     [InlineData("records/batch", false)]
     [InlineData("work/change", true)]
@@ -625,7 +708,8 @@ public sealed class LocalPushTests : IDisposable
     private GitPushAdapter Adapter() => new(info =>
     {
         // Every remote access in this test is to the bare repository this test just created.
-        if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) Assert.Contains(remote, info.ArgumentList);
+        if ((info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) && !info.ArgumentList.Contains(remote))
+            Assert.Contains(WorkspacePaths.Canonical(remote), info.ArgumentList);
         if (info.ArgumentList.Contains("config"))
         {
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";

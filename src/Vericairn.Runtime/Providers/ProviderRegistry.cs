@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -24,6 +26,23 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
+
+    /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
+    public bool RegisterIfAbsent(IEffectReviewProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider.Action);
+        lock (gate) return effectReviews.TryAdd(provider.Action, provider);
+    }
+
+    /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
+    public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
+        lock (gate) return effectReviews.GetValueOrDefault(action);
+    }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>
     public IProgressTargetAdapter? Register(IProgressTargetAdapter adapter)

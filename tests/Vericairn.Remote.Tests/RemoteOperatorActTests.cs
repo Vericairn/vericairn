@@ -20,16 +20,24 @@ namespace Vericairn.Remote.Tests;
 /// </summary>
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
-    [Fact]
-    public async Task AStandalonePushShowsItsHoldAndDesktopRouteWithoutAChoiceToSign()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task AStandalonePushShowsItsHoldAndDesktopRouteWithoutAChoiceToSign(bool reviewAvailable, bool localPreviewAvailable)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         string request = Ulid.NewUlid().Value;
         string operation = Ulid.NewUlid().Value;
         string hash = "sha256:" + new string('a', 64);
-        var held = new OperatorHeldItem("request:" + request, "push-stop", null, "Push to Example/widget (work/topic)", "operator-request",
-            new(request, hash), "push-review", "Operation " + operation + " holds private material and reads outside text.",
-            "vericairn --embedded operator done " + request, []);
+        string reason = reviewAvailable
+            ? localPreviewAvailable ? " is ready to review." : " exceeds Workbench's preview limit."
+            : " has exact material missing from custody.";
+        var held = new OperatorHeldItem("request:" + request, "effect-stop", null, "Push to Example/widget (work/topic)", "operator-request",
+            new(request, hash), reviewAvailable ? "effect-review" : "effect-unavailable",
+            "Operation " + operation + reason,
+            reviewAvailable ? "vericairn --embedded operator done " + request : "vericairn changes observe --cancel <reason>", [])
+        { LocalPreviewAvailable = localPreviewAvailable };
         using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
         await fixture.UiAsync(async () =>
         {
@@ -43,12 +51,18 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
                 RemotePhoneLayoutTests.Settle(window);
 
                 ItemsControl stops = Assert.Single(view.GetVisualDescendants().OfType<ItemsControl>(),
-                    control => AutomationProperties.GetName(control) == "Held pushes");
+                    control => AutomationProperties.GetName(control) == "Held effects");
                 SelectableTextBlock card = Assert.Single(stops.GetVisualDescendants().OfType<SelectableTextBlock>());
                 Assert.True(card.IsEffectivelyVisible);
                 Assert.Contains(operation, card.Text, StringComparison.Ordinal);
                 Assert.Contains(held.Title, card.Text, StringComparison.Ordinal);
-                Assert.Contains("open the exact push review in Workbench's Operator act", card.Text, StringComparison.Ordinal);
+                if (localPreviewAvailable)
+                    Assert.Contains("open the exact effect review in Workbench's Operator act", card.Text, StringComparison.Ordinal);
+                else
+                {
+                    Assert.Contains(reviewAvailable ? "exceeds Workbench's preview limit" : "missing from custody", card.Text, StringComparison.Ordinal);
+                    Assert.DoesNotContain("open the exact effect review", card.Text, StringComparison.Ordinal);
+                }
                 Assert.Contains(held.Clears, card.Text, StringComparison.Ordinal);
                 Assert.Empty(model.ActChoices);
                 Assert.False(model.SignActCommand.CanExecute(null));

@@ -515,6 +515,38 @@ public sealed class PushProviderTests
         });
     }
 
+    [Fact]
+    public void ACheckedPushRefusesARedirectToAnotherRepository()
+    {
+        const string destination = "https://example.invalid/widget";
+        var scripted = new RecordedGit { RedirectPush = true };
+        var adapter = new GitPushAdapter(scripted.Run);
+        PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
+
+        Assert.Throws<ProviderUncertainException>(() => adapter.Push(Path.GetTempPath(), destination, plan,
+            new("scanner", "1.0.0", plan.Range, "passed", 0)));
+
+        Assert.False(scripted.FollowedRedirect);
+        Assert.All(scripted.Calls.Where(call => call.Contains("ls-remote") || call.Contains("push")),
+            call => Assert.Contains("http.followRedirects=false", call));
+    }
+
+    [Fact]
+    public void AReviewedHttpsPushRefusesBeforeHandoffWithoutAnAtomicTargetCondition()
+    {
+        const string destination = "https://example.invalid/widget";
+        var scripted = new RecordedGit();
+        var adapter = new GitPushAdapter(scripted.Run);
+        PushPlan plan = adapter.Prepare(Path.GetTempPath(), destination, "work/change", "main", Head);
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => adapter.Push(Path.GetTempPath(), destination,
+            plan, new("scanner", "1.0.0", plan.Range, "passed", 0), [], null, requireTargetFence: true,
+            () => throw new InvalidOperationException("An unfenced transport cannot dispatch.")));
+
+        Assert.Contains("reviewed target and topic expectations", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(scripted.Calls, call => call.Contains("push"));
+    }
+
     [Theory]
     [InlineData("http://example.invalid/widget")]
     [InlineData("ssh://example.invalid/widget")]
@@ -642,6 +674,8 @@ public sealed class PushProviderTests
         internal bool NewBranch { get; set; }
         internal bool Divergent { get; set; }
         internal bool Shallow { get; set; }
+        internal bool RedirectPush { get; set; }
+        internal bool FollowedRedirect { get; private set; }
         internal string? Moved { get; set; }
         internal string Settings { get; set; } = string.Empty;
         internal List<Dictionary<string, string?>> Remote { get; } = [];
@@ -665,7 +699,14 @@ public sealed class PushProviderTests
             if (args.Contains("merge-base")) return Divergent ? new(ProcessOutcome.Exited, true, 1, string.Empty, string.Empty) : Success(Basis);
             // From 0.9.6 (FIX-204) the clone is asked whether it holds the target's remote head before the range is computed.
             if (args.Contains("cat-file") && args.Contains("-e")) return Success();
-            if (args.Contains("push")) return Success();
+            if (args.Contains("push"))
+            {
+                if (!RedirectPush) return Success();
+                // The HTTPS transport sends an initial redirect to a different repository. Git follows initial redirects
+                // by default and rejects them only when the adapter explicitly disables them.
+                FollowedRedirect = !args.Contains("http.followRedirects=false");
+                return FollowedRedirect ? Success() : new(ProcessOutcome.Exited, true, 128, string.Empty, "redirect refused");
+            }
             throw new InvalidOperationException("Unscripted git invocation.");
         }
     }

@@ -60,7 +60,7 @@ public sealed partial class RemoteViewModel
     private string actMessage = string.Empty;
     private string readActMessage = string.Empty;
     private string unfinishedActionStatus = string.Empty;
-    private IReadOnlyList<string> actPushStops = [];
+    private IReadOnlyList<string> actEffectStops = [];
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
@@ -82,8 +82,8 @@ public sealed partial class RemoteViewModel
     /// <summary>The unfinished operator action as last reported by the selected runtime, when present.</summary>
     public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
 
-    /// <summary>Held push status and the next step on the runtime's desktop.</summary>
-    public IReadOnlyList<string> ActPushStops { get => actPushStops; private set => Set(ref actPushStops, value); }
+    /// <summary>Held effect status and the next step on the runtime's desktop.</summary>
+    public IReadOnlyList<string> ActEffectStops { get => actEffectStops; private set => Set(ref actEffectStops, value); }
 
     /// <summary>Each answer's decision stake.</summary>
     public string ActStake
@@ -186,7 +186,7 @@ public sealed partial class RemoteViewModel
 
     private void SetActChoices(IReadOnlyList<OperatorActItem> items, bool current, string reviewReset = "", bool retainChoices = false)
     {
-        if (!current) ActPushStops = [];
+        if (!current) ActEffectStops = [];
         foreach (RemoteActChoice old in ActChoices) old.PropertyChanged -= ChoiceChanged;
         RemoteActChoice[] choices = [.. items.Select(item =>
             (retainChoices ? ActChoices.FirstOrDefault(choice => SameActItem(item, choice.Item)) : null)
@@ -208,11 +208,12 @@ public sealed partial class RemoteViewModel
         }
     }
 
-    private void ShowActPushStops(OperatorActListResponse listing) =>
-        ActPushStops = listing.Ok
-            ? [.. listing.Held.Where(item => item.Kind == "push-stop").Select(item => CutRenderingJson.EscapeInvisibleCharacters(
+    private void ShowActEffectStops(OperatorActListResponse listing) =>
+        ActEffectStops = listing.Ok
+            ? [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop).Select(item => CutRenderingJson.EscapeInvisibleCharacters(
                 $"{item.Title}\nRequest {item.Subject.Id} at {item.Subject.Hash}\n{item.Reason}\n"
-                + (item.Hold == "push-review" ? "On the runtime's Mac, open the exact push review in Workbench's Operator act, or run:\n" : "On the runtime's Mac, run:\n")
+                + (item.Hold == OperatorHeldItem.EffectReview && item.LocalPreviewAvailable == true
+                    ? "On the runtime's Mac, open the exact effect review in Workbench's Operator act, or run:\n" : "On the runtime's Mac, run:\n")
                 + item.Clears))]
             : [];
 
@@ -230,7 +231,7 @@ public sealed partial class RemoteViewModel
             OperatorActListResponse listed = await api.OperatorActItemsAsync(estate.Connection.Principal, CancellationToken.None).ConfigureAwait(true);
             if (Selected != estate) return;
             SetActChoices(listed.Ok ? listed.Items : [], listed.Ok, reviewReset);
-            ShowActPushStops(listed);
+            ShowActEffectStops(listed);
             ReadActMessage = !listed.Ok ? "The runtime cannot list the ready items: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No operator item is ready." : "Leave any item waiting, or dismiss a request with your reason; review the act and confirm it before signing.";
             await ReadUnfinishedActionAsync(estate, api).ConfigureAwait(true);
@@ -343,7 +344,7 @@ public sealed partial class RemoteViewModel
                     if (Selected == estate)
                     {
                         SetActChoices(after.Ok ? after.Items : [], after.Ok, reviewReset, retainChoices);
-                        ShowActPushStops(after);
+                        ShowActEffectStops(after);
                     }
                 }
                 catch (Exception exception) when (DecisionFailure(exception)) { if (Selected == estate) SetActChoices([], false); }

@@ -26,11 +26,11 @@ public sealed partial class ShellViewModel
     public Task RefreshOperatorActAsync(OperatorActDocument? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Read ready operator items", token => page!.RefreshAsync(token), false, cancellationToken: cancellationToken);
 
-    /// <summary>Opens the runtime's complete rendering for one held push without writing or dispatching.</summary>
-    public Task<TextDocument?> OpenHeldPushAsync(OperatorPushStopRow row, CancellationToken cancellationToken = default) =>
-        RunCommandAsync<TextDocument?>("Open exact push review", async token =>
+    /// <summary>Opens the runtime's complete rendering for one held effect without writing or dispatching.</summary>
+    public Task<TextDocument?> OpenHeldEffectAsync(OperatorEffectStopRow row, CancellationToken cancellationToken = default) =>
+        RunCommandAsync<TextDocument?>("Open exact effect review", async token =>
         {
-            if (!row.CanOpen || SelectedDocument is not OperatorActDocument act || !act.PushStops.Contains(row)
+            if (!row.CanOpen || SelectedDocument is not OperatorActDocument act || !act.EffectStops.Contains(row)
                 || ActingPrincipalId is not { } by || act.By != by || connection?.Api is not { } api)
                 return null;
 
@@ -38,7 +38,7 @@ public sealed partial class ShellViewModel
             OperatorActListResponse answer = signed is not null
                 ? await Task.Run(() => signed.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token), token).ConfigureAwait(true)
                 : api is VericairnClient
-                    ? new(by, [], new("denied", "Select the addressed operator's admitted device in Workbench on the runtime's Mac to open the exact push review.", []))
+                    ? new(by, [], new("denied", "Select the addressed operator's admitted device in Workbench on the runtime's Mac to open the exact effect review.", []))
                     : await api.OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
             if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act) return null;
             string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject
@@ -46,7 +46,7 @@ public sealed partial class ShellViewModel
                 && review.Hash == ContentHash.Sha256(CutRenderingJson.SerializeUtf8(review.Rendering))
                 ? $"Rendering {review.Hash}\n\n{CutRenderingJson.Serialize(review.Rendering, pretty: true)}\n\n{row.Item.Clears}"
                 : answer.Problem?.Message ?? "The exact request changed or its complete rendering is unavailable. Refresh the held items.";
-            var page = new TextDocument("Exact push review", text, "push-review");
+            var page = new TextDocument("Exact effect review", text, "effect-review");
             Open(page);
             return page;
         }, cancellationToken);
