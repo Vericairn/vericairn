@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using Vericairn.Packs.Software.Compatibility;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
@@ -35,6 +37,12 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             "Inspect the retained range, destination and exposure facts.", "The standalone push stays held.")
         : null;
 
+    public string? CancellationProblem(EstateModel model, RecordEnvelope operation) =>
+        CheckedChangeUpgrade.CheckedWriteProblem(model);
+
+    public EffectReviewMaterial Read(EstateModel model, string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) =>
+        CheckedEffectCompatibility.Read(model, operation, Read(home, estate, operation, judging, maximumBytes));
+
     public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes)
     {
         if (!judging || !PushReviewPins.IsStandaloneStop(operation)) return EffectReviewMaterial.Empty;
@@ -49,7 +57,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
 
         try
         {
-            if (PushReviewCustody.Read(home, estate, hash, maximumBytes) is not { } bytes)
+            if (PushReviewCustody.Read(home, estate, hash, Math.Min(maximumBytes, EffectReviewPolicy.MaximumCustodyBytes)) is not { } bytes)
                 return Unavailable("The exact outgoing material could not be rendered because the retained payload is missing from custody.");
             var file = new EffectReviewFile(MaterialName, hash, bytes);
             return file.VerifiedText() is null
@@ -118,7 +126,15 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             string? receiver = ReceiverPin(destination, identity);
             if (local && receiver is null) return new(null, unavailable);
             string evidence = receiver is null ? "" : $"Receiver identity digest: {receiver}\n";
-            byte[] bytes = new UTF8Encoding(false, true).GetBytes($"Receiving repository: {destination}\n{evidence}\n{text}");
+            string heading = $"Receiving repository: {destination}\n{evidence}\n";
+            var encoding = new UTF8Encoding(false, true);
+            int headingBytes = encoding.GetByteCount(heading);
+            int textBytes = encoding.GetByteCount(text);
+            if (textBytes > EffectReviewPolicy.MaximumCustodyBytes - headingBytes)
+                return new(null, EffectReviewPolicy.ExportCustodyLimitMessage);
+            byte[] bytes = new byte[headingBytes + textBytes];
+            encoding.GetBytes(heading, bytes);
+            encoding.GetBytes(text, bytes.AsSpan(headingBytes));
             string basis = bases.FirstOrDefault(item => item.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase;
             string payload = PushReviewCustody.Put(home, estate, bytes);
             var pins = new JsonObject

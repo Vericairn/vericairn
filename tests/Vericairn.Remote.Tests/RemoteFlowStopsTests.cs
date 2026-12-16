@@ -144,6 +144,49 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARuntimeOperationWithoutARequestKeepsItsReconciliationInRemoteStatus()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner signer = estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview { Disposition = new("Paperback edition", null, null, "The paperback stays held.") };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "operator-request"))
+                throw new IOException("The request write was refused.");
+        };
+        RecordEnvelope operation;
+        try
+        {
+            operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+                new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        }
+        finally { service.BeforeValidatingRecords = null; }
+        estate.SetClock(operation.AtTime.AddSeconds(1));
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        Assert.Empty(service.Session.Load().OfType("operator-request"));
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            ExposureStopView card = Assert.Single(model.ExposureStops);
+            Assert.Contains($"operation {operation.Id} at {operation.ComputedHash}", card.Detail, StringComparison.Ordinal);
+            Assert.Contains("cancellation could not be verified", card.Reason, StringComparison.Ordinal);
+            Assert.Contains(card.Reason!, card.Detail, StringComparison.Ordinal);
+            Assert.Equal("held", card.State);
+            Assert.Equal("guidance", card.NextStepKind);
+            Assert.Equal("Reconcile the original operation before preparing another effect.", card.NextStep);
+            Assert.Contains(card.NextStep!, card.Detail, StringComparison.Ordinal);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task RemoteReportsAnExposureStopItCannotRender()
     {
         using var estate = new FlowFixture();

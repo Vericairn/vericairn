@@ -45,6 +45,8 @@ public sealed partial class EstateService
                 return new("The pinned operation is unavailable in this view.", null) { Availability = "operation-unavailable" };
             if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
                 return null;
+            if (!CanSeeEffectRequest(model, request))
+                return new("The request is available only to its addressed operator.", null) { State = Requests.OutsideAudience };
             EffectDisposition state = DispositionOf(model, effect.Operation);
             if (DescribeHeldEffect(model, by, effect, state) is not { } route)
                 return new(state.Reason, null)
@@ -52,7 +54,7 @@ public sealed partial class EstateService
                     State = state.State == EffectState.Superseded ? "superseded" : "effect-settled",
                 };
 
-            OperatorHeldItem held = InspectHeldEffect(model, by, effect, route).Item;
+            OperatorHeldItem held = InspectHeldEffect(model, by, effect, route, state: state).Item;
             string? next = held.Clears.Length == 0 || held.NextStepKind == "command" && CloseModelProblem(model) is not null
                 ? null : held.Clears;
             return new(held.Reason, next)
@@ -72,7 +74,7 @@ public sealed partial class EstateService
                 .Select(held => new OperatorRequests.PendingEffect(model.ById[held.Subject.Id],
                     to ?? OutwardRequestOperator(model), new(held.Reason, held.Clears)
                     {
-                        State = held.Hold == OperatorHeldItem.EffectReconcile ? "held" : "request-pending",
+                        State = held.Availability == "request-pending" ? "request-pending" : "held",
                         NextStepKind = held.NextStepKind,
                         Availability = held.Availability,
                     }))];
@@ -94,7 +96,7 @@ public sealed partial class EstateService
         {
             // Inspection neither refreshes the live store nor signs records.
             EstateModel model = session.Read();
-            string? by = principal ?? Routing.RootOperator(model);
+            string? by = principal ?? OutwardRequestOperator(model) ?? Routing.RootOperator(model);
             bool localReader = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null;
             if (ActorRefusal(model, by) is Problem refused)
                 return new(by, [], refused)

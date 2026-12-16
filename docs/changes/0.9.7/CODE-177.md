@@ -12,15 +12,16 @@
 > Operator Act, Attention, the action list, estate status and the fetched request guide show the hold and its applicable next step.
 > On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing
 > device. Paired Workbench and Remote point to that desktop route. Open pages show a snapshot of the recorded preparation.
-> To save the complete canonical rendering, including material above the Workbench display limit, run
+> When the held item offers signed export, save the complete canonical rendering by running
 > `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json` against the local daemon.
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
 > rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
 > rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
 > original preparation to finish recording the request for the same operation and destination.
-> Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request shows the recorded
-> preparation failure and calls for a current human operator when one is unavailable. Individually verified holds remain visible
-> during unrelated estate errors, with guidance to repair the records before opening an exact preview or signing.
+> Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request keeps the recorded
+> stopping reason and the applicable repair step. When the operator changes, the current operator can ask the original author
+> to prepare a replacement. Contested lineages show the authentic operation and guidance to reconcile its records before
+> any preview or write. Individually verified holds stay visible during unrelated record errors.
 >
 > Standalone approval and resume are unavailable in 0.9.7. The addressed operator can cancel an undispatched stop using
 > the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
@@ -35,7 +36,8 @@
 > From 0.9.7 (CODE-177), the Software Domain Pack keeps the exact material in protected local custody. If the runtime
 > cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. The Workbench
 > preview limit is 512 KiB for the complete rendering. The signed local export uses separate limits of 8 MiB for retained
-> material and 32 MiB for the final document. Material over those limits stays held with a bounded refusal.
+> material and 32 MiB for the final document. A desktop size refusal points to signed export when the complete reader verifies
+> both limits. Oversized retained material or documents stay held with guidance on the available recovery step.
 >
 > Local and hosted standalone pushes remain held. CODE-205 will qualify local receiver safeguards
 > in 0.9.8. CODE-185 will qualify hosted dispatch in 0.9.8. Standalone record-batch approval (CODE-178) follows

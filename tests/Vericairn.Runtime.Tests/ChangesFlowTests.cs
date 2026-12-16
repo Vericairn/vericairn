@@ -1444,11 +1444,7 @@ public sealed class ChangesFlowTests
             service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
             if (renderAndHold) SoftwareEffectReviews.Register(service.Providers);
-            else
-            {
-                service.Providers.RegisterIfAbsent(new OpeningEffectReview());
-                SoftwareEffectReviews.RegisterExposure(service.Providers);
-            }
+            else SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }

@@ -74,9 +74,9 @@ public static class RunExposurePresentation
 
     /// <summary>Identifies a recorded outward effect and the request that is waiting on a person.</summary>
     public static string Stop(ExposureStopRow row) =>
-        $"  [{row.Code}] {row.Action}, operation {row.Operation.Id} at {row.Operation.Hash}, "
-        + (row.Request is { } request ? $"request {request.Id} at {request.Hash}: " : "request pending: ")
-        + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "");
+        $"  [{row.Code}] {row.Action}, operation {row.Operation.Id} at {row.Operation.Hash}"
+        + (row.Request is { } request ? $", request {request.Id} at {request.Hash}" : row.State == "request-pending" ? ", request pending" : "")
+        + ": " + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "");
 
     /// <summary>Identifies a refused launch and explains the local observation in words.</summary>
     public static string Refusal(ExposureRefusalRow row) =>

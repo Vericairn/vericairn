@@ -9,11 +9,15 @@ using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
@@ -64,6 +68,35 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         Assert.Empty(act.Rows);
         Assert.False(act.CanSign);
         Assert.Equal(0, handler.PreviewReads);
+    }
+
+    [Fact]
+    public async Task ContestedRuntimeSuccessorsRemainVisibleWithoutAnExactReviewOrReadyItems()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner signer = estate.AdmitFileSigner();
+        using var runtime = new ServiceConnection(estate.Root);
+        EstateService service = runtime.Service!;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview { Disposition = new("Paperback edition", null, null, "The paperback stays held.", PreviewWhileHeld: true) };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+            new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        estate.SetClock(operation.AtTime.AddSeconds(1));
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        var act = new OperatorActDocument(() => runtime.Api, () => estate.OperatorId, _ => null);
+
+        await act.RefreshAsync(TestContext.Current.CancellationToken);
+
+        OperatorEffectStopRow held = Assert.Single(act.EffectStops);
+        Assert.Contains(operation.ComputedHash, held.Label, StringComparison.Ordinal);
+        Assert.Contains("Reconcile the original operation's record lineage", held.Label, StringComparison.Ordinal);
+        Assert.False(held.CanOpen);
+        Assert.Empty(act.Rows);
+        Assert.False(act.CanSign);
+        Assert.Equal(0, pack.Reads);
     }
 
     [Theory]

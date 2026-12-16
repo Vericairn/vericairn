@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -15,6 +18,7 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>A checked push exposed by its signer with an operator request for the exact stop.</summary>
 public sealed class StoppedChangeFixture : IDisposable
 {
+    private static readonly string[] ContributorRoles = ["contributor"];
     private readonly ChangesFlowTests.Fixture fixture = new(renderAndHold: true);
     private readonly StoreSigner? authority;
     private readonly StoreSigner? builder;
@@ -52,7 +56,7 @@ public sealed class StoppedChangeFixture : IDisposable
     public EstateService Service => fixture.Service;
     public ChangesPushRequest Push { get; }
     public RecordEnvelope Operation { get; }
-    public RecordEnvelope Request { get; }
+    public RecordEnvelope Request { get; private set; }
     public ChangesObserveRequest Resume { get; }
     public int Pushes => fixture.Adapter.Pushes;
 
@@ -63,6 +67,7 @@ public sealed class StoppedChangeFixture : IDisposable
         author ??= Service;
         fixture.Adapter.Outgoing = $"commit {ChangesFlowTests.Head}\nThe replacement rendering has a new patch.\n";
         ChangeResponse held = author.ChangesPush(Push);
+        Assert.True(held.Operation is not null, held.Message + "\n" + string.Join('\n', held.Problem?.Findings ?? []));
         RecordWritten operation = Assert.IsType<RecordWritten>(held.Operation);
         Assert.NotEqual(Operation.Id, operation.Id);
         return Assert.Single(author.Session.Load().Current("operator-request"), item => item.Subject?.Id == operation.Id);
@@ -144,9 +149,44 @@ public sealed class StoppedChangeFixture : IDisposable
         return fixture.Estate.Add("operation", Push.By, body.ToJsonString(), Operation.Subject, dispatched.Id, signer: key);
     }
 
+    public string RotateOperator()
+    {
+        Assert.Null(Request);
+        StoreSigner issuer = Assert.IsType<StoreSigner>(authority);
+        (HistoryCheckpointResponse? plan, Problem? previewProblem) = Service.HistoryCheckpoint(new(null, Adopt: true, Check: true));
+        Assert.NotNull(plan);
+        Assert.Null(previewProblem);
+        (HistoryCheckpointResponse? adopted, Problem? adoptionProblem) = Service.HistoryCheckpoint(new(Resume.By, Adopt: true, ExpectPlan: plan.PlanHash));
+        Assert.True(adopted?.Applied == true, adoptionProblem?.Message);
+        RecordEnvelope adoption = Assert.Single(Service.Session.Load().OfType("history-checkpoint"));
+        fixture.Estate.SetClock(adoption.AtTime);
+        RecordEnvelope delegateOperator = fixture.Estate.Add("principal", Resume.By,
+            """{"kind":"human","name":"Delegated Operator","roles":["operator"]}""", signer: issuer);
+        const string text = "Inspect the held operation assigned to you.";
+        Request = fixture.Estate.Add("operator-request", Push.By, JsonSerializer.Serialize(new
+        {
+            to = delegateOperator.Id, askedBy = Push.By, action = "Review delegated effect", why = "The exact preparation is held.",
+            recommendation = "Read the recorded effect.", consequence = "The effect stays held.", kind = "action",
+            destination = "Example/widget", content = new[] { new { kind = "text", text, hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)) } },
+        }), Operation.Reference, signer: Assert.IsType<StoreSigner>(builder));
+        TimeSpan untilRemoval = Request.AtTime.AddSeconds(1) - DateTimeOffset.UtcNow;
+        if (untilRemoval > TimeSpan.Zero) Thread.Sleep(untilRemoval);
+        WriteOutcome removal = Service.NewRecord(new("principal", Resume.By,
+            JsonSerializer.SerializeToElement(new { kind = "human", name = "Delegated Operator", roles = ContributorRoles }),
+            Supersedes: delegateOperator.Id));
+        Assert.True(removal.Ok, removal.Problem?.Message);
+        EstateModel model = Service.Session.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.True(model.HasRole(Resume.By, Roles.Operator));
+        Assert.False(model.HasRole(delegateOperator.Id, Roles.Operator));
+        Assert.True(model.Counts(model.ById[Request.Id]));
+        return Resume.By;
+    }
+
     internal void RemoveCurrentOperatorRole()
     {
-        fixture.Estate.SetClock(Operation.AtTime.AddSeconds(5));
+        DateTimeOffset after = fixture.Estate.Clock > Operation.AtTime ? fixture.Estate.Clock : Operation.AtTime;
+        fixture.Estate.SetClock(after.AddSeconds(5));
         fixture.Estate.Add("principal", Resume.By, """{"kind":"human","name":"Test Operator","roles":["contributor"]}""",
             supersedes: fixture.Estate.OperatorId, signer: Assert.IsType<StoreSigner>(authority));
     }

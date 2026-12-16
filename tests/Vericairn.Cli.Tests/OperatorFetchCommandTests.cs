@@ -87,6 +87,23 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void FetchShowsOnlyTheOperationAndRepairAfterTheAddressedOperatorLosesTheRole()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        fixture.RotateOperator();
+        string folder = Path.Combine(fixture.Service.Root, "former-operator-request");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.Equal(1, outcome.Code);
+        Assert.Contains(fixture.Operation.ComputedHash, outcome.Err, StringComparison.Ordinal);
+        Assert.Contains("Ask the original producer to prepare a replacement", outcome.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Request.Id, outcome.Err + outcome.Out, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
     public void AMissingObjectWritesNothing()
     {
         using var f = new OperatorCloseFixture();

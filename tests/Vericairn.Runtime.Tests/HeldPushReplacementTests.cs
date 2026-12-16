@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -14,6 +16,82 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class HeldPushReplacementTests
 {
+    [Theory]
+    [InlineData("canceled", "canceled")]
+    [InlineData("replacement", "not-started")]
+    [InlineData("invalidation", "uncertain")]
+    public void PushResponseUsesTheDispositionAfterAnotherRuntimeChangesItsHold(string transition, string status)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Grant();
+        var service = fixture.Service;
+        ChangesPushRequest push = fixture.Push with { By = fixture.Estate.BuilderId };
+        var issuer = fixture.Estate.AdmitFileSigner();
+        fixture.Estate.AdmitFileSigner(push.By, issuer);
+        using var writer = EstateService.Open(service.Root);
+        writer.Providers = service.Providers;
+        writer.KeyStores = service.KeyStores;
+        RecordEnvelope? current = null;
+
+        service.BeforeHeldChangeResponse = original =>
+        {
+            if (transition == "canceled")
+            {
+                using var signer = new WritePresenceSigner(fixture.Estate, writer, "desktop", charterPresence: null);
+                using var local = writer.ForLocalSocketRequest();
+                using var device = writer.ForDeviceRequest(signer.Device, signer.PublicKey);
+                ChangeResponse canceled = writer.ChangesObserve(new(original.Id, fixture.Estate.OperatorId, "Cancel the recorded hold."));
+                Assert.True(canceled.Ok, canceled.Message);
+                current = writer.Session.Load().ById[Assert.IsType<RecordWritten>(canceled.Operation).Id];
+                return;
+            }
+
+            fixture.Adapter.Outgoing = $"commit {Head}\nA newer rendering.\n";
+            if (transition == "invalidation")
+                writer.BeforeValidatingRecords = records =>
+                {
+                    if (records.Any(record => record.Envelope is { Type: "operation", Supersedes: null }))
+                        throw new IOException("The replacement operation could not be recorded.");
+                };
+            ChangeResponse replacement = writer.ChangesPush(push);
+            EstateModel model = writer.Session.Load();
+            current = transition == "replacement" ? model.ById[Assert.IsType<RecordWritten>(replacement.Operation).Id] : model.Latest(original);
+            Assert.NotEqual(original.Id, current.Id);
+        };
+
+        ChangeResponse response = service.ChangesPush(push);
+        RecordEnvelope verified = Assert.IsType<RecordEnvelope>(current);
+        Assert.False(response.Ok);
+        Assert.Equal(status, response.Status);
+        Assert.Equal(verified.Id, response.Operation?.Id);
+        Assert.Equal(verified.ComputedHash, response.Operation?.Hash);
+        if (transition == "invalidation")
+        {
+            Assert.Contains("invalidated", response.Message, StringComparison.Ordinal);
+            Assert.Contains("Retry the original preparation", response.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Run Retry", response.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("--cancel", response.Message, StringComparison.Ordinal);
+        }
+        else
+            Assert.Contains(transition == "canceled" ? "was canceled" : "Standalone pushes are held", response.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void SoftwareChecksTheCompleteCustodyBudgetBeforeRetainingTheOutgoingPayload()
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Grant();
+        // The material fits by character count. Its UTF-8 bytes plus the receiving repository heading exceed the budget.
+        fixture.Adapter.Outgoing = new('é', EffectReviewPolicy.MaximumCustodyBytes / 2);
+        ChangeResponse held = fixture.Service.ChangesPush(fixture.Push);
+        RecordEnvelope operation = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(held.Operation).Id];
+        Assert.Contains("signed export limit", held.Message, StringComparison.Ordinal);
+        Assert.False(operation.Body.GetProperty("target").TryGetProperty("effectReviewMaterialHash", out _));
+        Assert.DoesNotContain("--review-request", held.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -44,7 +122,11 @@ public sealed class HeldPushReplacementTests
         body.Remove("dispatchedAt");
         RecordEnvelope failure = fixture.Estate.Add("operation", by, body.ToJsonString(), attempt.Subject, supersedes: uncertain.Id);
         Assert.Equal(0, service.Validate().Errors);
-        if (!installedPack) service.Providers = new ProviderRegistry();
+        if (!installedPack)
+        {
+            service.Providers = new ProviderRegistry();
+            SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
+        }
 
         ChangeResponse observed = service.ChangesObserve(new(legacy.Id, by));
         Assert.Equal("uncertain", observed.Status);

@@ -34,7 +34,7 @@ public sealed partial class EstateService
             return (null, new("refused", "Install the Domain Pack producer for this effect before recording the hold.", []));
         if (policy.ValidateIntent(body) is { } invalid) return (null, invalid);
         return RecordHeldEffectCore(by, subject, draft, destination,
-            () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing);
+            () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing, renderOnly: policy.RequiresHold(body));
     }
 
     private const string PendingEffectRequestMessage =
@@ -75,9 +75,11 @@ public sealed partial class EstateService
         return WriteOutwardExposureRequest(recorded, destination);
     }
 
-    internal static void PinEffectReview(JsonObject target, EffectReviewPreparation preparation)
+    internal static void PinEffectReview(JsonObject target, EffectReviewPreparation preparation, bool renderOnly = false)
     {
         target[EffectReviewPolicy.RequiredField] = "required";
+        if (renderOnly) target[EffectReviewPolicy.RenderOnlyField] = "true";
+        else target.Remove(EffectReviewPolicy.RenderOnlyField);
         var accepted = new JsonObject();
         if (preparation.Pins is { } pins)
             foreach (var pin in pins)
@@ -108,7 +110,7 @@ public sealed partial class EstateService
 
     private (RecordEnvelope? Operation, Problem Problem) RecordHeldEffectCore(string by, RecordReference? subject, JsonObject intent,
         string destination, Func<EffectReviewPreparation> prepare, RecordEnvelope? replacing = null, Action<EstateModel>? validate = null,
-        RecordEnvelope? settledAttempt = null)
+        RecordEnvelope? settledAttempt = null, bool renderOnly = false)
     {
         if (replacing is not null && settledAttempt is not null)
             throw new ArgumentException("A held effect either replaces an earlier hold or follows a settled attempt.", nameof(settledAttempt));
@@ -147,7 +149,7 @@ public sealed partial class EstateService
 
         EffectReviewPreparation preparation = prepare();
         JsonObject target = intent["target"]!.AsObject();
-        PinEffectReview(target, preparation);
+        PinEffectReview(target, preparation, renderOnly || replacing is not null && RenderOnlyEffect(replacing));
         target[EffectReviewPolicy.RequestDestinationField] = destination;
 
         lock (gate)

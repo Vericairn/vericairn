@@ -273,6 +273,23 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
+    public void TheGitReviewReaderRefusesMaterialOverTheUtf8CustodyLimit()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), new string('é', EffectReviewPolicy.MaximumCustodyBytes / 2));
+        Git(repository, "add", "outgoing.txt");
+        Git(repository, "commit", "-m", "Add the carried material");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+
+        Assert.Null(adapter.RenderOutgoing(repository, plan));
+    }
+
+    [Fact]
     public void AStaleRemoteTrackingRefOfTheTargetRefusesWithFetchFirstAndTheExactCommand()
     {
         // FIX-204 (decision 01M9GCJGEW16P1KNNQYDB22HMY): the clone's origin/main was behind the remote after a merge, and the push failed

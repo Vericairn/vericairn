@@ -72,8 +72,8 @@ public sealed partial class EstateService
             exposure.Read("unlaunched session", by, unknown: true);
         }
 
-        if (inputs?.RangeReviewSource is { } range) exposure.Read("merge needs a range review", range);
-        (JsonObject document, Problem? stop) = exposure.OutwardEffect(inputs?.RangeReviewSource is not null);
+        if (inputs?.RequiredReview is { } required) exposure.Read(required.Name, required.Source);
+        (JsonObject document, Problem? stop) = exposure.OutwardEffect(inputs?.RequiredReview);
         if (session.Manifest.RecordFormat < 3)
             return stop is null ? null : new("refused", stop.Message + " Upgrade the estate to record the exposure stop and its request.", stop.Findings);
         if (prior is null) body["exposure"] = document;
@@ -94,8 +94,14 @@ public sealed partial class EstateService
 
     // A retry after an interrupted request write repairs the queue without creating another operation or dispatching.
     private Problem EnsureOutwardExposureRequest(RecordEnvelope operation, string destination) =>
-        UnderWriteLock(() => EffectRequestDestination(operation) is null ? WriteOutwardExposureRequest(operation, destination)
-            : CompleteHeldEffectRequest(session.Load(), operation), problem => problem);
+        UnderWriteLock(() =>
+        {
+            EstateModel model = session.Load();
+            EffectDisposition state = DispositionOf(model, operation);
+            if (state.State != EffectState.Active) return new("conflict", state.Reason, []);
+            return EffectRequestDestination(operation) is null ? WriteOutwardExposureRequest(operation, destination)
+                : CompleteHeldEffectRequest(model, operation);
+        }, problem => problem);
 
     private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination)
     {
@@ -143,7 +149,7 @@ public sealed partial class EstateService
 
     private static string? OutwardRequestOperator(EstateModel model) =>
         model.CurrentEstate is { } estate && EstateModel.BodyString(estate, "operator") is { } addressed
-        && GoalRules.IsPerson(model, addressed) && model.HasRole(addressed, Roles.Operator) ? addressed : null;
+        && ActorRefusal(model, addressed) is null ? addressed : null;
 
     private static void RetainOutwardExposure(JsonElement earlier, JsonObject current)
     {

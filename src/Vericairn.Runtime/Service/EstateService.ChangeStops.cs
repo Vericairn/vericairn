@@ -3,7 +3,6 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -68,7 +67,7 @@ public sealed partial class EstateService
             {
                 case CheckedResumeRoute.Opening:
                     string? hash = ChangeText(target, "contentHash");
-                    byte[]? bytes = hash is null ? null : ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash);
+                    byte[]? bytes = hash is null ? null : Providers.CheckedChangeSupport?.ReadOpening(session.Home, session.Manifest.Estate, hash);
                     if (bytes is null || JsonSerializer.Deserialize<OpeningPayload>(bytes) is not { Title: not null, Body: not null } payload)
                         return ChangeProblem("The exact stopped opening payload is unavailable. Cancel the intent before preparing a new opening.");
                     return ChangesOpen(new(product, branch!, head, payload.Title, payload.Body, request.By), stopped.Id);
@@ -246,34 +245,6 @@ public sealed partial class EstateService
 
     private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped) =>
         EffectStopIdentity.Latest(model, identity, stopped);
-
-    // Called while storing a cancellation with the current model under the working tree's write lock.
-    private string? StoppedChangeCancellationWriteProblem(EstateModel model, RecordEnvelope cancellation)
-    {
-        if (CheckedChangeUpgrade.CheckedWriteProblem(model) is { } recovery) return recovery;
-        if (ActingRefusal.BeforeActing(model, "canceling the held effect") is { } invalid) return invalid.Message;
-        RecordEnvelope previous = model.ById[cancellation.Supersedes!];
-        RecordEnvelope stop = model.ById[model.Chain(previous)[0]];
-        return model.Latest(previous).Reference != previous.Reference
-            || !DispositionOf(model, stop).Cancellable
-            ? "The stopped effect changed before its cancellation could be stored. Refresh the held items."
-            : null;
-    }
-
-    private static bool IsStoppedChangeCancellation(EstateModel model, RecordEnvelope cancellation) =>
-        ChangeOperationRulesForRuntime(cancellation)
-        && EstateModel.BodyString(cancellation, "status") == "canceled"
-        && EstateModel.BodyString(cancellation, "dispatchedAt") is null
-        && cancellation.Supersedes is { } previous && model.ById.TryGetValue(previous, out RecordEnvelope? prior)
-        && OutwardExposure.IsStop(model.ById[model.Chain(prior)[0]]);
-
-    private bool ObservedChangeCancellation(EstateModel model, RecordEnvelope cancellation) =>
-        IsStoppedChangeCancellation(model, cancellation)
-        && model.HasRoleAt(cancellation.By, Roles.Operator, cancellation) && GoalRules.IsPerson(model, cancellation.By)
-        && model.Counts(cancellation) && !model.Findings.Any(finding => finding.Severity == Severity.Error
-            && (finding.Location == cancellation.ExpectedPath || finding.Location.StartsWith(cancellation.ExpectedPath + "#", StringComparison.Ordinal)))
-        && !EffectStopIdentity.MayHaveDispatched(model, cancellation, candidate => LegacyEffectPredecessor(model, candidate))
-        && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
     private static bool KeepsStoppedTarget(RecordEnvelope stopped, JsonElement target) =>
         stopped.Body.GetProperty("target").EnumerateObject().All(pin =>

@@ -152,7 +152,7 @@ internal static class RunExposureStatus
         && origins.CanEstablishHumanOrigin(revision);
 
     // A fork or duplicate is a ledger finding, even when reported at the original's path. It cannot clear an authentic stop.
-    private static bool ValidRoot(EstateModel model, RecordEnvelope record, bool subjectUnreadable = false)
+    internal static bool ValidRoot(EstateModel model, RecordEnvelope record, bool subjectUnreadable = false)
     {
         if (!HasNoErrors(model, record, root: true, subjectUnreadable) || !SignatureChecks.IsAuthentic(model, record)) return false;
         return !model.IsUnreadable(record.Id) ||

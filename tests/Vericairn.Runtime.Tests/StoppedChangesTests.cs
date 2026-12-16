@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -127,6 +128,8 @@ public sealed class StoppedChangesTests
         Assert.Equal(1, f.Service.OperatorRequests().Json.GetProperty("waiting").GetInt32());
         ProviderRegistry originalProviders = f.Service.Providers;
         f.Service.Providers = new();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(f.Service.Providers);
+        SoftwareEffectReviews.RegisterCheckedCompatibility(f.Service.Providers);
         ChangeResponse canceled = f.Service.ChangesObserve(new(operation, f.Estate.OperatorId, reason));
         f.Service.Providers = originalProviders;
 

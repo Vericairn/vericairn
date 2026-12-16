@@ -5,10 +5,12 @@ using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
 
@@ -104,6 +106,38 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             Assert.False(model.ActReviewed);
             Assert.False(model.SignActCommand.CanExecute(null));
             Assert.Equal(0, connections.PreparedCalls);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ContestedRuntimeSuccessorsKeepTheirOperationCardWithoutReadyChoices()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner signer = estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview { Disposition = new("Paperback edition", null, null, "The paperback stays held.", PreviewWhileHeld: true) };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+            new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        estate.SetClock(operation.AtTime.AddSeconds(1));
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+            string card = Assert.Single(model.ActEffectStops);
+            Assert.Contains(operation.ComputedHash, card, StringComparison.Ordinal);
+            Assert.Contains("Reconcile the original operation's record lineage", card, StringComparison.Ordinal);
+            Assert.DoesNotContain("open the exact effect review", card, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            Assert.False(model.SignActCommand.CanExecute(null));
             Assert.Equal(0, connections.SignedWrites);
             return true;
         });

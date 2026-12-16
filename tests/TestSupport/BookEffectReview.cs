@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
@@ -43,6 +45,28 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
         : null;
 
     public EffectReviewPolicy? Policy(RecordEnvelope operation) => new(null, "Review the edition with verified presence.");
+
+    public bool VerifySettlement(string home, string estate, EstateModel model, RecordEnvelope operation, RecordEnvelope dispatch,
+        RecordEnvelope settlement)
+    {
+        if (!settlement.Body.TryGetProperty("observed", out JsonElement observed) || observed.ValueKind != JsonValueKind.Object
+            || !observed.TryGetProperty("reference", out JsonElement receipt) || receipt.ValueKind != JsonValueKind.String
+            || receipt.GetString() is not { } hash || !ContentHash.IsValid(hash)) return false;
+        using var receipts = DistributorReceipts(home, estate);
+        return receipts.Read(hash, 1024) is { } bytes && bytes.AsSpan().SequenceEqual(ReceiptOf(dispatch));
+    }
+
+    internal static string ObservePublication(string home, string estate, RecordEnvelope dispatch)
+    {
+        using var receipts = DistributorReceipts(home, estate);
+        return receipts.Put(ReceiptOf(dispatch));
+    }
+
+    private static FileObjectStore DistributorReceipts(string home, string estate) =>
+        new(Path.Combine(home, "estates", estate, "book-distributor-receipts"));
+
+    private static byte[] ReceiptOf(RecordEnvelope dispatch) =>
+        Encoding.UTF8.GetBytes("The original book distributor confirmed publication for " + dispatch.Reference);
 
     public EffectReviewPreparation Prepare(string home, string estate, PaperbackEdition request)
     {

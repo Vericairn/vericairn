@@ -4,8 +4,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Vericairn.Packs.Software;
-using Vericairn.Packs.Software.Compatibility;
 using System.Text.Json.Serialization;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -745,7 +743,7 @@ public sealed partial class EstateService
                 return new() { Repository = claim.Configuration.Repository, Commits = [claim.Head], ExactOperatorCommitDelta = true };
         }
 
-        if (Providers.CheckedChangeExposure is { } collector)
+        if (Providers.CheckedChangeSupport is { } collector)
             return collector.Read(this, claim.Configuration, claim.Head, branch, targetHead, remoteHead);
 
         // An embedded host with a history adapter but no pack cannot prove that the effect carries no uncovered material.
@@ -818,7 +816,7 @@ public sealed partial class EstateService
                 }
                 if (disposition is { Reconciliation: true } && (disposition.State != EffectState.PossibleDispatch
                     || reviewed && CheckedResumeFor(first) is null))
-                    return ChangeDispositionResponse(disposition);
+                    return reviewed ? ExactHeldChangeResponse(model, disposition) : ChangeDispositionResponse(disposition);
                 observeBeforeCancel = request.Cancel is not null && disposition?.State == EffectState.PossibleDispatch;
                 if (disposition is { } held && (held.Cancellable || held.State == EffectState.Canceled))
                 {
@@ -1280,7 +1278,7 @@ public sealed partial class EstateService
                 && (claim.Action != "change-merge" || claim.MergeTargetHead == commit.Parent))
             {
                 review = new(commit);
-                inputs = inputs with { Sends = CheckedEffectCompatibility.OperatorActionSends };
+                inputs = inputs with { Sends = ["change-push", "change-open", "change-merge"] };
             }
         }
         if (claim.StoppedIntent is { } held && OperatorReviewStop(held)
@@ -1305,7 +1303,12 @@ public sealed partial class EstateService
             if (range.Base is { } mergeBase) intent["target"]!["base"] = mergeBase;
             intent["identity"] = rangeIdentity;
             review = null;
-            inputs = (inputs ?? new()) with { RangeReviewSource = range.Source, Sends = null };
+            inputs = (inputs ?? new()) with
+            {
+                RequiredReview = new("merge needs a range review", range.Source, "operation.range-review",
+                    "The incoming commits need a range review before merging."),
+                Sends = null,
+            };
             problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
         }
         review?.Pin(intent);
@@ -1369,7 +1372,7 @@ public sealed partial class EstateService
         // The original verdict is immutable. Settle this attempt without an effect. The separate stop
         // records the detailed facts, which may exceed the settlement summary's length limit.
         FinishChange(claim, "known-failure", problem.Code == "operation.range-review"
-            ? CheckedEffectCompatibility.MergeRangeHoldMessage : OutwardStopMessage);
+            ? Providers.CheckedChangeSupport?.RangeHoldReason ?? "Review the incoming range before retrying the held effect." : OutwardStopMessage);
         RecordEnvelope? existing = problem.Code == "operation.range-review"
             ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
                 && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;
@@ -1441,7 +1444,16 @@ public sealed partial class EstateService
     private ChangeResponse RecordChangeExposureStop(ChangeConfiguration configuration, string by, JsonObject body, byte[]? openingPayload)
     {
         if (openingPayload is not null)
-            body["target"]!["contentHash"] = ChangePayload.PutOpening(session.Home, session.Manifest.Estate, openingPayload);
+        {
+            JsonNode target = body["target"]!;
+            if (Providers.CheckedChangeSupport is { } support)
+                target["contentHash"] = support.StoreOpening(session.Home, session.Manifest.Estate, openingPayload);
+            else
+            {
+                target[EffectReviewPolicy.RequiredField] = "required";
+                target[EffectReviewPolicy.PreparationProblemField] = "The installed host cannot retain the exact opening payload.";
+            }
+        }
         WriteOutcome stopped = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}"));
         if (!stopped.Ok) throw new ChangeWriteException(stopped.Problem!);
         return ChangeExposureStop(session.Load().ById[stopped.Written!.Id]);
@@ -1581,51 +1593,65 @@ public sealed partial class EstateService
 
     private ChangeResponse HeldChangeResponse(EstateModel model, RecordEnvelope stopped)
     {
-        EffectDisposition disposition = DispositionOf(model, stopped);
-        if (disposition.State == EffectState.Superseded) return HeldChangeResponse(model, disposition.Stop);
-        if (disposition.State == EffectState.Active) return ChangeExposureStop(stopped);
-        return ChangeDispositionResponse(disposition);
+        EffectDisposition state = DispositionOf(model, stopped);
+        while (state.State == EffectState.Superseded) state = DispositionOf(model, state.Stop);
+        if (WantsExactEffectReview(state.Stop) && state.Holds)
+            return ExactHeldChangeResponse(model, state);
+        return state.State == EffectState.Active ? ChangeExposureStop(state.Stop) : ChangeDispositionResponse(state);
     }
 
     private static ChangeResponse ChangeDispositionResponse(EffectDisposition disposition)
     {
-        ChangeResponse response = ChangePriorRefusal(disposition.Current, disposition.Reason);
+        RecordEnvelope pinned = disposition.State == EffectState.UnverifiedLineage ? disposition.Stop : disposition.Current;
+        ChangeResponse response = ChangePriorRefusal(pinned, disposition.Reason);
         return disposition.Holds ? response with { Status = "uncertain" } : response;
     }
 
-    private ChangeResponse ChangeExposureStop(RecordEnvelope stopped, Problem? recordedProblem = null)
+    private ChangeResponse ExactHeldChangeResponse(EstateModel model, EffectDisposition state)
+    {
+        RecordEnvelope stopped = state.Stop;
+        JsonElement exposure = RunExposure.Child(stopped.Body, "exposure");
+        OperatorHeldItem held;
+        string? nextAfterApproval = null;
+        string? addressed = OutwardRequestOperator(model);
+        if (CurrentOutwardStopRequest(model, stopped, addressed) is { } request && addressed is not null
+            && CanSeeEffectRequest(model, request) && HeldEffectFor(model, request) is { } effect
+            && DescribeHeldEffect(model, addressed, effect, state) is { } route)
+        {
+            held = InspectHeldEffect(model, addressed, effect, route, state: state).Item;
+            if (held.Hold == OperatorHeldItem.EffectReview && held.NextStepKind == "command") nextAfterApproval = route.Resume;
+        }
+        else
+        {
+            RecordEnvelope? stored = OperatorRequestType.StopRequestRoots(model, stopped).FirstOrDefault(model.Counts);
+            held = OperationOnlyHeldEffect(model, addressed, stopped, state, stored is not null,
+                reassignRequest: stored is not null && ActorRefusal(model, EstateModel.BodyString(stored, "to")) is not null);
+        }
+
+        string next = held.Clears.Length == 0 ? ""
+            : held.NextStepKind == "command" ? $"\nRun {held.Clears}." : "\n" + held.Clears;
+        if (nextAfterApproval is not null) next += $" To continue after approval, run {nextAfterApproval}.";
+        Problem problem = OutwardStopProblem(exposure, StopCode(exposure) ?? "operation.exposure") with { Message = held.Reason + next };
+        return ChangeDispositionResponse(state) with
+        {
+            Status = state.State == EffectState.Active ? "not-started" : "uncertain",
+            Message = problem.Message,
+            Problem = problem,
+        };
+    }
+
+    private ChangeResponse ChangeExposureStop(RecordEnvelope stopped)
     {
         JsonElement target = stopped.Body.GetProperty("target");
-        Problem problem = recordedProblem ?? EnsureOutwardExposureRequest(stopped, ChangeText(target, "destination")!);
-        if (OperatorReviewStop(stopped))
+        Problem problem = EnsureOutwardExposureRequest(stopped, ChangeText(target, "destination")!);
+        EstateModel model = session.Load();
+        if (WantsExactEffectReview(stopped) || DispositionOf(model, stopped).State != EffectState.Active)
+            return HeldChangeResponse(model, stopped);
+        if (EffectReviewPolicy.PreparationRefusal(stopped) is { } preparation)
+            problem = problem with { Message = problem.Message + " " + EffectReviewText.Bounded(preparation) };
+        else if (OperatorReviewStop(stopped))
             problem = problem with { Message = problem.Message + " The review covers the exact operator action's push, opening and merge. "
                 + "After the addressed operator signs the rendered request as done, rerun the original operator record command." };
-        else if (WantsExactEffectReview(stopped))
-        {
-            lock (gate)
-            {
-                EstateModel model = session.Load();
-                RecordEnvelope? request = OperatorRequestType.StopRequestRoots(model, stopped).Where(model.Counts).Select(model.Latest).FirstOrDefault();
-                if (request is not null && EstateModel.BodyString(request, "to") is { } addressed && HeldEffectFor(model, request) is { } effect
-                    && DescribeHeldEffect(model, addressed, effect) is { } disposition)
-                {
-                    OperatorHeldItem held = InspectHeldEffect(model, addressed, effect, disposition).Item;
-                    string route = held.Hold switch
-                    {
-                        OperatorHeldItem.EffectReview => $" On the runtime's Mac, run {held.Clears} to review before signing."
-                            + (disposition.Resume is { } resume ? $" To continue after approval, run {resume}." : ""),
-                        OperatorHeldItem.EffectResume => $" The exact approval is recorded. Run {held.Clears}.",
-                        OperatorHeldItem.EffectReconcile => " The original effect needs reconciliation."
-                            + (held.Clears.Length == 0 ? "" : $" Run {held.Clears}."),
-                        _ => " " + held.Reason,
-                    };
-                    (string? cancel, string? wait) = HeldEffectCancellation(model, addressed, disposition.Cancel, disposition.CancellationProblem);
-                    if (cancel is not null) route += $" To cancel it, run {cancel}.";
-                    else if (wait is not null) route += " " + wait;
-                    problem = problem with { Message = problem.Message + route };
-                }
-            }
-        }
         else if (!MergeRangeStop(stopped))
             problem = problem with { Message = problem.Message + $" After the operator signs the rendered request as done, run vericairn changes observe --operation {stopped.Id} --by <operator-id> --resume. To cancel, use --cancel with a reason." };
         return new(EstateModel.BodyString(stopped, "identity")!, "not-started", problem.Message, false,
@@ -1641,7 +1667,8 @@ public sealed partial class EstateService
     private static ChangeResponse ChangePriorRefusal(RecordEnvelope prior, string message) => new(EstateModel.BodyString(prior, "identity")!,
         EstateModel.BodyString(prior, "status") is "not-started" or "dispatched" ? "uncertain" : EstateModel.BodyString(prior, "status")!, message, false,
         new(prior.ExpectedPath, prior.Id, prior.ComputedHash), Head: ChangeText(prior.Body.GetProperty("target"), "head"), Problem: new("refused", message, []));
-    private static bool ChangeOperationRulesForRuntime(RecordEnvelope record) => CheckedEffectCompatibility.IsCheckedChange(record);
+    private static bool ChangeOperationRulesForRuntime(RecordEnvelope record) => record.Type == "operation"
+        && EstateModel.BodyString(record, "action") is "change-push" or "change-open" or "change-merge";
     private static string? ChangeText(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out JsonElement text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
     private static string Now() => RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
 

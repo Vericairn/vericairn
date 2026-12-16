@@ -2,15 +2,24 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Packs.Software.Compatibility;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed class ChangeExposure : ICheckedChangeExposure
+internal sealed class ChangeExposure : ICheckedChangeSupport
 {
     internal static ChangeExposure Instance { get; } = new();
+
+    public string RangeHoldReason => CheckedEffectCompatibility.MergeRangeHoldMessage;
+
+    public string StoreOpening(string home, string estate, byte[] bytes) =>
+        ChangePayload.PutOpening(home, estate, bytes);
+
+    public byte[]? ReadOpening(string home, string estate, string hash) =>
+        ChangePayload.ReadOpening(home, estate, hash);
 
     internal EffectReviewExposure Prepare(EstateService service, EstateService.ChangeConfiguration configuration,
         string head, string branch, string? targetHead, string? remoteHead)

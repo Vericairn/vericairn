@@ -7,6 +7,8 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
+internal sealed record RequiredEffectReview(string Name, string Source, string Code, string Reason);
+
 /// <summary>The exact material carried by an outward effect, as selected by its runtime composer.</summary>
 internal sealed record OutwardEffectInputs
 {
@@ -18,7 +20,7 @@ internal sealed record OutwardEffectInputs
     internal IReadOnlyList<string> Commits { get; init; } = [];
     internal WorkspaceHistory? History { get; init; }
     internal Func<string, WorkspaceHistory?>? HistoryOf { get; init; }
-    internal string? RangeReviewSource { get; init; }
+    internal RequiredEffectReview? RequiredReview { get; init; }
     internal string? RuntimeAuthoredCommit { get; init; }
     internal bool ExactOperatorCommitDelta { get; init; }
     internal IReadOnlyList<string>? Sends { get; init; }

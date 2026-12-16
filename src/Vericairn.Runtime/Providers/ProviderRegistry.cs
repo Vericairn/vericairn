@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using Vericairn.Packs.Software;
-using Vericairn.Packs.Software.Compatibility;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -31,10 +30,12 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IEffectReviewProvider> historicalEffectReviews = new(StringComparer.Ordinal);
+    private readonly HashSet<string> conflictingHistoricalEffectReviews = new(StringComparer.Ordinal);
     private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
     private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
 
-    internal ICheckedChangeExposure? CheckedChangeExposure { get; set; }
+    internal ICheckedChangeSupport? CheckedChangeSupport { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
@@ -67,35 +68,73 @@ public sealed class ProviderRegistry
                 ? effectReviews.GetValueOrDefault(action) : null;
     }
 
+    /// <summary>Registers a pack's historical review declaration for its exact action, without enabling preparation.</summary>
+    /// <remarks>Two distinct declarations for an action make historical review unavailable.</remarks>
+    public void RegisterHistoricalEffectReview(IEffectReviewProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider.Action);
+        lock (gate)
+        {
+            if (!historicalEffectReviews.TryAdd(provider.Action, provider)
+                && !ReferenceEquals(historicalEffectReviews[provider.Action], provider))
+                conflictingHistoricalEffectReviews.Add(provider.Action);
+        }
+    }
+
+    internal bool HasEffectReviewConflict(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return false;
+        lock (gate) return conflictingEffectReviews.Contains(action) || conflictingHistoricalEffectReviews.Contains(action);
+    }
+
     internal bool RequiresEffectHold(RecordEnvelope operation)
     {
         if (!OutwardExposure.IsStop(operation) || EstateModel.BodyString(operation, "action") is not { } action) return false;
         IEffectReviewProvider? provider;
+        IEffectReviewProvider? historical;
         lock (gate)
+        {
+            if (conflictingHistoricalEffectReviews.Contains(action)) return true;
             provider = effectReviewHolds.Contains(action) ? effectReviews.GetValueOrDefault(action) : null;
-        return provider?.RequiresHold(operation.Body) == true
-            || CheckedEffectCompatibility.ForAction(action)?.RequiresHold(operation.Body) == true;
+            historical = HistoricalEffectReview(action);
+        }
+        return provider?.RequiresHold(operation.Body) == true || historical?.RequiresHold(operation.Body) == true;
     }
 
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
         if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
-        return RequiresEffectHold(operation) ? EffectHold(action) : EffectReview(action);
+        if (RequiresEffectHold(operation)) return EffectHold(action);
+        lock (gate)
+        {
+            if (conflictingEffectReviews.Contains(action)) return null;
+            return effectReviews.GetValueOrDefault(action)
+                ?? (EffectReviewPolicy.IsRequired(operation) ? null : HistoricalEffectReview(action));
+        }
     }
 
+    // Disposition can interpret historical evidence even when the exact rendering provider is unavailable.
+    internal IEffectReviewProvider? DeclaredEffectReview(RecordEnvelope operation) =>
+        EffectReview(operation) ?? HistoricalEffectReview(operation);
+
     internal EffectReviewRequest? DescribeEffectRequest(RecordEnvelope operation) =>
-        EffectReview(operation)?.DescribeRequest(operation)
-        ?? (EstateModel.BodyString(operation, "action") is { } action
-            ? CheckedEffectCompatibility.ForAction(action)?.DescribeRequest(operation) : null);
+        EffectReview(operation)?.DescribeRequest(operation) ?? HistoricalEffectReview(operation)?.DescribeRequest(operation);
 
     internal RecordEnvelope? HistoricalEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
         EffectReview(operation)?.FindHistoricalPredecessor(model, operation)
-        ?? (EstateModel.BodyString(operation, "action") is { } action
-            ? CheckedEffectCompatibility.ForAction(action)?.FindHistoricalPredecessor(model, operation) : null);
+        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation);
 
-    internal static EffectReviewMaterial? HistoricalEffectMaterial(string home, string estate, RecordEnvelope operation, int maximumBytes) =>
-        ChangePayload.ReadHistoricalEffect(home, estate, operation, maximumBytes);
+    private IEffectReviewProvider? HistoricalEffectReview(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
+        lock (gate) return HistoricalEffectReview(action);
+    }
+
+    // Caller holds the registry gate.
+    private IEffectReviewProvider? HistoricalEffectReview(string action) =>
+        conflictingHistoricalEffectReviews.Contains(action) ? null : historicalEffectReviews.GetValueOrDefault(action);
 
     internal IEffectReviewProvider? EffectReview(string action)
     {

@@ -61,7 +61,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
             PreparePrompt, McpSessionWrites);
         session.VerifyRecordedCut = RecordedCutCounts;
-        session.VerifyStoppedChangeCancellation = ObservedChangeCancellation;
+        session.VerifyStoppedChangeCancellation = ObservedEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
@@ -3176,13 +3176,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
-        if (renderedCuts.TryGetValue(record.Envelope, out _) || IsStoppedChangeCancellation(current, record.Envelope))
+        if (renderedCuts.TryGetValue(record.Envelope, out _) || GuardedEffectRevision(current, record.Envelope) is not null)
             current = session.Load();
         if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
             return WriteOutcome.Fail(denied);
-        if (IsStoppedChangeCancellation(current, record.Envelope)
-            && StoppedChangeCancellationWriteProblem(current, record.Envelope) is { } cancellationProblem)
-            return WriteOutcome.Fail(new Problem("refused", cancellationProblem, []));
+        if (GuardedEffectRevision(current, record.Envelope) is { } stop && HeldEffectRevisionChanged(current, stop, record.Envelope))
+            return WriteOutcome.Fail(new Problem("refused", StaleEffectRevision(record.Envelope), []));
 
         if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
         {
@@ -3576,7 +3575,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             try
             {
-                if (written.Count > 0 && renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
+                if (written.Count > 0 && (renderedCuts.TryGetValue(record.Envelope, out _) || record.Envelope is { Type: "operation", Supersedes: not null }))
+                    current = session.Load();
                 BeforeStoringTogether?.Invoke(record);
                 StoreWithExposure(record, current);
             }

@@ -15,7 +15,7 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
-internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, CustodyTooLarge, Unavailable }
+internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, CustodyTooLarge, ExportTooLarge, Unavailable }
 
 internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availability, string? Problem = null)
 {
@@ -25,6 +25,7 @@ internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availabi
         CutAvailability.PreparationUnavailable => "preparation-unavailable",
         CutAvailability.CustodyUnavailable => "custody-unavailable",
         CutAvailability.CustodyTooLarge => "custody-too-large",
+        CutAvailability.ExportTooLarge => "export-too-large",
         _ => "unavailable",
     };
 }
@@ -214,36 +215,39 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                         unavailable(new(null, CutAvailability.PreparationUnavailable, EffectReviewText.Bounded(preparation)));
                         return false;
                     }
-                    if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null)
+                    if (judging && effectReviews?.Providers.HasEffectReviewConflict(requested) == true)
+                    {
+                        unavailable(new(null, CutAvailability.CustodyUnavailable, EffectReviewPolicy.ConflictingDeclarationsMessage));
+                        return false;
+                    }
+                    if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null
+                        || effectReviews?.Providers.RequiresEffectHold(requested) == true)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
-                    bool? verified = effectReviews is { } context ? AddEffectMaterial(context, provider, requested, pins, judging) : null;
-                    if (verified == false || verified is null && Text(pins, "contentHash") is string payload
-                        && !AddObject("Outward payload", payload)) return false;
-                    if (Text(pins, "operatorRecord") is string actionRecord
-                        && (Text(pins, "operatorRecordHash") is not { } hash || Add(actionRecord, hash) is null)) return false;
+                    if (effectReviews is { } context && !AddEffectMaterial(context, provider, requested, pins, judging))
+                        return false;
                 }
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;
             return Items(request.Body, "content").All(item => Text(item, "kind") != "file" || AddObject(Text(item, "name"), Text(item, "hash")));
         }
 
-        bool? AddEffectMaterial(EffectReviewContext context, IEffectReviewProvider? provider, RecordEnvelope operation,
+        bool AddEffectMaterial(EffectReviewContext context, IEffectReviewProvider? provider, RecordEnvelope operation,
             JsonElement pins, bool judging)
         {
             const string unreadable = "The exact effect custody material could not be verified.";
             const string tooLarge = "The exact effect custody material exceeds this reader's size limit.";
             if (!EffectReviewMaterialPins.TryRead(pins, out string? inventory, out long? bytes))
                 return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+            if (judging && bytes > EffectReviewPolicy.MaximumCustodyBytes)
+                return Unavailable(CutAvailability.ExportTooLarge, EffectReviewPolicy.ExportCustodyLimitMessage);
             if (judging && bytes > context.MaximumBytes)
                 return Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
 
             int maximumBytes = judging && bytes is { } count ? (int)count : context.MaximumBytes;
             try
             {
-                EffectReviewMaterial? material = provider is not null
-                    ? provider.Read(context.Home, context.Estate, operation, judging, maximumBytes)
-                    : ProviderRegistry.HistoricalEffectMaterial(context.Home, context.Estate, operation, maximumBytes);
-                if (material is null) return null;
+                if (provider is null) return true;
+                EffectReviewMaterial material = provider.Read(model, context.Home, context.Estate, operation, judging, maximumBytes);
                 if (material.Problem is { } problem)
                     return Unavailable(CutAvailability.CustodyUnavailable, EffectReviewText.Bounded(problem));
                 long actualBytes = material.Files.Sum(file => (long)file.Bytes.Length);
@@ -257,8 +261,9 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             }
             catch (ObjectReadLimitException)
             {
-                return judging && bytes is not null
-                    ? Unavailable(CutAvailability.CustodyUnavailable, unreadable)
+                if (judging && bytes is not null) return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+                return context.MaximumBytes >= EffectReviewPolicy.MaximumCustodyBytes
+                    ? Unavailable(CutAvailability.ExportTooLarge, EffectReviewPolicy.ExportCustodyLimitMessage)
                     : Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
             }
             catch (Exception error) when (ReadFailure(error))

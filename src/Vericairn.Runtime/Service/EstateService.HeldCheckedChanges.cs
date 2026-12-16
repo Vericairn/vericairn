@@ -14,6 +14,8 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    internal Action<RecordEnvelope>? BeforeHeldChangeResponse { get; set; }
+
     private IEffectReviewProvider? ReviewProviderFor(RecordEnvelope operation) =>
         Providers.EffectReview(operation);
 
@@ -73,6 +75,9 @@ public sealed partial class EstateService
                 if (held is not null)
                 {
                     replacing = LatestEffectStop(model, held);
+                    if (replacing.By == by && EffectRequestDestination(replacing) is null && !HasEffectRequest(model, replacing)
+                        && CurrentUndispatchedEffect(model, replacing))
+                        return ChangeExposureStop(replacing);
                     if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !DispositionOf(model, replacing).Replaceable
                         || !OperatorRequestType.StopRequestRoots(model, replacing).Any(model.Counts))
                         return HeldChangeResponse(model, replacing);
@@ -128,10 +133,13 @@ public sealed partial class EstateService
                     if (replacing is null && settledAttempt is null && model.Current("operation")
                         .Any(operation => EstateModel.BodyString(operation, "identity") == ownIdentity))
                         throw new ProviderRefusedException("The same effect was recorded during preparation. Refresh its held operation.");
-                }, settledAttempt);
+                }, settledAttempt, renderOnly: true);
             if (operation is null) return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
-            ClientOperationActivity.Wrote(operation.Id, $"Operation {operation.Id} is held.");
-            return ChangeExposureStop(operation, problem);
+            BeforeHeldChangeResponse?.Invoke(operation);
+            ChangeResponse response = HeldChangeResponse(session.Load(), operation);
+            if (response.Operation is { } current)
+                ClientOperationActivity.Wrote(current.Id, response.Message);
+            return response;
         }
         catch (ProviderRefusedException error) { return ChangeProblem(error.SharedSummary ?? error.Message); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)

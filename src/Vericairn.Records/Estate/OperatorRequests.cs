@@ -36,6 +36,8 @@ public static class OperatorRequests
         internal bool Active => State is "held" or "interrupted" or "request-pending";
     }
 
+    internal const string OutsideAudience = "outside-audience";
+
     internal sealed record PendingEffect(RecordEnvelope Operation, string? To, Disposition Disposition);
 
     internal static IReadOnlyList<PendingEffect> Pending(EstateModel model, string? to) =>
@@ -229,7 +231,7 @@ public static class OperatorRequests
             if (DescribeHeld(model, request) is not { } disposition) continue;
             dispositions.Add(request.Id, disposition);
             if (disposition.Active) active.Add(request);
-            else history.Add(new(request, disposition.State, disposition.Reason));
+            else if (disposition.State != OutsideAudience) history.Add(new(request, disposition.State, disposition.Reason));
         }
 
         RecordEnvelope[] open = [.. InRequestOrder(model, queue.Open.Where(r => !dispositions.ContainsKey(r.Id)).Concat(active))];
@@ -237,7 +239,7 @@ public static class OperatorRequests
         {
             Open = open,
             Optional = [.. queue.Optional.Where(r => !dispositions.ContainsKey(r.Id))],
-            Withdrawn = [.. queue.Withdrawn, .. history],
+            Withdrawn = [.. queue.Withdrawn.Where(item => dispositions.GetValueOrDefault(item.Request.Id)?.State != OutsideAudience), .. history],
             Dispositions = dispositions,
             PendingEffects = Pending(model, to),
         };
@@ -383,7 +385,9 @@ public static class OperatorRequests
         }
         foreach (PendingEffect pending in queue.PendingEffects)
         {
-            text.Append("  Held operation ").Append(pending.Operation.Id).Append(" · request pending\n");
+            text.Append("  Held operation ").Append(pending.Operation.Id);
+            if (pending.Disposition.State == "request-pending") text.Append(" · request pending");
+            text.Append('\n');
             AppendDisposition(text, pending.Disposition, "  ");
         }
         AppendPossibleTodos(text, queue.Optional, "  ", model);

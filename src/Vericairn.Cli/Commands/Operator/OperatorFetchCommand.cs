@@ -42,6 +42,14 @@ internal sealed class OperatorFetchCommand : Command
                 || findings.HasErrors || request.ComputedHash != response.Hash)
                 return Refuse("The request record could not be read; nothing was written.");
 
+            JsonElement queue = api.OperatorRequests().Json;
+            if (request.Subject is { Type: "operation", Hash: { } operationHash } operation)
+            {
+                JsonElement hold = QueueItem(queue, "pendingEffects", operation.Id, operationHash);
+                if (Text(hold, "availability") == "request-audience-unavailable")
+                    return Refuse(string.Join('\n', new[] { Text(hold, "reason"), Text(hold, "nextStep") }.OfType<string>()));
+            }
+
             var files = new List<(string Name, string Hash, byte[] Bytes)>();
             var problems = new List<string>();
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { GuideName };
@@ -65,12 +73,11 @@ internal sealed class OperatorFetchCommand : Command
                 return Refuse("Nothing was written: " + string.Join("; ", problems) + ".");
 
             // Use the exact request's current queue projection, including holds beyond the first delivery.
-            JsonElement queue = api.OperatorRequests().Json;
-            JsonElement todo = QueueItem(queue, "optional", request);
+            JsonElement todo = QueueItem(queue, "optional", request.Id, request.ComputedHash);
             bool optional = todo.ValueKind == JsonValueKind.Object;
-            JsonElement current = optional ? todo : QueueItem(queue, "delivered", request);
-            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "queued", request);
-            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "withdrawn", request);
+            JsonElement current = optional ? todo : QueueItem(queue, "delivered", request.Id, request.ComputedHash);
+            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "queued", request.Id, request.ComputedHash);
+            if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "withdrawn", request.Id, request.ComputedHash);
             OperatorRequests.Disposition? disposition = current.ValueKind == JsonValueKind.Undefined
                 ? new("This request has no current action in the operator queue. Check the estate status for its outcome.", null)
                 : Text(current, "state") is "held" or "interrupted" or "superseded" or "effect-settled"
@@ -122,11 +129,13 @@ internal sealed class OperatorFetchCommand : Command
         stream.Write(bytes);
     }
 
-    private static JsonElement QueueItem(JsonElement queue, string bucket, RecordEnvelope request) =>
+    private static JsonElement QueueItem(JsonElement queue, string bucket, string id, string hash) =>
         queue.ValueKind == JsonValueKind.Object && queue.TryGetProperty(bucket, out JsonElement items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().FirstOrDefault(item => item.ValueKind == JsonValueKind.Object
-                && Text(item, "revision") == request.Id && Text(item, "hash") == request.ComputedHash)
+                && Text(item, "revision") == id && Text(item, "hash") == hash)
             : default;
 
-    private static string? Text(JsonElement element, string name) => element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static string? Text(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out JsonElement value)
+        && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -19,9 +20,13 @@ public sealed partial class EffectReviewTests
     private const string PaperbackText = "The lighthouse stood at the end of the road.";
 
     private delegate (RecordEnvelope? Operation, Problem Problem) HoldPublicBook(EstateService service, string by,
-        IEffectReviewProvider pack, RecordReference charter, string manuscript, EffectReviewExposure? exposure);
+        IEffectReviewProvider pack, RecordReference charter, string manuscript, EffectReviewExposure? exposure, RecordEnvelope? replacing = null);
 
-    private static (Func<bool, Action?, IEffectReviewProvider> Create, HoldPublicBook Hold) LoadPublicBookFixture()
+    private delegate WriteOutcome RevisePublicBook(EstateService service, string by, RecordEnvelope previous, string status,
+        RecordEnvelope? approval = null, string? receipt = null);
+
+    private static (Func<bool, Action?, IEffectReviewProvider> Create, HoldPublicBook Hold,
+        RevisePublicBook Revise, Func<string, string, RecordEnvelope, string> Observe) LoadPublicBookFixture()
     {
         const string name = "Vericairn.BookFixture";
         Assembly fixture = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, name + ".dll"));
@@ -31,7 +36,8 @@ public sealed partial class EffectReviewTests
                 friend => string.Equals(new AssemblyName(friend.AssemblyName).Name, name, StringComparison.OrdinalIgnoreCase));
         Type entry = fixture.GetType(name + ".BookFixtureEntry", throwOnError: true)!;
         return (entry.GetMethod("Create")!.CreateDelegate<Func<bool, Action?, IEffectReviewProvider>>(),
-            entry.GetMethod("Hold")!.CreateDelegate<HoldPublicBook>());
+            entry.GetMethod("Hold")!.CreateDelegate<HoldPublicBook>(), entry.GetMethod("Revise")!.CreateDelegate<RevisePublicBook>(),
+            entry.GetMethod("Observe")!.CreateDelegate<Func<string, string, RecordEnvelope, string>>());
     }
 
     [Fact]
@@ -106,6 +112,183 @@ public sealed partial class EffectReviewTests
         Assert.Contains(facts, fact => exactRecord
             ? Matches(fact, "holds", "carried record", candidate.ToString(), "present")
             : Matches(fact, "holds", "unavailable carried record", candidate.ToString(), "unknown"));
+    }
+
+    [Fact]
+    public void ThePublicBookPackCanSettleItsReviewedEffectWithVerifiedDistributionEvidence()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, null));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+        RecordEnvelope judgment = ApprovePublicBook(service, signer, by, stop);
+        RecordEnvelope dispatch = WrittenPublicBook(service, fixture.Revise(service, by, stop, "dispatched", judgment));
+
+        string receipt = fixture.Observe(service.Session.Home, estate.Estate.Id, dispatch);
+        RecordEnvelope settled = WrittenPublicBook(service, fixture.Revise(service, by, dispatch, "observed-success", receipt: receipt));
+
+        Assert.Equal("observed-success", EstateModel.BodyString(settled, "status"));
+        Assert.Empty(service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Empty(service.OperatorActItems(by).Held);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThePublicBookWriterRefusesUnapprovedClaimsAndUnverifiedSettlement(bool approved)
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, null));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+        if (!approved)
+        {
+            WriteOutcome claim = fixture.Revise(service, by, stop, "dispatched");
+            Assert.Null(claim.Written);
+            Assert.Contains("verified exact approval", claim.Problem?.Message, StringComparison.Ordinal);
+            return;
+        }
+        RecordEnvelope judgment = ApprovePublicBook(service, signer, by, stop);
+        RecordEnvelope dispatch = WrittenPublicBook(service, fixture.Revise(service, by, stop, "dispatched", judgment));
+
+        string receipt = fixture.Observe(service.Session.Home, estate.Estate.Id, stop);
+        WriteOutcome refusal = fixture.Revise(service, by, dispatch, "observed-success", receipt: receipt);
+
+        Assert.Null(refusal.Written);
+        Assert.Contains("original provider", refusal.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal(dispatch.Reference, service.Session.Load().Latest(stop).Reference);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, Assert.Single(service.OperatorActItems(by).Held).Hold);
+    }
+
+    [Fact]
+    public void AVerifiedBookCancellationClearsTheHoldThroughThePublicWriter()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, null));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+
+        RecordEnvelope canceled = WrittenPublicBook(service, fixture.Revise(service, by, stop, "canceled"));
+
+        Assert.Equal("canceled", EstateModel.BodyString(canceled, "status"));
+        Assert.Empty(service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Empty(service.OperatorActItems(by).Held);
+    }
+
+    [Fact]
+    public void ThePublicBookWriterRechecksApprovalAfterAnotherRuntimeInvalidatesIt()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        using var replacing = EstateService.Open(estate.Root);
+        var fixture = LoadPublicBookFixture();
+        bool interrupted = false;
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, () =>
+        {
+            if (interrupted) throw new IOException("The book preparation was interrupted.");
+        }));
+        replacing.Providers = service.Providers;
+        replacing.KeyStores = service.KeyStores;
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+        RecordEnvelope judgment = ApprovePublicBook(service, signer, by, stop);
+        service.BeforeSigningRecord = () =>
+        {
+            interrupted = true;
+            Assert.Throws<IOException>(() => fixture.Hold(replacing, by, pack, estate.Estate.Reference,
+                "The lighthouse stood at the edge of the cliff.", null, stop));
+        };
+
+        WriteOutcome stale = fixture.Revise(service, by, stop, "dispatched", judgment);
+
+        Assert.True(interrupted);
+        Assert.Null(stale.Written);
+        Assert.Contains("verified exact approval", stale.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal(stop.Reference, service.Session.Load().Latest(stop).Reference);
+        Assert.Contains("invalidated", Assert.Single(service.OperatorActItems(by).Held).Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThePublicBookWriterRefusesASettlementWhoseEvidenceDisappearsDuringSigning()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, null));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+        RecordEnvelope judgment = ApprovePublicBook(service, signer, by, stop);
+        RecordEnvelope dispatch = WrittenPublicBook(service, fixture.Revise(service, by, stop, "dispatched", judgment));
+        string receipt = fixture.Observe(service.Session.Home, estate.Estate.Id, dispatch);
+        string path = Path.Combine(service.Session.Home, "estates", estate.Estate.Id, "book-distributor-receipts", receipt["sha256:".Length..]);
+        Assert.True(File.Exists(path));
+        service.BeforeSigningRecord = () => File.Delete(path);
+
+        WriteOutcome stale = fixture.Revise(service, by, dispatch, "observed-success", receipt: receipt);
+
+        Assert.Null(stale.Written);
+        Assert.Contains("original provider", stale.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal(dispatch.Reference, service.Session.Load().Latest(stop).Reference);
+    }
+
+    [Fact]
+    public void ABookRenderOnlyPolicySurvivesReplacingTheInstalledProvider()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider renderOnly = fixture.Create(true, null);
+        service.Providers = new();
+        service.Providers.RegisterEffectHold(renderOnly);
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(fixture.Hold(service, by, renderOnly,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+        RecordEnvelope request = RequestFor(service, stop);
+
+        InstallPublicBook(service, fixture.Create(false, null));
+        service.RenderedCutReview = (device, _) => device == signer.Device;
+        WriteOutcome judgment = service.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash));
+
+        Assert.Null(judgment.Written);
+        Assert.Contains("rendering only", judgment.Problem?.Message, StringComparison.Ordinal);
+        Assert.Null(fixture.Revise(service, by, stop, "dispatched").Written);
+    }
+
+    private static IEffectReviewProvider InstallPublicBook(EstateService service, IEffectReviewProvider pack)
+    {
+        service.Providers = new();
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        return pack;
+    }
+
+    private static RecordEnvelope ApprovePublicBook(EstateService service, WritePresenceSigner signer, string by, RecordEnvelope stop)
+    {
+        RecordEnvelope request = RequestFor(service, stop);
+        service.RenderedCutReview = (device, _) => device == signer.Device;
+        return WrittenPublicBook(service, service.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash)));
+    }
+
+    private static RecordEnvelope WrittenPublicBook(EstateService service, WriteOutcome write)
+    {
+        Assert.True(write.Ok, write.Problem?.Message);
+        return service.Session.Load().ById[write.Written!.Id];
     }
 
     private static bool Matches(JsonElement fact, string kind, string name, string source, string state) =>

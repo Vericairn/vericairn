@@ -12,7 +12,7 @@ namespace Vericairn.Runtime.Providers;
 
 internal static class EffectReviewMaterialPins
 {
-    internal const int MaximumCustodyBytes = 8 * 1024 * 1024;
+    internal const int MaximumCustodyBytes = EffectReviewPolicy.MaximumCustodyBytes;
 
     internal static bool Pin(JsonObject target, EffectReviewInventory material)
     {

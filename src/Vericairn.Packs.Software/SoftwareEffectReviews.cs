@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Packs.Software.Compatibility;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
@@ -15,11 +16,19 @@ public static class SoftwareEffectReviews
     public static void Register(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
-        RegisterExposure(registry);
+        RegisterCheckedCompatibility(registry);
         registry.RegisterEffectHold(StandalonePush);
         registry.RegisterIfAbsent(Opening);
     }
 
-    internal static void RegisterExposure(ProviderRegistry registry) =>
-        registry.CheckedChangeExposure ??= ChangeExposure.Instance;
+    /// <summary>Declares review material and policy for existing checked change records in an embedded host.</summary>
+    /// <remarks>Hosts that only need historical checked reviews can install these declarations independently of
+    /// standalone preparation. These declarations supply no standalone transport.</remarks>
+    public static void RegisterCheckedCompatibility(ProviderRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        registry.CheckedChangeSupport ??= ChangeExposure.Instance;
+        foreach (IEffectReviewProvider historical in CheckedEffectCompatibility.Reviews)
+            registry.RegisterHistoricalEffectReview(historical);
+    }
 }

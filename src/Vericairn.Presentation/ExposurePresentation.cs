@@ -76,18 +76,34 @@ public sealed record RunCardRow(string Heading, string Detail)
 /// <summary>An outward effect waiting for a person to review its exposure.</summary>
 public sealed record ExposureStopView(string Heading, string Detail)
 {
+    /// <summary>The current disposition and applicable next step supplied by the runtime.</summary>
+    public string? State { get; init; }
+
+    /// <summary>The runtime's reason for the current disposition.</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>The runtime's applicable next step.</summary>
+    public string? NextStep { get; init; }
+
+    /// <summary>Whether the next step is a command or guidance.</summary>
+    public string? NextStepKind { get; init; }
+
     internal static IReadOnlyList<ExposureStopView> From(JsonElement status) => ExposurePresentation.Items(status, "exposureStops")
         .Select(stop =>
         {
             string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
             string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
             string? state = ExposurePresentation.Text(stop, "state");
-            if (operation is null || request is null && state != "request-pending")
+            if (operation is null || ExposurePresentation.Text(ExposurePresentation.Property(stop, "operation"), "hash") is null)
                 return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
             string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
-            string detail = $"{operation}\n{request ?? "Operator request pending"}\n{ExposurePresentation.Text(stop, "reason")}\n";
-            if (ExposurePresentation.Text(stop, "nextStep") is { Length: > 0 } next) detail += next + "\n";
-            detail += ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure"));
-            return new ExposureStopView(heading, detail);
+            string? reason = ExposurePresentation.Text(stop, "reason");
+            string? next = ExposurePresentation.Text(stop, "nextStep");
+            string detail = string.Join('\n', new[] { operation, request ?? (state == "request-pending" ? "Operator request pending" : null), reason, next,
+                ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure")) }.Where(line => !string.IsNullOrEmpty(line)));
+            return new ExposureStopView(heading, detail)
+            {
+                State = state, Reason = reason, NextStep = next, NextStepKind = ExposurePresentation.Text(stop, "nextStepKind"),
+            };
         }).ToArray();
 }

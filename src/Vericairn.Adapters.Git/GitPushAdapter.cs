@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
@@ -39,18 +40,22 @@ public sealed class GitPushAdapter : IPushAdapter
 
     private readonly Func<ProcessStartInfo, ProcessResult> run;
     private readonly Func<ProcessStartInfo, ProcessResult> textRun;
+    private readonly Func<ProcessStartInfo, ProcessResult> reviewRun;
     private readonly int textLimit;
 
     /// <summary>Each git process has bounded output and a two-minute deadline.</summary>
     public GitPushAdapter() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)),
-        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), DefaultTextLimit), DefaultTextLimit) { }
+        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), DefaultTextLimit), DefaultTextLimit,
+        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), EffectReviewPolicy.MaximumCustodyBytes)) { }
 
     internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run) : this(run, run, DefaultTextLimit) { }
 
-    internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run, Func<ProcessStartInfo, ProcessResult> textRun, int textLimit)
+    internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run, Func<ProcessStartInfo, ProcessResult> textRun, int textLimit,
+        Func<ProcessStartInfo, ProcessResult>? reviewRun = null)
     {
         this.run = run;
         this.textRun = textRun;
+        this.reviewRun = reviewRun ?? textRun;
         this.textLimit = textLimit;
     }
 
@@ -226,7 +231,7 @@ public sealed class GitPushAdapter : IPushAdapter
         bool local = Protocol(destination) == "file";
         string? identity = local ? ReadLocalReceiverIdentity(destination) : null;
         PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree);
-        if (RenderOutgoing(directory, plan) is not { } rendering
+        if (RenderOutgoing(directory, plan, reportSize: true) is not { } rendering
             || Observe(directory, destination, branch) != plan.RemoteHead || Observe(directory, destination, target) != plan.TargetHead
             || local && ReadLocalReceiverIdentity(destination) != identity)
             return null;
@@ -244,7 +249,9 @@ public sealed class GitPushAdapter : IPushAdapter
     }
 
     /// <inheritdoc />
-    public string? RenderOutgoing(string directory, PushPlan plan)
+    public string? RenderOutgoing(string directory, PushPlan plan) => RenderOutgoing(directory, plan, reportSize: false);
+
+    private string? RenderOutgoing(string directory, PushPlan plan, bool reportSize)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (!Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.Head) || !Patterns.Commit.IsMatch(plan.TargetHead)
@@ -267,12 +274,18 @@ public sealed class GitPushAdapter : IPushAdapter
             if (expected.Any(commit => !Patterns.Commit.IsMatch(commit))) return null;
             if (expected.Length == 0) return "No outgoing commits.\n";
 
-            ProcessResult log = ReadPayload(textRun, ["-c", "core.quotePath=true", "log", "--format=raw", "--encoding=none", "--topo-order", "--reverse",
+            ProcessResult log = ReadPayload(reviewRun, ["-c", "core.quotePath=true", "log", "--format=raw", "--encoding=none", "--topo-order", "--reverse",
                 "--always", "--root", "--no-notes", "--no-decorate", "--no-show-signature", "--patch", "--full-index", "--binary", "--no-renames",
                 "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--diff-merges=separate", "--unified=3",
                 "--src-prefix=a/", "--dst-prefix=b/", .. range]);
+            if (log.Outcome == ProcessOutcome.OutputLimitExceeded
+                || Encoding.UTF8.GetByteCount(log.StandardOutput) > EffectReviewPolicy.MaximumCustodyBytes)
+            {
+                if (reportSize) throw ProviderRefusedException.WithSharedReason(EffectReviewPolicy.ExportCustodyLimitMessage);
+                return null;
+            }
             // Reader replacement characters and controls can represent material the reviewer couldn't see faithfully.
-            if (!Complete(log) || log.StandardOutput.Length > WorkspaceGitScope.OutputLimit || log.StandardOutput.Any(character => character == '\uFFFD'
+            if (!Complete(log) || log.StandardOutput.Any(character => character == '\uFFFD'
                 || char.IsControl(character) && character is not ('\n' or '\r' or '\t'))) return null;
             // Separate merge diffs can repeat a commit's header. Every commit must appear in inventory order.
             IEnumerable<string> rendered = log.StandardOutput.Split('\n').Where(line => line.StartsWith("commit ", StringComparison.Ordinal))
@@ -287,7 +300,7 @@ public sealed class GitPushAdapter : IPushAdapter
                 return read(info);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ProviderRefusedException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ProviderRefusedException { SharedSummary: null })
         {
             return null;
         }

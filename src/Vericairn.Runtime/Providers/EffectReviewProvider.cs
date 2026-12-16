@@ -17,13 +17,21 @@ namespace Vericairn.Runtime.Providers;
 /// <param name="PresenceRequiredMessage">Instruction for a signer without a qualified rendering and presence surface.</param>
 public sealed record EffectReviewPolicy(string? LocalReviewMessage, string PresenceRequiredMessage)
 {
+    /// <summary>The total custody byte budget of the complete signed effect review.</summary>
+    public const int MaximumCustodyBytes = 8 * 1024 * 1024;
+
+    internal const string ExportCustodyLimitMessage = "The exact effect custody material exceeds the signed export limit.";
+
     /// <summary>The target field that requires the effect's review provider to be installed before judgment.</summary>
     public const string RequiredField = "effectReview";
 
     /// <summary>A bounded reason supplied by the pack when preparation cannot offer a checked route.</summary>
     public const string PreparationProblemField = "effectReviewProblem";
 
+    internal const string ConflictingDeclarationsMessage = "The Domain Pack review declarations conflict. Resolve the registrations and refresh the held items.";
+
     internal const string RequestDestinationField = "effectRequestDestination";
+    internal const string RenderOnlyField = "effectReviewRenderOnly";
     internal const string PreparationHashField = "effectPreparationHash";
     internal const string MaterialHashField = "effectReviewMaterialHash";
     internal const string MaterialBytesField = "effectReviewMaterialBytes";
@@ -47,8 +55,15 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal static bool ApprovalInvalidated(RecordEnvelope current) =>
         Flag(current.Body.GetProperty("target"), InvalidatedField);
 
+    internal static bool IsRenderOnly(RecordEnvelope operation)
+    {
+        JsonElement target = RunExposure.Child(operation.Body, "target");
+        return Flag(target, RenderOnlyField) || Flag(target, "effectReviewHold");
+    }
+
     private static bool Flag(JsonElement target, string name) =>
-        target.TryGetProperty(name, out JsonElement field) && field.ValueKind == JsonValueKind.String && field.ValueEquals("true");
+        target.ValueKind == JsonValueKind.Object && target.TryGetProperty(name, out JsonElement field)
+        && field.ValueKind == JsonValueKind.String && field.ValueEquals("true");
 
     internal static bool IsRequired(RecordEnvelope operation) =>
         operation.Body.TryGetProperty("target", out var target) && target.ValueKind == JsonValueKind.Object
@@ -192,6 +207,14 @@ public interface IEffectReviewProvider
     /// <summary>Validates exact target pins before the runtime prepares a new effect.</summary>
     Problem? ValidateIntent(JsonElement intent) => null;
 
+    /// <summary>Refuses cancellation while the pack's write prerequisites are unavailable.</summary>
+    string? CancellationProblem(EstateModel model, RecordEnvelope operation) => null;
+
+    /// <summary>Verifies retained evidence of the successful outcome from the exact original provider and dispatch.</summary>
+    /// <remarks>Use bounded local evidence only. The runtime calls this while storing the settlement and again when reading the disposition.</remarks>
+    bool VerifySettlement(string home, string estate, EstateModel model, RecordEnvelope operation, RecordEnvelope dispatch,
+        RecordEnvelope settlement) => false;
+
     /// <summary>Authenticates the earlier intent of a hold written before explicit lineage was recorded.</summary>
     RecordEnvelope? FindHistoricalPredecessor(EstateModel model, RecordEnvelope operation) => null;
 
@@ -212,6 +235,10 @@ public interface IEffectReviewProvider
     /// <param name="maximumBytes">The total byte budget of the custody files. Check the bound before allocating.</param>
     /// <exception cref="Objects.ObjectReadLimitException">The material exceeds the supplied custody budget.</exception>
     EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes);
+
+    /// <summary>Reads the pinned material with the verified estate available for interpreting historical record pins.</summary>
+    EffectReviewMaterial Read(EstateModel model, string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) =>
+        Read(home, estate, operation, judging, maximumBytes);
 
     /// <summary>Describes the effect and its applicable operator routes when the pack exposes a held review.</summary>
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;

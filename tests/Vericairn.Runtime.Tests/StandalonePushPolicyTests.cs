@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
@@ -52,6 +54,9 @@ public sealed class StandalonePushPolicyTests
         OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, held.Hold);
         Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);
+        var draft = new RecordDraft("operator-request-close", by,
+            JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference);
+        Assert.Null(fixture.Service.RenderCut(model, draft));
         Assert.False(fixture.Service.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash)).Ok);
         Assert.False(fixture.Service.ChangesObserve(new ChangesObserveRequest(operation.Id, by) { Resume = true }).Ok);
         Assert.Equal(0, fixture.Adapter.Preparations);

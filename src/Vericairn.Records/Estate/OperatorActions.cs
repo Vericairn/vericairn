@@ -259,7 +259,8 @@ public static class OperatorActions
         }
         foreach (OperatorRequests.PendingEffect pending in queue.PendingEffects)
         {
-            JsonObject item = Item("effect-stop", pending.Operation, "Operator request pending", pending.Disposition.State,
+            string title = pending.Disposition.State == "request-pending" ? "Operator request pending" : "Held operation";
+            JsonObject item = Item("effect-stop", pending.Operation, title, pending.Disposition.State,
                 pending.Disposition.Reason, [], [pending.Operation]);
             items.Add(OperatorRequests.WithDisposition(item, pending.Disposition));
         }

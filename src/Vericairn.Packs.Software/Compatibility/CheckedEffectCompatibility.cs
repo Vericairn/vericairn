@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -21,24 +22,23 @@ internal static class CheckedEffectCompatibility
     private static readonly string[] LegacyTargetPins =
         ["product", "productHash", "repository", "repositoryHash", "destination", "target", "branch", "head"];
 
-    internal static IEffectReviewProvider? ForAction(string action) => action switch
-    {
-        "change-push" => Push,
-        "change-open" => Opening,
-        "change-merge" => Merge,
-        _ => null,
-    };
-
-    internal static IReadOnlyList<string> OperatorActionSends { get; } = [Push.Action, Opening.Action, Merge.Action];
+    internal static IReadOnlyList<IEffectReviewProvider> Reviews { get; } = [Push, Opening, Merge];
 
     internal const string MergeRangeHoldMessage =
         "The incoming commits need a range review before merging. Review the exact range and retry the merge.";
 
-    internal static bool IsCheckedChange(RecordEnvelope operation) => operation.Type == "operation"
-        && EstateModel.BodyString(operation, "action") is { } action && ForAction(action) is not null;
-
-    internal static bool IsOperatorAction(RecordEnvelope operation) => IsCheckedChange(operation)
+    private static bool IsOperatorAction(RecordEnvelope operation) => operation.Type == "operation"
         && OutwardExposure.IsStop(operation) && HasOperatorRecord(operation.Body);
+
+    internal static EffectReviewMaterial Read(EstateModel model, RecordEnvelope operation, EffectReviewMaterial material)
+    {
+        JsonElement pins = RunExposure.Child(operation.Body, "target");
+        if (RunExposure.Text(pins, "operatorRecord") is not { } id) return material;
+        string? hash = RunExposure.Text(pins, "operatorRecordHash");
+        return ContentHash.IsValid(hash) && model.ById.TryGetValue(id, out RecordEnvelope? record)
+            ? material with { Records = [.. material.Records, new(record.Type, id, hash)] }
+            : new([], [], "The exact operator record pinned by the effect could not be verified.");
+    }
 
     private static bool HasOperatorRecord(JsonElement intent) => intent.TryGetProperty("target", out JsonElement target)
         && target.ValueKind == JsonValueKind.Object && target.TryGetProperty("operatorRecord", out JsonElement record)
@@ -88,7 +88,13 @@ internal static class CheckedEffectCompatibility
         public EffectReviewPolicy? Policy(RecordEnvelope operation) => null;
 
         public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) =>
-            EffectReviewMaterial.Empty;
+            ChangePayload.ReadHistoricalEffect(home, estate, operation, maximumBytes) ?? EffectReviewMaterial.Empty;
+
+        public EffectReviewMaterial Read(EstateModel model, string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) =>
+            CheckedEffectCompatibility.Read(model, operation, Read(home, estate, operation, judging, maximumBytes));
+
+        public string? CancellationProblem(EstateModel model, RecordEnvelope operation) =>
+            CheckedChangeUpgrade.CheckedWriteProblem(model);
 
         public EffectReviewRequest? DescribeRequest(RecordEnvelope operation)
         {

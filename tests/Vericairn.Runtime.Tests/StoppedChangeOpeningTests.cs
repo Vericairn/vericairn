@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -89,11 +91,34 @@ public sealed class StoppedChangeOpeningTests
         Assert.Equal("Outward payload", file.GetProperty("name").GetString());
     }
 
+    [Fact]
+    public void ConflictingOpeningDeclarationsCannotDropTheHistoricalPayloadFromAnApproval()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        fixture.Grant();
+        ChangeResponse stopped = fixture.Service.ChangesOpen(fixture.Open with { By = fixture.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"));
+        fixture.Service.Providers.RegisterIfAbsent(new OpeningEffectReview());
+        Assert.False(fixture.Service.Providers.RegisterIfAbsent(new OpeningEffectReview()));
+
+        string by = fixture.Estate.OperatorId;
+        var draft = new RecordDraft("operator-request-close", by,
+            JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference);
+        Assert.Null(fixture.Service.RenderCut(model, draft));
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, held.Hold);
+        Assert.Contains("declarations conflict", held.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);
+    }
+
     private static void InstallHostProviders(ChangesFlowTests.Fixture fixture)
     {
         var providers = new ProviderRegistry { PushAdapter = fixture.Adapter, SecretScanner = fixture.Scanner };
         providers.Register(fixture.Provider);
         providers.Register(new ChangesFlowTests.ChangeHistory());
+        SoftwareEffectReviews.RegisterCheckedCompatibility(providers);
         fixture.Service.Providers = providers;
     }
 }

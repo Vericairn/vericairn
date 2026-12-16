@@ -18,6 +18,7 @@ public sealed partial class EstateService
     private void StoreWithExposure(AuthoredRecord record, EstateModel model)
     {
         RecordEnvelope envelope = record.Envelope;
+        if (GuardedEffectRevision(model, envelope) is not null) model = session.Load();
         string? receipt;
         try
         {
@@ -40,13 +41,8 @@ public sealed partial class EstateService
                 if (evidence.Any(item => item.Reads))
                     throw new CutWriteRefusal("The journal observed this close while an open reading run could reach its signing key. Close it from a rendered phone or after the run is reconciled.");
             }
-            if (IsStoppedChangeCancellation(model, envelope))
-            {
-                if (StoppedChangeCancellationWriteProblem(model, envelope) is { } cancellationProblem)
-                    throw new CutWriteRefusal(cancellationProblem);
-                if (evidence.Any())
-                    throw new CutWriteRefusal("Cancel the stopped change from a person's session outside the open reading run.");
-            }
+            if (GuardedEffectRevision(model, envelope) is { } stop && HeldEffectWriteProblem(model, stop, envelope, evidence) is { } outcomeProblem)
+                throw new CutWriteRefusal(outcomeProblem);
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
                 new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }

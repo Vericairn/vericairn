@@ -4,6 +4,7 @@
 using System.Text.Json.Nodes;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 
 namespace Vericairn.Records.Tests;
 
@@ -47,6 +48,14 @@ public static class ExposureStopFixture
                 ["kind"] = "text", ["text"] = content, ["hash"] = ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(content)),
             }),
         };
+    }
+
+    public static RecordEnvelope ImportCancellation(TestEstate estate, RecordEnvelope operation, IRecordSigner signer)
+    {
+        JsonObject body = JsonNode.Parse(operation.Body.GetRawText())!.AsObject();
+        body["status"] = "canceled";
+        body["reconciliation"] = "The cancellation claims the effect was never sent.";
+        return estate.Add("operation", estate.OperatorId, body.ToJsonString(), operation.Subject, operation.Id, signer: signer);
     }
 
     public static (RecordEnvelope Operation, RecordEnvelope Request) Record(PolicyFixture fixture)
