@@ -786,7 +786,9 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             RecordEnvelope? named = Ulid.IsValid(request.Operation) && model.ById.TryGetValue(request.Operation, out RecordEnvelope? found) ? model.Latest(found) : null;
             if (named is null || !ChangeOperationRulesForRuntime(named)) return [];
-            return request.Cancel is null || ReviewedEffectMayHaveDispatched(model, named) ? ObservePresence(named)
+            RecordEnvelope root = model.ById[model.Chain(named)[0]];
+            bool observeFirst = OutwardExposure.IsStop(root) && DispositionOf(model, root).State == EffectState.PossibleDispatch;
+            return request.Cancel is null || observeFirst ? ObservePresence(named)
                 : [OperationSignature(EstateModel.BodyString(named, "action"), "canceled", OperationKey(named.Body))];
         }), Ulid.IsValid(request.Operation) && request.Cancel is null ? ObserveSession(request.Operation) : null);
         ChangeClaim? claim = null;
@@ -817,7 +819,7 @@ public sealed partial class EstateService
                 if (disposition is { Reconciliation: true } && (disposition.State != EffectState.PossibleDispatch
                     || reviewed && CheckedResumeFor(first) is null))
                     return ChangeDispositionResponse(disposition);
-                observeBeforeCancel = request.Cancel is not null && ReviewedEffectMayHaveDispatched(model, current);
+                observeBeforeCancel = request.Cancel is not null && disposition?.State == EffectState.PossibleDispatch;
                 if (disposition is { } held && (held.Cancellable || held.State == EffectState.Canceled))
                 {
                     if (request.Cancel is null) return HeldChangeResponse(model, first);

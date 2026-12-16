@@ -272,19 +272,12 @@ public sealed partial class EstateService
         && model.HasRoleAt(cancellation.By, Roles.Operator, cancellation) && GoalRules.IsPerson(model, cancellation.By)
         && model.Counts(cancellation) && !model.Findings.Any(finding => finding.Severity == Severity.Error
             && (finding.Location == cancellation.ExpectedPath || finding.Location.StartsWith(cancellation.ExpectedPath + "#", StringComparison.Ordinal)))
-        && !EffectStopIdentity.MayHaveDispatched(model, cancellation)
+        && !EffectStopIdentity.MayHaveDispatched(model, cancellation, candidate => LegacyEffectPredecessor(model, candidate))
         && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
     private static bool KeepsStoppedTarget(RecordEnvelope stopped, JsonElement target) =>
         stopped.Body.GetProperty("target").EnumerateObject().All(pin =>
             target.TryGetProperty(pin.Name, out JsonElement value) && JsonElement.DeepEquals(pin.Value, value));
-
-    private bool ReviewedEffectMayHaveDispatched(EstateModel model, RecordEnvelope operation)
-    {
-        RecordEnvelope root = model.ById[model.Chain(operation)[0]];
-        return OutwardExposure.IsStop(root) && WantsExactEffectReview(root)
-            && DispositionOf(model, root).State == EffectState.PossibleDispatch;
-    }
 
     private bool ReservesChange(EstateModel model, RecordEnvelope revision)
     {

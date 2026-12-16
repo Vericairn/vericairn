@@ -242,7 +242,7 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             {
                 EffectReviewMaterial? material = provider is not null
                     ? provider.Read(context.Home, context.Estate, operation, judging, maximumBytes)
-                    : context.LegacyMaterial?.Invoke(operation, maximumBytes);
+                    : ProviderRegistry.HistoricalEffectMaterial(context.Home, context.Estate, operation, maximumBytes);
                 if (material is null) return null;
                 if (material.Problem is { } problem)
                     return Unavailable(CutAvailability.CustodyUnavailable, EffectReviewText.Bounded(problem));

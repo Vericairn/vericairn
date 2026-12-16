@@ -3,9 +3,11 @@
 
 using System.Text.Json;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Packs.Software.Compatibility;
 
@@ -16,6 +18,8 @@ internal static class CheckedEffectCompatibility
     private static readonly LegacyReview Push = new("change-push");
     private static readonly LegacyReview Opening = new("change-open");
     private static readonly LegacyReview Merge = new("change-merge");
+    private static readonly string[] LegacyTargetPins =
+        ["product", "productHash", "repository", "repositoryHash", "destination", "target", "branch", "head"];
 
     internal static IEffectReviewProvider? ForAction(string action) => action switch
     {
@@ -40,11 +44,46 @@ internal static class CheckedEffectCompatibility
         && target.ValueKind == JsonValueKind.Object && target.TryGetProperty("operatorRecord", out JsonElement record)
         && record.ValueKind == JsonValueKind.String;
 
+    private static bool IsStandalonePush(RecordEnvelope record) => record.Type == "operation"
+        && EstateModel.BodyString(record, "action") == Push.Action && !HasOperatorRecord(record.Body);
+
+    internal static RecordEnvelope? FindHistoricalPushPredecessor(EstateModel model, RecordEnvelope operation)
+    {
+        if (!IsStandalonePush(operation) || !OutwardExposure.IsStop(operation) || operation.Supersedes is not null
+            || !EffectStopIdentity.Verified(model, operation) || EstateModel.BodyString(operation, "status") != "not-started"
+            || EstateModel.BodyString(operation, "identity") is not { } identity) return null;
+        JsonElement target = operation.Body.GetProperty("target");
+        if (target.TryGetProperty(EffectStopIdentity.LineageField, out _) || EffectReviewPolicy.IsRequired(operation)) return null;
+
+        // The older checked writer named the original passing attempt in the stop's identity. Authenticate
+        // that relationship separately from whether the attempt's failure proved it had never dispatched.
+        int separator = identity.LastIndexOf(':');
+        if (separator < 0) return null;
+        string id = identity[(separator + 1)..];
+        if (!Ulid.IsValid(id) || !model.ById.TryGetValue(id, out RecordEnvelope? attempt) || !IsStandalonePush(attempt)
+            || attempt.Supersedes is not null || !EffectStopIdentity.Verified(model, attempt)
+            || RunExposure.Text(RunExposure.Child(attempt.Body, "exposure"), "verdict") != "pass"
+            || EstateModel.BodyString(attempt, "identity") is not { } basis || identity != EffectStopIdentity.Replacement(basis, id)
+            || !EffectStopIdentity.KeepsPredecessor(operation, attempt, checkedBaseIdentity: basis)) return null;
+
+        if (!model.Chain(model.Latest(attempt)).Select(revision => model.ById[revision]).Any(revision =>
+            revision.By == operation.By && StringComparer.Ordinal.Compare(revision.At, operation.At) <= 0
+            && EstateModel.BodyString(revision, "status") == "known-failure" && EffectStopIdentity.Verified(model, revision))) return null;
+
+        JsonElement earlier = attempt.Body.GetProperty("target");
+        return LegacyTargetPins.All(pin => RunExposure.Text(target, pin) is { } value && value == RunExposure.Text(earlier, pin))
+            && RunExposure.Text(target, "declaration") == RunExposure.Text(earlier, "declaration")
+            && RunExposure.Text(target, "declarationHash") == RunExposure.Text(earlier, "declarationHash") ? attempt : null;
+    }
+
     private sealed class LegacyReview(string action) : IEffectReviewProvider
     {
         public string Action { get; } = action;
 
         public bool RequiresHold(JsonElement intent) => Action == Push.Action && !HasOperatorRecord(intent);
+
+        public RecordEnvelope? FindHistoricalPredecessor(EstateModel model, RecordEnvelope operation) =>
+            Action == Push.Action ? FindHistoricalPushPredecessor(model, operation) : null;
 
         public EffectReviewPolicy? Policy(RecordEnvelope operation) => null;
 

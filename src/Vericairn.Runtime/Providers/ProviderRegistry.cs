@@ -89,6 +89,11 @@ public sealed class ProviderRegistry
         ?? (EstateModel.BodyString(operation, "action") is { } action
             ? CheckedEffectCompatibility.ForAction(action)?.DescribeRequest(operation) : null);
 
+    internal RecordEnvelope? HistoricalEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
+        EffectReview(operation)?.FindHistoricalPredecessor(model, operation)
+        ?? (EstateModel.BodyString(operation, "action") is { } action
+            ? CheckedEffectCompatibility.ForAction(action)?.FindHistoricalPredecessor(model, operation) : null);
+
     internal static EffectReviewMaterial? HistoricalEffectMaterial(string home, string estate, RecordEnvelope operation, int maximumBytes) =>
         ChangePayload.ReadHistoricalEffect(home, estate, operation, maximumBytes);
 

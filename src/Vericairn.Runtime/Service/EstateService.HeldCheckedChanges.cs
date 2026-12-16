@@ -21,7 +21,10 @@ public sealed partial class EstateService
         Providers.RequiresEffectHold(operation);
 
     private string? LegacyEffectBase(EstateModel model, RecordEnvelope operation) =>
-        ReviewProviderFor(operation)?.HistoricalBase(model, operation);
+        LegacyEffectPredecessor(model, operation) is { } earlier ? EstateModel.BodyString(earlier, "identity") : null;
+
+    private RecordEnvelope? LegacyEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
+        Providers.HistoricalEffectPredecessor(model, operation);
 
     private string EffectBaseIdentity(EstateModel model, RecordEnvelope operation) =>
         EffectStopIdentity.Base(operation, candidate => LegacyEffectBase(model, candidate));

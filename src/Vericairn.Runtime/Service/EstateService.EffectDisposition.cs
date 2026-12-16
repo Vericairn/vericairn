@@ -47,7 +47,7 @@ public sealed partial class EstateService
             || !EffectStopIdentity.HasValidLineage(model, operation, candidate => LegacyEffectBase(model, candidate)))
             return disposition with { State = EffectState.UnverifiedLineage };
 
-        RecordEnvelope[] revisions = [.. EffectStopIdentity.Revisions(model, operation)];
+        RecordEnvelope[] revisions = [.. EffectStopIdentity.Revisions(model, operation, candidate => LegacyEffectPredecessor(model, candidate))];
         if (revisions.Any(revision => !EffectStopIdentity.Verified(model, revision)))
             return disposition with { State = EffectState.UnverifiedLineage };
 

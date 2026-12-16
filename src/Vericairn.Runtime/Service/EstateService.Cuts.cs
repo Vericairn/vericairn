@@ -36,8 +36,7 @@ public sealed partial class EstateService
     private CutRead ReadCut(EstateModel model, RecordDraft draft, int maximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes) =>
         CutRendering.Read(model, draft, workspace: null, session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
-            effectReviews: new(Providers, session.Home, session.Manifest.Estate, maximumBytes,
-                (operation, limit) => ProviderRegistry.HistoricalEffectMaterial(session.Home, session.Manifest.Estate, operation, limit)));
+            effectReviews: new(Providers, session.Home, session.Manifest.Estate, maximumBytes));
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch

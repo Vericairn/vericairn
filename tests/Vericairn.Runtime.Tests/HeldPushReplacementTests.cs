@@ -6,6 +6,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -13,6 +14,58 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class HeldPushReplacementTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHistoricalStopKeepsThePossibleDispatchOfItsUnpinnedPredecessor(bool installedPack)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        var service = fixture.Service;
+        service.Providers.Register(new ChangeHistory());
+        string by = fixture.Estate.OperatorId;
+        ChangeResponse old = service.ExerciseCheckedPush(fixture.Push);
+        EstateModel model = service.Session.Load();
+        RecordEnvelope legacy = model.ById[Assert.IsType<RecordWritten>(old.Operation).Id];
+        RecordEnvelope attempt = Assert.Single(model.OfType("operation"), operation => operation.Supersedes is null
+            && operation.Id != legacy.Id && EstateModel.BodyString(operation, "action") == "change-push");
+        RecordEnvelope stoppedAttempt = model.Latest(attempt);
+        Assert.Equal("known-failure", EstateModel.BodyString(stoppedAttempt, "status"));
+        Assert.Empty(legacy.Body.GetProperty("evidence").EnumerateArray());
+        Assert.False(legacy.Body.GetProperty("target").TryGetProperty("effectPredecessor", out _));
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject == legacy.Reference);
+
+        fixture.Estate.SetClock(DateTimeOffset.Parse(legacy.At, System.Globalization.CultureInfo.InvariantCulture));
+        JsonObject body = JsonNode.Parse(stoppedAttempt.Body.GetRawText())!.AsObject();
+        body["status"] = "uncertain";
+        body["dispatchedAt"] = legacy.At;
+        body["reconciliation"] = "The original receiver may have seen the attempted effect.";
+        RecordEnvelope uncertain = fixture.Estate.Add("operation", by, body.ToJsonString(), attempt.Subject, supersedes: stoppedAttempt.Id);
+        body["status"] = "known-failure";
+        body.Remove("dispatchedAt");
+        RecordEnvelope failure = fixture.Estate.Add("operation", by, body.ToJsonString(), attempt.Subject, supersedes: uncertain.Id);
+        Assert.Equal(0, service.Validate().Errors);
+        if (!installedPack) service.Providers = new ProviderRegistry();
+
+        ChangeResponse observed = service.ChangesObserve(new(legacy.Id, by));
+        Assert.Equal("uncertain", observed.Status);
+        Assert.Contains("may have been handed off", observed.Message, StringComparison.Ordinal);
+        ChangeResponse canceled = service.ChangesObserve(new(legacy.Id, by) { Cancel = "The old attempt failed." });
+        Assert.False(canceled.Ok);
+        Assert.Equal("uncertain", canceled.Status);
+        Assert.Equal(OperatorHeldItem.EffectReconcile,
+            Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id).Hold);
+        if (installedPack)
+        {
+            ChangeResponse retried = service.ChangesPush(fixture.Push);
+            Assert.Equal(legacy.Id, retried.Operation?.Id);
+            Assert.Equal("uncertain", retried.Status);
+        }
+        model = service.Session.Load();
+        Assert.Equal(legacy.Reference, model.Latest(legacy).Reference);
+        Assert.Equal(failure.Reference, model.Latest(attempt).Reference);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
     [Fact]
     public async Task AHistoricalDispatchTimeStopForACarriedCommitGetsFreshExactPins()
     {

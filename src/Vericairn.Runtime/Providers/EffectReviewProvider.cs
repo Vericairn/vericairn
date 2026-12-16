@@ -192,8 +192,8 @@ public interface IEffectReviewProvider
     /// <summary>Validates exact target pins before the runtime prepares a new effect.</summary>
     Problem? ValidateIntent(JsonElement intent) => null;
 
-    /// <summary>Authenticates the base identity of a hold written before explicit lineage was recorded.</summary>
-    string? HistoricalBase(EstateModel model, RecordEnvelope operation) => null;
+    /// <summary>Authenticates the earlier intent of a hold written before explicit lineage was recorded.</summary>
+    RecordEnvelope? FindHistoricalPredecessor(EstateModel model, RecordEnvelope operation) => null;
 
     /// <summary>Resolves a verified hold that followed an attempt written before explicit lineage was recorded.</summary>
     RecordEnvelope? FindHistoricalStop(EstateModel model, RecordEnvelope attempt, string identity) => null;
@@ -219,8 +219,7 @@ public interface IEffectReviewProvider
 
 /// <summary>The installed effect review providers and the local custody for one estate.</summary>
 internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate,
-    int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes,
-    Func<RecordEnvelope, int, EffectReviewMaterial?>? LegacyMaterial = null);
+    int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes);
 
 internal static class EffectReviewText
 {

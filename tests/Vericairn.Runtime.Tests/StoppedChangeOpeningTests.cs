@@ -60,7 +60,7 @@ public sealed class StoppedChangeOpeningTests
     }
 
     [Fact]
-    public void AnEmbeddedRegistryRendersTheOriginalHashOfAnEarlierOpeningClosure()
+    public void AnEmbeddedRegistryVerifiesTheApprovalOfAnEarlierOpeningClosure()
     {
         using var fixture = new ChangesFlowTests.Fixture();
         fixture.Grant();
@@ -78,8 +78,12 @@ public sealed class StoppedChangeOpeningTests
 
         fixture.Reopen();
         InstallHostProviders(fixture);
+        EstateModel model = fixture.Service.Session.Read();
+        RecordEnvelope operation = model.ById[stopped.Operation!.Id];
+        Assert.Equal(closure.Reference,
+            fixture.Service.CurrentOutwardStopApproval(model, operation, fixture.Estate.OperatorId, requireUsableRoute: true)?.Reference);
         CutRendering rendering = Assert.IsType<CutRendering>(
-            fixture.Service.RenderCut(fixture.Service.Session.Read(), CutRendering.DraftOf(closure)));
+            fixture.Service.RenderCut(model, CutRendering.DraftOf(closure)));
         Assert.Equal(EstateModel.BodyString(closure, "renderedHash"), rendering.Hash);
         JsonElement file = Assert.Single(rendering.Document.GetProperty("files").EnumerateArray());
         Assert.Equal("Outward payload", file.GetProperty("name").GetString());

@@ -111,10 +111,12 @@ internal static class EffectStopIdentity
         EstateModel.BodyString(revision, "dispatchedAt") is not null
         || EstateModel.BodyString(revision, "status") is "dispatched" or "uncertain";
 
-    internal static bool MayHaveDispatched(EstateModel model, RecordEnvelope operation) =>
-        Revisions(model, operation).Any(revision => model.Counts(revision) && HasDispatchEvidence(revision));
+    internal static bool MayHaveDispatched(EstateModel model, RecordEnvelope operation,
+        Func<RecordEnvelope, RecordEnvelope?>? legacyPredecessor = null) =>
+        Revisions(model, operation, legacyPredecessor).Any(revision => model.Counts(revision) && HasDispatchEvidence(revision));
 
-    internal static IEnumerable<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope operation)
+    internal static IEnumerable<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope operation,
+        Func<RecordEnvelope, RecordEnvelope?>? legacyPredecessor = null)
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);
         RecordEnvelope root = model.ById[model.Chain(operation)[0]];
@@ -126,9 +128,18 @@ internal static class EffectStopIdentity
             int separator = LegacySeparatorIndex(root, identity);
             string? predecessor = HasLineage(root) ? Pin(root, EffectReviewPolicy.PredecessorField)
                 : separator < 0 ? null : identity[(separator + LegacySeparator.Length)..];
-            if (predecessor is null || !model.ById.TryGetValue(predecessor, out RecordEnvelope? earlier)
-                || !(HasLineage(root) ? MatchesPin(root, earlier) : KeepsPredecessor(root, earlier)))
-                yield break;
+            RecordEnvelope? earlier;
+            if (predecessor is not null)
+            {
+                if (!model.ById.TryGetValue(predecessor, out earlier)
+                    || !(HasLineage(root) ? MatchesPin(root, earlier) : KeepsPredecessor(root, earlier))) yield break;
+            }
+            else
+            {
+                if (HasLineage(root) || legacyPredecessor?.Invoke(root) is not { } supplied
+                    || !Verified(model, supplied) || !KeepsPredecessor(root, supplied, checkedBaseIdentity: Base(supplied))) yield break;
+                earlier = supplied;
+            }
             root = model.ById[model.Chain(earlier)[0]];
         }
     }

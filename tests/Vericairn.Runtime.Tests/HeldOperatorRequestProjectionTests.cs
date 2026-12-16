@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -280,6 +281,33 @@ public sealed class HeldOperatorRequestProjectionTests
         Assert.Empty(item.Clears);
         Assert.Equal(failure.Reference, fixture.Service.Session.Load().Latest(fixture.Operation).Reference);
         Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void ACheckedOpeningWithPossibleDispatchRequiresObservationBeforeCancellation()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        fixture.Grant();
+        string by = fixture.Estate.OperatorId;
+        string author = fixture.Estate.BuilderId;
+        ChangeResponse stop = fixture.Service.ChangesOpen(fixture.Open with { By = author });
+        Assert.Equal("operation.exposure-unknown", stop.Problem?.Code);
+        RecordEnvelope original = fixture.Service.Session.Load().ById[stop.Operation!.Id];
+
+        fixture.Estate.SetClock(original.AtTime.AddSeconds(1));
+        JsonObject attempted = JsonNode.Parse(original.Body.GetRawText())!.AsObject();
+        attempted["status"] = "dispatched";
+        attempted["dispatchedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock);
+        RecordEnvelope dispatched = fixture.Estate.Add("operation", author, attempted.ToJsonString(), original.Subject, original.Id);
+
+        ChangeResponse response = fixture.Service.ChangesObserve(new(original.Id, by) { Cancel = "Close the opening intent." });
+
+        Assert.False(response.Ok);
+        Assert.Contains("branch stays reserved for reconciliation", response.Message, StringComparison.Ordinal);
+        Assert.NotNull(response.Observation);
+        RecordEnvelope current = fixture.Service.Session.Load().Latest(original);
+        Assert.Equal(dispatched.Id, current.Supersedes);
+        Assert.Equal("uncertain", EstateModel.BodyString(current, "status"));
     }
 
     [Theory]
