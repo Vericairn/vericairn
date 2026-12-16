@@ -26,7 +26,23 @@ public static class OperatorRequests
     /// publication request only those an operator who is a person recorded, neither its author nor its askedBy, close it, as the estate
     /// check requires of each (standing.own-output, standing.publication): an agent's closure, written by hand with any date, closes nothing.
     /// </summary>
-    public static IEnumerable<RecordEnvelope> Closures(EstateModel model, RecordEnvelope request)
+    public static IEnumerable<RecordEnvelope> Closures(EstateModel model, RecordEnvelope request) =>
+        CountingClosures(model, request, ClosureCandidates(model, request));
+
+    internal static bool HasConflictingClosure(ValidationContext context, RecordEnvelope request)
+    {
+        RecordEnvelope[] candidates = [.. ClosureCandidates(context.Model, request)];
+        if (candidates.Length < 2) return false;
+
+        RecordEnvelope[] closures = [.. CountingClosures(context.Model, request, candidates, context.VerifyRequestClosure)];
+        return closures.Length > 1 && closures.Any(record => record.Id == context.Record.Id);
+    }
+
+    private static IEnumerable<RecordEnvelope> CountingClosures(EstateModel model, RecordEnvelope request,
+        IEnumerable<RecordEnvelope> candidates, Func<EstateModel, RecordEnvelope, RecordEnvelope, bool>? verify = null) =>
+        candidates.Where(record => verify?.Invoke(model, record, request) ?? model.RecordedCutCounts(record, request));
+
+    private static IEnumerable<RecordEnvelope> ClosureCandidates(EstateModel model, RecordEnvelope request)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(request);
@@ -34,9 +50,11 @@ public static class OperatorRequests
         RecordEnvelope first = StandingOutputs.FirstOf(model, request);
         bool standing = StandingOutputs.Of(first) is not null;
         bool instructionUpgrade = InstructionReviewUpgrade.IsRequest(first);
-        return model.CountingRecords.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
+        IEnumerable<RecordEnvelope> related = chain.Count == 1
+            ? model.About(chain[0], "observation").Concat(model.About(chain[0], "operator-request-close"))
+            : model.CountingRecords;
+        return related.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
             (r.Type == "operator-request-close" || r.Type == "observation" && EstateModel.BodyString(r, "kind") == "operator-request")
-            && model.RecordedCutCounts(r, request)
             && (!instructionUpgrade || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
                 && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r) && SignatureChecks.IsAuthentic(model, r)))
             && (!standing || (r.By != first.By && r.By != EstateModel.BodyString(first, "askedBy") && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r))));

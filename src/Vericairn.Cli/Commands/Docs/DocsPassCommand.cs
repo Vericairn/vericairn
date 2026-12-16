@@ -111,7 +111,7 @@ internal sealed class DocsPassCommand : Command
                     {
                         if (assignment.Ok) context.Output.WriteLine($"Assigned {selected.Count} documents to {to}: {workKey}.");
                         foreach (RecordWritten written in assignment.Written) context.Output.WriteLine($"recorded {written.Id} at {written.Hash}");
-                        if (assignment.Problem is not null) CommandContext.WriteRuntime(context.Error, assignment.Problem.Message);
+                        if (assignment.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     }
                 }
                 return assignment is null || assignment.Ok ? Clean : Failed;

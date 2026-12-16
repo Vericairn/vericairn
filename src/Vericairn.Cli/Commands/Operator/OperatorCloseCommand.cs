@@ -121,7 +121,7 @@ internal sealed class OperatorCloseCommand : Command
                     {
                         foreach (RecordWritten receipt in response.Written) context.Output.WriteLine($"Accepted: {receipt.Id} at {receipt.Hash}");
                         // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
-                        if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
+                        if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     }
                     // From 0.9.7 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Problem?.Code == "conflict" && response.Written.Count == 0)
@@ -132,7 +132,7 @@ internal sealed class OperatorCloseCommand : Command
                 int Refused(Problem problem, bool fromRuntime = false)
                 {
                     if (parse.GetValue(context.JsonOption)) WriteJson(new OperatorCloseResponse([], problem));
-                    else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
+                    else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
                     return CommandContext.HasErrors;
                 }

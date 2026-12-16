@@ -87,7 +87,7 @@ internal sealed class OperatorAnswerCommand : Command
                     {
                         if (response.Act is not null) context.Output.WriteLine($"Act {response.Act}: {response.Written.Count} {(response.Written.Count == 1 ? "decision" : "decisions")}");
                         foreach (RecordWritten receipt in response.Written) context.Output.WriteLine($"Decided: {receipt.Id} at {receipt.Hash}");
-                        if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
+                        if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     }
 
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
@@ -96,7 +96,7 @@ internal sealed class OperatorAnswerCommand : Command
                 int Refused(Problem problem, bool fromRuntime = false)
                 {
                     if (parse.GetValue(context.JsonOption)) WriteJson(new OperatorAnswerResponse(null, [], problem));
-                    else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
+                    else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
                     return CommandContext.HasErrors;
                 }

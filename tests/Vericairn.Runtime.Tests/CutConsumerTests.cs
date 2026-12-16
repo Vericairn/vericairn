@@ -12,6 +12,7 @@ using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
+using RequestData = Vericairn.Records.Tests.OperatorRequestTests;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -160,24 +161,70 @@ public sealed class CutConsumerTests
         }
     }
 
-    [Fact]
-    public void AnUnobservedRenderedClosureLeavesItsRequestWaitingOnThisRuntime()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void OnlyACountingHistoricalClosurePreventsAPersonFromClosingTheRequest(bool oldCloseCounts, bool exposedRequest)
     {
         using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
-        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave");
-        string by = fixture.Estate.OperatorId;
-        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
-        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by,
-            PolicyFixture.Element(ExposureStopFixture.Request(fixture.Estate)), Subject(order))));
-        RecordEnvelope request = fixture.Estate.Load().ById[opened.Id];
-        SetAfterAdmission(fixture);
-        fixture.Estate.Add("operator-request-close", by, new JsonObject
+        string person = RunEstate.Ok(fixture.Service.NewRecord(new("principal", fixture.Estate.OperatorId, PolicyFixture.Element(new JsonObject
         {
-            ["outcome"] = "done", ["renderedHash"] = UnverifiedRendering,
-        }.ToJsonString(), request.Reference, signer: signer);
+            ["kind"] = "human", ["name"] = "Fixture request recipient", ["roles"] = new JsonArray("operator"),
+        })))).Id;
+        using var signer = new RunExposureJourneyTests.PresenceDevice(fixture, "macos", "macos-secure-enclave", person);
+        string builder = fixture.Estate.BuilderId;
+        string home = fixture.Service.Session.Home;
+        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
+        var builderSigner = new StoreSigner(new FileKeyStore(home), fixture.BuilderDevice);
 
-        Assert.Contains(request.Id, fixture.Service.OperatorRequests(by).Text, StringComparison.Ordinal);
-        Assert.Empty(OperatorRequests.Closures(fixture.Service.Session.Load(), request));
+        SetAfterAdmission(fixture);
+        JsonObject body = RequestData.Body(fixture.Estate);
+        body["to"] = person;
+        RecordEnvelope request = fixture.Estate.Add("operator-request", builder, body.ToJsonString(), order.Reference, signer: builderSigner);
+        if (exposedRequest)
+        {
+            var evidence = new ExposureOrigins.Evidence("unlaunched session of " + builder, Holds: true, Reads: true, Unknown: true);
+            ExposureWriteReceipts.Remember(home, fixture.Service.Session.Manifest.Estate, request, new(request.AtTime.UtcTicks, [], [evidence]));
+        }
+
+        JsonObject words = RequestData.Words(fixture.Estate);
+        words["by"] = person;
+        JsonObject oldBody = new() { ["outcome"] = "done", ["operatorWords"] = words };
+        if (!oldCloseCounts && !exposedRequest) oldBody["renderedHash"] = UnverifiedRendering;
+        RecordEnvelope oldClose = fixture.Estate.Add("operator-request-close", builder, oldBody.ToJsonString(), request.Reference, signer: builderSigner);
+
+        EstateModel before = fixture.Service.Session.Load();
+        Assert.True(SignatureChecks.IsAuthentic(before, oldClose));
+        Assert.Equal(oldCloseCounts ? 0 : 1, fixture.Service.OperatorRequests(person).Json.GetProperty("waiting").GetInt32());
+        var close = new NewRecordRequest("operator-request-close", person,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "done" }), Subject(request))
+        {
+            At = RecordParser.FormatTimestamp(oldClose.AtTime.AddSeconds(1)),
+        };
+
+        WriteOutcome written = signer.Submit(fixture, close);
+        if (!oldCloseCounts)
+            Assert.True(written.Ok, written.Problem?.Message + " " + string.Join(" ", written.Problem?.Findings ?? []));
+
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(0, fixture.Service.OperatorRequests(person).Json.GetProperty("waiting").GetInt32());
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+        RecordEnvelope counting = Assert.Single(OperatorRequests.Closures(after, request));
+        if (oldCloseCounts)
+        {
+            Assert.False(written.Ok);
+            Assert.Contains(written.Problem!.Findings, finding => finding.Code == "operator-request.closed");
+            Assert.Equal(oldClose.Reference, counting.Reference);
+        }
+        else
+        {
+            Assert.Equal(written.Written!.Id, counting.Id);
+            Assert.Equal(request.Reference, counting.Subject);
+            Assert.True(SignatureChecks.IsAuthentic(after, counting));
+            Assert.NotNull(EstateModel.BodyString(counting, "renderedHash"));
+            Assert.Equal(oldClose.Reference, after.ById[oldClose.Id].Reference);
+        }
     }
 
     [Fact]

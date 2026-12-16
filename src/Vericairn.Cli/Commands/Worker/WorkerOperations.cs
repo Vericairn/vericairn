@@ -228,6 +228,7 @@ internal sealed class WorkerOperations(CommandContext context)
         {
             context.Output.WriteLine($"run {response.Run}  {response.Status}");
             context.Output.WriteLine("  " + response.Message);
+            context.ReportRuntimeFindings(response.Problem);
         }
         // A refused or unresolved settlement fails the command, as a refused stop does.
         return response.Ok ? Clean : Failed;

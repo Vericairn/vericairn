@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using System.Text.Json;
 using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Tests;
@@ -103,6 +105,43 @@ public sealed class OperatorActCommandTests
         Assert.Equal(2, Run(f, "--ready", "--skip", "close:STEP-1", "--by", f.Estate.OperatorId).Code);
         Assert.Equal(2, Run(f, "--ready", "--dismiss", "close:STEP-1", "--by", f.Estate.OperatorId).Code);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
+    }
+
+    [Fact]
+    public void ARefusedMultiRecordActPrintsEveryFinding()
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope first = OperatorActTests.Request(f, "action");
+        RecordEnvelope second = OperatorActTests.Request(f, "action");
+        string listing = Save(f);
+        Finding[] expected = [];
+        f.Api.BeforeValidatingRecords = records => expected = [.. records.SelectMany(record =>
+            EstateChecks.Content(record.RelativePath, record.Bytes)).Where(finding => finding.Severity == Severity.Error)];
+
+        // Each otherwise valid dismissal carries a synthetic machine path, checked when the entire batch is judged.
+        string localPath = string.Join('/', "", "Users", "example", "notes");
+        string[] inputs = ["--ready", "--by", f.Estate.OperatorId, "--from", listing,
+            "--dismiss", $"request:{first.Id}=See {localPath}/first.", "--dismiss", $"request:{second.Id}=See {localPath}/second."];
+
+        CliHarness.Outcome json = Run(f, [.. inputs, "--json"]);
+        Assert.Equal(CommandContext.HasErrors, json.Code);
+        Assert.Empty(json.Json.GetProperty("written").EnumerateArray());
+        Assert.Equal(2, expected.Length);
+        Assert.All(expected, finding => Assert.Equal("portability.absolute-path", finding.Code));
+        JsonElement problem = json.Json.GetProperty("problem");
+        Assert.Equal("rejected", problem.GetProperty("code").GetString());
+        Assert.Equal(expected.OrderBy(finding => finding.Location, StringComparer.Ordinal)
+                .Select(finding => new FindingDto("error", finding.Code, finding.Location, finding.Message)),
+            problem.GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+
+        CliHarness.Outcome human = Run(f, inputs);
+        Assert.Equal(CommandContext.HasErrors, human.Code);
+        Assert.Contains("2 errors", CliHarness.Unfold(human.Err), StringComparison.Ordinal);
+        Assert.Equal(2, expected.Length);
+        foreach (Finding finding in expected)
+            Assert.Contains($"ERROR {finding.Code} {finding.Location}: {finding.Message}", human.Out, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
     }
 
     // The listing the operator read, saved as operator act --ready --json writes it.

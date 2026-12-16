@@ -352,7 +352,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return ReportFindings(new FindingsResponse("rejected", problem.Findings.Count(f => f.Severity == "error"), problem.Findings.Count(f => f.Severity == "warning"), problem.Findings), json);
         }
 
-        if (json && problem.Code == "presence-required")
+        if (!json) ReportRuntimeFindings(problem);
+        else if (problem.Code == "presence-required" || problem.Findings.Count > 0)
             Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
 
         return runtimeProblem ? Runtime(problem.Message) : Fail(problem.Message);
@@ -393,7 +394,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         {
             foreach (FindingDto finding in findings.Findings)
             {
-                Output.WriteLine($"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}");
+                Output.WriteLine(FindingText(finding));
             }
 
             Output.WriteLine($"{findings.Summary}: {findings.Errors} errors, {findings.Warnings} warnings");
@@ -403,6 +404,22 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
 
         return findings.Errors > 0 ? HasErrors : Clean;
     }
+
+    /// <summary>Prints a batch refusal's summary and every finding, marked as text from the runtime.</summary>
+    internal void ReportRuntimeProblem(Problem problem)
+    {
+        WriteRuntime(Error, problem.Message);
+        ReportRuntimeFindings(problem);
+    }
+
+    internal void ReportRuntimeFindings(Problem? problem)
+    {
+        foreach (FindingDto finding in problem?.Findings ?? [])
+            Output.WriteLine(PresenceNoticeReader.RuntimeMarker + DisplayText.SingleLinePreservingSpaces(FindingText(finding)));
+    }
+
+    private static string FindingText(FindingDto finding) =>
+        $"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}";
 
     /// <summary>
     /// From 0.9.4 (CODE-80): the columns a writer's rows hold: the terminal's width when it writes to the console's own standard output or

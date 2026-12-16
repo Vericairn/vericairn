@@ -208,7 +208,7 @@ internal sealed class OperatorActCommand : Command
                         if (response.Act is not null) context.Output.WriteLine($"Act {response.Act}: {response.Written.Count} {(response.Written.Count == 1 ? "record" : "records")}");
                         foreach (OperatorActReceipt receipt in response.Written)
                             context.Output.WriteLine($"{(receipt.Choice == "dismiss" ? "Dismissed" : "Signed")}: {receipt.Item} as {receipt.Record.Id} at {receipt.Record.Hash}");
-                        if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
+                        if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     }
 
                     // From 0.9.7 (FIX-202): an item that changed since the listing was read is read again; the refusal says exactly how.
@@ -226,7 +226,7 @@ internal sealed class OperatorActCommand : Command
                 int Refused(Problem problem, bool fromRuntime = false)
                 {
                     if (json) WriteJson(new OperatorActResponse(null, [], problem));
-                    else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
+                    else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
                     return CommandContext.HasErrors;
                 }
