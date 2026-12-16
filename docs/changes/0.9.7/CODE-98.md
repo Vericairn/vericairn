@@ -9,21 +9,33 @@
 > hook requires `--keep-existing`. On Windows, Git checks `pre-push` first and
 > falls back to `pre-push.exe`. The installer can retain an executable regular
 > hook when the backup name is free. After the guard passes, it runs the
-> verified saved copy with Git's arguments and supplies its standard input
-> through a pipe. On Unix the guard executes a private verified snapshot on
-> the hooks filesystem and removes it when execution finishes. The snapshot
-> can run when the temporary directory is on a noexec mount and the hooks
-> filesystem allows execution. The hook sees the saved copy's path as its
-> own name. Adapt hooks that depend on their own name or location. Removing
-> the guard restores the original hook name and bytes.
+> verified saved copy with the arguments received by the shim and supplies
+> its standard input through a pipe. Git for Windows' shell parses those
+> arguments before the guard captures them.
+>
+> On Unix the guard stages the verified snapshot in the temporary directory
+> when it allows writing and execution, or in the hooks directory when the
+> temporary location is unusable. The push stops and doctor reports the
+> condition if neither location can hold an executable snapshot. The guard
+> creates and verifies an owner-only snapshot directory. Replacing the
+> snapshot after verification requires the same account, outside the guard's
+> protection just like editing the shim or launcher. Cleanup failure leaves
+> a diagnostic and preserves the hook's exit status. A later guard run or
+> doctor removes leftover directories it verifies as its own. Unix
+> installation refuses checkouts with group or wider Git sharing or
+> group-writable or world-writable Git administration or hooks directories.
+> Doctor reports that condition for known clones.
+>
+> The hook sees the saved copy's path as its own name. Adapt hooks that depend
+> on their own name or location. Removing the guard restores the original
+> hook name and bytes.
 >
 > The kept hook receives the exported environment captured at the shim's first
 > command. The snapshot stays in an anonymous pipe and process memory for that
 > invocation. On Unix, the guard passes the captured entries byte for byte at
 > process start.
-> Windows starts the hook with a native Unicode environment block. The guard
-> refuses case-distinct entries with different values when replay could change
-> a captured value. The hook
+> On Windows the guard supplies the captured entries as a Unicode environment
+> block, retaining case-distinct names and their values. The hook
 > receives the original presence and value of the Windows argument conversion
 > setting, including an empty value. The override applies only to the guard
 > launcher. Launcher and transport variables are excluded.
@@ -31,13 +43,18 @@
 > Shell startup can set `PWD` and `SHLVL` on macOS, and `PWD` on Linux with
 > `SHLVL` also set when `/bin/sh` is Bash. In Git for Windows, shell startup
 > can set `PWD`, `SHLVL`, and `TERM`, and the shell runtime can supply
-> `MSYSTEM`, `SYSTEMROOT`, and `WINDIR`. It can normalize `PATH`, `HOME`,
-> `LD_LIBRARY_PATH`, `TMPDIR`, `TMP`, and `TEMP`. The interpreter used to
-> start a kept Windows script can make the same startup changes. Its
-> `-c` dispatch also initializes `BASH_EXECUTION_STRING`.
+> `MSYSTEM`, `SYSTEMROOT`, and `WINDIR`. MSYS can convert path values in
+> `PATH`, `ORIGINAL_PATH`, `HOME`, `SHELL`, `LD_LIBRARY_PATH`, `TMPDIR`,
+> `TMP`, and `TEMP`. It can normalize the spelling of `COMMONPROGRAMFILES`,
+> `COMSPEC`, `MSYSTEM`, `PATH`, `PROGRAMFILES`, `SYSTEMDRIVE`,
+> `SYSTEMROOT`, `TEMP`, `TMP`, and `WINDIR` to uppercase. It can represent
+> a native drive directory entry named `=X:` as `!X:`. The interpreter
+> used to start a kept Windows script can make the same startup changes.
+> Its `-c` dispatch also initializes `BASH_EXECUTION_STRING`.
 >
-> For already exported shell-owned entries, dash also initializes `IFS`,
-> `OPTIND` and `PPID`. Bash can initialize or clear `BASH`, `BASHOPTS`,
+> Dash omits exported names that are invalid shell identifiers. For already
+> exported shell-owned entries, dash also initializes `IFS`, `OPTIND` and
+> `PPID`. Bash can initialize or clear `BASH`, `BASHOPTS`,
 > `BASH_VERSION`, `BASH_VERSINFO`, `BASH_SUBSHELL`, `BASH_COMMAND`, `BASH_EXECUTION_STRING`,
 > `COMP_WORDBREAKS`, `HISTCMD`, `IFS`, `LINENO`, `OLDPWD`, `OPTERR`,
 > `OPTIND`, `POSIXLY_CORRECT`, `PPID`, `PS1`, `PS2`, `RANDOM` and

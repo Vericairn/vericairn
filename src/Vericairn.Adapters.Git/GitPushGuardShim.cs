@@ -105,6 +105,8 @@ internal static class GitPushGuardShim
             // Capture with the first command. The only reader of this anonymous pipe is the
             // guard. On Windows, env is an MSYS process, so its snapshot includes empty entries
             // that MSYS would omit when starting a native executable.
+            // Write Git's arguments as separate NUL-delimited fields. They never cross the
+            // MSYS native command-line conversion used to start the guard launcher.
             string launcherConversion = OperatingSystem.IsWindows() ? WindowsConversion : string.Empty;
             string paths = OperatingSystem.IsWindows()
                 ? "shim=$(/usr/bin/cygpath -am -- \"$0\") || exit 1\n"

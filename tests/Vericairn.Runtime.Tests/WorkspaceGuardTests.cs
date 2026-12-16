@@ -70,6 +70,34 @@ public class WorkspaceGuardTests
     }
 
     [Fact]
+    public void UnixReusedPreparationRefusesASharedCheckout()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("This test exercises Unix checkout sharing.");
+            return;
+        }
+        using var run = new RunEstate();
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        PreparedWorkspace workspace = LegacyWorkspace(run, provider);
+        string administration = Path.Combine(workspace.Path, ".git");
+        string hooks = Path.Combine(administration, "hooks");
+        string config = Path.Combine(administration, "config");
+        byte[] original = File.ReadAllBytes(config);
+        UnixFileMode mode = File.GetUnixFileMode(hooks);
+        File.SetUnixFileMode(hooks, mode | UnixFileMode.GroupWrite);
+        try
+        {
+            ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() =>
+                provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path));
+            Assert.Contains("shares its Git administration", refusal.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(hooks, "pre-push")));
+            Assert.Equal(original, File.ReadAllBytes(config));
+        }
+        finally { File.SetUnixFileMode(hooks, mode); }
+    }
+
+    [Fact]
     public void WindowsReusedPreparationRefusesASuffixedIncumbent()
     {
         if (!OperatingSystem.IsWindows())

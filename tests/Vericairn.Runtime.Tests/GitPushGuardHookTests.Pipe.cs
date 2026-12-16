@@ -140,11 +140,15 @@ public sealed partial class GitPushGuardHookTests
         string repository = Path.Combine(root, "repository");
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         using GitPushGuardInput kept = GitPushGuardInput.Read(Console.OpenStandardInput(), cancellation);
+        if (Environment.GetEnvironmentVariable(ObserveArguments) == "fixture"
+            && kept.Native is GitPushGuardInput.WindowsInput arguments)
+            File.WriteAllBytes(Path.Combine(repository, LauncherArgumentObservation),
+                Encoding.UTF8.GetBytes(arguments.RemoteName + "\0" + kept.RemoteAddress + "\0"));
         ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, kept, root, "repository",
             cancellationToken: cancellation);
         File.WriteAllText(Path.Combine(root, "pipe-diagnostics"), PipeProbeFailure(result));
-        Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
         File.WriteAllText(Path.Combine(root, "output"), result.StandardOutput.ReplaceLineEndings("\n"));
+        Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
     }
 
     private static void InstallPipeProbe(RepositoryProgramProbe probe, GitPushGuardHooks.Location clone)
@@ -172,6 +176,12 @@ public sealed partial class GitPushGuardHookTests
             {
                 start.Environment["BASH_EXECUTION_STRING"] = "shell command fixture";
                 start.Environment["PS1"] = "shell prompt fixture";
+                start.Environment["ORIGINAL_PATH"] = @"C:\vericairn-fixture-a;C:\vericairn-fixture-b";
+                start.Environment["SHELL"] = @"C:\vericairn-fixture-shell.exe";
+                start.Environment.Remove("COMSPEC");
+                start.Environment["comspec"] = "command fixture";
+                start.Environment["fixture-invalid"] = "invalid identifier fixture";
+                start.Environment["vericairn_test_exact_case"] = "exact case fixture";
             }
         }
         start.ArgumentList.Add("hook");

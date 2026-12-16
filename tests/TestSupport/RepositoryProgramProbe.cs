@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.TestSupport;
 
@@ -30,7 +31,10 @@ internal sealed class RepositoryProgramProbe : IDisposable
     internal RepositoryProgramProbe(string kind, string? temporaryDirectory = null)
     {
         Kind = kind;
-        Root = Path.Combine(temporaryDirectory ?? Path.GetTempPath(), "vericairn-probe-" + Guid.NewGuid().ToString("N"));
+        string parent = temporaryDirectory ?? Path.GetTempPath();
+        // Keep the fixture checkout physical when the test deliberately gives the product an aliased TMPDIR.
+        if (!OperatingSystem.IsWindows()) parent = WorkspacePaths.Canonical(parent);
+        Root = Path.Combine(parent, "vericairn-probe-" + Guid.NewGuid().ToString("N"));
         Repository = Path.Combine(Root, "repository");
         Marker = Path.Combine(Root, "marker");
         Directory.CreateDirectory(Repository);

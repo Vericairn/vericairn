@@ -41,8 +41,6 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
         int snapshotStart = data.Length;
         Dictionary<string, string>? windowsEntries = OperatingSystem.IsWindows()
             ? new(StringComparer.Ordinal) : null;
-        Dictionary<string, string>? windowsValues = windowsEntries is null
-            ? null : new(StringComparer.OrdinalIgnoreCase);
         ReadOnlySpan<byte> entry;
         while (!(entry = Field(ref data, MaxEnvironmentBytes)).IsEmpty)
         {
@@ -53,11 +51,6 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
             if (equals <= 0) throw InvalidInput();
             string entryName = text[..equals];
             if (!windowsEntries.TryAdd(entryName, text)) throw InvalidInput();
-            // CreateProcess can make case-insensitive duplicate values equal. Retain both spellings
-            // when the values already agree, and fail closed if replay could change a captured value.
-            string value = text[(equals + 1)..];
-            if (!windowsValues!.TryAdd(entryName, value) && windowsValues[entryName] != value)
-                throw new ProviderRefusedException("guard.unavailable: Windows cannot replay case-distinct environment entries with different values.");
         }
 
         Span<byte> snapshot = buffer.GetBuffer().AsSpan(0, snapshotStart - data.Length);
@@ -79,6 +72,8 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
             native = new UnixInput(snapshot[..^1].ToArray(), [remote.ToArray(), addressBytes.ToArray()]);
         else
         {
+            // CreateProcessW takes a list of strings. Sort for Win32 without folding either
+            // the names or the values through ProcessStartInfo.Environment's dictionary.
             string nativeBlock = string.Join('\0', windowsEntries.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(e => e.Value)) + "\0\0";
             native = new WindowsInput(shell, nativeBlock, name);

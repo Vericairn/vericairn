@@ -76,19 +76,19 @@ internal sealed class ContainedProcess
     // The caller verifies the absolute executable path and owns the input handle until launch completes.
     // Unix snapshots carry argument and environment bytes directly to the native vectors.
     internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, SafeFileHandle input,
-        byte[] environment, byte[][] arguments)
+        byte[] environment, byte[][] arguments, SafeFileHandle? lease = null)
     {
         if (OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Unix program needs an absolute path.", nameof(info));
-        try { return StartUnix(info, info.FileName, input, environment: environment, arguments: arguments); }
+        try { return StartUnix(info, info.FileName, input, environment: environment, arguments: arguments, lease: lease); }
         catch (Win32Exception error) when (error.NativeErrorCode == 8) // ENOEXEC: Git retries a script without a shebang using sh.
         {
-            return StartUnix(info, "/bin/sh", input, info.FileName, environment, arguments);
+            return StartUnix(info, "/bin/sh", input, info.FileName, environment, arguments, lease);
         }
     }
 
     internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle inputPipe,
-        string environmentBlock, Func<string, string>? encodeArgument = null)
+        string environmentBlock)
     {
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Windows program needs an absolute path.", nameof(info));
@@ -96,7 +96,7 @@ internal sealed class ContainedProcess
         const uint fileTypePipe = 3;
         if (GetFileType(inputPipe) != fileTypePipe)
             throw new IOException("A verified Windows program needs a pipe for standard input.");
-        string command = string.Join(' ', new[] { Quote(info.FileName) }.Concat(info.ArgumentList.Select(encodeArgument ?? Quote)));
+        string command = string.Join(' ', new[] { Quote(info.FileName) }.Concat(info.ArgumentList.Select(Quote)));
         return StartWindows(info, info.FileName, command, inputPipe, environmentBlock);
     }
 
@@ -479,7 +479,7 @@ internal sealed class ContainedProcess
     // macOS and Linux's libc; there is no shell, fork of the managed runtime, or dependency on a setsid utility. The program is an
     // absolute path, so posix_spawnp searches no directory; it stays posix_spawnp so nothing else about the start changes.
     private static ContainedProcess StartUnix(ProcessStartInfo info, string program, SafeFileHandle? input = null, string? script = null,
-        byte[]? environment = null, byte[][]? arguments = null)
+        byte[]? environment = null, byte[][]? arguments = null, SafeFileHandle? lease = null)
     {
         VerifyUnixHost(Environment.ProcessId);
         byte[] signalAction = new byte[256];
@@ -517,6 +517,14 @@ internal sealed class ContainedProcess
                 Check(posix_spawn_file_actions_adddup2(actions, input.DangerousGetHandle().ToInt32(), 0));
             Redirect(output, 1);
             Redirect(error, 2);
+            if (lease is not null)
+            {
+                // Keep the snapshot lock through the hook and its interpreter even if the guard dies.
+                // Darwin has an explicit inherit action. Linux spawn's same-fd dup2 clears close-on-exec.
+                int descriptor = lease.DangerousGetHandle().ToInt32();
+                Check(OperatingSystem.IsMacOS() ? posix_spawn_file_actions_addinherit_np(actions, descriptor)
+                    : posix_spawn_file_actions_adddup2(actions, descriptor, descriptor));
+            }
             string[] command = script is null ? [program] : [program, script];
             IEnumerable<nint> suppliedArguments = arguments is null
                 ? info.ArgumentList.Select(Utf8)
@@ -827,6 +835,7 @@ internal sealed class ContainedProcess
     [DllImport("libc")] private static extern int posix_spawn_file_actions_init(nint actions);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_destroy(nint actions);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_adddup2(nint actions, int source, int target);
+    [DllImport("libc")] private static extern int posix_spawn_file_actions_addinherit_np(nint actions, int descriptor);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addclose(nint actions, int descriptor);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addopen(nint actions, int descriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addchdir_np(nint actions, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);

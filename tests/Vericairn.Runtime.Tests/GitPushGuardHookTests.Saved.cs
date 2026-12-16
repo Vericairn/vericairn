@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Runtime.Providers;
 using Vericairn.TestSupport;
@@ -171,45 +172,40 @@ public sealed partial class GitPushGuardHookTests
     }
 
     [Theory]
-    [InlineData("glob")]
-    [InlineData("noglob")]
-    public void WindowsSavedScriptCommandPreservesLiteralArguments(string glob)
+    [InlineData("bash")]
+    [InlineData("sh")]
+    public void WindowsScriptDispatchReadsArgumentFieldsBeforeTheUnchangedRefBytes(string interpreter)
     {
-        const string remoteName = """quoted ' "remote" and two \\ backslashes""";
-        const string address = """https://example.invalid/a folder/$literal*?q="quoted" \""";
-        const string script = "#!/bin/bash\nprintf '%s\\n' \"$@\"\n";
-        string expected = $"{remoteName}\n{address}\n";
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Hosted Windows covers the same dispatcher at its real Git boundary.");
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
-        string launcher = Path.Combine(probe.Root, "command");
-        Executable(launcher, "#!/bin/sh\nexit 0\n");
-        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
-        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
-        Executable(hook, script);
-        ProcessResult result;
-        if (OperatingSystem.IsWindows())
+        string hook = Path.Combine(probe.Repository, "saved ' [] hook");
+        string header = Path.Combine(probe.Repository, "input");
+        string reference = Path.Combine(probe.Repository, "observed-refs");
+        string remote = new string('p', 9000) + """ tail ' " & \\""";
+        const string address = """/fixture address/[match]?$literal""";
+        byte[] refs = [0, 255, 10, 13, 1, 128, 0];
+        byte[] arguments = Encoding.UTF8.GetBytes(remote + '\0' + address + '\0');
+        File.WriteAllBytes(header, [.. GitPushGuardHooks.WindowsSavedScriptHeader(hook, remote, address), .. refs]);
+        Executable(hook, "#!/bin/" + interpreter + "\n"
+            + "[ \"${REPLY-}\" = 'original reply fixture' ] || exit 51\n" + ObserveShellArguments
+            + "/bin/cat > observed-refs\n");
+        var start = new ProcessStartInfo("/bin/bash")
         {
-            GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
-            result = RunSavedFixture(probe, probe.Repository, hook, Path.Combine(probe.Repository, "README.md"),
-                remoteName, address, environment: ("MSYS", glob));
-        }
-        else
-        {
-            // Check the shell-language boundary on Unix. Hosted Windows also
-            // crosses MSYS startup and runs the verified saved entry above.
-            var start = new ProcessStartInfo("/bin/bash")
-            {
-                WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            RepositoryProgramProbe.Allowlist(start);
-            string command = GitPushGuardHooks.WindowsSavedScriptCommand(hook, remoteName, address);
-            Assert.DoesNotContain('"', command);
-            start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(command);
-            result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-        }
+            WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment["REPLY"] = "original reply fixture";
+        foreach (string argument in new[] { "-c", "/bin/cat \"$1\" | /bin/bash -c \"$2\"", "dispatch fixture",
+            header, GitPushGuardHooks.WindowsSavedScriptDispatch })
+            start.ArgumentList.Add(argument);
+
+        ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout,
+            cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(result));
-        Assert.Equal(expected, result.StandardOutput.ReplaceLineEndings("\n"));
+        Assert.True(arguments.SequenceEqual(File.ReadAllBytes(Path.Combine(probe.Repository, ArgumentObservation))),
+            "The dispatcher changed an inert argument.");
+        Assert.True(refs.SequenceEqual(File.ReadAllBytes(reference)), "The dispatcher changed the binary ref fixture.");
     }
 
     [Fact]

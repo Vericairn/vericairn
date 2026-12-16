@@ -31,6 +31,13 @@ public sealed partial class GitWorktreeWorkspaces
     private static void InstallWorkspaceGuard(string directory, byte[] guard)
     {
         Directory.CreateDirectory(Path.Combine(directory, WorkspaceHooksPath));
+        if (!OperatingSystem.IsWindows())
+        {
+            using OpenedDirectory workspace = OpenUnredirectedRoot(directory);
+            using OpenedDirectory administration = WorkspaceGitScope.OpenAdministration(workspace);
+            using OpenedDirectory hooks = administration.OpenDirectory("hooks");
+            GitPushGuardHooks.RequirePrivateWorkspace(directory, administration, hooks);
+        }
         GitPushGuardShim.Write(Path.Combine(directory, WorkspacePrePush), guard);
 
         // A local value takes precedence over the user's global hooks directory. Git evaluates this path
@@ -49,6 +56,11 @@ public sealed partial class GitWorktreeWorkspaces
         using OpenedDirectory git = WorkspaceGitScope.OpenAdministration(root);
         return GitPushGuardHooks.WithAdministrationLock(git, () =>
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                using OpenedDirectory? existingHooks = git.HasEntry("hooks") ? git.OpenDirectory("hooks") : null;
+                GitPushGuardHooks.RequirePrivateWorkspace(workspace, git, existingHooks);
+            }
             RecoverGuardLock(git);
             WorkspaceGuardState? installed = ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);
             if (installed?.Content == guardHash && installed.Administration == git.Identity) return installed;

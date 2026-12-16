@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -59,6 +60,53 @@ internal static partial class GitPushGuardHooks
         {
             throw new ProviderRefusedException("guard.unavailable: the checkout and its own Git administration could not be verified.", exception);
         }
+    }
+
+    private const string SharedUnixCheckout = "guard.unavailable: this Unix checkout shares its Git administration with other accounts. Use a private checkout for the pre-push guard.";
+
+    [UnsupportedOSPlatform("windows")]
+    private static bool IsSharedUnixCheckout(string root, OpenedDirectory administration, OpenedDirectory? hooks, GitHardening isolated)
+    {
+        const UnixFileMode shared = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
+        if ((administration.UnixPermissions().Mode & shared) != 0 || (hooks is not null && (hooks.UnixPermissions().Mode & shared) != 0))
+            return true;
+
+        ProcessStartInfo start = GitPushAdapter.Local(root, isolated,
+            ["config", "--local", "--includes", "--get", "core.sharedRepository"]);
+        foreach (string name in start.Environment.Keys.Where(name => !name.StartsWith("GIT_", StringComparison.Ordinal)
+            && name is not ("PATH" or "HOME" or "TMPDIR" or "LANG" or "LC_ALL" or "XDG_CONFIG_HOME")).ToArray())
+            start.Environment.Remove(name);
+        ProcessResult result = BoundedProcess.Run(start, TimeSpan.FromSeconds(10), HookLimit);
+        if (result is { Outcome: ProcessOutcome.Exited, ExitCode: 1, StandardOutput.Length: 0 }) return false;
+        if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
+            throw new ProviderRefusedException("guard.unavailable: Git could not establish whether this Unix checkout is shared.");
+        string setting = result.StandardOutput.Trim();
+        if (setting == "umask" || setting.ToLowerInvariant() is "false" or "no" or "off") return false;
+        // Git recognizes 0 as umask and 1 and 2 as group and all. Explicit octal modes
+        // ignore execute bits, and must give the owner both read and write access.
+        string octal = setting.TrimStart('+').TrimStart('0');
+        if (octal.Length == 0 && setting.Contains('0')) return false;
+        return octal is not [ '6' or '7', '0' or '1', '0' or '1' ];
+    }
+
+    internal static void RequirePrivateWorkspace(string root, OpenedDirectory administration, OpenedDirectory? hooks)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using GitHardening isolated = GitHardening.Create();
+        if (IsSharedUnixCheckout(root, administration, hooks, isolated)) throw new ProviderRefusedException(SharedUnixCheckout);
+    }
+
+    private static bool IsSharedClone(Location location, OpenedDirectory? hooks)
+    {
+        if (OperatingSystem.IsWindows()) return false;
+        using OpenedDirectory administration = OpenAdministration(location);
+        using GitHardening isolated = GitHardening.Create();
+        return IsSharedUnixCheckout(location.Root, administration, hooks, isolated);
+    }
+
+    private static void RequirePrivateClone(Location location, OpenedDirectory? hooks)
+    {
+        if (IsSharedClone(location, hooks)) throw new ProviderRefusedException(SharedUnixCheckout);
     }
 
     private static string CheckoutContaining(string path, bool refuseBare = false)

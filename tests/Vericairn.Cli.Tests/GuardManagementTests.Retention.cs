@@ -28,7 +28,7 @@ public sealed partial class GuardManagementTests
             return;
         }
         const string remote = "https://example.invalid/owner/widget.git";
-        const string remoteName = @"quoted ' remote & name with ""quotes"" and \\ inside*";
+        const string remoteName = "quoted ' remote & name with spaces*";
         const string argument = "/vericairn-fixture/a space/$literal";
         string estate = CliHarness.TempDirectory("guard-native-child");
         using var probe = GuardProbe();
@@ -54,9 +54,7 @@ public sealed partial class GuardManagementTests
                 printf 'name=<%s>\nremote=<%s> address=<%s>\nconversion-state=<%s>\n' "$0" "$1" "$2" "$conversion_state"
                 "$VERICAIRN_NATIVE_TEST_PROGRAM" -NoLogo -NoProfile -NonInteractive -File "$VERICAIRN_NATIVE_TEST_SCRIPT" "$VERICAIRN_NATIVE_TEST_ARGUMENT"
                 """;
-            // Match the installed shim's native-to-MSYS start in the direct
-            // control. The kept copy may select Bash when MSYS executes it.
-            File.WriteAllText(hook, "#!/bin/sh\n" + body + "\n");
+            File.WriteAllText(hook, "#!/bin/" + interpreter + "\n" + body + "\n");
             ProcessResult direct = Invoke();
             Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(direct));
             string[] original = direct.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
@@ -75,7 +73,11 @@ public sealed partial class GuardManagementTests
             string[] chained = saved.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.StartsWith("name=<", chained[0], StringComparison.Ordinal);
             Assert.Equal("pre-push.before-vericairn", Path.GetFileName(chained[0][6..^1]));
-            Assert.Equal(original[1], chained[1]);
+            string report = $"Direct hook: {NativeSavedHookProbe.DescribeHookResult(direct)}. Kept hook: "
+                + $"{NativeSavedHookProbe.DescribeHookResult(saved)}. Observation lengths: {original[1].Length}, {chained[1].Length}."
+                + $" Exact fixture observations: {original[1] == chained[1]}.";
+            TestContext.Current.TestOutputHelper?.WriteLine(report);
+            Assert.True(original[1] == chained[1], report);
 
             ProcessResult Invoke()
             {

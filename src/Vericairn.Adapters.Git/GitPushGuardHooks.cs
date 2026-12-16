@@ -22,6 +22,7 @@ internal static partial class GitPushGuardHooks
         string? registration = null) => Manage(location, () =>
     {
         using OpenedDirectory? hooks = OpenHooks(location);
+        RequirePrivateClone(location, hooks);
         RequireUnshadowed(location, hooks);
         if (hooks is not null)
         {
@@ -36,7 +37,11 @@ internal static partial class GitPushGuardHooks
         bool keepExisting, Action? publish = null, Action<string>? checkpoint = null, string? registration = null) => Manage(location, () =>
     {
         if (registration is not null && publish is null) throw new ArgumentNullException(nameof(publish));
-        using (OpenedDirectory? existing = OpenHooks(location)) RequireUnshadowed(location, existing);
+        using (OpenedDirectory? existing = OpenHooks(location))
+        {
+            RequirePrivateClone(location, existing);
+            RequireUnshadowed(location, existing);
+        }
         using OpenedDirectory hooks = OpenHooks(location, create: true)!;
         RequireUnshadowed(location, hooks);
         bool retrying = hooks.HasEntry(StagingName) || hooks.HasEntry(IntentName);
@@ -131,6 +136,7 @@ internal static partial class GitPushGuardHooks
             Finding Inspect()
             {
                 using OpenedDirectory? hooks = OpenHooks(location);
+                if (IsSharedClone(location, hooks)) return new("missing", SharedUnixCheckout);
                 if (!EffectiveHooks(location.Root, location, hooks)) return new("missing", Shadowed);
                 if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false, commandLine: commandLine);
                 HookFile? current = hooks is null ? null : ReadHook(hooks, Hook);
@@ -148,12 +154,15 @@ internal static partial class GitPushGuardHooks
                     return new("missing", "the pre-push hook belongs to another checkout, repository, or estate");
                 if (!RunnableCommand(commandLine)) return new("missing", "the current command line cannot run or reinstall the guard");
                 byte[] expected = ExpectedHook(hooks, location, estate, repository, binding, commandLine);
+                string? cleanup = !OperatingSystem.IsWindows() && binding.SavedHookIdentity is not null
+                    ? CheckUnixSnapshot(location, hooks) : null;
+                string suffix = cleanup is null ? string.Empty : ". " + cleanup;
                 if (CurrentHookDetail(current, expected) is not { } detail)
-                    return new("present", $"pre-push guard contract {Contract}");
+                    return new("present", $"pre-push guard contract {Contract}" + suffix);
                 if (!repair) return new("missing", detail);
 
                 Replace(hooks, location, current, expected, publish: null, checkpoint);
-                return new("present", $"repaired pre-push guard contract {Contract}");
+                return new("present", $"repaired pre-push guard contract {Contract}" + suffix);
             }
 
             return Manage(location, Inspect);
@@ -162,6 +171,10 @@ internal static partial class GitPushGuardHooks
         {
             return new("missing", "source enrollment was interrupted. If the original reservation is unavailable, have the operator "
                 + "verify the checkout and Git administration, the hook journal, the resource provenance, and the original consent before recovery.");
+        }
+        catch (ProviderRefusedException exception) when (exception.Message.StartsWith(SnapshotUnavailable, StringComparison.Ordinal))
+        {
+            return new("missing", exception.Message);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException or ArgumentException)
         {
@@ -178,12 +191,15 @@ internal static partial class GitPushGuardHooks
             if (parent.Identity != registeredIdentity) throw ChangedCheckout();
             VerifyCheckout(directory, parent);
             using OpenedDirectory? hooks = OpenHooks(parent);
+            RequirePrivateClone(parent, hooks);
             if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
             if (hooks is not null && ReadHook(hooks, Hook) is { Binding: { } binding } current
                 && Matches(binding, parent, estate, repository))
             {
                 if (!RunnableCommand(commandLine)) throw new ProviderRefusedException("The current command line cannot run the guard.");
                 byte[] expected = ExpectedHook(hooks, parent, estate, repository, binding, commandLine);
+                if (!OperatingSystem.IsWindows() && binding.SavedHookIdentity is not null)
+                    _ = CheckUnixSnapshot(parent, hooks);
                 if (CurrentHookDetail(current, expected) is not { } detail) return;
                 throw new ProviderRefusedException(detail);
             }
@@ -197,7 +213,7 @@ internal static partial class GitPushGuardHooks
 
     private static bool RunnableCommand(IReadOnlyList<string> commandLine)
         => commandLine.Count is 1 or 2 && CanExecutePath(commandLine[0])
-            && (commandLine.Count == 1 || File.Exists(commandLine[1]));
+            && (commandLine.Count == 1 || CanReadPath(commandLine[1]));
 
     private static byte[] ExpectedHook(OpenedDirectory hooks, Location location, string estate, string repository, Binding binding,
         IReadOnlyList<string> commandLine)

@@ -37,18 +37,66 @@ internal static class NativeSavedHookProbe
             return value != NULL && strcmp(value, expected) == 0;
         }
 
-        static int inspect_case_markers(void) {
+        static int inspect_arguments(int argc, char **argv) {
+            FILE *file = fopen(".fixture-hook-arguments", "wb");
+            if (file == NULL) return 57;
+            for (int i = 1; i < argc; ++i) {
+                size_t bytes = strlen(argv[i]) + 1;
+                if (fwrite(argv[i], 1, bytes, file) != bytes) {
+                    fclose(file);
+                    return 58;
+                }
+            }
+            return fclose(file) == 0 ? 0 : 59;
+        }
+
+        static int inspect_case_markers(const char *setting) {
             wchar_t *block = GetEnvironmentStringsW();
             if (block == NULL) return 49;
+            const wchar_t *lower_expected = strcmp(setting, "different") == 0
+                ? L"vericairn_test_case_marker=lower fixture" : L"vericairn_test_case_marker=upper fixture";
             int upper = 0, lower = 0;
             for (const wchar_t *entry = block; *entry != L'\0'; entry += wcslen(entry) + 1) {
                 if (wcscmp(entry, L"VERICAIRN_TEST_CASE_MARKER=upper fixture") == 0) upper = 1;
-                if (wcscmp(entry, L"vericairn_test_case_marker=upper fixture") == 0) lower = 1;
+                if (wcscmp(entry, lower_expected) == 0) lower = 1;
             }
             FreeEnvironmentStringsW(block);
-            if (!upper || !lower) return environment_failure("fixture-case-marker-mismatch");
-            puts("fixture-case-markers-match");
-            return 0;
+            printf("fixture-case-upper-matches=%d\nfixture-case-lower-matches=%d\n", upper, lower);
+            return upper && lower ? 0 : (upper ? 52 : lower ? 53 : 54);
+        }
+
+        static int start_case_markers(const char *setting) {
+            wchar_t module[32768];
+            DWORD length = GetModuleFileNameW(NULL, module, (DWORD)(sizeof(module) / sizeof(wchar_t)));
+            if (length == 0 || length == sizeof(module) / sizeof(wchar_t)) return 55;
+            wchar_t different_environment[] =
+                L"VERICAIRN_TEST_CASE_MARKER=upper fixture\0vericairn_test_case_marker=lower fixture\0";
+            wchar_t equal_environment[] =
+                L"VERICAIRN_TEST_CASE_MARKER=upper fixture\0vericairn_test_case_marker=upper fixture\0";
+            wchar_t different_command[] = L"fixture inspect-env different";
+            wchar_t equal_command[] = L"fixture inspect-env equal";
+            int different = strcmp(setting, "different") == 0;
+            STARTUPINFOW startup = { 0 };
+            PROCESS_INFORMATION process = { 0 };
+            startup.cb = sizeof(startup);
+            if (!CreateProcessW(module, different ? different_command : equal_command, NULL, NULL, FALSE,
+                    CREATE_UNICODE_ENVIRONMENT, different ? different_environment : equal_environment, NULL,
+                    &startup, &process)) {
+                printf("fixture-CreateProcessW-error=%lu\n", GetLastError());
+                return 56;
+            }
+            DWORD exit_code = 60;
+            if (WaitForSingleObject(process.hProcess, 10000) == WAIT_OBJECT_0)
+                GetExitCodeProcess(process.hProcess, &exit_code);
+            else {
+                TerminateProcess(process.hProcess, 60);
+                WaitForSingleObject(process.hProcess, 10000);
+            }
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            printf("fixture-case-upper-matches=%d\nfixture-case-lower-matches=%d\n",
+                exit_code == 0 || exit_code == 52, exit_code == 0 || exit_code == 53);
+            return (int)exit_code;
         }
         #endif
 
@@ -105,6 +153,9 @@ internal static class NativeSavedHookProbe
             const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
             if (marker == NULL || strcmp(marker, "pipe fixture") != 0)
                 return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+        #ifdef _WIN32
+            int original_path = 0, shell = 0, command = 0, invalid = 0, exact_case = 0;
+        #endif
             int conversion_present;
             int conversion_empty;
             int launcher_present;
@@ -116,6 +167,14 @@ internal static class NativeSavedHookProbe
             for (const wchar_t *entry = block; *entry != L'\0'; entry += wcslen(entry) + 1) {
                 const wchar_t *equals = wcschr(entry + (*entry == L'=' ? 1 : 0), L'=');
                 if (equals == NULL || equals == entry) continue;
+                if (wcscmp(entry, L"ORIGINAL_PATH=C:\\vericairn-fixture-a;C:\\vericairn-fixture-b") == 0) original_path = 1;
+                if (wcscmp(entry, L"ORIGINAL_PATH=/c/vericairn-fixture-a:/c/vericairn-fixture-b") == 0) original_path = 2;
+                if (wcscmp(entry, L"SHELL=C:\\vericairn-fixture-shell.exe") == 0) shell = 1;
+                if (wcscmp(entry, L"SHELL=/c/vericairn-fixture-shell.exe") == 0) shell = 2;
+                if (wcscmp(entry, L"comspec=command fixture") == 0) command = 1;
+                if (wcscmp(entry, L"COMSPEC=command fixture") == 0) command = 2;
+                if (wcscmp(entry, L"fixture-invalid=invalid identifier fixture") == 0) invalid = 1;
+                if (wcscmp(entry, L"vericairn_test_exact_case=exact case fixture") == 0) exact_case = 1;
                 int length = (int)(equals - entry);
                 if (CompareStringOrdinal(entry, length, L"MSYS2_ARG_CONV_EXCL", -1, TRUE) == CSTR_EQUAL) {
                     conversion_present = 1;
@@ -136,6 +195,13 @@ internal static class NativeSavedHookProbe
                 free(name);
             }
             FreeEnvironmentStringsW(block);
+            puts(original_path == 1 ? "fixture-original-path-native" : original_path == 2
+                ? "fixture-original-path-posix" : "fixture-original-path-other");
+            puts(shell == 1 ? "fixture-shell-native" : shell == 2 ? "fixture-shell-posix" : "fixture-shell-other");
+            puts(command == 1 ? "fixture-command-original" : command == 2
+                ? "fixture-command-normalized" : "fixture-command-other");
+            puts(invalid ? "fixture-invalid-present" : "fixture-invalid-absent");
+            puts(exact_case ? "fixture-case-exact" : "fixture-case-other");
             puts(marker_matches("BASH_EXECUTION_STRING", "shell command fixture")
                 ? "shell-command-marker" : "shell-command-startup");
             puts(marker_matches("PS1", "shell prompt fixture") ? "shell-prompt-marker" : "shell-prompt-startup");
@@ -144,6 +210,9 @@ internal static class NativeSavedHookProbe
             conversion_present = conversion != NULL;
             conversion_empty = conversion_present && *conversion == '\0';
             launcher_present = getenv("VERICAIRN_TEST_LAUNCHER_ONLY") != NULL;
+            const char *invalid = getenv("fixture-invalid");
+            puts(invalid && strcmp(invalid, "invalid identifier fixture") == 0
+                ? "fixture-invalid-present" : "fixture-invalid-absent");
             for (char **variable = environ; *variable != NULL; ++variable) {
                 const char *equals = strchr(*variable, '=');
                 if (equals != NULL) printf("%.*s\n", (int)(equals - *variable), *variable);
@@ -171,12 +240,17 @@ internal static class NativeSavedHookProbe
         #endif
 
         int main(int argc, char **argv) {
+        #ifdef _WIN32
+            if (marker_matches("VERICAIRN_TEST_OBSERVE_ARGUMENTS", "fixture"))
+                return inspect_arguments(argc, argv);
+        #endif
             if (argc != 3) return environment_failure("fixture-argv-count");
             if (strcmp(argv[1], "inspect-pipe") == 0) return inspect_input(argv[2], 1);
             if (strcmp(argv[1], "inspect-control") == 0) return inspect_input(argv[2], 0);
             if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2]);
         #ifdef _WIN32
-            if (strcmp(argv[1], "inspect-env") == 0) return inspect_case_markers();
+            if (strcmp(argv[1], "inspect-env") == 0) return inspect_case_markers(argv[2]);
+            if (strcmp(argv[1], "start-case-markers") == 0) return start_case_markers(argv[2]);
         #endif
         #ifndef _WIN32
             if (strcmp(argv[1], "inspect-opaque") == 0) {

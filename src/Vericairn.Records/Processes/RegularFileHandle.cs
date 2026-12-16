@@ -72,7 +72,18 @@ internal static partial class RegularFileHandle
     // The installed command may use a normal system symlink. Check the path's actual execute access.
     internal static bool CanExecutePath(string path)
         => Path.IsPathFullyQualified(path) && File.Exists(path)
-            && (OperatingSystem.IsWindows() || faccessat(-1, path, 1, 0) == 0); // An absolute path ignores the directory descriptor.
+            && (OperatingSystem.IsWindows() ? CanExecuteWindows(path) : faccessat(-1, path, 1, 0) == 0);
+
+    internal static bool CanReadPath(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) return false;
+        try
+        {
+            using SafeFileHandle file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
 
     // Case aliases are accepted only when the volume opens the very same file.
     internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
@@ -417,11 +428,12 @@ internal static partial class RegularFileHandle
             : UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock | flags.NoControllingTerminal;
     }
 
-    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1, bool followLinks = false)
+    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1,
+        bool followLinks = false, uint fileAccess = WindowsGenericRead)
     {
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
         SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(path),
-            directory ? 0x81u : 0x80000000u, directory ? 3u : fileShare, 0, 3,
+            directory ? 0x81u : fileAccess, directory ? 3u : fileShare, 0, 3,
             (followLinks ? 0u : openReparsePoint) | (directory ? backupSemantics : 0u), 0);
         string error = directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.";
         try

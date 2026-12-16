@@ -8,7 +8,8 @@ namespace Vericairn.Cli;
 internal sealed class SourcesCloneCommand : Command
 {
     public SourcesCloneCommand(CommandContext context)
-        : base("clone", "Register this machine's clone of an adopted repository, so that living documents in it can be read at a commit, and install its pre-push guard; the path is machine configuration, never a record.")
+        : base("clone", "Register this machine's clone of an adopted repository so its living documents can be read at a commit. "
+            + "Registration installs the pre-push guard and stores the path in machine configuration. On Unix installation refuses a shared Git checkout.")
     {
         var operations = new SourceOperations(context);
         var pathArgument = new Argument<string>("path") { Description = "Path of a git working tree on this machine; never recorded." };

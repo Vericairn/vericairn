@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -28,6 +29,7 @@ internal static partial class GitPushGuardHooks
             {
                 VerifyCheckout(directory, parent);
                 using OpenedDirectory? hooks = OpenHooks(parent);
+                RequirePrivateClone(parent, hooks);
                 if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
                 if (hooks is null || !SamePointer(hooks, Hook, path) || ReadHook(hooks, Hook) is not { Executable: true, Binding: { } binding } active
                     || !Matches(binding, parent, estate, repository) || PreviousHook(hooks, binding) is not { } previous)
@@ -50,7 +52,7 @@ internal static partial class GitPushGuardHooks
                         windows, afterVerification, cancellationToken);
                 }
 
-                return RunUnixSavedHook(saved, directory, parent.Hooks, hooks, input.Refs, (GitPushGuardInput.UnixInput)input.Native,
+                return RunUnixSavedHook(saved, directory, parent, hooks, input.Refs, (GitPushGuardInput.UnixInput)input.Native,
                     afterVerification, cancellationToken);
             });
         }
@@ -68,6 +70,7 @@ internal static partial class GitPushGuardHooks
         // dispatch the saved interpreter and retain its normal conversion when the script calls native tools.
         bool native = saved.ReadByte() == 'M' && saved.ReadByte() == 'Z';
         ProcessStartInfo start = SavedHookStart(native ? path : windows.Shell, directory);
+        byte[]? header = null;
         if (native)
         {
             start.ArgumentList.Add(windows.RemoteName);
@@ -76,65 +79,81 @@ internal static partial class GitPushGuardHooks
         else
         {
             start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(WindowsSavedScriptCommand(path.Replace('\\', '/'), windows.RemoteName, input.RemoteAddress));
+            start.ArgumentList.Add(WindowsSavedScriptDispatch);
+            header = WindowsSavedScriptHeader(path.Replace('\\', '/'), windows.RemoteName, input.RemoteAddress);
         }
         afterVerification?.Invoke();
         return RunSavedHookWithPipe(start, input.Refs,
-            (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, windows.EnvironmentBlock,
-                native ? null : argument => $"\"{argument}\""), cancellationToken);
+            (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, windows.EnvironmentBlock),
+            cancellationToken, header);
     }
 
-    // Git for Windows' MSYS startup removes a pair of outer quotes in either glob mode.
-    // Encode inner quotes and backslashes as octal escapes. Each backslash then starts
-    // an escape for the shell, never for the MSYS command-line parser.
-    internal static string WindowsSavedScriptCommand(string path, string remoteName, string remoteAddress) =>
-        $"exec {Word(path)} {Word(remoteName)} {Word(remoteAddress)}";
+    // Git for Windows' sh is Bash. On an unseekable pipe, read with a NUL delimiter
+    // consumes only the field, so the verified script then inherits the remaining ref bytes.
+    // Preserve a captured REPLY, since it may have been exported by the caller.
+    private const string WindowsSavedScript = """
+        set -- "${REPLY+x}" "${REPLY-}"
+        unset REPLY
+        while [ "$#" -lt 5 ]; do
+            IFS= read -r -d '' REPLY || exit 1
+            set -- "$@" "$REPLY"
+        done
+        if [ "$1" = x ]; then export REPLY="$2"; else unset REPLY; fi
+        shift 2
+        exec -- "$@"
+        """;
 
-    private static string Word(string argument) => "$'" + argument
+    // Only fixed program text crosses MSYS command-line parsing. Encode its inner quotes
+    // so both glob modes see one short -c word with no embedded Windows quotes.
+    internal static readonly string WindowsSavedScriptDispatch = "eval $'" + WindowsSavedScript
         .Replace("\\", "\\134", StringComparison.Ordinal)
         .Replace("'", "\\047", StringComparison.Ordinal)
-        .Replace("\"", "\\042", StringComparison.Ordinal) + "'";
+        .Replace("\"", "\\042", StringComparison.Ordinal)
+        .ReplaceLineEndings("\\012") + "'";
+
+    internal static byte[] WindowsSavedScriptHeader(string path, string remoteName, string remoteAddress) =>
+        Encoding.UTF8.GetBytes(path + '\0' + remoteName + '\0' + remoteAddress + '\0');
 
     [UnsupportedOSPlatform("windows")]
-    private static ProcessResult RunUnixSavedHook(FileStream saved, string directory, string hooksPath, OpenedDirectory hooks,
+    private static ProcessResult RunUnixSavedHook(FileStream saved, string directory, Location location, OpenedDirectory hooks,
         Stream input, GitPushGuardInput.UnixInput unix,
         Action? afterVerification, CancellationToken cancellationToken)
     {
-        // Use the hooks filesystem so a noexec temporary mount does not prevent execution.
-        string leaf = "vericairn-saved-hook-" + Guid.NewGuid().ToString("N");
-        string scratchPath = Path.Combine(hooksPath, leaf);
-        using OpenedDirectory temporary = hooks.CreatePrivateUnixDirectory(leaf);
-        string? identity = null;
+        using UnixSnapshot snapshot = OpenUnixSnapshot(location, hooks, out bool cleanupPending);
+        ProcessResult result;
         try
         {
             byte[] expected = SHA256.HashData(saved);
             saved.Position = 0;
-            using (var snapshot = new FileStream(temporary.CreateFile(Previous,
+            using (var output = new FileStream(snapshot.Directory.CreateFile(Previous,
                 UnixFileMode.UserRead | UnixFileMode.UserExecute, exactMode: true), FileAccess.Write))
             {
-                identity = Identity(snapshot.SafeFileHandle);
-                saved.CopyTo(snapshot);
-                snapshot.Flush(flushToDisk: true);
+                snapshot.SavedIdentity = Identity(output.SafeFileHandle);
+                saved.CopyTo(output);
+                output.Flush(flushToDisk: true);
             }
-            using var verified = new FileStream(temporary.OpenPinnedRead(Previous), FileAccess.Read);
-            ProcessStartInfo start = SavedHookStart(Path.Combine(scratchPath, Previous), directory);
+            using var verified = new FileStream(snapshot.Directory.OpenPinnedRead(Previous), FileAccess.Read);
+            ProcessStartInfo start = SavedHookStart(Path.Combine(snapshot.Path, Previous), directory);
             afterVerification?.Invoke();
-            if (!SameDirectory(hooks, hooksPath) || !SameDirectory(temporary, scratchPath)
-                || Identity(verified.SafeFileHandle) != identity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
+            // posix_spawn takes a path. The owner-only directory protects its entry after this byte and identity check.
+            if (!SameDirectory(snapshot.Parent, snapshot.ParentPath) || !SameDirectory(snapshot.Directory, snapshot.Path)
+                || !snapshot.Directory.IsPrivateUnixDirectory()
+                || Identity(verified.SafeFileHandle) != snapshot.SavedIdentity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
                 throw new ProviderRefusedException(RecoverOriginal);
-            RequireEntry(temporary, Previous, identity);
-            return RunSavedHookWithPipe(start, input,
-                (info, stdin) => ContainedProcess.StartVerifiedUnix(info, stdin, unix.Environment, unix.Arguments), cancellationToken);
+            RequireEntry(snapshot.Directory, Previous, snapshot.SavedIdentity!);
+            result = RunSavedHookWithPipe(start, input,
+                (info, stdin) => ContainedProcess.StartVerifiedUnix(info, stdin, unix.Environment, unix.Arguments,
+                    snapshot.Directory.UnixSnapshotLease), cancellationToken);
         }
-        finally
-        {
-            if (identity is not null) temporary.Remove(Previous, identity);
-            hooks.RemoveEmptyUnixDirectory(leaf, temporary.Identity);
-        }
+        finally { cleanupPending |= !snapshot.Remove(); }
+        if (!cleanupPending) return result;
+        string separator = result.StandardError.Length != 0 && !result.StandardError.EndsWith('\n') ? "\n" : string.Empty;
+        return result with { StandardError = result.StandardError + separator + CleanupWarning + "\n" };
     }
 
     private static ProcessResult RunSavedHookWithPipe(ProcessStartInfo start, Stream input,
-        Func<ProcessStartInfo, SafeFileHandle, ContainedProcess> launch, CancellationToken cancellationToken)
+        Func<ProcessStartInfo, SafeFileHandle, ContainedProcess> launch, CancellationToken cancellationToken,
+        byte[]? header = null)
     {
         using var pipe = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
         return BoundedProcess.Run(start, TimeSpan.FromMinutes(5), cancellationToken: cancellationToken,
@@ -146,25 +165,23 @@ internal static partial class GitPushGuardHooks
             feedInput: () =>
             {
                 pipe.DisposeLocalCopyOfClientHandle();
-                return Task.Factory.StartNew(() => Feed(input, pipe), CancellationToken.None,
+                return Task.Factory.StartNew(() => Feed(input, pipe, header), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             });
     }
 
-    private static void Feed(Stream source, Stream destination)
+    private static void Feed(Stream source, Stream destination, byte[]? header)
     {
         using (destination)
         {
-            byte[] buffer = new byte[8192];
-            int count;
-            while ((count = source.Read(buffer)) != 0)
+            try
             {
-                try { destination.Write(buffer.AsSpan(0, count)); }
-                catch (IOException)
-                {
-                    // A hook can finish without reading every ref. A closed read end is normal.
-                    break;
-                }
+                if (header is not null) destination.Write(header);
+                source.CopyTo(destination);
+            }
+            catch (IOException)
+            {
+                // A hook can finish without reading every ref. A closed read end is normal.
             }
         }
     }
