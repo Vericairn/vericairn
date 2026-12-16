@@ -751,8 +751,8 @@ public class ContinuousIntegrationTests
         Assert.Contains("        if: runner.os == 'macOS'\n", mac, StringComparison.Ordinal);
         string windows = Block(steps, "- name: Test, with Windows process cleanup", 6);
         Assert.Contains("        if: runner.os == 'Windows'\n", windows, StringComparison.Ordinal);
-        Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf(mac, StringComparison.Ordinal));
-        Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf(linux, StringComparison.Ordinal));
+        Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
+        Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf("- name: Test, with a secret service\n", StringComparison.Ordinal));
 
         if (file == "ci.yml")
         {
