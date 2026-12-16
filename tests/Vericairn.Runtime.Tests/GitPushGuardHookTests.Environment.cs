@@ -11,32 +11,26 @@ namespace Vericairn.Runtime.Tests;
 public sealed partial class GitPushGuardHookTests
 {
     private const string FirstCommandObserved = "first-command-observed";
+    private const string ExtraExport = "VERICAIRN_TEST_EXTRA_EXPORT";
     private const string OpaqueMarker = "VERICAIRN_TEST_OPAQUE_MARKER";
     private const string SetOpaqueMarker = """
         VERICAIRN_TEST_OPAQUE_MARKER=$(printf '\377q')
         export VERICAIRN_TEST_OPAQUE_MARKER
         exec /usr/bin/env -u SHLVL "$@"
         """;
-    private const string InspectShellEntry = """
-        [ "$VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT" = 'pipe fixture' ] || { printf '%s\n' VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT >&2; exit 51; }
-        [ "${VERICAIRN_TEST_LAUNCHER_ONLY+x}" != x ] || { printf '%s\n' VERICAIRN_TEST_LAUNCHER_ONLY >&2; exit 51; }
-        case "$2" in
-            empty) [ "${MSYS2_ARG_CONV_EXCL+x}" = x ] && [ -z "$MSYS2_ARG_CONV_EXCL" ] ;;
-            absent) [ "${MSYS2_ARG_CONV_EXCL+x}" != x ] ;;
-        esac || { printf '%s\n' MSYS2_ARG_CONV_EXCL >&2; exit 51; }
-        """;
-
-    private const string InspectMsysFirstCommand = """
-        exec /usr/bin/awk -v "conversion=$2" 'BEGIN {
-            if (ENVIRON["VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT"] != "pipe fixture") exit 51
-            if ("VERICAIRN_TEST_LAUNCHER_ONLY" in ENVIRON) exit 51
-            present = ("MSYS2_ARG_CONV_EXCL" in ENVIRON)
-            if (present != (conversion == "empty") || (present && ENVIRON["MSYS2_ARG_CONV_EXCL"] != "")) exit 51
-            for (name in ENVIRON) print name
-            if (ENVIRON["SHLVL"] == "17") print "shell-level-fixture"
-            else if (ENVIRON["SHLVL"] == "18") print "shell-level-next"
-            else print "shell-level-other"
-        }'
+    // Git for Windows ships an MSYS Perl. Query names and the fixture
+    // markers there so testing a shell's entry does not cross into Win32.
+    private const string InspectMsysEntry = """
+        exec /usr/bin/perl -e '
+            sub fail { print STDERR "$_[0]\n"; exit 51 }
+            fail("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT") unless
+                ($ENV{"VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT"} // "") eq "pipe fixture";
+            fail("VERICAIRN_TEST_LAUNCHER_ONLY") if exists $ENV{"VERICAIRN_TEST_LAUNCHER_ONLY"};
+            fail("MSYS2_ARG_CONV_EXCL") if
+                (exists $ENV{"MSYS2_ARG_CONV_EXCL"}) != ($ARGV[0] eq "empty") ||
+                (($ENV{"MSYS2_ARG_CONV_EXCL"} // "") ne "");
+            print "$_\n" for keys %ENV;
+        ' -- "$2"
         """;
 
     [Theory]
@@ -53,37 +47,42 @@ public sealed partial class GitPushGuardHookTests
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
         bool windows = OperatingSystem.IsWindows();
         bool native = interpreter == "native";
-        string executable = Path.Combine(probe.Root, "observe entry" + (windows && native ? ".exe" : ""));
-        string reference;
-        if (native)
-        {
-            NativeSavedHookProbe.Write(executable);
-            // Use an MSYS first command on Windows. Starting a native observer here
-            // would hide empty entries that the shim's MSYS capture preserves.
-            reference = windows ? InspectMsysFirstCommand : $"exec {QuotePipePath(executable)} \"$@\"";
-        }
-        else
-        {
-            Executable(executable, "#!/bin/" + interpreter + " -e\n" + ObserveScriptEntry() + "\n");
-            reference = $"exec {QuotePipePath(executable)} \"$@\"";
-        }
-
-        // The reference dispatches the observer on the input side of the first pipeline,
-        // where the installed shim captures. A script observes its entry with builtins
-        // before it starts any other interpreter or native helper.
-        Executable(hook, FirstPipeline(reference));
+        string nativePath = windows ? hook + ".exe" : hook;
+        string observer = Path.Combine(probe.Root, windows ? "observe entry.exe" : "observe entry");
+        NativeSavedHookProbe.Write(observer);
+        NativeSavedHookProbe.ConfigureHooksPath(probe, clone.Hooks);
+        string command = windows ? InspectMsysEntry : $"exec {QuotePipePath(observer)} \"$@\"";
         string setting = emptyConversion ? "empty" : "absent";
         string input = Path.Combine(probe.Root, "input");
         File.WriteAllText(input, "");
-        ProcessResult direct = RunGitPipeProbe(probe, "inspect-environment", setting, input, emptyConversion, seedShellLevel: true);
-        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
+
+        // First observe what Git gives an executable before shell startup. Then
+        // observe the first command at the same pipeline boundary as the shim.
+        File.Copy(observer, nativePath);
+        ProcessResult baseline = Invoke();
+        Assert.True(baseline is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(baseline));
+        File.Delete(nativePath);
+
+        Executable(hook, FirstPipeline(command));
+        ProcessResult entry = Invoke();
+        Assert.True(entry is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(entry));
+        Assert.Contains(FirstCommandObserved, EnvironmentNames(entry.StandardError));
+        Assert.Contains(ExtraExport, ExportNames(baseline.StandardError));
+        AssertEnvironmentNames(baseline.StandardError, entry.StandardError, allowStartup: true);
 
         File.Delete(hook);
-        File.Move(executable, windows && native ? hook + ".exe" : hook);
+        if (native) File.Move(observer, nativePath);
+        else Executable(hook, "#!/bin/" + interpreter + " -e\n" + command + "\n");
+
         InstallPipeProbe(probe, clone);
-        ProcessResult chained = RunGitPipeProbe(probe, "inspect-environment", setting, input, emptyConversion, seedShellLevel: true);
+        ProcessResult chained = Invoke();
         Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
-        AssertEnvironmentNames(direct.StandardError, File.ReadAllText(Path.Combine(probe.Root, "output")));
+        string output = File.ReadAllText(Path.Combine(probe.Root, "output"));
+        AssertEnvironmentNames(entry.StandardError, output, allowStartup: !native);
+        if (native && !windows)
+            Assert.Equal(ShellLevelMarker(entry.StandardError), ShellLevelMarker(output));
+
+        ProcessResult Invoke() => RunGitPipeProbe(probe, "inspect-environment", setting, input, emptyConversion, seedObservation: true);
     }
 
     [Fact]
@@ -151,40 +150,37 @@ public sealed partial class GitPushGuardHookTests
     private static string FirstPipeline(string command) => "#!/bin/sh\n{\n( " + command
         + $"\n) && printf '%s\\n' '{FirstCommandObserved}'\n}} | /bin/cat\n";
 
-    private static string ObserveScriptEntry()
-    {
-        // POSIX sh has no names-only export listing. Inspect fixture inputs and shell-owned
-        // names in that interpreter. Bash can list every export with a builtin.
-        var fixture = new ProcessStartInfo();
-        RepositoryProgramProbe.Allowlist(fixture);
-        IEnumerable<string> names = fixture.Environment.Keys.Concat(new[]
-        {
-            PipeChildRoot, PipeMarker, LauncherOnly, Conversion, "PWD", "OLDPWD", "SHLVL", "TERM", "MSYSTEM", "MSYS",
-            "SYSTEMROOT", "WINDIR", "LD_LIBRARY_PATH", "IFS", "OPTIND", "PPID", "GIT_PREFIX", "GIT_EXEC_PATH", "_",
-        }).Distinct(StringComparer.Ordinal);
-        string posix = string.Concat(names.Select(name => "    [ \"${" + name + "+x}\" != x ] || printf '%s\\n' " + name + "\n"));
-        return "if [ -n \"${BASH_VERSION-}\" ]; then\n    compgen -e\nelse\n" + posix + "fi\n" + InspectShellEntry + "\n" + """
-            case "${SHLVL-}" in
-                17) printf '%s\n' shell-level-fixture ;;
-                18) printf '%s\n' shell-level-next ;;
-                *) printf '%s\n' shell-level-other ;;
-            esac
-            """;
-    }
-
-    private static void AssertEnvironmentNames(string reference, string chained)
+    private static void AssertEnvironmentNames(string reference, string chained, bool allowStartup = false)
     {
         StringComparer comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        string[] referenceNames = EnvironmentNames(reference);
-        string[] chainedNames = EnvironmentNames(chained);
+        string[] referenceNames = ExportNames(reference);
+        string[] chainedNames = ExportNames(chained);
         Assert.Contains(PipeMarker, referenceNames, comparison);
-        Assert.Contains(FirstCommandObserved, referenceNames);
-        referenceNames = referenceNames.Where(name => name != FirstCommandObserved).ToArray();
-        string[] missing = referenceNames.Except(chainedNames, comparison).Order(comparison).ToArray();
-        string[] added = chainedNames.Except(referenceNames, comparison).Order(comparison).ToArray();
+        Assert.DoesNotContain(LauncherOnly, chainedNames, comparison);
+
+        string[] addedAtStartup = OperatingSystem.IsWindows()
+            ? ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR"]
+            : ["PWD", "SHLVL"];
+        string[] clearedAtStartup =
+        [
+            "BASH", "BASHOPTS", "BASH_VERSION", "BASH_VERSINFO", "BASH_SUBSHELL", "BASH_COMMAND",
+            "COMP_WORDBREAKS", "HISTCMD", "IFS", "LINENO", "OLDPWD", "OPTERR", "OPTIND",
+            "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
+        ];
+        string[] missing = referenceNames.Except(chainedNames, comparison)
+            .Except(allowStartup ? clearedAtStartup : [], comparison).Order(comparison).ToArray();
+        string[] added = chainedNames.Except(referenceNames, comparison)
+            .Except(allowStartup ? addedAtStartup : [], comparison).Order(comparison).ToArray();
         Assert.True(missing.Length == 0 && added.Length == 0,
             $"Missing names: {string.Join(", ", missing)}. Added names: {string.Join(", ", added)}.");
     }
+
+    private static string[] ExportNames(string output) => EnvironmentNames(output)
+        .Where(name => name != FirstCommandObserved && name != "opaque-marker-present"
+            && !name.StartsWith("shell-level-", StringComparison.Ordinal)).ToArray();
+
+    private static string? ShellLevelMarker(string output) => EnvironmentNames(output)
+        .SingleOrDefault(name => name.StartsWith("shell-level-", StringComparison.Ordinal));
 
     private static string[] EnvironmentNames(string output)
     {

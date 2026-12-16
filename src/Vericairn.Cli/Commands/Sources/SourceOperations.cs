@@ -150,7 +150,7 @@ internal sealed class SourceOperations(CommandContext context)
                     registration = previous;
                 }
 
-                RepositoryClones.KnownClone[] registered = GuardManagement.VerifiedRegistrations(api, recorded, original);
+                RepositoryClones.KnownClone[] registered = GuardManagement.VerifiedRegistrations(api, inventory, recorded, original, observation);
                 GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, registration, () =>
                 {
                     if (RepositoryClones.Find(estate, resource.Id) is null)

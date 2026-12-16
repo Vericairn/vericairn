@@ -69,26 +69,32 @@ internal static partial class GitPushGuardHooks
         // dispatch the saved interpreter and retain its normal conversion when the script calls native tools.
         bool native = saved.ReadByte() == 'M' && saved.ReadByte() == 'Z';
         ProcessStartInfo start = SavedHookStart(native ? path : windows.Shell, directory);
-        if (!native)
+        if (native)
+        {
+            start.ArgumentList.Add(windows.RemoteName);
+            start.ArgumentList.Add(input.RemoteAddress);
+        }
+        else
         {
             start.ArgumentList.Add("-c");
-            start.ArgumentList.Add("exec \"$0\" \"$@\"");
-            start.ArgumentList.Add(path.Replace('\\', '/'));
+            start.ArgumentList.Add(WindowsSavedScriptCommand(path.Replace('\\', '/'), windows.RemoteName, input.RemoteAddress));
         }
-        start.ArgumentList.Add(windows.RemoteName);
-        start.ArgumentList.Add(input.RemoteAddress);
         afterVerification?.Invoke();
         return RunSavedHookWithPipe(start, input.Refs,
             (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, windows.EnvironmentBlock,
-                native ? null : QuoteMsysArgument), cancellationToken);
+                native ? null : argument => $"\"{argument}\""), cancellationToken);
     }
 
-    // Git for Windows quotes MSYS arguments so the shell preserves interior backslashes as well as quotes.
-    internal static string QuoteMsysArgument(string argument)
-    {
-        string escaped = argument.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
-        return "\"" + escaped + "\"";
-    }
+    // Git for Windows' MSYS startup removes a pair of outer quotes in either glob mode.
+    // Encode inner quotes and backslashes as octal escapes. Each backslash then starts
+    // an escape for the shell, never for the MSYS command-line parser.
+    internal static string WindowsSavedScriptCommand(string path, string remoteName, string remoteAddress) =>
+        $"exec {Word(path)} {Word(remoteName)} {Word(remoteAddress)}";
+
+    private static string Word(string argument) => "$'" + argument
+        .Replace("\\", "\\134", StringComparison.Ordinal)
+        .Replace("'", "\\047", StringComparison.Ordinal)
+        .Replace("\"", "\\042", StringComparison.Ordinal) + "'";
 
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,
         Stream input, GitPushGuardInput.UnixInput unix,

@@ -33,7 +33,7 @@ internal sealed class GuardManagement(CommandContext context)
                     : "Several repository resources match this working tree. Specify a repository resource ID.");
             string current = matches[0].Id;
             string repository = Original(api, matches[0]);
-            RepositoryClones.KnownClone[] registered = VerifiedRegistrations(api, recorded, repository);
+            RepositoryClones.KnownClone[] registered = VerifiedRegistrations(api, inventory, recorded, repository, observation);
             string? registration = registered.FirstOrDefault(row => row.Repository == current)?.Repository
                 ?? registered.FirstOrDefault()?.Repository;
             if (registration is not null && registration != current)
@@ -56,9 +56,15 @@ internal sealed class GuardManagement(CommandContext context)
     internal static (GitPushGuardHooks.Location Location, RepositoryClones.KnownClone[] Recorded) LocateEnrollment(
         RepositoryClones.Inventory inventory, string path, Action? inspectUntracked = null)
     {
-        RepositoryClones.KnownClone[] recorded = RecordedClones(path, inventory.Known());
+        IReadOnlyList<RepositoryClones.KnownClone> known = inventory.Known();
+        RepositoryClones.KnownClone[] recorded = RecordedClones(path, known);
+        string selected = SystemAliases(recorded.FirstOrDefault()?.Path ?? path);
         GitPushGuardHooks.Location location;
-        try { location = GitPushGuardHooks.LocateExact(SystemAliases(recorded.FirstOrDefault()?.Path ?? path)); }
+        try
+        {
+            bool legacy = recorded.Any(row => row.Registered) && recorded.All(row => row.Identity is null);
+            location = legacy ? GitPushGuardHooks.LocateLegacyRegistration(selected) : GitPushGuardHooks.LocateExact(selected);
+        }
         catch (ProviderRefusedException exception)
         {
             if (recorded.Length != 0) throw StaleClone(exception);
@@ -66,18 +72,31 @@ internal sealed class GuardManagement(CommandContext context)
             inspectUntracked?.Invoke();
             throw;
         }
+        if (location.LegacyRegistration is not null)
+            recorded = [.. recorded, .. RecordedClones(location.Root, known)];
         if (recorded.Any(clone => clone.Identity is not null && clone.Identity != location.Identity)) throw StaleClone();
         return (location, recorded);
     }
 
-    internal static RepositoryClones.KnownClone[] VerifiedRegistrations(IEstateApi api, RepositoryClones.KnownClone[] recorded, string repository)
+    internal static RepositoryClones.KnownClone[] VerifiedRegistrations(IEstateApi api, RepositoryClones.Inventory inventory,
+        RepositoryClones.KnownClone[] recorded, string repository, RepositoryObservation observation)
     {
-        bool MatchesRepository(RepositoryClones.KnownClone clone) => api.Record(clone.Repository) is { Type: "resource" } row
-            && Original(api, row) == repository;
-        var matching = recorded.Where(MatchesRepository).ToArray();
-        if (recorded.Any(clone => clone.Identity is null && !matching.Contains(clone)))
-            throw new ProviderRefusedException("guard.unavailable: the recorded path has an unverified registration for another repository. Verify that registration before changing its guard.");
-        return matching.Where(clone => clone.Registered).ToArray();
+        var matching = new List<RepositoryClones.KnownClone>();
+        foreach (RepositoryClones.KnownClone clone in recorded)
+        {
+            bool unbound = (clone.Registered ? inventory.RegistrationIdentity(clone.Repository) : clone.Identity) is null;
+            if (api.Record(clone.Repository) is not { Type: "resource" } row || Original(api, row) != repository)
+            {
+                if (unbound)
+                    throw new ProviderRefusedException("guard.unavailable: the recorded path has an unverified registration for another repository. Verify that registration before changing its guard.");
+                continue;
+            }
+            if (unbound && !MatchesProvenance(ProviderRegistry.Current, row, observation))
+                throw new ProviderRefusedException($"guard.unavailable: the checkout does not match the recorded provenance of resource {row.Id}. "
+                    + "Verify the original checkout and its Git administration before changing this registration.");
+            if (clone.Registered) matching.Add(clone);
+        }
+        return matching.ToArray();
     }
 
     internal static void InstallGuard(RepositoryClones.Inventory inventory, string root, string repository, GitPushGuardHooks.Location location,
@@ -154,6 +173,11 @@ internal sealed class GuardManagement(CommandContext context)
         void Finish()
         {
             beforeInventoryWrite?.Invoke();
+            GitPushGuardHooks.Location current;
+            try { current = GitPushGuardHooks.LocateExact(SystemAliases(clonePath)); }
+            catch (ProviderRefusedException exception) { throw StaleClone(exception); }
+            if (current.Identity != location.Identity) throw StaleClone();
+            using var pinned = GitPushGuardHooks.PinCheckout(current);
             inventory.FinishRemoval(clonePath, selected);
         }
     }

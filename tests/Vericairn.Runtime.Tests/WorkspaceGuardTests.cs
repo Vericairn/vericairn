@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Vericairn.Protocol;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -10,6 +11,12 @@ namespace Vericairn.Runtime.Tests;
 
 public class WorkspaceGuardTests
 {
+    private const string UpgradeBranch = "work/upgrade-guard";
+    private const string UpgradeChildRoot = "VERICAIRN_TEST_WORKSPACE_GUARD_ROOT";
+    private const string UpgradeChildHome = "VERICAIRN_TEST_WORKSPACE_GUARD_HOME";
+    private const string UpgradeChildStep = "VERICAIRN_TEST_WORKSPACE_GUARD_STEP";
+    private const string UpgradeReady = "workspace-guard-ready";
+
     [Fact]
     public void GitRunsTheWorkspaceGuardDespiteTheGlobalHooksPath()
     {
@@ -26,6 +33,7 @@ public class WorkspaceGuardTests
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = workspace.Path,
         };
+        RepositoryProgramProbe.Allowlist(command);
         command.Environment["GIT_CONFIG_GLOBAL"] = config;
         const string address = "https://fixture.invalid/organization/repository.git";
         foreach (string argument in new[] { "hook", "run", "pre-push", "--", "origin", address }) command.ArgumentList.Add(argument);
@@ -58,6 +66,135 @@ public class WorkspaceGuardTests
         Assert.True(File.Exists(hook));
         Assert.Equal(".git/hooks", RunEstate.Git(workspace.Path, "config", "--local", "--get", "core.hooksPath"));
         Assert.Equal("preserve this work", File.ReadAllText(saved));
+    }
+
+    [Fact]
+    public void WindowsReusedPreparationRefusesASuffixedIncumbent()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Git for Windows selects the executable suffix when the extensionless hook is absent.");
+            return;
+        }
+
+        using var run = new RunEstate();
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        PreparedWorkspace workspace = LegacyWorkspace(run, provider);
+        string hooks = Path.Combine(workspace.Path, ".git", "hooks");
+        string executable = Path.Combine(hooks, "pre-push.exe");
+        NativeSavedHookProbe.Write(executable);
+        byte[] original = File.ReadAllBytes(executable);
+        string config = Path.Combine(workspace.Path, ".git", "config");
+        byte[] originalConfig = File.ReadAllBytes(config);
+
+        ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() =>
+            provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path));
+
+        Assert.Contains("pre-push.exe", refused.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(hooks, "pre-push")));
+        Assert.Equal(original, File.ReadAllBytes(executable));
+        Assert.Equal(originalConfig, File.ReadAllBytes(config));
+        Assert.Equal("preserve this work", File.ReadAllText(Path.Combine(workspace.Path, "uncommitted.txt")));
+    }
+
+    [Theory]
+    [InlineData("hook-published")]
+    [InlineData("config-published")]
+    public async Task KilledReusedPreparationCanRetryWithoutReplacingWorkspaceFiles(string step)
+    {
+        using var run = new RunEstate();
+        List<string> launcher = FakeHarness.ScopeCommand();
+        var provider = new GitWorktreeWorkspaces(launcher);
+        PreparedWorkspace workspace = LegacyWorkspace(run, provider);
+        string hooks = Path.Combine(workspace.Path, ".git", "hooks");
+        string config = Path.Combine(workspace.Path, ".git", "config");
+        string lockPath = config + ".lock";
+        byte[] before = File.ReadAllBytes(config);
+        File.WriteAllText(lockPath, "another Git operation");
+        Assert.Throws<ProviderRefusedException>(() => provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path));
+        Assert.Equal("another Git operation", File.ReadAllText(lockPath));
+        Assert.Equal(before, File.ReadAllBytes(config));
+        Assert.False(File.Exists(Path.Combine(hooks, "pre-push")));
+        File.Delete(lockPath);
+
+        var start = new ProcessStartInfo(launcher[0])
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment[UpgradeChildRoot] = run.Scratch;
+        start.Environment[UpgradeChildHome] = VericairnHome.Path();
+        start.Environment[UpgradeChildStep] = step;
+        foreach (string argument in launcher.Skip(1)) start.ArgumentList.Add(argument);
+        start.ArgumentList.Add("--filter-method");
+        start.ArgumentList.Add(typeof(WorkspaceGuardTests).FullName + "." + nameof(ReusedPreparationChild));
+
+        using Process child = Process.Start(start) ?? throw new InvalidOperationException("The preparation child did not start.");
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        Task output = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cancellation);
+        Task errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellation);
+        string ready = Path.Combine(run.Scratch, UpgradeReady);
+        try
+        {
+            var wait = Stopwatch.StartNew();
+            while (!File.Exists(ready) && !child.HasExited && wait.Elapsed < TimeSpan.FromSeconds(30))
+                await Task.Delay(50, cancellation);
+            Assert.True(File.Exists(ready) || child.HasExited, "The preparation child did not reach the selected checkpoint.");
+            Assert.False(child.HasExited, child.HasExited ? $"The preparation child exited with {child.ExitCode}." : string.Empty);
+            Assert.Equal(step, File.ReadAllText(ready));
+            Assert.True(File.Exists(lockPath));
+            Assert.True(File.Exists(Path.Combine(hooks, "pre-push")));
+            Assert.Equal(step == "hook-published", before.AsSpan().SequenceEqual(File.ReadAllBytes(config)));
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            Assert.True(child.WaitForExit(10_000));
+            await Task.WhenAll(output, errors).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        }
+
+        PreparedWorkspace reused = provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path);
+
+        Assert.True(reused.Reused);
+        Assert.Equal(workspace.Commit, reused.Commit);
+        Assert.False(File.Exists(lockPath));
+        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(config)!, ".vericairn-guard-*"));
+        Assert.True(File.Exists(Path.Combine(hooks, "pre-push")));
+        Assert.Equal(".git/hooks", WorkspaceGitCommand.Require(workspace.Path, "config", "--local", "--get", "core.hooksPath"));
+        Assert.Equal("preserve this work", File.ReadAllText(Path.Combine(workspace.Path, "uncommitted.txt")));
+    }
+
+    [Fact]
+    public void ReusedPreparationChild()
+    {
+        if (Environment.GetEnvironmentVariable(UpgradeChildRoot) is not { } root) return;
+        string step = Environment.GetEnvironmentVariable(UpgradeChildStep)!;
+        string home = Environment.GetEnvironmentVariable(UpgradeChildHome)!;
+        Func<string?>? original = VericairnHome.Scope;
+        VericairnHome.Scope = () => home;
+        try
+        {
+            var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand(), guardCheckpoint: reached =>
+            {
+                if (reached != step) return;
+                string ready = Path.Combine(root, UpgradeReady);
+                File.WriteAllText(ready + ".tmp", reached);
+                File.Move(ready + ".tmp", ready);
+                Thread.Sleep(TimeSpan.FromSeconds(45));
+            });
+            provider.Prepare(Path.Combine(root, "widget"), UpgradeBranch, null, Path.Combine(root, "workspace"));
+            Assert.Fail("The parent must terminate the preparation child.");
+        }
+        finally { VericairnHome.Scope = original; }
+    }
+
+    private static PreparedWorkspace LegacyWorkspace(RunEstate run, GitWorktreeWorkspaces provider)
+    {
+        PreparedWorkspace workspace = provider.Prepare(run.Clone, UpgradeBranch, null, Path.Combine(run.Scratch, "workspace"));
+        File.Delete(Path.Combine(workspace.Path, ".git", "hooks", "pre-push"));
+        WorkspaceGitCommand.Require(workspace.Path, "config", "--local", "--unset", "core.hooksPath");
+        File.WriteAllText(Path.Combine(workspace.Path, "uncommitted.txt"), "preserve this work");
+        return workspace;
     }
 
     [Fact]

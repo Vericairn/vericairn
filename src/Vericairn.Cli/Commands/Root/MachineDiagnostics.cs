@@ -242,7 +242,8 @@ internal sealed class MachineDiagnostics(CommandContext context)
         ? new("unavailable", "the clone inventory has conflicting checkout identities")
         : new(Directory.Exists(path) ? "missing" : "unavailable",
             "the clone inventory has no verified checkout identity. Re-enroll the recorded path with "
-            + (registered ? $"vericairn sources clone <recorded-path> --resource {resource}." :
+            + (registered ? GuardManagement.SourceEnrollmentCommand(resource, keepExisting: false)
+                + ". If the recorded path is inside the checkout, use that path to verify and register its containing root." :
                 $"vericairn changes guard --install <recorded-path> --repository {resource}."));
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)

@@ -100,6 +100,34 @@ public sealed partial class GuardManagementTests
         finally { CliHarness.Delete(estate); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HistoricalPathOnlyRegistrationRequiresItsOwnProvenance(bool sources)
+    {
+        string estate = CliHarness.TempDirectory("guard-history-provenance");
+        using var probe = GuardProbe();
+        try
+        {
+            string original = Adopt(estate, probe.Repository);
+            string historical = ReviseSourceResource(estate, probe.Root, original, wrongProvenance: true);
+            string current = ReviseSourceResource(estate, probe.Root, historical, restoreFrom: original);
+            string estateId = EstateId(estate);
+            RepositoryClones.Register(estateId, historical, probe.Repository);
+            RepositoryClones.Register(estateId, current, probe.Repository);
+            string inventory = EstateLocations.ClonesPath(estateId);
+            byte[] before = File.ReadAllBytes(inventory);
+
+            string[] command = LegacyEnrollment(sources, estate, probe.Repository, current);
+            CliHarness.Outcome refused = CliHarness.Run(command);
+            Assert.Equal(2, refused.Code);
+            Assert.Contains($"recorded provenance of resource {historical}", CliHarness.Unfold(refused.Err), StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(inventory));
+            Assert.False(File.Exists(Hook(probe.Repository)));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
     [Fact]
     public void SupersededSourceEnrollmentWithoutItsReservationNamesVerifiedRecovery()
     {

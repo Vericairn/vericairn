@@ -30,12 +30,16 @@ public sealed partial class GitPushGuardHookTests
         string input = Path.Combine(probe.Repository, "README.md");
         Executable(launcher, "#!/bin/sh\nexit 61\n");
         NativeSavedHookProbe.Write(executable);
+        NativeSavedHookProbe.ConfigureHooksPath(probe, clone.Hooks);
         byte[] original = File.ReadAllBytes(executable);
 
         InterruptReplacement(probe, repair: false, step, () =>
         {
             ProcessResult active = Hook(probe.Repository, input);
-            Assert.Equal(step == "preserved" ? 0 : 61, active.ExitCode);
+            int expectedExit = step == "preserved" ? 0 : 61;
+            Assert.True(active is { Outcome: ProcessOutcome.Exited } && active.ExitCode == expectedExit,
+                NativeSavedHookProbe.DescribeHookResult(active));
+            Assert.Equal(step == "preserved", active.StandardError.Contains("remote=<origin>", StringComparison.Ordinal));
             Assert.Equal(step != "suffix-cleaned", File.Exists(executable));
             Assert.True(File.Exists(Path.Combine(clone.Hooks, Intent)));
         }, keepExisting: true);
@@ -50,6 +54,8 @@ public sealed partial class GitPushGuardHookTests
         Assert.False(File.Exists(hook));
         Assert.False(File.Exists(saved));
         Assert.Equal(original, File.ReadAllBytes(executable));
-        Assert.Equal(0, Hook(probe.Repository, input).ExitCode);
+        ProcessResult restored = Hook(probe.Repository, input);
+        Assert.True(restored is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(restored));
+        Assert.Contains("remote=<origin>", restored.StandardError, StringComparison.Ordinal);
     }
 }

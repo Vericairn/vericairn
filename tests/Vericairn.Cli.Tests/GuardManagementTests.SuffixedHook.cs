@@ -33,6 +33,7 @@ public sealed partial class GuardManagementTests
             string executable = hook + ".exe";
             string saved = hook + ".before-vericairn";
             NativeSavedHookProbe.Write(executable);
+            NativeSavedHookProbe.ConfigureHooksPath(probe, Path.GetDirectoryName(hook)!);
             byte[] original = File.ReadAllBytes(executable);
             AssertNativeRan(Invoke(remote));
 
@@ -52,7 +53,8 @@ public sealed partial class GuardManagementTests
             Assert.False(File.Exists(executable));
             Assert.Equal(original, File.ReadAllBytes(saved));
             ProcessResult refused = Invoke("https://example.invalid/owner/other.git");
-            Assert.NotEqual(0, refused.ExitCode);
+            Assert.True(refused is { Outcome: ProcessOutcome.Exited, ExitCode: not 0 },
+                NativeSavedHookProbe.DescribeHookResult(refused));
             Assert.Contains("guard.remote", refused.StandardError, StringComparison.Ordinal);
             Assert.DoesNotContain("remote=<origin>", refused.StandardError, StringComparison.Ordinal);
             AssertNativeRan(Invoke(remote));
@@ -79,8 +81,8 @@ public sealed partial class GuardManagementTests
 
             static void AssertNativeRan(ProcessResult result)
             {
-                Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, result.StandardError);
-                Assert.Contains(nativeOutput, result.StandardError, StringComparison.Ordinal);
+                Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(result));
+                Assert.True(result.StandardError.Contains(nativeOutput, StringComparison.Ordinal), "The native argument marker was absent.");
             }
         }
         finally { CliHarness.Delete(estate); }

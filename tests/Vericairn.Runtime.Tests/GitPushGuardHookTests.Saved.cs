@@ -171,11 +171,46 @@ public sealed partial class GitPushGuardHookTests
     }
 
     [Theory]
-    [InlineData(@"an interior \\ pair", "\"an interior \\\\\\\\ pair\"")]
-    [InlineData(@"name\with ""quote""", "\"name\\\\with \\\"quote\\\"\"")]
-    [InlineData(@"interior\and trailing\", "\"interior\\\\and trailing\\\\\"")]
-    public void WindowsSavedScriptArgumentsUseGitMsysQuoting(string argument, string expected)
-        => Assert.Equal(expected, GitPushGuardHooks.QuoteMsysArgument(argument));
+    [InlineData("glob")]
+    [InlineData("noglob")]
+    public void WindowsSavedScriptCommandPreservesLiteralArguments(string glob)
+    {
+        const string remoteName = """quoted ' "remote" and two \\ backslashes""";
+        const string address = """https://example.invalid/a folder/$literal*?q="quoted" \""";
+        const string script = "#!/bin/bash\nprintf '%s\\n' \"$@\"\n";
+        string expected = $"{remoteName}\n{address}\n";
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = Path.Combine(probe.Root, "command");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        Executable(hook, script);
+        ProcessResult result;
+        if (OperatingSystem.IsWindows())
+        {
+            GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
+            result = RunSavedFixture(probe, probe.Repository, hook, Path.Combine(probe.Repository, "README.md"),
+                remoteName, address, environment: ("MSYS", glob));
+        }
+        else
+        {
+            // Check the shell-language boundary on Unix. Hosted Windows also
+            // crosses MSYS startup and runs the verified saved entry above.
+            var start = new ProcessStartInfo("/bin/bash")
+            {
+                WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            RepositoryProgramProbe.Allowlist(start);
+            string command = GitPushGuardHooks.WindowsSavedScriptCommand(hook, remoteName, address);
+            Assert.DoesNotContain('"', command);
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(command);
+            result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+        }
+        Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(result));
+        Assert.Equal(expected, result.StandardOutput.ReplaceLineEndings("\n"));
+    }
 
     [Fact]
     public async Task CancelingAWindowsSavedScriptEndsItsNativeChildAndReleasesTheHook()

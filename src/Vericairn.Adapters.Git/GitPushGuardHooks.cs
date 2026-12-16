@@ -65,17 +65,20 @@ internal static partial class GitPushGuardHooks
         Replace(hooks, location, current, shim, publish, checkpoint, registration, suffixed);
     });
 
+    // Git for Windows checks the extensionless entry first, then falls back to the executable suffix.
+    internal static string? IncumbentName(OpenedDirectory hooks)
+    {
+        if (hooks.HasEntry(Hook)) return Hook;
+        if (OperatingSystem.IsWindows() && hooks.HasEntry(HookWithExecutableSuffix)) return HookWithExecutableSuffix;
+        return null;
+    }
+
     private static HookFile? InstallationIncumbent(OpenedDirectory hooks, out bool suffixed)
     {
-        HookFile? current = ReadHook(hooks, Hook);
-        // Git for Windows checks the extensionless entry first, then falls back to the executable suffix.
-        if (current is null && OperatingSystem.IsWindows() && ReadHook(hooks, HookWithExecutableSuffix) is { } native)
-        {
-            suffixed = true;
-            return native with { Binding = null };
-        }
-        suffixed = false;
-        return current;
+        string? leaf = IncumbentName(hooks);
+        suffixed = leaf == HookWithExecutableSuffix;
+        HookFile? incumbent = leaf is null ? null : ReadHook(hooks, leaf);
+        return suffixed && incumbent is not null ? incumbent with { Binding = null } : incumbent;
     }
 
     private static (string? Identity, bool Suffixed) InstallationPrevious(OpenedDirectory hooks, Location location,
@@ -249,9 +252,12 @@ internal static partial class GitPushGuardHooks
 
     private static void Manage(Location location, Action action) => Manage(location, () => { action(); return true; });
 
-    private static T Manage<T>(Location location, Func<T> action)
+    private static T Manage<T>(Location location, Func<T> action) => WithAdministrationLock(location.AdministrationIdentity, action);
+
+    internal static T WithAdministrationLock<T>(string administrationIdentity, Func<T> action)
     {
-        using var held = new Mutex(false, "vericairn-guard-" + location.AdministrationIdentity);
+        string name = "vericairn-guard-" + administrationIdentity;
+        using var held = new Mutex(false, OperatingSystem.IsWindows() ? @"Global\" + name : name);
         try
         {
             if (!held.WaitOne(TimeSpan.FromSeconds(10)))

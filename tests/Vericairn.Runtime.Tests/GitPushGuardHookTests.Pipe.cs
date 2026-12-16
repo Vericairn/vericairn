@@ -28,6 +28,7 @@ public sealed partial class GitPushGuardHookTests
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
         string nativeHook = OperatingSystem.IsWindows() ? hook + ".exe" : hook;
         NativeSavedHookProbe.Write(nativeHook);
+        NativeSavedHookProbe.ConfigureHooksPath(probe, clone.Hooks);
 
         // Include CR, LF, NUL and non-UTF-8 bytes. More than a pipe buffer also exercises concurrent feeding and draining.
         byte[] payload = Enumerable.Range(0, 128 * 1024).Select(i => (byte)(i % 256)).ToArray();
@@ -35,8 +36,8 @@ public sealed partial class GitPushGuardHookTests
         File.WriteAllBytes(input, payload);
         string expected = $"address=<{PipeAddress}>\n" + Convert.ToHexString(payload);
         ProcessResult direct = RunGitPipeProbe(probe, "inspect-control", PipeAddress, input);
-        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, direct.Description);
-        Assert.Equal(expected, direct.StandardError.ReplaceLineEndings("\n"));
+        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
+        AssertPipeObservation(expected, direct.StandardError.ReplaceLineEndings("\n"));
 
         if (interpreter != "native")
         {
@@ -50,7 +51,13 @@ public sealed partial class GitPushGuardHookTests
         InstallPipeProbe(probe, clone);
         ProcessResult chained = RunGitPipeProbe(probe, "inspect-pipe", PipeAddress, input);
         Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
-        Assert.Equal(expected, File.ReadAllText(Path.Combine(probe.Root, "output")));
+        AssertPipeObservation(expected, File.ReadAllText(Path.Combine(probe.Root, "output")));
+    }
+
+    private static void AssertPipeObservation(string expected, string actual)
+    {
+        Assert.True(actual == expected,
+            $"Expected exact fixture argument and ref bytes, got {actual.Length} characters (expected {expected.Length}).");
     }
 
     [Fact]
@@ -79,11 +86,16 @@ public sealed partial class GitPushGuardHookTests
     }
 
     private static ProcessResult RunGitPipeProbe(RepositoryProgramProbe probe, string mode, string address,
-        string input, bool emptyConversion = false, bool seedShellLevel = false, bool opaqueMarker = false)
+        string input, bool emptyConversion = false, bool seedObservation = false, bool opaqueMarker = false)
     {
         ProcessStartInfo start = PipeProbeStart(probe, "git", opaqueMarker);
         if (emptyConversion) start.Environment[Conversion] = "";
-        if (seedShellLevel) start.Environment["SHLVL"] = "17";
+        if (seedObservation)
+        {
+            start.Environment["_"] = "observer fixture";
+            start.Environment["SHLVL"] = "17";
+            start.Environment[ExtraExport] = "extra export fixture";
+        }
         start.ArgumentList.Add("hook");
         start.ArgumentList.Add("run");
         start.ArgumentList.Add("--to-stdin=" + input);
@@ -112,9 +124,13 @@ public sealed partial class GitPushGuardHookTests
 
     private static string PipeProbeFailure(ProcessResult result)
     {
-        string variables = string.Join(", ", new[] { PipeMarker, Conversion, LauncherOnly, OpaqueMarker }
-            .Where(name => result.StandardError.Contains(name, StringComparison.Ordinal)));
-        return $"Kept hook returned {result.Outcome}/{result.ExitCode}. Reported variables: {variables}";
+        string markers = string.Join(", ", new[]
+        {
+            PipeMarker, Conversion, LauncherOnly, OpaqueMarker, FirstCommandObserved,
+            "fixture-argv-count", "fixture-stdin-not-pipe", "fixture-binary-mode-failed", "fixture-stdin-read-failed",
+        }.Where(name => result.StandardError.Contains(name, StringComparison.Ordinal)
+            || result.StandardOutput.Contains(name, StringComparison.Ordinal)));
+        return $"{NativeSavedHookProbe.DescribeHookResult(result)}. Reported markers: {markers}.";
     }
 
     private static string QuotePipePath(string path) => "'" + path.Replace('\\', '/').Replace("'", "'\\''", StringComparison.Ordinal) + "'";

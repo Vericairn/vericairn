@@ -160,6 +160,9 @@ public sealed partial class GuardManagementTests
                     UseShellExecute = false, WorkingDirectory = moved,
                     RedirectStandardOutput = true, RedirectStandardError = true,
                 };
+                RepositoryProgramProbe.Allowlist(start);
+                start.Environment[Vericairn.Records.Signing.VericairnHome.EnvironmentVariable] =
+                    Vericairn.Records.Signing.VericairnHome.Path();
                 foreach (string argument in new[] { "hook", "run", "pre-push", "--", "origin", address })
                     start.ArgumentList.Add(argument);
                 return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);

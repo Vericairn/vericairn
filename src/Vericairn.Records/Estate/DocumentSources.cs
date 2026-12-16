@@ -145,6 +145,10 @@ public static class RepositoryClones
 
         internal IReadOnlyList<KnownClone> Known() => RepositoryClones.Known(state);
 
+        // A guard reservation can supply the checkout identity reported by Known without binding
+        // an older registration. Enrollment must still verify that registration's provenance.
+        internal string? RegistrationIdentity(string resourceId) => RegisteredClone(state, resourceId)?.Identity;
+
         internal IReadOnlyList<KnownClone> RemovalRows() => Registered(state).Concat(Guarded(state)).ToArray();
 
         internal void Register(string resourceId, string clone, string guardRepository, string? identity,
@@ -154,6 +158,8 @@ public static class RepositoryClones
             ArgumentException.ThrowIfNullOrWhiteSpace(clone);
             string full = Path.GetFullPath(clone);
             RequireNoRemoval(full, identity, resourceId);
+            foreach (KnownClone row in verifiedRegistrations ?? [])
+                RequireNoRemoval(row.Path, identity, row.Repository);
             Update(next =>
             {
                 if (RegisteredClone(next, resourceId) is { } previous)
@@ -163,9 +169,13 @@ public static class RepositoryClones
                         AddGuard(next, guardRepository, previous.Path, previous.Identity);
                 }
                 identity ??= Guarded(next).FirstOrDefault(guard => guard.Repository == guardRepository && Paths.Equals(guard.Path, full))?.Identity;
-                // A verified same-root enrollment also binds any explicitly registered revision at that root.
+                // The caller verified every selected registration. Upgrade its identity and replace
+                // any legacy inside-tree path with the containing root in the same inventory write.
                 foreach (KnownClone row in verifiedRegistrations ?? [])
-                    SetRegisteredIdentity(next, row.Repository, row.Path, identity);
+                {
+                    next[row.Repository] = full;
+                    SetRegisteredIdentity(next, row.Repository, full, identity);
+                }
                 next[resourceId] = full;
                 SetRegisteredIdentity(next, resourceId, full, identity);
                 if (!retainPendingEnrollment) RemoveGuard(next, guardRepository, full);

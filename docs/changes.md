@@ -589,9 +589,11 @@ The clone's own hooks directory must be effective. Remove an overriding
 `core.hooksPath` before installing. A verified linked worktree shares its
 registered clone's guard when that clone's hooks directory is also effective
 for the worktree. If doctor reports a registration without a verified checkout
-identity, rerun `sources clone <recorded-path> --resource <resource-id>` at
-the recorded root. Enrollment verifies repository provenance and pins the
-checkout and Git administration before it updates the hook or the registration.
+identity, rerun `sources clone <recorded-path> --resource <resource-id>` using
+the recorded path. Enrollment can migrate an older path inside a checkout to
+its containing root. It verifies the working tree, its own Git administration,
+and each unbound row against its recorded resource revision before updating
+the hook or registration.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.

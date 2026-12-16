@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using Vericairn.Adapters.Git;
+using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Vericairn.TestSupport;
@@ -116,7 +117,11 @@ public sealed partial class GitPushGuardHookTests
         GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
         Assert.True(File.Exists(Path.Combine(hooks, GitPushGuardShim.Hook)));
 
-        SetEffectiveHooks(probe, probe.Repository, alias);
+        ConfigureEffectiveHooks(probe, probe.Repository, alias, "--local");
+        string reported = probe.Git("rev-parse", "--path-format=absolute", "--git-path", "hooks");
+        using (var expected = RegularFileHandle.OpenUnredirectedRoot(hooks, windowsRelativeEntries: true))
+        using (var effective = RegularFileHandle.OpenUnredirectedRoot(reported, windowsRelativeEntries: true))
+            Assert.Equal(expected.Identity, effective.Identity);
         location = GitPushGuardHooks.Locate(probe.Repository);
         GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
         Assert.Equal("present", GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [launcher],
@@ -177,8 +182,11 @@ public sealed partial class GitPushGuardHookTests
 
     private static void SetEffectiveHooks(RepositoryProgramProbe probe, string checkout, string path, string scope = "--local")
     {
-        probe.Git("-C", checkout, "config", scope, "core.hooksPath", path.Replace('\\', '/'));
+        ConfigureEffectiveHooks(probe, checkout, path, scope);
         string effective = probe.Git("-C", checkout, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
         Assert.Equal(Path.GetFileName(path), Path.GetFileName(effective));
     }
+
+    private static void ConfigureEffectiveHooks(RepositoryProgramProbe probe, string checkout, string path, string scope)
+        => probe.Git("-C", checkout, "config", scope, "core.hooksPath", path.Replace('\\', '/'));
 }

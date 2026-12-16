@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
@@ -37,68 +38,120 @@ public sealed partial class GitWorktreeWorkspaces
         WorkspaceGitCommand.Require(directory, "config", "--local", "core.hooksPath", WorkspaceHooksPath);
     }
 
-    private static void GuardReusedWorkspace(string workspace, AcquisitionGitView view, AcquisitionConfiguration settings, byte[] guard)
+    private const string WorkspaceConfig = "config";
+    private const string WorkspaceConfigLock = "config.lock";
+    private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    private WorkspaceGuardState? GuardReusedWorkspace(string workspace, AcquisitionGitView view,
+        AcquisitionConfiguration settings, byte[] guard, string guardHash)
     {
-        // A workspace prepared before the guard has no local hooks setting. Preserve its worktree
-        // and Git history. An altered configuration or a foreign hook needs a clean preparation.
-        if (settings.HooksPaths.Count > 0 || settings.NonWorkingLayout || view.WorktreeConfig is not null || settings.Findings.Any(IsRedirect))
-            throw StaleWorkspaceGuard();
-        using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: OperatingSystem.IsWindows());
-        using OpenedDirectory git = root.OpenDirectory(".git");
-        using OpenedDirectory hooks = git.OpenOrCreateDirectory("hooks", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        if (hooks.HasEntry(GitPushGuardShim.Hook) && !MatchesGuard(hooks, guard))
-            throw StaleWorkspaceGuard();
-
-        // Edit only the worker's isolated copy through Git's configuration parser.
-        string scratchConfig = Path.Combine(view.Directory, "workspace-guard-config");
-        File.WriteAllBytes(scratchConfig, view.Config);
-        WorkspaceGitCommand.Require(view.Directory, "config", "--file", scratchConfig, "--no-includes", "core.hooksPath", WorkspaceHooksPath);
-        byte[] updated = File.ReadAllBytes(scratchConfig);
-
-        const string config = "config";
-        const string locked = "config.lock";
-        bool ownsLock = false;
-        try
+        using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
+        using OpenedDirectory git = WorkspaceGitScope.OpenAdministration(root);
+        return GitPushGuardHooks.WithAdministrationLock(git.Identity, () =>
         {
-            using (var next = new FileStream(git.CreateFile(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite, exactMode: true), FileAccess.Write))
+            RecoverGuardLock(git);
+            WorkspaceGuardState? installed = ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);
+            if (installed?.Content == guardHash && installed.Administration == git.Identity) return installed;
+
+            // Preserve the legacy workspace and its history. Configuration redirects or a foreign hook require a clean preparation.
+            if (settings.HooksPaths.Count > 0 || settings.NonWorkingLayout || view.WorktreeConfig is not null || settings.Findings.Any(IsRedirect))
+                throw StaleWorkspaceGuard();
+            using OpenedDirectory hooks = git.OpenOrCreateDirectory("hooks", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            _ = NeedsWorkspaceHook(hooks, guard);
+            if (git.HasEntry(WorkspaceConfigLock))
+                throw new ProviderRefusedException("The workspace Git configuration is locked. Finish the other Git operation before retrying preparation.");
+
+            // Edit only the worker's isolated copy through Git's configuration parser.
+            string copy = Path.Combine(view.Directory, "workspace-guard-config");
+            File.WriteAllBytes(copy, view.Config);
+            WorkspaceGitCommand.Require(view.Directory, "config", "--file", copy, "--no-includes", "core.hooksPath", WorkspaceHooksPath);
+            byte[] updated = File.ReadAllBytes(copy);
+
+            // Reserve Git's normal lock with an atomic move. Its ownership marker is complete
+            // before the fixed name exists. Other worker processes hold the same administration mutex.
+            string lockIdentity = PublishWorkspaceFile(git, WorkspaceConfigLock, GuardLockBytes);
+            try
             {
-                ownsLock = true;
-                using (var current = new FileStream(git.OpenFile(config, git.Classify(config), out _), FileAccess.Read))
+                string configIdentity;
+                using (var current = new FileStream(git.OpenFile(WorkspaceConfig, git.Classify(WorkspaceConfig), out _), FileAccess.Read))
                 {
                     if (!MatchesBytes(current, view.Config))
                         throw new ProviderRefusedException("The workspace Git configuration changed during guard installation. Retry the preparation.");
+                    configIdentity = Identity(current.SafeFileHandle);
                 }
-                next.Write(updated);
-                next.Flush(flushToDisk: true);
-            }
 
-            if (!hooks.HasEntry(GitPushGuardShim.Hook))
-                GitPushGuardShim.Publish(hooks, GitPushGuardShim.Hook, guard, overwrite: false);
-            else if (!MatchesGuard(hooks, guard))
-                throw StaleWorkspaceGuard();
-            git.Move(locked, git, config, overwrite: true);
-            ownsLock = false;
-        }
-        finally
-        {
-            if (ownsLock) git.Remove(locked);
-        }
+                if (NeedsWorkspaceHook(hooks, guard))
+                    GitPushGuardShim.Publish(hooks, GitPushGuardShim.Hook, guard, overwrite: false);
+                guardCheckpoint?.Invoke("hook-published");
+                PublishWorkspaceFile(git, WorkspaceConfig, _ => updated, configIdentity);
+                guardCheckpoint?.Invoke("config-published");
+            }
+            finally { git.Remove(WorkspaceConfigLock, lockIdentity); }
+            return ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);
+        });
 
         static bool IsRedirect(string key) => key is "core.worktree" or "extensions.worktreeconfig"
             || key.StartsWith("include.", StringComparison.Ordinal) || key.StartsWith("includeif.", StringComparison.Ordinal);
+    }
 
-        static bool MatchesGuard(OpenedDirectory hooks, byte[] expected)
-        {
-            using var current = new FileStream(hooks.OpenFile(GitPushGuardShim.Hook, hooks.Classify(GitPushGuardShim.Hook), out _), FileAccess.Read);
-            return hooks.CanExecute(GitPushGuardShim.Hook) && MatchesBytes(current, expected);
-        }
+    private static bool NeedsWorkspaceHook(OpenedDirectory hooks, byte[] guard)
+    {
+        string? incumbent = GitPushGuardHooks.IncumbentName(hooks);
+        if (incumbent is null) return true;
+        if (incumbent == GitPushGuardShim.HookWithExecutableSuffix)
+            throw new ProviderRefusedException("The workspace has a pre-push.exe hook. Preserve the hook and the workspace's files before a clean preparation.");
+        using var current = new FileStream(hooks.OpenFile(incumbent, hooks.Classify(incumbent), out _), FileAccess.Read);
+        if (!hooks.CanExecute(incumbent) || !MatchesBytes(current, guard))
+            throw StaleWorkspaceGuard();
+        return false;
+    }
 
-        static bool MatchesBytes(Stream current, byte[] expected)
+    private static void RecoverGuardLock(OpenedDirectory git)
+    {
+        if (!git.HasEntry(WorkspaceConfigLock)) return;
+        Entry entry = git.Classify(WorkspaceConfigLock);
+        if (entry is not { Type: RegularMode, Links: 1 }) return;
+        string identity;
+        using (var locked = new FileStream(git.OpenFile(WorkspaceConfigLock, entry, out _), FileAccess.Read))
         {
-            byte[] observed = new byte[expected.Length];
-            int count = current.ReadAtLeast(observed, observed.Length, throwOnEndOfStream: false);
-            return count == expected.Length && current.ReadByte() == -1 && observed.AsSpan().SequenceEqual(expected);
+            identity = Identity(locked.SafeFileHandle);
+            if (!MatchesBytes(locked, GuardLockBytes(identity))) return;
         }
+        git.Remove(WorkspaceConfigLock, identity);
+    }
+
+    // Git writes config text into its lock. A worker lock carries a distinct marker bound to the actual file.
+    private static byte[] GuardLockBytes(string identity) =>
+        Encoding.UTF8.GetBytes("\0vericairn-workspace-guard\0" + identity);
+
+    private static string PublishWorkspaceFile(OpenedDirectory git, string leaf, Func<string, byte[]> data, string? previous = null)
+    {
+        string temporary = GitPushGuardShim.TemporaryName();
+        string? identity = null;
+        try
+        {
+            using (var next = new FileStream(git.CreateFile(temporary, PrivateFile, exactMode: true), FileAccess.Write))
+            {
+                identity = Identity(next.SafeFileHandle);
+                next.Write(data(identity));
+                next.Flush(flushToDisk: true);
+            }
+            git.Move(temporary, git, leaf, overwrite: previous is not null, sourceIdentity: identity, targetIdentity: previous);
+            string published = identity;
+            identity = null;
+            return published;
+        }
+        finally
+        {
+            if (identity is not null) git.Remove(temporary, identity);
+        }
+    }
+
+    private static bool MatchesBytes(Stream current, byte[] expected)
+    {
+        byte[] observed = new byte[expected.Length];
+        int count = current.ReadAtLeast(observed, observed.Length, throwOnEndOfStream: false);
+        return count == expected.Length && current.ReadByte() == -1 && observed.AsSpan().SequenceEqual(expected);
     }
 
     /// <inheritdoc />

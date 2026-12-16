@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Records.Estate;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Cli.Tests;
 
@@ -43,6 +44,50 @@ public sealed partial class GuardManagementTests
             Assert.Empty(Doctor(estate));
             Assert.Equal(original, File.ReadAllBytes(hook));
             Assert.DoesNotContain("guard-removals", File.ReadAllText(inventory), StringComparison.Ordinal);
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALateMoveLeavesRemovalEvidenceUntilTheCheckoutIsRestored(bool administrationOnly)
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("This exercises a POSIX rename while the restored hook is open.");
+        string estate = CliHarness.TempDirectory("guard-late-removal");
+        using var probe = GuardProbe();
+        try
+        {
+            string repository = Adopt(estate, probe.Repository);
+            string estateId = EstateId(estate);
+            string inventoryPath = EstateLocations.ClonesPath(estateId);
+            string hook = Hook(probe.Repository);
+            byte[] original = WriteExistingHook(hook);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", repository, "--keep-existing");
+            string live = administrationOnly ? Path.Combine(probe.Repository, ".git") : probe.Repository;
+            string moved = Path.Combine(probe.Root, "moved directory");
+            byte[]? pending = null;
+            using (var inventory = RepositoryClones.OpenInventory(estateId))
+            {
+                RepositoryClones.KnownClone row = Assert.Single(inventory.RemovalRows());
+                ProviderRefusedException failure = Assert.Throws<ProviderRefusedException>(() =>
+                    GuardManagement.RemoveGuard(inventory, estate, repository, [row], () =>
+                    {
+                        Assert.Equal(original, File.ReadAllBytes(hook));
+                        pending = File.ReadAllBytes(inventoryPath);
+                        Directory.Move(live, moved);
+                    }));
+                Assert.Contains("stale or unreadable", failure.Message, StringComparison.Ordinal);
+            }
+            Assert.NotNull(pending);
+            Assert.Equal(pending, File.ReadAllBytes(inventoryPath));
+            Assert.True(Assert.Single(RepositoryClones.Known(estateId)).RemovalPending);
+            Assert.Equal(original, File.ReadAllBytes(administrationOnly ? Path.Combine(moved, "hooks", "pre-push") : Hook(moved)));
+
+            Directory.Move(moved, live);
+            CliHarness.Ok("--estate", estate, "changes", "guard", "--remove", probe.Repository, "--repository", repository);
+            Assert.Empty(RepositoryClones.Known(estateId));
+            Assert.Equal(original, File.ReadAllBytes(hook));
         }
         finally { CliHarness.Delete(estate); }
     }

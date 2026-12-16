@@ -16,7 +16,10 @@ internal static partial class GitPushGuardHooks
         internal string Administration => Path.Combine(Root, ".git");
         internal string Hooks => Path.Combine(Administration, "hooks");
         internal string Identity => CheckoutIdentity + ":" + AdministrationIdentity;
+        internal LegacyDirectory? LegacyRegistration { get; init; }
     }
+
+    internal sealed record LegacyDirectory(string Path, string Identity);
 
     internal static Location Locate(string path)
     {
@@ -27,10 +30,16 @@ internal static partial class GitPushGuardHooks
     // or resolving an arbitrary link here would invalidate that selection.
     internal static Location LocateExact(string root) => LocateSelected(() => root);
 
-    private static Location LocateSelected(Func<string> select)
+    // Older source registrations could name a directory inside a checkout. Only a selected,
+    // unbound registration can use this walk. Every component still has to open without links.
+    internal static Location LocateLegacyRegistration(string path)
+        => LocateSelected(() => CheckoutContaining(path, refuseBare: true), path);
+
+    private static Location LocateSelected(Func<string> select, string? legacyPath = null)
     {
         try
         {
+            using OpenedDirectory? legacy = legacyPath is null ? null : OpenUnredirectedRoot(legacyPath, windowsRelativeEntries: true);
             string root = select();
             using OpenedDirectory checkout = OpenUnredirectedRoot(root, windowsRelativeEntries: true);
             using OpenedDirectory administration = checkout.OpenDirectory(".git");
@@ -41,7 +50,10 @@ internal static partial class GitPushGuardHooks
                 || !SameDirectory(administration, GitPath(root, isolated, "--git-common-dir")))
                 throw new ProviderRefusedException("guard.unavailable: the clone does not own its Git administration directory.");
             using OpenedDirectory? hooks = OpenDefaultHooks(administration);
-            return new(root, checkout.Identity, administration.Identity, !EffectiveHooks(root, administration, hooks));
+            return new(root, checkout.Identity, administration.Identity, !EffectiveHooks(root, administration, hooks))
+            {
+                LegacyRegistration = legacy is not null && legacyPath != root ? new(legacyPath!, legacy.Identity) : null,
+            };
         }
         catch (Exception exception) when (exception is IOException or ArgumentException or UnauthorizedAccessException)
         {
@@ -49,7 +61,7 @@ internal static partial class GitPushGuardHooks
         }
     }
 
-    private static string CheckoutContaining(string path)
+    private static string CheckoutContaining(string path, bool refuseBare = false)
     {
         // Find the nearest physical marker first. Git configuration or a pointer in a nested checkout
         // must not make management select a different root.
@@ -57,6 +69,8 @@ internal static partial class GitPushGuardHooks
         {
             using OpenedDirectory directory = OpenUnredirectedRoot(candidate, windowsRelativeEntries: true);
             if (directory.HasEntry(".git")) return candidate;
+            if (refuseBare && directory.HasEntry("HEAD") && directory.HasEntry("objects"))
+                throw new ProviderRefusedException("guard.unavailable: the legacy path reaches a bare repository or Git administration before the working tree.");
         }
         throw new ProviderRefusedException("guard.unavailable: the selected path is not inside a checked-out clone.");
     }
@@ -163,7 +177,16 @@ internal static partial class GitPushGuardHooks
     // Enrollment holds both directories across provenance inspection and rechecks their names at publication.
     internal static IDisposable PinCheckout(Location location)
     {
-        try { return OpenAdministration(location); }
+        try
+        {
+            if (location.LegacyRegistration is { } legacy)
+            {
+                using OpenedDirectory selected = OpenUnredirectedRoot(legacy.Path, windowsRelativeEntries: true);
+                if (selected.Identity != legacy.Identity || CheckoutContaining(legacy.Path, refuseBare: true) != location.Root)
+                    throw ChangedCheckout();
+            }
+            return OpenAdministration(location);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new ProviderRefusedException(ChangedCheckout().Message, exception);

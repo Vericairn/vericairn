@@ -40,8 +40,10 @@
 > `doctor` reports coverage for registered and additional clones. A first
 > enrollment stays pending until the shim is published and verified. For a
 > path-only registration, rerun `sources clone <recorded-path> --resource
-> <resource-id>` at the recorded root to verify and enroll it. Rerun an interrupted
-> enrollment at the recorded checkout with the original options. After a
+> <resource-id>` using the recorded path. An older path inside a checkout can
+> be migrated to its containing root once enrollment verifies the working tree,
+> its own Git administration, and each unbound row against its recorded
+> resource revision. Rerun an interrupted enrollment with the original options. After a
 > source-resource revision, doctor gives the current-resource retry once it
 > verifies the checkout and the original and current provenance. Resolve any
 > verification failures before retrying. If a staging file's identity was never
@@ -55,8 +57,14 @@
 > checkout and its Git administration before restoring a saved hook. Doctor
 > reports an absent clone and its inventory entry stays tracked. The clone must
 > be present at the recorded root for removal. Redirected or unreadable entries
-> and entries with a stranded backup stay tracked for recovery. Retrying after
-> restoration finishes the inventory update.
+> and entries with a stranded backup stay tracked for recovery. After
+> restoration, removal verifies the checkout and Git administration again
+> before clearing the inventory. Return a moved checkout to its recorded root
+> to retry.
+>
+> Reusing an older worker workspace refuses a foreign active hook, including
+> `pre-push.exe` on Windows. Retrying an interrupted preparation recovers the
+> worker's own configuration lock and preserves the workspace files.
 >
 > A checked push from a linked worktree requires the registered clone's
 > executable guard of the current contract, with a runnable installed command.

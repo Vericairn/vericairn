@@ -11,9 +11,16 @@ namespace Vericairn.Cli.Tests;
 public sealed partial class GuardManagementTests
 {
     [Theory]
-    [InlineData(null)]
-    [InlineData("/vericairn-fixture")]
-    public void AWindowsSavedScriptPassesNativeArgumentsJustAsDirectGitDoes(string? conversion)
+    [InlineData("sh", "glob", null)]
+    [InlineData("sh", "glob", "")]
+    [InlineData("sh", "noglob", null)]
+    [InlineData("sh", "noglob", "")]
+    [InlineData("bash", "glob", null)]
+    [InlineData("bash", "glob", "")]
+    [InlineData("bash", "noglob", null)]
+    [InlineData("bash", "noglob", "")]
+    [InlineData("sh", "glob", "/vericairn-fixture")]
+    public void AWindowsSavedScriptPassesNativeArgumentsJustAsDirectGitDoes(string interpreter, string glob, string? conversion)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -21,7 +28,7 @@ public sealed partial class GuardManagementTests
             return;
         }
         const string remote = "https://example.invalid/owner/widget.git";
-        const string remoteName = @"quoted ' remote & name with \\ inside";
+        const string remoteName = @"quoted ' remote & name with ""quotes"" and \\ inside*";
         const string argument = "/vericairn-fixture/a space/$literal";
         string estate = CliHarness.TempDirectory("guard-native-child");
         using var probe = GuardProbe();
@@ -34,24 +41,37 @@ public sealed partial class GuardManagementTests
             File.WriteAllText(script, """
                 [Console]::WriteLine('native-argument-matches=' + ($args[0] -ceq '/vericairn-fixture/a space/$literal').ToString())
                 """);
-            WriteShellHook(hook, """
+            const string body = """
                 [ "${GIT_CONFIG_PARAMETERS+x}" != x ] || exit 41
                 [ "$VERICAIRN_NATIVE_TEST_MARKER" = 'fixture marker' ] || exit 47
-                printf 'name=<%s>\nremote=<%s> address=<%s>\nconversion-present=<%s>\n' "$0" "$1" "$2" "${MSYS2_ARG_CONV_EXCL+x}"
+                [ "$MSYS" = "$VERICAIRN_NATIVE_TEST_MSYS" ] || exit 52
+                case "${MSYS2_ARG_CONV_EXCL-unset}" in
+                    unset) conversion_state=absent ;;
+                    '') conversion_state=empty ;;
+                    /vericairn-fixture) conversion_state=fixture ;;
+                    *) exit 53 ;;
+                esac
+                printf 'name=<%s>\nremote=<%s> address=<%s>\nconversion-state=<%s>\n' "$0" "$1" "$2" "$conversion_state"
                 "$VERICAIRN_NATIVE_TEST_PROGRAM" -NoLogo -NoProfile -NonInteractive -File "$VERICAIRN_NATIVE_TEST_SCRIPT" "$VERICAIRN_NATIVE_TEST_ARGUMENT"
-                """);
+                """;
+            // Match the installed shim's native-to-MSYS start in the direct
+            // control. The kept copy may select Bash when MSYS executes it.
+            File.WriteAllText(hook, "#!/bin/sh\n" + body + "\n");
             ProcessResult direct = Invoke();
-            Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, direct.StandardError);
+            Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(direct));
             string[] original = direct.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.StartsWith("name=<", original[0], StringComparison.Ordinal);
             Assert.Equal("pre-push", Path.GetFileName(original[0][6..^1]));
-            Assert.Contains($"remote=<{remoteName}> address=<{remote}>\nconversion-present=<{(conversion is null ? "" : "x")}>\n",
+            // Git's native-to-MSYS start can interpret its own argv quoting differently
+            // in noglob mode. The chained script must see what Git delivered directly.
+            Assert.Contains($"address=<{remote}>\nconversion-state=<{conversion switch { null => "absent", "" => "empty", _ => "fixture" }}>\n",
                 original[1], StringComparison.Ordinal);
-            Assert.Contains($"native-argument-matches={conversion is not null}", original[1], StringComparison.Ordinal);
+            Assert.Contains($"native-argument-matches={!string.IsNullOrEmpty(conversion)}", original[1], StringComparison.Ordinal);
 
+            File.WriteAllText(hook, "#!/bin/" + interpreter + "\n" + body + "\n");
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
             ProcessResult saved = Invoke();
-            Assert.True(saved is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, saved.StandardError);
+            Assert.True(saved is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(saved));
             string[] chained = saved.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.StartsWith("name=<", chained[0], StringComparison.Ordinal);
             Assert.Equal("pre-push.before-vericairn", Path.GetFileName(chained[0][6..^1]));
@@ -66,7 +86,8 @@ public sealed partial class GuardManagementTests
                 };
                 RepositoryProgramProbe.Allowlist(start);
                 start.Environment[VericairnHome.EnvironmentVariable] = VericairnHome.Path();
-                start.Environment["MSYS"] = "glob";
+                start.Environment["MSYS"] = glob;
+                start.Environment["VERICAIRN_NATIVE_TEST_MSYS"] = glob;
                 if (conversion is null) start.Environment.Remove("MSYS2_ARG_CONV_EXCL");
                 else start.Environment["MSYS2_ARG_CONV_EXCL"] = conversion;
                 start.Environment["VERICAIRN_NATIVE_TEST_MARKER"] = "fixture marker";

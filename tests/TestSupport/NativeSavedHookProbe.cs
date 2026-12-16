@@ -25,28 +25,28 @@ internal static class NativeSavedHookProbe
         extern char **environ;
         #endif
 
-        static int inspect_input(const char *address, int require_pipe) {
-        #ifdef _WIN32
-            if (require_pipe && (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
-                _lseeki64(_fileno(stdin), 0, SEEK_CUR) != -1)) return 45;
-            if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 46;
-        #else
-            struct stat input;
-            if (require_pipe && (fstat(STDIN_FILENO, &input) != 0 || !S_ISFIFO(input.st_mode) ||
-                lseek(STDIN_FILENO, 0, SEEK_CUR) != -1 || errno != ESPIPE)) return 45;
-        #endif
-            const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
-            if (marker == NULL || strcmp(marker, "pipe fixture") != 0) return 47;
-            printf("address=<%s>\n", address);
-            int next;
-            while ((next = getchar()) != EOF) printf("%02X", (unsigned int)next);
-            return ferror(stdin) ? 48 : 0;
-        }
-
         static int environment_failure(const char *name) {
             fputs(name, stderr);
             fputc('\n', stderr);
             return 51;
+        }
+
+        static int inspect_input(const char *address, int require_pipe) {
+        #ifdef _WIN32
+            if (require_pipe && (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
+                _lseeki64(_fileno(stdin), 0, SEEK_CUR) != -1)) return environment_failure("fixture-stdin-not-pipe");
+            if (_setmode(_fileno(stdin), _O_BINARY) == -1) return environment_failure("fixture-binary-mode-failed");
+        #else
+            struct stat input;
+            if (require_pipe && (fstat(STDIN_FILENO, &input) != 0 || !S_ISFIFO(input.st_mode) ||
+                lseek(STDIN_FILENO, 0, SEEK_CUR) != -1 || errno != ESPIPE)) return environment_failure("fixture-stdin-not-pipe");
+        #endif
+            const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+            if (marker == NULL || strcmp(marker, "pipe fixture") != 0) return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+            printf("address=<%s>\n", address);
+            int next;
+            while ((next = getchar()) != EOF) printf("%02X", (unsigned int)next);
+            return ferror(stdin) ? environment_failure("fixture-stdin-read-failed") : 0;
         }
 
         static int inspect_environment(const char *expected) {
@@ -116,7 +116,7 @@ internal static class NativeSavedHookProbe
         #endif
 
         int main(int argc, char **argv) {
-            if (argc != 3) return 40;
+            if (argc != 3) return environment_failure("fixture-argv-count");
             if (strcmp(argv[1], "inspect-pipe") == 0) return inspect_input(argv[2], 1);
             if (strcmp(argv[1], "inspect-control") == 0) return inspect_input(argv[2], 0);
             if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2]);
@@ -147,6 +147,27 @@ internal static class NativeSavedHookProbe
             return inspect ? 23 : 0;
         }
         """;
+
+    // Git for Windows can find an .exe at a relative path with forward slashes
+    // but fails to spawn it (git-for-windows/git#6542). Point Git at the same
+    // physical hooks directory with an absolute name.
+    internal static void ConfigureHooksPath(RepositoryProgramProbe probe, string hooks)
+    {
+        if (OperatingSystem.IsWindows()) probe.Git("config", "--local", "core.hooksPath", hooks.Replace('\\', '/'));
+    }
+
+    internal static string DescribeHookResult(ProcessResult result)
+    {
+        string observation = result.StandardError switch
+        {
+            var error when error.Contains("cannot spawn", StringComparison.Ordinal) => "Git could not spawn the hook",
+            var error when error.Contains("cannot find a hook", StringComparison.Ordinal) => "Git could not find the hook",
+            var error when error.Contains("syntax error", StringComparison.Ordinal) => "the shell reported a syntax error",
+            var error when error.Contains("No such file or directory", StringComparison.Ordinal) => "a program or path was missing",
+            _ => "no known Git or shell diagnostic",
+        };
+        return $"{result.Outcome}/{result.ExitCode}, started={result.Started}, {observation}";
+    }
 
     internal static void Write(string path)
     {

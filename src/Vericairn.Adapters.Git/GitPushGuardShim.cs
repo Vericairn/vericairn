@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Reflection;
+using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -31,16 +32,37 @@ internal static class GitPushGuardShim
 
     internal static IReadOnlyList<string> CommandLine(Assembly commandAssembly)
     {
-        if (Assembly.GetEntryAssembly() == commandAssembly && Environment.ProcessPath is string entry
-            && !Path.GetFileNameWithoutExtension(entry).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            return [entry];
+        string? process = Environment.ProcessPath;
+        bool isEntry = Assembly.GetEntryAssembly() == commandAssembly;
+        // The .NET host supplies a framework deps path only when it resolves a shared framework.
+        bool frameworkDependent = AppContext.GetData("FX_DEPS_FILE") is string deps && Absolute(deps);
+        bool dotnetHost = frameworkDependent
+            && string.Equals(Path.GetFileNameWithoutExtension(process), "dotnet", StringComparison.OrdinalIgnoreCase);
+        if (isEntry && !dotnetHost && Absolute(process)) return [process!];
 
-        string assembly = commandAssembly.Location;
-        string? dotnet = Path.GetFileNameWithoutExtension(Environment.ProcessPath)?.Equals("dotnet", StringComparison.OrdinalIgnoreCase) == true
-            ? Environment.ProcessPath : ProgramPath.TryResolve("dotnet");
-        if (dotnet is null || !Path.IsPathFullyQualified(assembly))
-            throw new ProviderRefusedException("guard.unavailable: the command line's absolute launch path could not be determined.");
-        return [dotnet, assembly];
+        if (frameworkDependent)
+        {
+            string? dotnet = dotnetHost ? process : ProgramPath.TryResolve("dotnet");
+            string? assembly = isEntry ? Environment.GetCommandLineArgs()[0] : ResolveHostedCommandAssembly(commandAssembly);
+            if (Absolute(dotnet) && Absolute(assembly) && File.Exists(assembly)
+                && string.Equals(Path.GetExtension(assembly), ".dll", StringComparison.OrdinalIgnoreCase))
+                return [dotnet!, assembly!];
+        }
+
+        throw new ProviderRefusedException("guard.unavailable: the command line's absolute launch path could not be determined.");
+    }
+
+    private static string? ResolveHostedCommandAssembly(Assembly commandAssembly)
+    {
+        // A framework-dependent caller can use the CLI in process. Use the runtime's resolved
+        // file for the default load context, without consulting assembly locations in a bundle.
+        if (AssemblyLoadContext.GetLoadContext(commandAssembly) != AssemblyLoadContext.Default
+            || AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is not string assemblies)
+            return null;
+
+        string fileName = commandAssembly.GetName().Name + ".dll";
+        return assemblies.Split(Path.PathSeparator)
+            .FirstOrDefault(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase));
     }
 
     internal static byte[] CreateWorkspace(IReadOnlyList<string> commandLine)
