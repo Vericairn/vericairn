@@ -18,6 +18,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Vericairn.TestSupport" />
+    <Compile Include="../TestSupport/BookEffectReview.cs" Link="TestSupport/BookEffectReview.cs" />
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
     <Compile Include="../TestSupport/SecurityReportFixtures.cs" Link="TestSupport/SecurityReportFixtures.cs" />

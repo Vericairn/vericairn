@@ -18,7 +18,7 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private sealed record RenderedCut(string Device, string Hash);
+    private sealed record RenderedCut(string Device, string Hash, bool Remote = false);
 
     private sealed class CutWriteRefusal(string message) : InvalidOperationException(message);
     private static readonly IReadOnlySet<string> CutHashField = new HashSet<string>(StringComparer.Ordinal) { CutRendering.Field };
@@ -31,7 +31,10 @@ public sealed partial class EstateService
     internal Func<string, string, bool>? RenderedCutReview { get; set; }
 
     private CutRendering? RenderCut(EstateModel model, RecordDraft draft) =>
-        CutRendering.Render(model, draft, workspace: null, session.Objects.Read,
+        ReadCut(model, draft).Rendering;
+
+    private CutRead ReadCut(EstateModel model, RecordDraft draft) =>
+        CutRendering.Read(model, draft, workspace: null, session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
             effectReviews: new(Providers, session.Home, session.Manifest.Estate));
 
@@ -91,15 +94,16 @@ public sealed partial class EstateService
         if (remote && CutRendering.NeedsDesktopRepositoryReview(draft))
             return (draft, null, new("refused", "This cut needs repository material. Render and sign it on the runtime's Mac. Remote repository review is planned under DESIGN-70 and CODE-20.", []));
 
-        CutRendering? rendering = RenderCut(model, draft);
+        CutRead read = ReadCut(model, draft);
+        CutRendering? rendering = read.Rendering;
         if (rendering is null)
         {
-            if (policy is not null && provider is not null && judged is { } held
-                && provider.ReviewProblem(session.Home, session.Manifest.Estate, held.Operation) is { } detail)
+            if (policy is not null && provider is not null && judged is { } held)
             {
-                string? cancel = provider.DescribeStop(model, held.Operation, draft.By)?.Cancel;
-                string message = "Exact review unavailable. " + detail;
-                return (draft, null, new("refused", cancel is null ? message : message + "\n" + cancel, []));
+                EffectReviewStop? disposition = DescribeHeldEffect(model, draft.By, new(held.Request, held.Operation, provider));
+                (string? cancel, string? wait) = HeldEffectCancellation(model, draft.By, disposition?.Cancel, disposition?.CancellationProblem);
+                string message = "Exact review unavailable. " + read.Problem;
+                return (draft, null, new("refused", message + (cancel is not null ? "\n" + cancel : wait is not null ? " " + wait : ""), []));
             }
             return (draft, null, new("refused", "The complete cut could not be rendered from its exact records, files or custody objects.", []));
         }
@@ -135,9 +139,14 @@ public sealed partial class EstateService
         if (expected is null || expected != acknowledged || plan.SigningDevice != signer
             || !CanRenderOn(model, signer, plan.Draft.By, remote: true))
             return new("refused", "The signing device must acknowledge the exact rendering prepared for it before signing this cut.", []);
-        if (CutRendering.JudgedEffect(model, plan.Draft) is { } effect && HeldEffectFor(model, effect.Request) is { } stop
-            && EffectApprovalProblem(model, plan.Draft.By, stop) is { } unavailable)
-            return unavailable;
-        return RenderCut(model, plan.Draft)?.Hash == expected ? null : CutChanged();
+        return CurrentCutProblem(model, plan.Draft, new(signer, expected, Remote: true));
+    }
+
+    private Problem? CurrentCutProblem(EstateModel model, RecordDraft draft, RenderedCut rendered)
+    {
+        if (!CanRenderOn(model, rendered.Device, draft.By, rendered.Remote))
+            return new("refused", "The signing device is no longer eligible to render and sign this cut.", []);
+        var (_, current, problem) = RenderCutDraft(model, draft, eligible: true, remote: rendered.Remote);
+        return problem ?? (current?.Hash == rendered.Hash ? null : CutChanged());
     }
 }

@@ -424,12 +424,12 @@ internal sealed class ExposureOrigins(EstateModel model, Func<RecordEnvelope, lo
 
     public bool CanCut(RecordEnvelope record) => CanCut(record, null);
 
-    internal bool CanCut(RecordEnvelope record, WorkspaceHistory? history) =>
+    internal bool CanCut(RecordEnvelope record, WorkspaceHistory? history, Func<RecordEnvelope, string?>? render = null) =>
         CutRendering.IsCut(record) && (record.Type != "decision" || EstateModel.BodyString(record, "decidedBy") == record.By)
         && EstateModel.BodyString(record, CutRendering.Field) is { } recorded
         && RenderedAtWrite?.Invoke(record) is { Device: string device, Hash: string rendered } && rendered == recorded
         && record.Signatures.Count == 1 && Identity(record.Signatures[0].Device) == device
-        && CanEstablishHumanOrigin(record) && RenderCutHash?.Invoke(record, history) == recorded
+        && CanEstablishHumanOrigin(record) && (render is null ? RenderCutHash?.Invoke(record, history) : render(record)) == recorded
         && (record.Type != "acceptance" || ReviewBasisStillCuts(record));
 
     private bool ReviewBasisStillCuts(RecordEnvelope acceptance)

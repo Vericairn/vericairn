@@ -29,23 +29,52 @@ public sealed partial class EstateService
 {
     private OperatorRequests.Disposition? HeldOperatorRequestDisposition(EstateModel model, RecordEnvelope request)
     {
-        if (request.Subject is { Type: "operation" } pin
-            && (!model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin))
-            return new("The pinned operation is unavailable in this view.", null);
-        if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
-            return null;
-        if (DescribeHeldEffect(model, by, effect) is not { } disposition)
-            return new(InactiveEffectReview(model, effect.Operation), null);
-        if (disposition.PreviewWhileHeld)
+        if (activeView is not { } view) return Describe();
+        var key = (model, request.Reference);
+        if (!view.HeldRequests.TryGetValue(key, out OperatorRequests.Disposition? disposition))
         {
-            (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel);
-            return new(disposition.ReviewProblem ?? "The effect remains held.", cancel ?? wait);
+            disposition = Describe();
+            view.HeldRequests.Add(key, disposition);
         }
-        OperatorHeldItem held = InspectHeldEffect(model, by, effect, disposition).Item;
-        if (held.Hold == OperatorHeldItem.EffectReview) return null;
-        string? next = held.Clears.Length == 0 || CloseModelProblem(model) is not null ? null : held.Clears;
-        return new(held.Reason, next);
+        return disposition;
+
+        OperatorRequests.Disposition? Describe()
+        {
+            if (request.Subject is { Type: "operation" } pin
+                && (!model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin))
+                return new("The pinned operation is unavailable in this view.", null) { Availability = "operation-unavailable" };
+            if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
+                return null;
+            if (DescribeHeldEffect(model, by, effect) is not { } route)
+                return new(InactiveEffectReview(model, effect.Operation), null)
+                {
+                    State = LatestEffectStop(model, effect.Operation).Reference != effect.Operation.Reference ? "superseded" : "effect-settled",
+                };
+
+            OperatorHeldItem held = InspectHeldEffect(model, by, effect, route).Item;
+            string? next = held.Clears.Length == 0 || held.NextStepKind == "command" && CloseModelProblem(model) is not null
+                ? null : held.Clears;
+            return new(held.Reason, next)
+            {
+                State = held.Availability == "invalidated" ? "interrupted" : "held",
+                NextStepKind = held.NextStepKind,
+                Availability = held.Availability,
+            };
+        }
     }
+
+    private IReadOnlyList<OperatorRequests.PendingEffect> PendingEffectDispositions(EstateModel model, string? to) =>
+        McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
+            ? []
+            : [.. PendingHeldEffects(model, to)
+                .Where(held => model.ById.TryGetValue(held.Subject.Id, out RecordEnvelope? operation) && operation.ComputedHash == held.Subject.Hash)
+                .Select(held => new OperatorRequests.PendingEffect(model.ById[held.Subject.Id],
+                    to ?? OutwardRequestOperator(model), new(held.Reason, held.Clears)
+                    {
+                        State = "request-pending",
+                        NextStepKind = held.NextStepKind,
+                        Availability = held.Availability,
+                    }))];
 
     /// <inheritdoc />
     public OperatorActListResponse OperatorActItems(string? principal = null) => OperatorActItems(principal, null);
@@ -224,7 +253,7 @@ public sealed partial class EstateService
             items.Add(new("answer:" + ask.Ask.Id, "answer", by, ask.Question, $"a decision answering ask {ask.Ask.Id} at its exact hash with its recommendation {ask.RecommendationHash}",
                 "decision", "ask", ask.Ask, [], false, false, ask.Question, ask.Recommendation, ask.RecommendationHash));
 
-        JsonObject queue = Actions.Derive(model, FlowClock.GetUtcNow());
+        JsonObject queue = Actions.Derive(model, FlowClock.GetUtcNow(), includeRequests: false);
         foreach (string kind in new[] { "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance" })
         {
             foreach (JsonObject item in queue["items"]!.AsArray().OfType<JsonObject>().Where(i => i["kind"]?.GetValue<string>() == kind))

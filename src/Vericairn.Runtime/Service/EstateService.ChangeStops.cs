@@ -21,6 +21,21 @@ public sealed partial class EstateService
 {
     private sealed record OpeningPayload(string Title, string Body);
 
+    private enum CheckedResumeRoute { Opening, Merge }
+
+    private static CheckedResumeRoute? CheckedResumeFor(RecordEnvelope stopped) =>
+        EstateModel.BodyString(stopped, "action") switch
+        {
+            "change-open" => CheckedResumeRoute.Opening,
+            "change-merge" => CheckedResumeRoute.Merge,
+            _ => null,
+        };
+
+    // A pre-pin checked stop cannot fall through to generic approval without an explicitly implemented exit.
+    private static bool CheckedStopWithoutLegacyReviewRoute(RecordEnvelope operation) =>
+        ChangeOperationRulesForRuntime(operation) && OutwardExposure.IsStop(operation)
+        && CheckedResumeFor(operation) is null && !OperatorReviewStop(operation);
+
     private ChangeResponse ResumeStoppedChange(ChangesObserveRequest request)
     {
         if (request.Cancel is not null) return ChangeProblem("Choose either cancellation or resumption.");
@@ -42,7 +57,7 @@ public sealed partial class EstateService
                     || HeldEffectFor(model, requestRecord) is not { } exact
                     || DescribeHeldEffect(model, request.By, exact) is not { Resume.Length: > 0, PreviewWhileHeld: false, Reconcile: null }))
                 {
-                    RecordEnvelope currentStop = LatestChangeStop(model, BaseStopIdentity(stopped), stopped);
+                    RecordEnvelope currentStop = LatestEffectStop(model, stopped);
                     return HeldChangeResponse(currentStop, model.Latest(currentStop));
                 }
                 RequireResumableChange(model.Latest(stopped));
@@ -53,15 +68,15 @@ public sealed partial class EstateService
             string product = ChangeText(target, "product")!;
             string head = ChangeText(target, "head")!;
             string? branch = ChangeText(target, "branch");
-            switch (EstateModel.BodyString(stopped, "action"))
+            switch (CheckedResumeFor(stopped))
             {
-                case "change-open":
+                case CheckedResumeRoute.Opening:
                     string? hash = ChangeText(target, "contentHash");
                     byte[]? bytes = hash is null ? null : ChangePayload.ReadOpening(session.Home, session.Manifest.Estate, hash);
                     if (bytes is null || JsonSerializer.Deserialize<OpeningPayload>(bytes) is not { Title: not null, Body: not null } payload)
                         return ChangeProblem("The exact stopped opening payload is unavailable. Cancel the intent before preparing a new opening.");
                     return ChangesOpen(new(product, branch!, head, payload.Title, payload.Body, request.By), stopped.Id);
-                case "change-merge":
+                case CheckedResumeRoute.Merge:
                     return ChangesMerge(new(product, ChangeText(target, "pullRequest")!, head, request.By), stopped.Id);
                 default:
                     return ChangeProblem("This stopped effect has no checked resume route.");
@@ -128,23 +143,25 @@ public sealed partial class EstateService
             && EstateModel.BodyString(request, "to") == reviewer ? request : null;
     }
 
-    internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false)
+    internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false,
+        Func<RecordEnvelope, string?>? render = null)
     {
-        if (!requireUsableRoute && WantsExactEffectReview(stopped) && EffectRenderingInvalidated(model, stopped)) return null;
+        if (!requireUsableRoute && WantsExactEffectReview(stopped)
+            && (!CurrentUndispatchedEffect(model, stopped) || EffectRenderingInvalidated(model, stopped))) return null;
         if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;
         if (requireUsableRoute && HeldEffectFor(model, request) is { } exact)
         {
             if (EffectApprovalProblem(model, reviewer, exact) is { } refused)
                 throw new ProviderRefusedException(refused.Message);
-            if (exact.Provider?.ReviewProblem(session.Home, session.Manifest.Estate, stopped) is { } unavailable)
-                throw new ProviderRefusedException(unavailable + " Cancel the held intent if you no longer need it.");
+            if (ReadHeldEffect(model, reviewer, request).Problem is { } unavailable)
+                throw new ProviderRefusedException(unavailable);
         }
 
         ExposureOrigins origins = runAdmission.Origins(model);
         return Requests.Closures(model, request).FirstOrDefault(close =>
             close.Type == "operator-request-close" && close.By == reviewer && close.Subject == request.Reference
             && EstateModel.BodyString(close, "outcome") == "done" && model.HasRoleAt(close.By, Roles.Operator, close)
-            && origins.CanCut(close));
+            && origins.CanCut(close, history: null, render));
     }
 
     private void RequireChangeStopOperator(EstateModel model, string by)
@@ -230,10 +247,21 @@ public sealed partial class EstateService
 
     private static string ReplacementStopIdentity(string identity, string earlierId) => EffectStopIdentity.Replacement(identity, earlierId);
 
-    private static string BaseStopIdentity(RecordEnvelope stopped) => EffectStopIdentity.Base(stopped);
-
     private static RecordEnvelope LatestChangeStop(EstateModel model, string identity, RecordEnvelope stopped) =>
         EffectStopIdentity.Latest(model, identity, stopped);
+
+    // Called while storing a cancellation with the current model under the working tree's write lock.
+    private string? StoppedChangeCancellationWriteProblem(EstateModel model, RecordEnvelope cancellation)
+    {
+        if (CheckedChangeUpgrade.CheckedWriteProblem(model) is { } recovery) return recovery;
+        if (ActingRefusal.BeforeActing(model, "canceling the held effect") is { } invalid) return invalid.Message;
+        RecordEnvelope previous = model.ById[cancellation.Supersedes!];
+        RecordEnvelope stop = model.ById[model.Chain(previous)[0]];
+        return model.Latest(previous).Reference != previous.Reference
+            || WantsExactEffectReview(stop) && !CurrentUndispatchedEffect(model, stop)
+            ? "The stopped effect changed before its cancellation could be stored. Refresh the held items."
+            : null;
+    }
 
     private static bool IsStoppedChangeCancellation(EstateModel model, RecordEnvelope cancellation) =>
         ChangeOperationRulesForRuntime(cancellation)

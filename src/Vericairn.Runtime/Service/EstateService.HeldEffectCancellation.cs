@@ -10,9 +10,10 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private (string? Command, string? Wait) HeldEffectCancellation(EstateModel model, string by, string? command)
+    private (string? Command, string? Wait) HeldEffectCancellation(EstateModel model, string by, string? command, string? recovery = null)
     {
         if (string.IsNullOrWhiteSpace(command)) return (null, null);
+        if (recovery is not null) return (null, recovery);
         if (CloseModelProblem(model) is not null)
             return (null, "Resolve the estate's record errors before canceling the held effect.");
 

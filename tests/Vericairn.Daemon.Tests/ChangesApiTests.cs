@@ -30,7 +30,7 @@ public sealed class ChangesApiTests
     [InlineData(true)]
     public async Task RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts(bool overListener)
     {
-        const string summary = "The exact outgoing material could not be rendered during preparation.";
+        const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head.";
         const string missingDetail = "The worktree path must name a readable, absolute directory.";
         const string nestedDetail = "The worktree path must name the root of the checkout.";
         var log = new ConcurrentQueue<string>();

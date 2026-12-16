@@ -63,6 +63,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         session.VerifyRecordedCut = RecordedCutCounts;
         session.VerifyStoppedChangeCancellation = ObservedChangeCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
+        session.DescribePendingEffects = PendingEffectDispositions;
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -3175,7 +3176,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
     private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
     {
-        if (renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
+        if (renderedCuts.TryGetValue(record.Envelope, out _) || IsStoppedChangeCancellation(current, record.Envelope))
+            current = session.Load();
         if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
             return WriteOutcome.Fail(denied);
 
@@ -3234,7 +3236,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         bool permitCheckedChangeInventory = false) => AuthorCheckedLocked(draft, current, signers, scanContent, permitCheckedChangeInventory: permitCheckedChangeInventory);
 
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
-        bool batchReconciliation = false, bool permitCheckedChangeInventory = false)
+        bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null)
     {
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
@@ -3314,8 +3316,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 && CanRenderOn(current, held.DeviceId, draft.By, remote: false)) cutSigner = held.DeviceId;
         }
 
+        if (deviceRenderedCut.Value is { } acknowledged && signers is { Count: 1 } && signers[0] is PresignedSigner
+            && signers[0].DeviceId == acknowledged.Device && RecordedCutHash(draft) == acknowledged.Hash)
+            verifiedRemoteCutSigner = acknowledged.Device;
+        bool remoteCut = verifiedRemoteCutSigner is not null;
+        bool cutEligible = remoteCut ? CanRenderOn(current, verifiedRemoteCutSigner!, draft.By, remote: true) : cutSigner is not null;
         (RecordDraft renderedDraft, CutRendering? cut, Problem? cutProblem) = RenderCutDraft(current, draft,
-            eligible: cutSigner is not null, remote: false);
+            eligible: cutEligible, remote: remoteCut);
         if (cutProblem is not null) return (null, cutProblem);
         draft = renderedDraft;
 
@@ -3544,8 +3551,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in records)
             {
                 if (renderedCuts.TryGetValue(record.Envelope, out RenderedCut? rendered)
-                    && RenderCut(renderingModel, CutRendering.DraftOf(record.Envelope))?.Hash != rendered.Hash)
-                    return ([], CutChanged());
+                    && CurrentCutProblem(renderingModel, CutRendering.DraftOf(record.Envelope), rendered) is { } stale)
+                    return ([], stale);
                 renderingModel = ProjectRevision(renderingModel, record.Envelope);
             }
         }

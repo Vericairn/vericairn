@@ -41,6 +41,8 @@ public sealed class ProviderRefusedException : Exception
 
     internal string? SharedSummary { get; }
 
+    internal static ProviderRefusedException WithSharedReason(string summary) => new(summary, null, summary);
+
     internal static ProviderRefusedException WorktreeCheckout(string detail, Exception? cause = null) => new(detail, cause,
         "The worktree is not a checkout of this repository's registered clone at the branch and head.");
 

@@ -22,6 +22,9 @@ internal static partial class CheckedChangeUpgrade
     private const string InventoryMarker = "Checked-change product inventory";
     private const string InventoryForPrefix = "Checked-change inventory for: ";
 
+    internal static string? CheckedWriteProblem(EstateModel model) =>
+        InventoryRecoveryCandidate(model) is not null ? InventoryRequired : null;
+
     internal static bool ReadsList(string? pin) => pin?.StartsWith("release ", StringComparison.Ordinal) == true
         && System.Version.TryParse(pin[8..].Split([' ', '-', '+'], 2)[0], out System.Version? release) && release >= new System.Version(0, 9, 7);
 

@@ -983,9 +983,11 @@ public static class OpenApiDocument
         closeCandidates["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
         // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
-            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"));
+            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"),
+            ("nextStepKind", "string"), ("availability", "string"));
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
         heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
+        heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         JsonObject closeResponse = Object(("written", "array"), ("ok", "boolean"), ("problem", "object"));
@@ -1120,7 +1122,9 @@ public static class OpenApiDocument
         JsonObject acknowledgment = Object(("item", "object"), ("problem", "object"), ("ok", "boolean"));
         acknowledgment["properties"]!["item"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("AttentionNotice")) };
         acknowledgment["properties"]!["problem"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("Problem")) };
-        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"));
+        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"),
+            ("nextActionKind", "string"), ("availability", "string"));
+        attentionNotice["properties"]!["nextActionKind"]!["enum"] = new JsonArray("command", "guidance");
         attentionNotice["properties"]!["acknowledgedAt"]!["nullable"] = true;
         JsonObject attentionTarget = Object(("type", "string"), ("id", "string"), ("hash", "string"));
         attentionTarget["nullable"] = true;

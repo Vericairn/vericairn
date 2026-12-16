@@ -24,6 +24,20 @@ namespace Vericairn.Workbench.Tests;
 [Collection("workbench")]
 public class OperatorActSurfaceTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public void AHoldWithAPendingRequestIdentifiesTheOperationWithoutAnOpenButton()
+    {
+        string operation = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        const string guidance = "Retry the original preparation to repair the request.";
+        var row = new OperatorEffectStopRow(new("operation:" + operation, OperatorHeldItem.EffectStop, null, "Held effect", "operation",
+            new(operation, hash), OperatorHeldItem.EffectUnavailable, "The operator request is pending.", guidance, []));
+
+        Assert.Contains($"Operation {operation} at {hash}", row.Label, StringComparison.Ordinal);
+        Assert.Contains(guidance, row.Label, StringComparison.Ordinal);
+        Assert.False(row.CanOpen);
+    }
+
     [Theory]
     [InlineData(true, true, true)]
     [InlineData(true, true, false)]

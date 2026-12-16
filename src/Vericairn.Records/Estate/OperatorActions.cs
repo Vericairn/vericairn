@@ -25,7 +25,9 @@ public static class OperatorActions
     public static JsonObject Derive(EstateModel model) => Derive(model, DateTimeOffset.UtcNow);
 
     /// <summary>Every waiting item, a run's operator requests delivered as of a time, the reading runtime's clock.</summary>
-    public static JsonObject Derive(EstateModel model, DateTimeOffset at)
+    public static JsonObject Derive(EstateModel model, DateTimeOffset at) => Derive(model, at, includeRequests: true);
+
+    internal static JsonObject Derive(EstateModel model, DateTimeOffset at, bool includeRequests)
     {
         ArgumentNullException.ThrowIfNull(model);
         var items = new JsonArray();
@@ -33,7 +35,8 @@ public static class OperatorActions
             .Select(p => model.Chain(p)[0]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         Dictionary<string, string> states = EstateStatus.WorkItems(model).ToDictionary(w => w.Id, w => w.Status, StringComparer.Ordinal);
 
-        AddRequests(model, items, at);
+        OperatorRequests.Waiting? queue = includeRequests ? OperatorRequests.WaitingForDisplay(model, null, at) : null;
+        if (queue is not null) AddRequests(model, items, queue);
         AddAsks(model, items);
         AddAcceptances(model, items, operators, states);
         AddPublications(model, items, operators);
@@ -65,13 +68,13 @@ public static class OperatorActions
 
         // From 0.9.4 (OPS-22) the optional requests are possible todos in their own section, apart from what waits: each with its guide,
         // recommendation and commands. A queue without one keeps its earlier bytes.
-        IReadOnlyList<RecordEnvelope> optional = OperatorRequests.WaitingOf(model, null, at).Optional;
+        IReadOnlyList<RecordEnvelope> optional = queue?.Optional ?? [];
         if (optional.Count > 0)
         {
             report["possibleTodos"] = new JsonArray(optional.Select(request =>
             {
                 string to = EstateModel.BodyString(request, "to") ?? "?";
-                OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, request);
+                OperatorRequests.Disposition? disposition = queue?.Dispositions.GetValueOrDefault(request.Id);
                 JsonObject todo = OperatorRequests.WithDisposition(OperatorRequests.ExactItem(model, request), disposition);
                 todo["guide"] = OperatorRequests.Guide(request, optional: true, disposition);
                 var commands = new JsonArray();
@@ -116,7 +119,7 @@ public static class OperatorActions
             if (item["kind"]!.GetValue<string>() == "operator-request")
             {
                 bool beyondDelivery = ++requests > OperatorRequests.PerDelivery;
-                if (item["state"]?.GetValue<string>() == "held")
+                if (item["state"]?.GetValue<string>() is "held" or "interrupted")
                 {
                     text.Append("\nHeld request ").Append(item["request"]!["revision"]!.GetValue<string>()).Append(" · ").Append(item["title"]!.GetValue<string>()).Append('\n');
                     var disposition = new OperatorRequests.Disposition(item["reason"]!.GetValue<string>(), item["nextStep"]?.GetValue<string>());
@@ -148,6 +151,7 @@ public static class OperatorActions
                 continue;
             }
             text.Append('\n').Append(item["kind"]!.GetValue<string>()).Append(": ").Append(item["title"]!.GetValue<string>()).Append('\n');
+            if (item["nextStep"] is JsonNode nextStep) text.Append("  ").Append(nextStep.GetValue<string>()).Append('\n');
             if (item["recommendation"] is JsonNode recommendation) text.Append("  Recommendation: ").Append(recommendation.GetValue<string>()).Append('\n');
             text.Append("  Why: ").Append(item["why"]!.GetValue<string>()).Append(" State: ").Append(item["state"]!.GetValue<string>()).Append(".\n");
             if (item["consequence"] is JsonNode consequence) text.Append("  If unanswered: ").Append(consequence.GetValue<string>()).Append('\n');
@@ -215,12 +219,12 @@ public static class OperatorActions
         }
     }
 
-    private static void AddRequests(EstateModel model, JsonArray items, DateTimeOffset at)
+    private static void AddRequests(EstateModel model, JsonArray items, OperatorRequests.Waiting queue)
     {
-        foreach (RecordEnvelope request in OperatorRequests.WaitingOf(model, null, at).Open)
+        foreach (RecordEnvelope request in queue.Open)
         {
             string to = EstateModel.BodyString(request, "to") ?? "?";
-            OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, request);
+            OperatorRequests.Disposition? disposition = queue.Dispositions.GetValueOrDefault(request.Id);
             JsonObject item = Item("operator-request", request, EstateModel.BodyString(request, "action") ?? "Request", "open",
                 disposition?.Reason ?? EstateModel.BodyString(request, "why") ?? "Unknown", [], [request]);
             foreach (string field in new[] { "recommendation", "consequence", "destination", "askedBy", "to" }) item[field] = EstateModel.BodyString(request, field) ?? "unknown";
@@ -228,6 +232,7 @@ public static class OperatorActions
             {
                 item["recommendation"] = disposition.Reason;
                 item["request"] = OperatorRequests.WithDisposition(OperatorRequests.ExactItem(model, request), disposition);
+                if (OperatorRequests.Closures(model, request).Any()) item["requestClosed"] = true;
                 items.Add(OperatorRequests.WithDisposition(item, disposition));
                 continue;
             }
@@ -251,6 +256,12 @@ public static class OperatorActions
                 });
             }
             items.Add(item);
+        }
+        foreach (OperatorRequests.PendingEffect pending in queue.PendingEffects)
+        {
+            JsonObject item = Item("effect-stop", pending.Operation, "Operator request pending", pending.Disposition.State,
+                pending.Disposition.Reason, [], [pending.Operation]);
+            items.Add(OperatorRequests.WithDisposition(item, pending.Disposition));
         }
     }
 

@@ -73,8 +73,13 @@ internal sealed class OperatorFetchCommand : Command
             if (current.ValueKind == JsonValueKind.Undefined) current = QueueItem(queue, "withdrawn", request);
             OperatorRequests.Disposition? disposition = current.ValueKind == JsonValueKind.Undefined
                 ? new("This request has no current action in the operator queue. Check the estate status for its outcome.", null)
-                : Text(current, "state") == "held"
+                : Text(current, "state") is "held" or "interrupted" or "superseded" or "effect-settled"
                     ? new(Text(current, "reason") ?? "The runtime holds this request.", Text(current, "nextStep"))
+                    {
+                        State = Text(current, "state")!,
+                        NextStepKind = Text(current, "nextStepKind"),
+                        Availability = Text(current, "availability"),
+                    }
                     : null;
             string guide = OperatorRequests.Guide(request, optional, disposition);
             Directory.CreateDirectory(folder);

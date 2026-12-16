@@ -220,12 +220,11 @@ public sealed partial class RemoteViewModel
     private static string EffectStopLabel(OperatorHeldItem item)
     {
         bool preview = item.LocalPreviewAvailable == true;
-        var text = new StringBuilder($"{item.Title}\nRequest {item.Subject.Id} at {item.Subject.Hash}\n{item.Reason}");
-        if (preview) text.Append("\nOn the runtime's desktop, open the exact effect review in Workbench's Operator act");
+        string subject = item.SubjectType == "operation" ? "Operation" : "Request";
+        var text = new StringBuilder($"{item.Title}\n{subject} {item.Subject.Id} at {item.Subject.Hash}\n{item.Reason}");
+        if (preview) text.Append("\nOn the runtime's desktop, open the exact effect review in Workbench's Operator act.");
         if (!string.IsNullOrWhiteSpace(item.Clears))
-            text.Append(preview ? ", or run\n" : "\nOn the runtime's Mac, run\n").Append(item.Clears);
-        else if (preview)
-            text.Append('.');
+            text.Append(item.NextStepKind == "command" ? "\nOn the runtime's Mac, run\n" : "\n").Append(item.Clears);
         return CutRenderingJson.EscapeInvisibleCharacters(text.ToString());
     }
 

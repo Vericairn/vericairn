@@ -71,30 +71,49 @@ internal static class RunExposureStatus
             string? addressed = EstateModel.BodyString(opened, "to");
             RecordEnvelope currentOperation = model.Latest(operation);
             if (model.VerifyStoppedChangeCancellation?.Invoke(currentOperation) == true) continue;
-            if (EstateModel.BodyString(currentOperation, "status") is not ("not-started" or "dispatched" or "uncertain")
-                && Authorized(model, origins, currentOperation, addressed))
-                continue;
-
             // An invalid successor cannot remove the request or replace the exact revision a person is asked to review.
             RecordEnvelope current = model.Latest(opened);
+            RecordEnvelope heldRequest = current.Subject == opened.Subject && EstateModel.BodyString(current, "to") == addressed
+                && model.Counts(current) && HasNoErrors(model, current) ? current : opened;
+            OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, heldRequest);
+            if (disposition is not null)
+            {
+                if (disposition.Active) stops.Add(Row(operation, heldRequest, disposition));
+                continue;
+            }
+
             RecordEnvelope request = model.Chain(current).Reverse()
                 .Select(id => model.ById.GetValueOrDefault(id))
                 .FirstOrDefault(revision => revision is not null && revision.Id != opened.Id
                     && revision.Subject == opened.Subject && Authorized(model, origins, revision, addressed)) ?? opened;
+            if (EstateModel.BodyString(currentOperation, "status") is not ("not-started" or "dispatched" or "uncertain")
+                && Authorized(model, origins, currentOperation, addressed))
+                continue;
             if (OperatorRequests.Closures(model, request).Any(close => close.Type == "operator-request-close"
                 && close.Subject == request.Reference && EstateModel.BodyString(close, "outcome") == "done"
                 && Authorized(model, origins, close, addressed) && origins.CanCut(close)))
                 continue;
 
-            JsonElement exposure = Child(operation.Body, "exposure");
-            stops.Add(new ExposureStopRow(new(operation.Type, operation.Id, operation.ComputedHash),
-                new(request.Type, request.Id, request.ComputedHash), EstateModel.BodyString(operation, "action") ?? "Outward effect",
-                Text(exposure, "code") ?? "operation.exposure", EstateModel.BodyString(request, "why") ?? "The effect awaits review of its exposure.",
-                exposure));
+            stops.Add(Row(operation, request, null));
         }
 
+        stops.AddRange(OperatorRequests.Pending(model, null).Select(pending => Row(pending.Operation, null, pending.Disposition)));
         if (model.UnreadableLines.Count > 0) stops.AddRange(UnreadableStops(model));
-        return stops.OrderBy(stop => stop.Request.Id, StringComparer.Ordinal).ToArray();
+        return stops.OrderBy(stop => stop.Request?.Id ?? stop.Operation.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    private static ExposureStopRow Row(RecordEnvelope operation, RecordEnvelope? request, OperatorRequests.Disposition? disposition)
+    {
+        JsonElement exposure = Child(operation.Body, "exposure");
+        return new(new(operation.Type, operation.Id, operation.ComputedHash),
+            request is null ? null : new(request.Type, request.Id, request.ComputedHash),
+            EstateModel.BodyString(operation, "action") ?? "Outward effect", Text(exposure, "code") ?? "operation.exposure",
+            disposition?.Reason ?? (request is null ? null : EstateModel.BodyString(request, "why")) ?? "The effect awaits review of its exposure.",
+            exposure)
+        {
+            State = disposition?.State, NextStep = disposition?.NextStep,
+            NextStepKind = disposition?.NextStepKind, Availability = disposition?.Availability,
+        };
     }
 
     private static IEnumerable<ExposureStopRow> UnreadableStops(EstateModel model)

@@ -22,9 +22,9 @@ public sealed class OperatorEffectStopRow(OperatorHeldItem item) : Observable
     /// <summary>Whether the exact review is available from this connection.</summary>
     public bool CanOpen => Item.LocalPreviewAvailable == true && previewRestriction is null;
 
-    /// <summary>The exact request, stopped operation and next step.</summary>
+    /// <summary>The exact subject and next step for the held effect.</summary>
     public string Label => CutRenderingJson.EscapeInvisibleCharacters(
-        $"{Item.Title}\nRequest {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{Item.Clears}"
+        $"{Item.Title}\n{(Item.SubjectType == "operation" ? "Operation" : "Request")} {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{Item.Clears}"
         + (Item.LocalPreviewAvailable == true && previewRestriction is not null ? "\n" + previewRestriction : ""));
 
     internal void SetPreviewRestriction(string? restriction)

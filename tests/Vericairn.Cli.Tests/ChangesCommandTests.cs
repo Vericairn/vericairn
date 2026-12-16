@@ -64,6 +64,8 @@ public sealed class ChangesCommandTests
         Assert.True(observe.Options.Single(o => o.Name == "--by").Required);
         Assert.False(observe.Options.Single(o => o.Name == "--cancel").Required);
         Option<bool> resume = Assert.IsType<Option<bool>>(observe.Options.Single(o => o.Name == "--resume"));
+        Assert.Contains("stopped opening or merge", resume.Description, StringComparison.Ordinal);
+        Assert.Contains("Standalone pushes stay held", resume.Description, StringComparison.Ordinal);
         ParseResult parsed = root.Parse(["changes", "observe", "--operation", "recorded-intent", "--by", "operator", "--resume"]);
         Assert.Empty(parsed.Errors);
         Assert.True(parsed.GetValue(resume));

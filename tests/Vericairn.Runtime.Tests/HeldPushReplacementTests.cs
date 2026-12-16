@@ -14,6 +14,51 @@ namespace Vericairn.Runtime.Tests;
 public sealed class HeldPushReplacementTests
 {
     [Fact]
+    public async Task AHistoricalDispatchTimeStopForACarriedCommitGetsFreshExactPins()
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        var service = fixture.Service;
+        service.Providers.Register(new ChangeHistory());
+        string by = fixture.Estate.OperatorId;
+        ChangeResponse old = service.ExerciseCheckedPush(fixture.Push);
+        Assert.Equal("operation.exposure", old.Problem?.Code);
+        EstateModel prior = service.Session.Load();
+        RecordEnvelope legacy = prior.ById[Assert.IsType<RecordWritten>(old.Operation).Id];
+        RecordEnvelope attempt = Assert.Single(prior.OfType("operation"), operation => operation.Supersedes is null
+            && operation.Id != legacy.Id && EstateModel.BodyString(operation, "action") == "change-push");
+        string identity = EstateModel.BodyString(attempt, "identity")!;
+        Assert.Equal("known-failure", EstateModel.BodyString(prior.Latest(attempt), "status"));
+        Assert.Equal(identity + ":exposure:" + attempt.Id, EstateModel.BodyString(legacy, "identity"));
+        Assert.False(legacy.Body.GetProperty("target").TryGetProperty("effectPredecessor", out _));
+        Assert.False(legacy.Body.GetProperty("target").TryGetProperty("pushPayloadHash", out _));
+        Assert.Contains(legacy.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(), fact =>
+            fact.GetProperty("kind").ValueEquals("reads") && fact.GetProperty("source").GetString()!.Contains(Head, StringComparison.Ordinal));
+        Assert.Equal(1, fixture.Adapter.Preparations);
+
+        fixture.Adapter.Outgoing = $"commit {Head}\nThe replacement carries this exact patch.\n";
+        ChangeResponse held = service.ChangesPush(fixture.Push);
+        RecordWritten written = Assert.IsType<RecordWritten>(held.Operation);
+        Assert.NotEqual(legacy.Id, written.Id);
+        EstateModel model = service.Session.Load();
+        RecordEnvelope current = model.ById[written.Id];
+        var pins = current.Body.GetProperty("target");
+        Assert.Equal(identity, pins.GetProperty("effectBaseIdentity").GetString());
+        Assert.Equal(legacy.Id, pins.GetProperty("effectPredecessor").GetString());
+        Assert.Equal(legacy.ComputedHash, pins.GetProperty("effectPredecessorHash").GetString());
+        Assert.Equal(prior.Latest(attempt).Reference, model.Latest(attempt).Reference);
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject == current.Reference);
+        Assert.DoesNotContain(service.OperatorActItems(by).Held, item => model.ById[item.Subject.Id].Subject == legacy.Reference);
+        using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null);
+        using var local = service.ForLocalSocketRequest();
+        using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        OperatorHeldReview preview = Assert.IsType<OperatorHeldReview>((await service.OperatorHeldReviewAsync(by, request.Id,
+            TestContext.Current.CancellationToken)).ExactReview);
+        Assert.Contains("The replacement carries this exact patch.", preview.Rendering.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(1, fixture.Adapter.Preparations);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    [Fact]
     public async Task CanceledAttemptGetsANewVisibleHoldThatRefreshesAtTheSameHead()
     {
         using var fixture = new Fixture(renderAndHold: true);
@@ -98,12 +143,14 @@ public sealed class HeldPushReplacementTests
         string by = fixture.Estate.OperatorId;
         ChangesPushRequest push = fixture.Push with { By = fixture.Estate.BuilderId };
         var service = fixture.Service;
+        var issuer = fixture.Estate.AdmitFileSigner();
+        fixture.Estate.AdmitFileSigner(push.By, issuer);
 
         ChangeResponse first = service.ChangesPush(push);
         Assert.Equal("operation.exposure-unknown", first.Problem?.Code);
         RecordWritten original = Assert.IsType<RecordWritten>(first.Operation);
         RecordEnvelope originalRequest = RequestFor(original);
-        using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null);
+        using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null, holdKey: false);
         CancellationToken token = TestContext.Current.CancellationToken;
         Assert.Contains("Exact test push payload.", Assert.IsType<OperatorHeldReview>((await Preview(originalRequest)).ExactReview)
             .Rendering.GetRawText(), StringComparison.Ordinal);
@@ -127,6 +174,11 @@ public sealed class HeldPushReplacementTests
         Assert.Equal(OperatorHeldItem.EffectUnavailable, invalidated.Hold);
         Assert.Contains("invalidated", invalidated.Reason, StringComparison.Ordinal);
         Assert.Null((await Preview(originalRequest)).ExactReview);
+        var status = service.Status().Json;
+        var exposure = Assert.Single(status.GetProperty("exposureStops").EnumerateArray());
+        var delivered = Assert.Single(status.GetProperty("operatorRequests").GetProperty("delivered").EnumerateArray());
+        Assert.Equal("interrupted", exposure.GetProperty("state").GetString());
+        Assert.Equal("interrupted", delivered.GetProperty("state").GetString());
 
         ChangeResponse held = service.ChangesPush(push);
         Assert.Equal("operation.exposure-unknown", held.Problem?.Code);

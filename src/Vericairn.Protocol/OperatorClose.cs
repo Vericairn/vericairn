@@ -46,6 +46,14 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? LocalPreviewAvailable { get; init; }
 
+    /// <summary>Identifies the next step as a command or guidance when one is available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextStepKind { get; init; }
+
+    /// <summary>The bounded result of verifying the exact effect material.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Availability { get; init; }
+
     /// <summary>The item is a stopped effect.</summary>
     public const string EffectStop = "effect-stop";
 

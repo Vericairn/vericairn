@@ -10,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
@@ -18,8 +19,11 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     // Keep the signed verdict immutable. Re-evaluation can still halt a retry or a dispatch from a passing intent.
-    private Problem? SetOutwardExposure(EstateModel model, string by, JsonObject body, RecordReference subject, RecordEnvelope? prior = null,
-        OutwardEffectInputs? inputs = null)
+    private Problem? SetOutwardExposure(EstateModel model, string by, JsonObject body, RecordReference? subject, RecordEnvelope? prior = null,
+        OutwardEffectInputs? inputs = null) => SetPreparedOutwardExposure(model, by, body, subject, prior, inputs, null);
+
+    private Problem? SetPreparedOutwardExposure(EstateModel model, string by, JsonObject body, RecordReference? subject,
+        RecordEnvelope? prior, OutwardEffectInputs? inputs, EffectReviewExposure? preparation)
     {
         if (prior is not null && prior.Body.TryGetProperty("exposure", out JsonElement recorded))
         {
@@ -52,6 +56,20 @@ public sealed partial class EstateService
             OutwardEffectInputs.ChargeRun(exposure, origin, "effect origin");
         if (inputs is not null || bound is not null)
             (inputs ?? new()).Charge(model, origins, exposure, !runAdmission.PublicEstate(model), bound?.Run);
+        if (preparation is not null)
+        {
+            new OutwardEffectInputs { Records = preparation.Records }.Charge(model, origins, exposure, !runAdmission.PublicEstate(model), bound: null);
+            foreach (EffectReviewObservation observation in preparation.Observations)
+            {
+                string name = EffectReviewText.Bounded(observation.Name);
+                string source = EffectReviewText.Bounded(observation.Source);
+                if (observation.State == EffectReviewExposureState.Absent)
+                    exposure.Absent(observation.Kind == EffectReviewExposureKind.Holds ? "holds" : "reads", name, source);
+                else if (observation.Kind == EffectReviewExposureKind.Holds)
+                    exposure.Hold(name, source, unknown: observation.State != EffectReviewExposureState.Present);
+                else exposure.Read(name, source, unknown: observation.State != EffectReviewExposureState.Present);
+            }
+        }
         if (bound is null && (McpActive || RunEnvironment.IsRunProcess))
         {
             exposure.Hold("unlaunched session", by, unknown: true);
@@ -80,7 +98,8 @@ public sealed partial class EstateService
 
     // A retry after an interrupted request write repairs the queue without creating another operation or dispatching.
     private Problem EnsureOutwardExposureRequest(RecordEnvelope operation, string destination) =>
-        UnderWriteLock(() => WriteOutwardExposureRequest(operation, destination), problem => problem);
+        UnderWriteLock(() => EffectRequestDestination(operation) is null ? WriteOutwardExposureRequest(operation, destination)
+            : CompleteHeldEffectRequest(session.Load(), operation), problem => problem);
 
     private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination)
     {
@@ -93,9 +112,8 @@ public sealed partial class EstateService
         if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
             return stopped;
 
-        string? addressed = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
-        if (addressed is null || model.CurrentPrincipal(addressed) is not { } person
-            || EstateModel.BodyString(person, "kind") != "human" || !model.HasRole(addressed, Roles.Operator))
+        destination = EffectRequestDestination(intent) ?? destination;
+        if (OutwardRequestOperator(model) is not { } addressed)
             return new(code, stopped.Message + " A current human operator is needed to record its request.", []);
 
         string action = EstateModel.BodyString(intent, "action")!;
@@ -120,7 +138,27 @@ public sealed partial class EstateService
         ExpectPresence(intent.By, [new PresenceSignature("operator-request", intent.Id, "review the stopped " + action)],
             "the outward effect stopped and needs an operator request");
         WriteOutcome written = WriteLocked(new("operator-request", intent.By, body, intent.Reference), model);
-        return written.Ok ? stopped : new(code, stopped.Message + " " + written.Problem?.Message, written.Problem?.Findings ?? []);
+        if (written.Ok) return stopped;
+        string? explanation = written.Written is null && EffectRequestDestination(intent) is not null
+            ? PendingEffectRequestMessage : written.Problem?.Message;
+        return new(code, stopped.Message + " " + explanation, written.Problem?.Findings ?? []);
+    }
+
+    private static string? OutwardRequestOperator(EstateModel model) =>
+        model.CurrentEstate is { } estate && EstateModel.BodyString(estate, "operator") is { } addressed
+        && GoalRules.IsPerson(model, addressed) && model.HasRole(addressed, Roles.Operator) ? addressed : null;
+
+    private static void RetainOutwardExposure(JsonElement earlier, JsonObject current)
+    {
+        JsonArray facts = current["facts"]!.AsArray();
+        foreach (JsonElement fact in earlier.GetProperty("facts").EnumerateArray())
+        {
+            if (fact.GetProperty("state").ValueEquals("absent")) continue;
+            JsonNode prior = JsonNode.Parse(fact.GetRawText())!;
+            if (!facts.Any(value => JsonNode.DeepEquals(value, prior))) facts.Add(prior);
+        }
+        current["verdict"] = "stop";
+        current["code"] ??= StopCode(earlier);
     }
 
     private static string OutwardStopMessage(string code) => code switch

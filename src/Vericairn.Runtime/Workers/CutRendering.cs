@@ -15,6 +15,19 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
+internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, Unavailable }
+
+internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availability, string? Problem = null)
+{
+    internal string Code => Availability switch
+    {
+        CutAvailability.Verified => "verified",
+        CutAvailability.PreparationUnavailable => "preparation-unavailable",
+        CutAvailability.CustodyUnavailable => "custody-unavailable",
+        _ => "unavailable",
+    };
+}
+
 /// <summary>The exact judgment and material the runtime shows to the signer, independent of record id, time and signature.</summary>
 internal sealed record CutRendering(JsonElement Document, string Hash)
 {
@@ -36,23 +49,35 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
 
     internal static CutRendering? Render(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
+        EffectReviewContext? effectReviews = null) =>
+        Read(model, draft, workspace, readObject, readDocument, history, effectReviews).Rendering;
+
+    internal static CutRead Read(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
+        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
         EffectReviewContext? effectReviews = null)
     {
-        if (draft.Body.ValueKind != JsonValueKind.Object) return null;
+        var unavailable = new CutRead(null, CutAvailability.Unavailable,
+            "The complete rendering could not be verified from its pinned records and custody material.");
+        if (draft.Body.ValueKind != JsonValueKind.Object) return unavailable;
         try
         {
-            return RenderCore(model, draft, workspace, readObject, readDocument, history, effectReviews);
+            CutRendering? rendering = RenderCore(model, draft, workspace, readObject, readDocument, history, effectReviews,
+                result => unavailable = result);
+            return rendering is null ? unavailable : new(rendering, CutAvailability.Verified);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-            or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException)
+        catch (Exception error) when (ReadFailure(error))
         {
-            return null;
+            return unavailable;
         }
     }
 
+    private static bool ReadFailure(Exception error) => error is IOException or UnauthorizedAccessException or InvalidOperationException
+        or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException
+        or KeyNotFoundException or FormatException;
+
     private static CutRendering? RenderCore(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history,
-        EffectReviewContext? effectReviews)
+        EffectReviewContext? effectReviews, Action<CutRead> unavailable)
     {
         var records = new SortedDictionary<string, object>(StringComparer.Ordinal);
         var files = new List<RenderedFile>();
@@ -183,15 +208,33 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                     JsonElement pins = Property(requested.Body, "target");
                     IEffectReviewProvider? provider = effectReviews?.Providers.EffectReview(requested);
                     bool judging = JudgesEffect(draft);
-                    if (judging && EffectReviewPolicy.PreparationRefusal(requested) is not null) return false;
+                    if (judging && EffectReviewPolicy.PreparationRefusal(requested) is { } preparation)
+                    {
+                        unavailable(new(null, CutAvailability.PreparationUnavailable, EffectReviewText.Bounded(preparation)));
+                        return false;
+                    }
                     if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
                     if (provider is not null)
                     {
-                        EffectReviewMaterial material = provider.Read(effectReviews!.Home, effectReviews.Estate, requested, judging);
-                        if (material.Problem is not null
-                            || material.Records.Any(pin => !ContentHash.IsValid(pin.Hash) || Add(pin.Id, pin.Hash, pin.Type) is null)
-                            || !material.Files.All(AddFile)) return false;
+                        const string unreadable = "The exact effect custody material could not be verified.";
+                        try
+                        {
+                            EffectReviewMaterial material = provider.Read(effectReviews!.Home, effectReviews.Estate, requested, judging);
+                            if (material.Problem is not null
+                                || material.Records.Any(pin => !ContentHash.IsValid(pin.Hash) || Add(pin.Id, pin.Hash, pin.Type) is null)
+                                || !material.Files.All(AddFile))
+                            {
+                                unavailable(new(null, CutAvailability.CustodyUnavailable,
+                                    material.Problem is { } problem ? EffectReviewText.Bounded(problem) : unreadable));
+                                return false;
+                            }
+                        }
+                        catch (Exception error) when (ReadFailure(error))
+                        {
+                            unavailable(new(null, CutAvailability.CustodyUnavailable, unreadable));
+                            return false;
+                        }
                     }
                     else if (Text(pins, "contentHash") is string payload && !AddObject("Outward payload", payload)) return false;
                     if (Text(pins, "operatorRecord") is string actionRecord

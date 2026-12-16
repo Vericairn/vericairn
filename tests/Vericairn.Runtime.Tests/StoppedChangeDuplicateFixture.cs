@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Service;
 
@@ -11,12 +16,19 @@ namespace Vericairn.Runtime.Tests;
 public sealed class StoppedChangeFixture : IDisposable
 {
     private readonly ChangesFlowTests.Fixture fixture = new(renderAndHold: true);
+    private readonly StoreSigner? authority;
 
-    public StoppedChangeFixture(bool localDestination = false, int extraPayloadBytes = 0)
+    public StoppedChangeFixture(bool localDestination = false, int extraPayloadBytes = 0, bool signedBuilder = false)
     {
         if (localDestination) fixture.Provider.Remote = Path.Combine(fixture.Estate.Root, "receiver.git");
         if (extraPayloadBytes > 0) fixture.Adapter.Outgoing += new string('x', extraPayloadBytes);
         fixture.Grant();
+        if (signedBuilder)
+        {
+            authority = fixture.Estate.AdmitFileSigner();
+            fixture.Estate.AdmitFileSigner(fixture.Estate.BuilderId, authority);
+            Service.KeyStores = [new FileKeyStore(Service.Session.Home)];
+        }
         Push = fixture.Push with { By = fixture.Estate.BuilderId };
         ChangeResponse stopped = Service.ChangesPush(Push);
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
@@ -34,6 +46,85 @@ public sealed class StoppedChangeFixture : IDisposable
     public int Pushes => fixture.Adapter.Pushes;
 
     public WritePresenceSigner DesktopSigner() => new(fixture.Estate, Service, "desktop", charterPresence: null);
+
+    internal RecordEnvelope Replace(EstateService? author = null)
+    {
+        author ??= Service;
+        fixture.Adapter.Outgoing = $"commit {ChangesFlowTests.Head}\nThe replacement rendering has a new patch.\n";
+        ChangeResponse held = author.ChangesPush(Push);
+        RecordWritten operation = Assert.IsType<RecordWritten>(held.Operation);
+        Assert.NotEqual(Operation.Id, operation.Id);
+        return Assert.Single(author.Session.Load().Current("operator-request"), item => item.Subject?.Id == operation.Id);
+    }
+
+    internal void InterruptReplacement()
+    {
+        Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope is { Type: "operation", Supersedes: null }))
+                throw new IOException("The signed replacement intent could not be stored.");
+        };
+        try
+        {
+            fixture.Adapter.Outgoing = $"commit {ChangesFlowTests.Head}\nThe replacement rendering has a new patch.\n";
+            Assert.False(Service.ChangesPush(Push).Ok);
+        }
+        finally
+        {
+            Service.BeforeValidatingRecords = null;
+        }
+
+        EstateModel model = Service.Session.Load();
+        Assert.Equal("known-failure", EstateModel.BodyString(model.Latest(Operation), "status"));
+        Assert.Single(model.OfType("operation"), operation => operation.Supersedes is null);
+    }
+
+    public RecordEnvelope Dismiss()
+    {
+        using var signer = DesktopSigner();
+        Func<string, string, bool>? previous = Service.RenderedCutReview;
+        Service.RenderedCutReview = (device, _) => device == signer.Device;
+        try
+        {
+            WriteOutcome dismissed = Service.OperatorRequestDismiss(Request.Id, new(Resume.By, Request.ComputedHash,
+                "The original message was addressed separately."));
+            Assert.True(dismissed.Ok, dismissed.Problem?.Message);
+            return Service.Session.Load().ById[dismissed.Written!.Id];
+        }
+        finally
+        {
+            Service.RenderedCutReview = previous;
+        }
+    }
+
+    internal RecordEnvelope ImportCancellationWithoutReceipt()
+    {
+        StoreSigner key = Assert.IsType<StoreSigner>(authority);
+        fixture.Estate.SetClock(Request.AtTime.AddSeconds(1));
+        JsonObject body = JsonNode.Parse(Operation.Body.GetRawText())!.AsObject();
+        body["status"] = "canceled";
+        body["reconciliation"] = "The recorded cancellation claims nothing was sent.";
+        return fixture.Estate.Add("operation", Resume.By, body.ToJsonString(), Operation.Subject, Operation.Id, signer: key);
+    }
+
+    internal void EnterInventoryRecovery()
+    {
+        StoreSigner operatorSigner = Assert.IsType<StoreSigner>(authority);
+        fixture.Estate.SetClock(Request.AtTime.AddSeconds(1));
+        fixture.Estate.Add("migration", Resume.By, """
+            {"fromPin":"release 0.9.5","toPin":"release 0.9.7","fromFormat":3,"toFormat":3,"migrations":[],"changes":[]}
+            """, signer: operatorSigner);
+        string path = Path.Combine(Service.Root, EstateLayout.ManifestPath);
+        JsonObject manifest = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        manifest["vericairn"]!["mode"] = "release";
+        manifest["vericairn"]!["version"] = "0.9.7";
+        manifest["vericairn"]!.AsObject().Remove("commit");
+        manifest["vericairn"]!["artifacts"] = new JsonObject { ["linux-x64"] = "sha256:" + new string('1', 64) };
+        File.WriteAllBytes(path, CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(manifest)));
+        EstateModel model = Service.Session.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.NotNull(CheckedChangeUpgrade.InventoryRecoveryCandidate(model));
+    }
 
     internal void AddEarlierRequests()
     {

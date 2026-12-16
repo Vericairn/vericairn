@@ -92,7 +92,8 @@ public sealed class GitPushAdapter : IPushAdapter
         if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
             throw new ProviderRefusedException("The local branch or checked-out head moved.");
         string? remoteHead = Observe(directory, remote, branch);
-        string targetHead = Observe(directory, remote, target) ?? throw new ProviderRefusedException("The remote target branch does not exist.");
+        string targetHead = Observe(directory, remote, target) ?? throw ProviderRefusedException.WithSharedReason(
+            "The remote target branch does not exist. Restore the declared target at the receiver, then run the same push command again to prepare a fresh rendering.");
         // Use the live target head. The clone must hold that commit before it can establish the exact range.
         if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
         if (remoteHead is not null && !Ancestor(directory, remoteHead, head))

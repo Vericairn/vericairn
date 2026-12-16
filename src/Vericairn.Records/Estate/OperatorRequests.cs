@@ -22,7 +22,30 @@ public static class OperatorRequests
     public const int PerDelivery = 3;
 
     /// <summary>A currently held request, with its reason and any applicable next step from the runtime.</summary>
-    public sealed record Disposition(string Reason, string? NextStep);
+    public sealed record Disposition(string Reason, string? NextStep)
+    {
+        /// <summary>The effect's current stage, independent of any closure of the request.</summary>
+        public string State { get; init; } = "held";
+
+        /// <summary>Whether the next step is a command or guidance.</summary>
+        public string? NextStepKind { get; init; }
+
+        /// <summary>The bounded result of verifying the exact material for the effect.</summary>
+        public string? Availability { get; init; }
+
+        internal bool Active => State is "held" or "interrupted" or "request-pending";
+    }
+
+    internal sealed record PendingEffect(RecordEnvelope Operation, string? To, Disposition Disposition);
+
+    internal static IReadOnlyList<PendingEffect> Pending(EstateModel model, string? to) =>
+        model.DescribePendingEffects?.Invoke(model, to) ?? [];
+
+    internal static JsonObject PendingItem(PendingEffect pending) => WithDisposition(new JsonObject
+    {
+        ["id"] = pending.Operation.Id, ["revision"] = pending.Operation.Id, ["hash"] = pending.Operation.ComputedHash,
+        ["at"] = pending.Operation.At, ["to"] = pending.To,
+    }, pending.Disposition);
 
     internal static Disposition? DescribeHeld(EstateModel model, RecordEnvelope request) =>
         model.DescribeHeldOperatorRequest?.Invoke(model, request);
@@ -30,9 +53,14 @@ public static class OperatorRequests
     internal static JsonObject WithDisposition(JsonObject item, Disposition? disposition)
     {
         if (disposition is null) return item;
-        item["state"] = "held";
+        item["state"] = disposition.State;
         item["reason"] = disposition.Reason;
-        if (!string.IsNullOrWhiteSpace(disposition.NextStep)) item["nextStep"] = disposition.NextStep;
+        if (!string.IsNullOrWhiteSpace(disposition.NextStep))
+        {
+            item["nextStep"] = disposition.NextStep;
+            item["nextStepKind"] = disposition.NextStepKind ?? "guidance";
+        }
+        if (disposition.Availability is { } availability) item["availability"] = availability;
         return item;
     }
 
@@ -81,6 +109,10 @@ public static class OperatorRequests
         public IReadOnlyList<RecordEnvelope> Optional { get; init; } = [];
 
         internal IReadOnlyDictionary<string, string> WaitingReasons { get; init; } = new Dictionary<string, string>();
+
+        internal IReadOnlyDictionary<string, Disposition> Dispositions { get; init; } = new Dictionary<string, Disposition>();
+
+        internal IReadOnlyList<PendingEffect> PendingEffects { get; init; } = [];
     }
 
     /// <summary>
@@ -182,6 +214,35 @@ public static class OperatorRequests
         return new Waiting(open, held) { Optional = optional, WaitingReasons = waitingReasons };
     }
 
+    // A closure settles the request record. A displayed effect continues to wait until its own disposition changes.
+    internal static Waiting WaitingForDisplay(EstateModel model, string? to, DateTimeOffset at)
+    {
+        Waiting queue = WaitingOf(model, to, at);
+        if (model.DescribeHeldOperatorRequest is null) return queue;
+
+        var dispositions = new Dictionary<string, Disposition>(StringComparer.Ordinal);
+        var active = new List<RecordEnvelope>();
+        var history = new List<Held>();
+        foreach (RecordEnvelope request in model.Current("operator-request")
+            .Where(r => r.Subject is { Type: "operation" } && model.Counts(r) && (to is null || EstateModel.BodyString(r, "to") == to)))
+        {
+            if (DescribeHeld(model, request) is not { } disposition) continue;
+            dispositions.Add(request.Id, disposition);
+            if (disposition.Active) active.Add(request);
+            else history.Add(new(request, disposition.State, disposition.Reason));
+        }
+
+        RecordEnvelope[] open = [.. InRequestOrder(model, queue.Open.Where(r => !dispositions.ContainsKey(r.Id)).Concat(active))];
+        return queue with
+        {
+            Open = open,
+            Optional = [.. queue.Optional.Where(r => !dispositions.ContainsKey(r.Id))],
+            Withdrawn = [.. queue.Withdrawn, .. history],
+            Dispositions = dispositions,
+            PendingEffects = Pending(model, to),
+        };
+    }
+
     /// <summary>
     /// From 0.9.4 (OPS-22): the open optional requests in original request order, as <see cref="WaitingOf"/>'s <see cref="Waiting.Optional"/>
     /// holds them, without the time a run's step request is judged at, which no optional request needs, and reading whether a request is
@@ -203,7 +264,7 @@ public static class OperatorRequests
     /// <summary>Complete queue membership at a time.</summary>
     public static JsonObject Derive(EstateModel model, string? to, DateTimeOffset at)
     {
-        Waiting queue = WaitingOf(model, to, at);
+        Waiting queue = WaitingForDisplay(model, to, at);
         IReadOnlyList<RecordEnvelope> open = queue.Open;
         var derived = new JsonObject
         {
@@ -221,7 +282,7 @@ public static class OperatorRequests
         {
             derived["optional"] = new JsonArray(queue.Optional.Select(r =>
             {
-                Disposition? disposition = DescribeHeld(model, r);
+                Disposition? disposition = queue.Dispositions.GetValueOrDefault(r.Id);
                 JsonObject item = WithDisposition(ExactItem(model, r), disposition);
                 item["guide"] = Guide(r, optional: true, disposition);
                 return (JsonNode)item;
@@ -237,11 +298,18 @@ public static class OperatorRequests
             }).ToArray());
         }
 
+        if (queue.PendingEffects.Count > 0)
+            derived["pendingEffects"] = new JsonArray(queue.PendingEffects.Select(pending => (JsonNode)PendingItem(pending)).ToArray());
+
         return derived;
 
         JsonObject WithState(RecordEnvelope request, JsonObject item)
         {
-            if (DescribeHeld(model, request) is { } disposition) return WithDisposition(item, disposition);
+            if (queue.Dispositions.TryGetValue(request.Id, out Disposition? disposition))
+            {
+                if (Closures(model, request).Any()) item["requestClosed"] = true;
+                return WithDisposition(item, disposition);
+            }
             if (queue.WaitingReasons.TryGetValue(request.Id, out string? reason))
             {
                 item["state"] = "waiting";
@@ -257,12 +325,16 @@ public static class OperatorRequests
     /// <summary>The queue as text at a time.</summary>
     public static string RenderText(EstateModel model, string? to, DateTimeOffset at)
     {
-        Waiting queue = WaitingOf(model, to, at);
+        return RenderText(model, WaitingForDisplay(model, to, at));
+    }
+
+    internal static string RenderText(EstateModel model, Waiting queue)
+    {
         IReadOnlyList<RecordEnvelope> open = queue.Open;
-        var text = new StringBuilder("Operator requests: ").Append(open.Count.ToString(CultureInfo.InvariantCulture)).Append(" open\n");
+        var text = new StringBuilder("Operator requests: ").Append(open.Count.ToString(CultureInfo.InvariantCulture)).Append(queue.Dispositions.Count == 0 ? " open\n" : " waiting\n");
         foreach (RecordEnvelope request in open.Take(PerDelivery))
         {
-            if (DescribeHeld(model, request) is { } disposition)
+            if (queue.Dispositions.TryGetValue(request.Id, out Disposition? disposition))
             {
                 text.Append("  Held request ").Append(request.Id).Append(" · ").Append(EstateModel.BodyString(request, "action")).Append('\n');
                 AppendDisposition(text, disposition, "  ");
@@ -295,7 +367,7 @@ public static class OperatorRequests
             text.Append("  Waiting in order: ").Append(string.Join(", ", open.Skip(PerDelivery).Select(r => r.Id))).Append("; each follows when an earlier request closes.\n");
         foreach (RecordEnvelope request in open.Skip(PerDelivery))
         {
-            if (DescribeHeld(model, request) is { } disposition)
+            if (queue.Dispositions.TryGetValue(request.Id, out Disposition? disposition))
             {
                 text.Append("  Held request ").Append(request.Id).Append('\n');
                 AppendDisposition(text, disposition, "  ");
@@ -304,8 +376,16 @@ public static class OperatorRequests
                 text.Append("  operator-request ").Append(request.Id).Append(". ").Append(reason).Append('\n');
         }
         foreach (Held request in queue.Withdrawn)
+        {
             text.Append("  Not delivered, ").Append(request.State).Append(": operator-request ").Append(request.Request.Id).Append(", ").Append(request.Reason)
-                .Append("; it stays open until its operator closes it with vericairn operator done or dismiss.\n");
+                .Append(queue.Dispositions.ContainsKey(request.Request.Id)
+                    ? "\n" : "; it stays open until its operator closes it with vericairn operator done or dismiss.\n");
+        }
+        foreach (PendingEffect pending in queue.PendingEffects)
+        {
+            text.Append("  Held operation ").Append(pending.Operation.Id).Append(" · request pending\n");
+            AppendDisposition(text, pending.Disposition, "  ");
+        }
         AppendPossibleTodos(text, queue.Optional, "  ", model);
         return text.ToString();
     }
@@ -376,7 +456,7 @@ public static class OperatorRequests
 
         if (disposition is not null)
         {
-            text.Append("\n## Held\n\n");
+            text.Append(disposition.Active ? "\n## Held\n\n" : "\n## Current effect disposition\n\n");
             AppendDisposition(text, disposition, "");
             return text.ToString();
         }

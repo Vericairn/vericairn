@@ -2,7 +2,14 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -64,8 +71,12 @@ public sealed class HeldOperatorRequestProjectionTests
         Assert.Equal(reason, projected.Text);
         Assert.Equal(reason, notice.Why);
         Assert.False(string.IsNullOrWhiteSpace(next));
-        Assert.Equal(next, projected.Command);
+        Assert.Equal("guidance", item.GetProperty("nextStepKind").GetString());
+        Assert.Null(projected.Command);
+        Assert.Equal(next, projected.Guidance);
+        Assert.Contains(next!, CommunicationPresentation.RenderAttention([projected]), StringComparison.Ordinal);
         Assert.Equal(next, notice.NextAction);
+        Assert.Equal("guidance", notice.NextActionKind);
         Assert.Equal(fixture.Request.ComputedHash, notice.Target?.Hash);
     }
 
@@ -90,6 +101,9 @@ public sealed class HeldOperatorRequestProjectionTests
         using (fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
         {
             Assert.EndsWith("--cancel <reason>", Assert.Single(fixture.Service.OperatorActItems(by).Held).Clears, StringComparison.Ordinal);
+            CommunicationAttention ready = Assert.Single(CommunicationPresentation.Attention(fixture.Service, by), item => item.Record == request);
+            Assert.EndsWith("--cancel <reason>", ready.Command, StringComparison.Ordinal);
+            Assert.Null(ready.Guidance);
             fixture.AddLegacyReadingRun();
 
             OperatorActListResponse after = fixture.Service.OperatorActItems(by);
@@ -97,6 +111,9 @@ public sealed class HeldOperatorRequestProjectionTests
             OperatorHeldItem held = Assert.Single(after.Held);
             Assert.StartsWith(reconcile, held.Clears, StringComparison.Ordinal);
             Assert.DoesNotContain("--cancel", held.Clears, StringComparison.Ordinal);
+            CommunicationAttention waiting = Assert.Single(CommunicationPresentation.Attention(fixture.Service, by), item => item.Record == request);
+            Assert.Null(waiting.Command);
+            Assert.StartsWith(reconcile, waiting.Guidance, StringComparison.Ordinal);
             Assert.StartsWith(reconcile, Assert.Single(fixture.Service.AttentionGet(by).Items, item => item.SubjectId == request).NextAction,
                 StringComparison.Ordinal);
             ChangeResponse refused = fixture.Service.ChangesObserve(new(operation, by) { Cancel = "The test no longer needs the effect." });
@@ -117,6 +134,197 @@ public sealed class HeldOperatorRequestProjectionTests
             Assert.StartsWith("Use the addressed operator's admitted signing session", held.Clears, StringComparison.Ordinal);
             Assert.DoesNotContain("--cancel", held.Clears, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void ABuilderReplacementLeavesOneCurrentHoldAndLabelsTheEarlierRequestSuperseded()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        StatusResponse before = fixture.Service.Status();
+        Assert.Equal(fixture.Operation.Id, Assert.Single(before.Json.GetProperty("exposureStops").EnumerateArray())
+            .GetProperty("operation").GetProperty("id").GetString());
+
+        RecordEnvelope replacement = fixture.Replace();
+        Assert.Equal(fixture.Push.By, replacement.By);
+        StatusResponse status = fixture.Service.Status();
+        JsonElement current = Assert.Single(status.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(replacement.Subject?.Id, current.GetProperty("operation").GetProperty("id").GetString());
+        Assert.Equal(replacement.Id, current.GetProperty("request").GetProperty("id").GetString());
+        Assert.Contains("0.9.8", current.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Equal("guidance", current.GetProperty("nextStepKind").GetString());
+
+        JsonElement queue = status.Json.GetProperty("operatorRequests");
+        Assert.Equal(replacement.Id, Assert.Single(queue.GetProperty("delivered").EnumerateArray()).GetProperty("revision").GetString());
+        JsonElement history = Assert.Single(queue.GetProperty("withdrawn").EnumerateArray());
+        Assert.Equal(fixture.Request.Id, history.GetProperty("revision").GetString());
+        Assert.Equal("superseded", history.GetProperty("state").GetString());
+        Assert.Contains(replacement.Subject!.Id, history.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Equal(replacement.Id, Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held).Subject.Id);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void AClosedRequestRemainsVisibleUntilItsHeldOperationIsCanceled()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        RecordEnvelope dismissal = fixture.Dismiss();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.Equal(fixture.Request.Reference, dismissal.Subject);
+        Assert.Equal("dismissed", EstateModel.BodyString(dismissal, "outcome"));
+        Assert.True(dismissal.Body.TryGetProperty(CutRendering.Field, out _));
+        Assert.True(SignatureChecks.IsAuthentic(model, dismissal));
+        Assert.Equal(fixture.Operation.Reference, model.Latest(fixture.Operation).Reference);
+
+        OperatorActionsResponse actions = fixture.Service.OperatorActions();
+        JsonElement action = Assert.Single(actions.Json.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("kind").GetString() == "operator-request");
+        Assert.True(action.GetProperty("requestClosed").GetBoolean());
+        AssertHeld(action, actions.Text);
+        StatusResponse status = fixture.Service.Status();
+        JsonElement row = Assert.Single(status.Json.GetProperty("operatorRequests").GetProperty("delivered").EnumerateArray());
+        Assert.True(row.GetProperty("requestClosed").GetBoolean());
+        AssertHeld(row, status.Text);
+        Assert.Equal(fixture.Request.Id, Assert.Single(status.Json.GetProperty("exposureStops").EnumerateArray())
+            .GetProperty("request").GetProperty("id").GetString());
+        Assert.Equal("held", Assert.Single(fixture.Service.AttentionGet(fixture.Resume.By).Items,
+            item => item.SubjectId == fixture.Request.Id).State);
+        Assert.Equal(fixture.Request.Id, Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held).Subject.Id);
+
+        using var signer = fixture.DesktopSigner();
+        using var local = fixture.Service.ForLocalSocketRequest();
+        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        ChangeResponse canceled = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false, Cancel = "The held effect is no longer needed." });
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Empty(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Empty(fixture.Service.OperatorRequests().Json.GetProperty("delivered").EnumerateArray());
+        Assert.Empty(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        model = fixture.Service.Session.Load();
+        Assert.Equal(dismissal.Reference, Assert.Single(OperatorRequests.Closures(model, fixture.Request)).Reference);
+    }
+
+    [Fact]
+    public void AnUnverifiedCancellationLeavesTheOriginalEffectHeldForReconciliation()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        RecordEnvelope imported = fixture.ImportCancellationWithoutReceipt();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Equal(imported.Reference, model.Latest(fixture.Operation).Reference);
+
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, held.Hold);
+        Assert.Contains("cancellation", held.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(held.Clears);
+        JsonElement stop = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(fixture.Request.Id, stop.GetProperty("request").GetProperty("id").GetString());
+        Assert.Equal(held.Reason, stop.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void CancellationCannotStoreAfterAnotherRuntimeCompletesTheReplacement()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.InterruptReplacement();
+        using var replacementRuntime = EstateService.Open(fixture.Service.Root);
+        replacementRuntime.Providers = fixture.Service.Providers;
+        replacementRuntime.KeyStores = [new FileKeyStore(replacementRuntime.Session.Home)];
+
+        using var signer = fixture.DesktopSigner();
+        using var local = fixture.Service.ForLocalSocketRequest();
+        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        RecordEnvelope? replacement = null;
+        fixture.Service.BeforeSigningRecord = () => replacement ??= fixture.Replace(replacementRuntime);
+
+        ChangeResponse refused = fixture.Service.ChangesObserve(fixture.Resume with
+        {
+            Resume = false,
+            Cancel = "Cancel the earlier preparation only.",
+        });
+
+        RecordEnvelope current = Assert.IsType<RecordEnvelope>(replacement);
+        Assert.False(refused.Ok);
+        Assert.Contains("changed before its cancellation", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(current.Id, Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held).Subject.Id);
+        Assert.DoesNotContain(fixture.Service.Session.Load().OfType("operation"),
+            operation => EstateModel.BodyString(operation, "status") == "canceled");
+    }
+
+    [Fact]
+    public void InventoryRecoveryWithholdsTheSameCancellationInReadsAndWrites()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        using var signer = fixture.DesktopSigner();
+        using var local = fixture.Service.ForLocalSocketRequest();
+        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        Assert.EndsWith("--cancel <reason>", Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held).Clears,
+            StringComparison.Ordinal);
+
+        fixture.EnterInventoryRecovery();
+
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        Assert.Equal("guidance", held.NextStepKind);
+        Assert.Equal(CheckedChangeUpgrade.InventoryRequired, held.Clears);
+        Assert.Contains(held.Clears, fixture.Service.OperatorRequests().Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", fixture.Service.OperatorActions().Text, StringComparison.Ordinal);
+        ChangeResponse refused = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false, Cancel = "The held effect is no longer needed." });
+        Assert.False(refused.Ok);
+        Assert.Contains(held.Clears, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGenericRenderingRefusalUsesThePacksCheckedCancellationAvailability()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        const string cancel = "vericairn books cancel <edition>";
+        const string recover = "Restore the book pack's settlement inventory before canceling.";
+        var pack = new BookEffectReview
+        {
+            Disposition = new("Paperback edition", "vericairn books submit <edition>", cancel) { CancellationProblem = recover },
+        };
+        service.Providers = new();
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+            new(estate.Estate.Reference, "The edition waits.")).Operation);
+        RecordEnvelope request = Assert.Single(service.Session.Load().Current("operator-request"), item => item.Subject == operation.Reference);
+        string hash = operation.Body.GetProperty("target").GetProperty("manuscript").GetString()!;
+        File.Delete(Path.Combine(service.Session.Home, "estates", estate.Estate.Id, "book-manuscripts", hash["sha256:".Length..]));
+
+        service.RenderedCutReview = (device, _) => device == signer.Device;
+        WriteOutcome refusal = service.OperatorRequestDone(request.Id, new(estate.OperatorId, request.ComputedHash));
+
+        Assert.False(refusal.Ok);
+        Assert.Contains("Exact review unavailable", refusal.Problem?.Message, StringComparison.Ordinal);
+        Assert.Contains(recover, refusal.Problem?.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(cancel, refusal.Problem?.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CustodyAvailabilityReachesTheActionListStatusAndAttention(bool corrupt)
+    {
+        using var fixture = new StoppedChangeFixture();
+        fixture.LoseReviewMaterial(corrupt);
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        Assert.Contains("Exact review unavailable", held.Reason, StringComparison.Ordinal);
+        Assert.False(string.IsNullOrWhiteSpace(held.Availability));
+
+        JsonElement actions = fixture.Service.OperatorActions().Json;
+        JsonElement action = Assert.Single(actions.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("kind").GetString() == "operator-request");
+        StatusResponse status = fixture.Service.Status();
+        JsonElement request = Assert.Single(status.Json.GetProperty("operatorRequests").GetProperty("delivered").EnumerateArray());
+        foreach (JsonElement item in new[] { action, request })
+        {
+            Assert.Equal(held.Reason, item.GetProperty("reason").GetString());
+            Assert.Equal(held.Availability, item.GetProperty("availability").GetString());
+        }
+        AttentionNotice attention = Assert.Single(fixture.Service.AttentionGet(fixture.Resume.By).Items,
+            item => item.SubjectId == fixture.Request.Id);
+        Assert.Equal(held.Reason, attention.Why);
+        Assert.Equal(held.Availability, attention.Availability);
     }
 
     private static void AssertHeld(JsonElement item, string text)

@@ -180,6 +180,38 @@ public sealed class LocalPushTests : IDisposable
     }
 
     [Fact]
+    public void MissingObservedTargetShowsARecoveryStepAndCanBeRenderedAfterRecovery()
+    {
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true);
+        fixture.Provider.Remote = remote;
+        var adapter = Adapter();
+        fixture.Service.Providers.PushAdapter = adapter;
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Checked target");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(remote, "update-ref", "-d", "refs/heads/main");
+        Git(repository, "checkout", "-b", fixture.Push.Branch);
+        Git(repository, "commit", "--allow-empty", "-m", "Outgoing work");
+        var push = fixture.Push with { Head = Git(repository, "rev-parse", "HEAD") };
+
+        ChangeResponse failed = fixture.Service.ChangesPush(push);
+        var first = Assert.IsType<RecordWritten>(failed.Operation);
+        OperatorHeldItem item = Assert.Single(fixture.Service.OperatorActItems(push.By).Held);
+        Assert.Contains("Restore the declared target", item.Reason, StringComparison.Ordinal);
+        Assert.Null(adapter.Observe(repository, remote, push.Branch));
+
+        Git(remote, "update-ref", "refs/heads/main", basis);
+        ChangeResponse recovered = fixture.Service.ChangesPush(push);
+        var next = Assert.IsType<RecordWritten>(recovered.Operation);
+        Assert.NotEqual(first.Id, next.Id);
+        var operation = fixture.Service.Session.Load().ById[next.Id];
+        Assert.Equal(basis, operation.Body.GetProperty("target").GetProperty("targetHead").GetString());
+        Assert.True(operation.Body.GetProperty("target").TryGetProperty("pushPayloadHash", out _));
+        Assert.Null(adapter.Observe(repository, remote, push.Branch));
+    }
+
+    [Fact]
     public void ThePushReviewShowsAMergesOwnChangesAgainstBothObservedParents()
     {
         Git(repository, "init", "--initial-branch=main");

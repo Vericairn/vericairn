@@ -99,6 +99,27 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData("Use the addressed operator's admitted signing session to cancel the held effect, or leave it waiting.")]
+    [InlineData("Reconcile the open reading run before canceling the held effect from this signing session.")]
+    public async Task HeldEffectGuidanceIsDisplayedAsText(string guidance)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        OperatorHeldItem held = Reconciliation("The exact effect remains held.", guidance) with { NextStepKind = "guidance" };
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+
+            string status = Assert.Single(model.ActEffectStops);
+            Assert.Contains(guidance, status, StringComparison.Ordinal);
+            Assert.DoesNotContain("run\n" + guidance, status, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            return true;
+        });
+    }
+
     [Fact]
     public async Task AReconciliationWithoutAnApplicableCommandShowsOnlyItsReason()
     {

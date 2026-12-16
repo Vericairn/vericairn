@@ -22,6 +22,7 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     /// <summary>A bounded reason supplied by the pack when preparation cannot offer a checked route.</summary>
     public const string PreparationProblemField = "effectReviewProblem";
 
+    internal const string RequestDestinationField = "effectRequestDestination";
     internal const string PreparationHashField = "effectPreparationHash";
     internal const string PredecessorField = "effectPredecessor";
     internal const string PredecessorHashField = "effectPredecessorHash";
@@ -61,7 +62,11 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
 /// is required without an available command, or null when there is no reconciliation hold.</param>
 /// <param name="PreviewWhileHeld">Whether an addressed operator may inspect the retained material when approval and resume are unavailable.</param>
 public sealed record EffectReviewStop(string Title, string? Resume, string? Cancel, string? ReviewProblem = null,
-    string? Reconcile = null, bool PreviewWhileHeld = false);
+    string? Reconcile = null, bool PreviewWhileHeld = false)
+{
+    /// <summary>The checked write's recovery guidance if the cancellation route is currently unavailable.</summary>
+    public string? CancellationProblem { get; init; }
+}
 
 /// <summary>A labeled exact byte sequence and the digest verified when it joins the canonical rendering.</summary>
 public sealed record EffectReviewFile(string Name, string Hash, byte[] Bytes)
@@ -98,10 +103,46 @@ public interface IEffectReviewPreparer<in TRequest>
     EffectReviewPreparation Prepare(string home, string estate, TRequest request);
 }
 
+/// <summary>A verified exposure observation from the carried material that a Domain Pack inspected.</summary>
+public sealed record EffectReviewObservation(EffectReviewExposureKind Kind, string Name, string Source,
+    EffectReviewExposureState State);
+
+/// <summary>The exposure boundary an observation describes.</summary>
+public enum EffectReviewExposureKind
+{
+    /// <summary>Material the effect holds.</summary>
+    Holds,
+
+    /// <summary>Outside text the effect carries or draws from.</summary>
+    Reads,
+}
+
+/// <summary>The evidence state of an exposure observation.</summary>
+public enum EffectReviewExposureState
+{
+    /// <summary>The evidence establishes that the stated exposure is absent.</summary>
+    Absent,
+
+    /// <summary>The evidence establishes that the stated exposure is present.</summary>
+    Present,
+
+    /// <summary>The evidence does not establish the exposure state.</summary>
+    Unknown,
+}
+
+/// <summary>Verified record pins and bounded observations added by exact effect preparation.</summary>
+/// <remarks>The runtime resolves the exact record pins and charges their provenance. The pack verifies
+/// its observations against its retained material before returning them.</remarks>
+public sealed record EffectReviewExposure(IReadOnlyList<RecordReference> Records, IReadOnlyList<EffectReviewObservation> Observations)
+{
+    internal OutwardEffectInputs? Carried { get; init; }
+}
+
 /// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
 public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null)
 {
-    internal OutwardEffectInputs? ExposureInputs { get; init; }
+    /// <summary>Evidence learned during preparation and included in the stopping verdict.</summary>
+    public EffectReviewExposure? Exposure { get; init; }
 }
 
 /// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
@@ -123,12 +164,15 @@ public interface IEffectReviewProvider
     /// <param name="judging">Whether the draft judges the effect, as opposed to recording a dismissal.</param>
     EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging);
 
-    /// <summary>Returns a verified availability issue for the held review, or null when material is available.</summary>
-    string? ReviewProblem(string home, string estate, RecordEnvelope operation) => Read(home, estate, operation, judging: true).Problem;
-
     /// <summary>Describes the effect and its applicable operator routes when the pack exposes a held review.</summary>
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;
 }
 
 /// <summary>The installed effect review providers and the local custody for one estate.</summary>
 internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate);
+
+internal static class EffectReviewText
+{
+    internal static string Bounded(string text) =>
+        new(text.Take(512).Select(character => char.IsControl(character) ? ' ' : character).ToArray());
+}

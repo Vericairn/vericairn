@@ -15,7 +15,8 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectReviewPreparer<(EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request)>
+internal sealed partial class PushEffectReview : IEffectReviewProvider, ICheckedEffectReview,
+    IEffectReviewPreparer<(EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request)>
 {
     private static readonly EffectReviewPolicy Presence = new(
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
@@ -76,11 +77,15 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
             string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
             return prepared with
             {
-                ExposureInputs = service.ChangeCommitInputs(configuration, request.Head, request.Branch, targetHead,
-                    string.IsNullOrEmpty(remoteHead) ? null : remoteHead),
+                Exposure = new([], [])
+                {
+                    Carried = ChangeExposure.Instance.Read(service, configuration, request.Head, request.Branch, targetHead,
+                        string.IsNullOrEmpty(remoteHead) ? null : remoteHead),
+                },
             };
         }
-        catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
+        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
+        catch (Exception error) when (error is ProviderUncertainException or IOException or UnauthorizedAccessException)
         {
             return new(null, unavailable);
         }
@@ -129,7 +134,8 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
             if (!local && receiver is not null) pins[PushReviewPins.ProviderRepository] = receiver;
             return new(pins);
         }
-        catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException
+        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
+        catch (Exception error) when (error is ProviderUncertainException or IOException
             or UnauthorizedAccessException or ArgumentException)
         {
             return new(null, unavailable);
@@ -158,7 +164,8 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IEffectR
         && !string.IsNullOrWhiteSpace(Text(target, PushReviewPins.EffectiveDestination));
 
     private static string? Text(JsonElement body, string field) =>
-        body.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        body.ValueKind == JsonValueKind.Object && body.TryGetProperty(field, out JsonElement value)
+        && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static EffectReviewMaterial Unavailable(string problem) => new([], [], problem);
 }

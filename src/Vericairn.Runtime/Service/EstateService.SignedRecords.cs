@@ -129,7 +129,7 @@ public sealed partial class EstateService
         // The write rechecks the device under the gate, re-authors the same record and judges the estate with it, as every write does.
         WriteOutcome written;
         RenderedCut? previousCut = deviceRenderedCut.Value;
-        deviceRenderedCut.Value = request.RenderedHash is string shown ? new(signer.Identity, shown) : null;
+        deviceRenderedCut.Value = request.RenderedHash is string shown ? new(signer.Identity, shown, Remote: true) : null;
         try
         {
             written = WriteLocked(plan.Draft, model, [signed]);

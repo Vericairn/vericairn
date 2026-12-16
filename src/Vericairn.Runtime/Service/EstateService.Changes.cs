@@ -743,76 +743,12 @@ public sealed partial class EstateService
                 return new() { Repository = claim.Configuration.Repository, Commits = [claim.Head], ExactOperatorCommitDelta = true };
         }
 
-        return ChangeCommitInputs(claim.Configuration, claim.Head, branch, targetHead, remoteHead);
-    }
+        if (Providers.CheckedChangeExposure is { } collector)
+            return collector.Read(this, claim.Configuration, claim.Head, branch, targetHead, remoteHead);
 
-    internal OutwardEffectInputs? ChangeCommitInputs(ChangeConfiguration configuration, string head, string branch, string? targetHead, string? remoteHead)
-    {
-        if (Providers.Workspace("git") is not { } workspace) return null;
-        string clone = ChangeClone(configuration);
-        WorkspaceHistory Read(string commit) => workspace.CheckCommitHistory(clone, commit);
-        WorkspaceHistory history = Read(head);
-        var carried = history.Commits.ToHashSet(StringComparer.Ordinal);
-        foreach (string known in new[] { targetHead, remoteHead }.OfType<string>().Distinct(StringComparer.Ordinal))
-        {
-            if (history.Parents.ContainsKey(known))
-            {
-                carried.ExceptWith(RepositoryCommitCoverage.Ancestry(known, history));
-                continue;
-            }
-            WorkspaceHistory preceding = Read(known);
-            if (preceding.Problem is null && preceding.Head == known)
-                carried.ExceptWith(preceding.Commits);
-        }
-
-        // Missing ancestry cannot prove that commits have been covered or that the destination already holds them.
-        if (history.Problem is not null || history.Head != head || history.Commits.Count == 0) carried.Add(head);
-        return new OutwardEffectInputs
-        {
-            Repository = configuration.Repository,
-            History = history,
-            HistoryOf = Read,
-            Commits = [.. carried.Order(StringComparer.Ordinal)],
-            Notes = ChangeNoteInputs(configuration, head, clone, branch, targetHead, remoteHead, carried),
-        };
-    }
-
-    private List<ReleaseNoteExposure.Source> ChangeNoteInputs(ChangeConfiguration configuration, string head, string clone, string branch,
-        string? targetHead, string? remoteHead, HashSet<string> carried)
-    {
-        if (carried.Count == 0 || targetHead is null || Providers.PushAdapter is not { } push || Providers.Source("git") is not { } source)
-            return [];
-        var plan = new PushPlan(branch, configuration.Target, head, remoteHead ?? targetHead, remoteHead, targetHead);
-        if (push.ChangedPaths(clone, plan) is not { } paths)
-            return [new("release note inventory at the change head", head, null)];
-        var notes = new List<ReleaseNoteExposure.Source>();
-        string home = session.Home;
-        string estate = session.Manifest.Estate;
-        foreach ((string commit, IReadOnlyList<string> names) in paths)
-        {
-            if (!carried.Contains(commit)) continue;
-            foreach (string path in names.Where(ReleaseNoteExposure.IsNotesPath))
-            {
-                ReleaseNoteExposure.Source? note = ReleaseNoteExposure.ReadCommitted(home, estate, source, clone, commit, path);
-                if (note is not null)
-                {
-                    notes.Add(note);
-                    continue;
-                }
-
-                // A deletion carries no new note. If the exact-byte reader failed while the note is present,
-                // there is no proof that the effect carries a rendered payload with known sources.
-                try
-                {
-                    if (push.ChangedFileText(clone, plan, commit, path) is not null) notes.Add(new(path, commit, null));
-                }
-                catch (ProviderRefusedException)
-                {
-                    notes.Add(new(path, commit, null));
-                }
-            }
-        }
-        return notes;
+        // An embedded host with a history adapter but no pack cannot prove that the effect carries no uncovered material.
+        return Providers.Workspaces.Count != 0
+            ? new() { Repository = claim.Configuration.Repository, Commits = [claim.Head] } : null;
     }
 
     // The identity a change's effect is reconciled under. A head whose recorded push of the branch was not complete, as a push before
@@ -879,7 +815,7 @@ public sealed partial class EstateService
                 observeBeforeCancel = request.Cancel is not null && ReviewedEffectMayHaveDispatched(model, current);
                 if (OutwardExposure.IsStop(first) && EstateModel.BodyString(current, "dispatchedAt") is null && !observeBeforeCancel)
                 {
-                    if (exactReview && LatestChangeStop(model, BaseStopIdentity(first), first) is { } latest
+                    if (exactReview && LatestEffectStop(model, first) is { } latest
                         && latest.Reference != first.Reference)
                     {
                         if (request.Cancel is null) return HeldChangeResponse(latest, model.Latest(latest));
@@ -1265,8 +1201,8 @@ public sealed partial class EstateService
     {
         EstateModel model = session.Load();
         if (session.Manifest.RecordFormat < 2) throw new ProviderRefusedException("Repository changes require record format 2 so target failures can raise an operator ask.");
-        if (CheckedChangeUpgrade.InventoryRecoveryCandidate(model) is not null)
-            throw new ProviderRefusedException(CheckedChangeUpgrade.InventoryRequired);
+        if (CheckedChangeUpgrade.CheckedWriteProblem(model) is { } recovery)
+            throw new ProviderRefusedException(recovery);
         // From 0.9.4 (FIX-159): no repository operation is admitted while the estate reports an error, and the refusal names the finding.
         if (ActingRefusal.BeforeActing(model, "the repository operation") is Problem invalid) throw new ProviderRefusedException(invalid.Message);
         DateTimeOffset at = DateTimeOffset.UtcNow;
@@ -1456,21 +1392,8 @@ public sealed partial class EstateService
 
         if (!retainEarlierFacts) return true;
 
-        RetainChangeExposure(reviewed, current);
+        RetainOutwardExposure(reviewed, current);
         return true;
-    }
-
-    private static void RetainChangeExposure(JsonElement earlier, JsonObject current)
-    {
-        JsonArray facts = current["facts"]!.AsArray();
-        foreach (JsonElement fact in earlier.GetProperty("facts").EnumerateArray())
-        {
-            if (fact.GetProperty("state").ValueEquals("absent")) continue;
-            JsonNode prior = JsonNode.Parse(fact.GetRawText())!;
-            if (!facts.Any(value => JsonNode.DeepEquals(value, prior))) facts.Add(prior);
-        }
-        current["verdict"] = "stop";
-        current["code"] ??= StopCode(earlier);
     }
 
     private sealed record MergeRangeHold(string Source, string? Base = null);
@@ -1693,7 +1616,7 @@ public sealed partial class EstateService
                             + (held.Clears.Length == 0 ? "" : $" Run {held.Clears}."),
                         _ => " " + held.Reason,
                     };
-                    (string? cancel, string? wait) = HeldEffectCancellation(model, addressed, disposition.Cancel);
+                    (string? cancel, string? wait) = HeldEffectCancellation(model, addressed, disposition.Cancel, disposition.CancellationProblem);
                     if (cancel is not null) route += $" To cancel it, run {cancel}.";
                     else if (wait is not null) route += " " + wait;
                     problem = problem with { Message = problem.Message + route };

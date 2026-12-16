@@ -66,6 +66,27 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void FetchShowsTheActiveHoldAfterDismissalAndReportsItsCorruptCustody()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.Dismiss();
+        fixture.LoseReviewMaterial(corrupt: true);
+        string folder = Path.Combine(fixture.Service.Root, "closed-held-request");
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        string guide = File.ReadAllText(Path.Combine(folder, "guide.md"));
+        Assert.Contains("## Held", guide, StringComparison.Ordinal);
+        Assert.Contains("Exact review unavailable", guide, StringComparison.Ordinal);
+        Assert.Contains(held.Reason, guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AMissingObjectWritesNothing()
     {
         using var f = new OperatorCloseFixture();

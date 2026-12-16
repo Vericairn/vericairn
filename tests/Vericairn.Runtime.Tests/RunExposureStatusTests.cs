@@ -521,7 +521,7 @@ public sealed class RunExposureStatusTests
         Assert.Equal(request, row.GetProperty("request").GetProperty("id").GetString());
         Assert.Equal(operation, row.GetProperty("operation").GetProperty("id").GetString());
         ExposureStopRow listed = Assert.Single(worker);
-        Assert.Equal(request, listed.Request.Id);
+        Assert.Equal(request, listed.Request?.Id);
         Assert.Equal(operation, listed.Operation.Id);
     }
 }

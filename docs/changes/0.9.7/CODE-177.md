@@ -15,10 +15,13 @@
 > To save the complete canonical rendering, including material above the Workbench display limit, run
 > `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json` against the local daemon.
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
-> rendering before it prepares the replacement. The replacement stays held.
+> rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
+> rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
+> original preparation to finish recording the request for the same operation and destination.
+> Closing or dismissing the request preserves that closure and leaves the operation's hold visible until the operation changes.
 >
 > Standalone approval and resume are unavailable in 0.9.7. The addressed operator can cancel an undispatched stop using
-> the command on its held item when its signing device can sign the cancellation. An operation carried over after possible dispatch stays reserved for reconciliation against
+> the command on its held item when the checked inventory and signing session allow it. An operation carried over after possible dispatch stays reserved for reconciliation against
 > authoritative evidence from its original receiver. Separate repository range review supplies no standalone push route.
 
 ## docs/limitations-and-platforms.md

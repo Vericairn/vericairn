@@ -22,13 +22,13 @@ internal static class EffectStopIdentity
 
     internal static string Replacement(string identity, string earlierId) => identity + LegacySeparator + earlierId;
 
-    internal static string Base(RecordEnvelope stopped)
+    internal static string Base(RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
     {
         string identity = EstateModel.BodyString(stopped, "identity")!;
         if (HasLineage(stopped))
             return Pin(stopped, LineageField) is ReplacesHold or AfterSettlement ? Pin(stopped, BaseIdentityField) ?? identity : identity;
         int separator = LegacySeparatorIndex(stopped, identity);
-        return separator < 0 ? identity : identity[..separator];
+        return separator < 0 ? legacyBase?.Invoke(stopped) ?? identity : identity[..separator];
     }
 
     internal static void PinOriginal(JsonObject target)
@@ -39,8 +39,8 @@ internal static class EffectStopIdentity
         target.Remove(EffectReviewPolicy.PredecessorHashField);
     }
 
-    internal static void PinReplacement(JsonObject intent, RecordEnvelope earlier) =>
-        PinLink(intent, ReplacesHold, Base(earlier), earlier, earlier.Id);
+    internal static void PinReplacement(JsonObject intent, RecordEnvelope earlier, string? validatedBase = null) =>
+        PinLink(intent, ReplacesHold, validatedBase ?? Base(earlier), earlier, earlier.Id);
 
     internal static void PinAfterSettlement(JsonObject intent, EstateModel model, RecordEnvelope settlement) =>
         PinLink(intent, AfterSettlement, intent["identity"]!.GetValue<string>(), settlement, model.Chain(settlement)[0]);
@@ -76,15 +76,16 @@ internal static class EffectStopIdentity
         left?.Type == right?.Type && left?.Id == right?.Id
         && (left?.Hash is null || right?.Hash is null || left.Hash == right.Hash);
 
-    internal static bool KeepsPredecessor(RecordEnvelope candidate, RecordEnvelope earlier, string? checkedBaseIdentity = null)
+    internal static bool KeepsPredecessor(RecordEnvelope candidate, RecordEnvelope earlier, string? checkedBaseIdentity = null,
+        Func<RecordEnvelope, string?>? legacyBase = null)
     {
-        string earlierBase = Base(earlier);
+        string earlierBase = Base(earlier, legacyBase);
         // A checked command can resolve an old dispatch-time stop using the identity it has already derived.
         // Generic pack lifecycle lookups have no such route binding and require signed predecessor evidence.
         bool legacyCheckedAttempt = checkedBaseIdentity == earlierBase && !HasLineage(candidate)
             && !EffectReviewPolicy.IsRequired(candidate) && !OutwardExposure.IsStop(earlier);
         if (candidate.Supersedes is not null || earlier.Supersedes is not null
-            || !legacyCheckedAttempt && Base(candidate) != earlierBase || !SameAction(candidate, earlier)
+            || !legacyCheckedAttempt && Base(candidate, legacyBase) != earlierBase || !SameAction(candidate, earlier)
             || (OutwardExposure.IsStop(earlier) ? candidate.Subject != earlier.Subject : !SameSubject(candidate.Subject, earlier.Subject))
             || EstateModel.BodyString(candidate, "identity") != Replacement(earlierBase, earlier.Id))
             return false;
@@ -99,23 +100,23 @@ internal static class EffectStopIdentity
             && CutRendering.Property(item, "location") is { ValueKind: JsonValueKind.String } path && path.ValueEquals(earlier.ExpectedPath));
     }
 
-    internal static bool IsCurrentUndispatched(EstateModel model, RecordEnvelope stopped)
+    internal static bool IsCurrentUndispatched(EstateModel model, RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
     {
         RecordEnvelope current = model.Latest(stopped);
-        return model.Counts(stopped) && model.Counts(current) && HasValidLineage(model, stopped)
+        return model.Counts(stopped) && model.Counts(current) && HasValidLineage(model, stopped, legacyBase)
             && EstateModel.BodyString(current, "status") is "not-started" or "known-failure"
             && EstateModel.BodyString(current, "dispatchedAt") is null
-            && Latest(model, Base(stopped), stopped).Reference == stopped.Reference;
+            && Latest(model, Base(stopped, legacyBase), stopped, legacyBase).Reference == stopped.Reference;
     }
 
-    private static bool HasValidLineage(EstateModel model, RecordEnvelope stopped)
+    internal static bool HasValidLineage(EstateModel model, RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);
         while (Pin(stopped, LineageField) == ReplacesHold)
         {
             if (!visited.Add(stopped.Id) || Pin(stopped, EffectReviewPolicy.PredecessorField) is not { } predecessorId
                 || !model.ById.TryGetValue(predecessorId, out RecordEnvelope? earlier) || !model.Counts(earlier)
-                || !KeepsPredecessor(stopped, earlier) || !WasReplaced(model, earlier, explicitLink: true))
+                || !KeepsPredecessor(stopped, earlier, legacyBase: legacyBase) || !WasReplaced(model, earlier, explicitLink: true))
                 return false;
             stopped = earlier;
         }
@@ -125,7 +126,7 @@ internal static class EffectStopIdentity
         {
             int separator = LegacySeparatorIndex(stopped, identity);
             return separator < 0 || model.ById.TryGetValue(identity[(separator + LegacySeparator.Length)..], out RecordEnvelope? earlier)
-                && model.Counts(earlier) && KeepsPredecessor(stopped, earlier)
+                && model.Counts(earlier) && KeepsPredecessor(stopped, earlier, legacyBase: legacyBase)
                 && (WasReplaced(model, earlier, explicitLink: false)
                     || !OutwardExposure.IsStop(earlier) && IsCurrentSettlement(model, model.Latest(earlier)));
         }
@@ -153,14 +154,16 @@ internal static class EffectStopIdentity
                 && EstateModel.BodyString(current, "dispatchedAt") is null);
     }
 
-    internal static RecordEnvelope Latest(EstateModel model, string identity, RecordEnvelope stopped)
+    internal static RecordEnvelope Latest(EstateModel model, string identity, RecordEnvelope stopped,
+        Func<RecordEnvelope, string?>? legacyBase = null)
     {
         var stops = model.OfType("operation").Where(candidate => OutwardExposure.IsStop(candidate)
             && EstateModel.BodyString(candidate, "identity")?.StartsWith(Replacement(identity, ""), StringComparison.Ordinal) == true)
             .ToLookup(candidate => EstateModel.BodyString(candidate, "identity"));
         var visited = new HashSet<string>(StringComparer.Ordinal) { stopped.Id };
         while (stops[Replacement(identity, stopped.Id)].FirstOrDefault(next => model.Counts(next)
-            && KeepsPredecessor(next, stopped) && WasReplaced(model, stopped, HasLineage(next)) && visited.Add(next.Id)) is { } next)
+            && KeepsPredecessor(next, stopped, legacyBase: legacyBase)
+            && WasReplaced(model, stopped, HasLineage(next)) && visited.Add(next.Id)) is { } next)
             stopped = next;
         return stopped;
     }

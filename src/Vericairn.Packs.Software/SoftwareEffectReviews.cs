@@ -15,7 +15,11 @@ public static class SoftwareEffectReviews
     public static void Register(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
+        RegisterExposure(registry);
         registry.RegisterEffectHold(StandalonePush);
         registry.RegisterIfAbsent(Opening);
     }
+
+    internal static void RegisterExposure(ProviderRegistry registry) =>
+        registry.CheckedChangeExposure ??= ChangeExposure.Instance;
 }

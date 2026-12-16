@@ -4,20 +4,21 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
-using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
+using static Vericairn.BookFixture.BookEffectReview;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class EffectReviewTests
+public sealed partial class EffectReviewTests
 {
     [Fact]
     public async Task BookPublicationApprovalBindsThePacksRecordAndCustodyPins()
@@ -269,8 +270,7 @@ public sealed class EffectReviewTests
 
     private static (RecordEnvelope? Operation, Problem Problem) HoldBook(EstateService service, string by, string action,
         PaperbackEdition edition, RecordEnvelope? replacing = null) =>
-        service.RecordHeldEffect(by, null, BookIntent(action), "Book distribution",
-            edition, replacing);
+        BookEffectReview.Hold(service, by, action, edition, replacing);
 
     private static RecordEnvelope RequestFor(EstateService service, RecordEnvelope operation) =>
         Assert.Single(service.Session.Load().Current("operator-request"), current => current.Subject == operation.Reference);
@@ -284,24 +284,6 @@ public sealed class EffectReviewTests
         Assert.Equal(PaperbackIdentity, EffectStopIdentity.Base(original));
         Assert.True(EffectStopIdentity.IsCurrentUndispatched(estate.Load(), original));
     }
-
-    private const string PaperbackIdentity = "evening-at-the-lighthouse:exposure:01D00000000000000000000000";
-
-    private static JsonObject BookIntent(string action) => new()
-    {
-        ["provider"] = "book-distribution",
-        ["action"] = action,
-        ["identity"] = PaperbackIdentity,
-        ["intent"] = "Publish the paperback edition.",
-        ["status"] = "not-started",
-        ["target"] = new JsonObject(),
-        ["evidence"] = new JsonArray(),
-        ["exposure"] = JsonSerializer.SerializeToNode(new
-        {
-            verdict = "stop", code = "operation.exposure",
-            facts = new[] { new { kind = "holds", name = "manuscript", source = "Paperback edition", state = "present" } },
-        }),
-    };
 
     private static (RecordEnvelope Stop, RecordEnvelope Request) WriteBookStop(TestEstate estate, JsonObject pins)
     {
@@ -340,47 +322,5 @@ public sealed class EffectReviewTests
         RecordEnvelope approval = service.Session.Load().ById[closed.Written!.Id];
         Assert.NotNull(EstateModel.BodyString(approval, "renderedHash"));
         return approval;
-    }
-
-    private sealed record PaperbackEdition(RecordReference Charter, string Manuscript);
-
-    private sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewProvider, IEffectReviewPreparer<PaperbackEdition>
-    {
-        public string Action => "publish-book-edition";
-
-        internal EffectReviewStop? Disposition { get; set; }
-        internal EffectReviewPreparation? Preparation { get; init; }
-        internal bool ReadEmptyMaterial { get; init; }
-
-        public EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => Disposition;
-
-        public EffectReviewPolicy? Policy(RecordEnvelope operation) => new(null, "Review the edition with verified presence.");
-
-        public EffectReviewPreparation Prepare(string home, string estate, PaperbackEdition request)
-        {
-            if (Preparation is { } preparation) return preparation;
-            using var custody = Custody(home, estate);
-            return new(new JsonObject
-            {
-                ["edition"] = "paperback",
-                ["manuscript"] = custody.Put(Encoding.UTF8.GetBytes(request.Manuscript)),
-                ["charter"] = request.Charter.Id,
-                ["charterHash"] = request.Charter.Hash,
-            });
-        }
-
-        public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging)
-        {
-            if (!judging || ReadEmptyMaterial) return EffectReviewMaterial.Empty;
-            JsonElement pins = operation.Body.GetProperty("target");
-            string hash = pins.GetProperty("manuscript").GetString()!;
-            using var custody = Custody(home, estate);
-            byte[]? bytes = manuscript ?? custody.Read(hash);
-            return bytes is null ? new([], [], "The exact paperback manuscript is unavailable.")
-                : new([new("estate", pins.GetProperty("charter").GetString()!, pins.GetProperty("charterHash").GetString())],
-                    [new("Paperback manuscript", hash, bytes)]);
-        }
-
-        private static FileObjectStore Custody(string home, string estate) => new(Path.Combine(home, "estates", estate, "book-manuscripts"));
     }
 }

@@ -14,12 +14,25 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    // The checked command still recognizes historical standalone stops when a host omits the pack.
-    private static bool HistoricalCheckedStopRequiresReview(RecordEnvelope operation) =>
-        EstateModel.BodyString(operation, "action") == "change-push" && OutwardExposure.IsStop(operation) && !OperatorReviewStop(operation);
-
     private IEffectReviewProvider? ReviewProviderFor(RecordEnvelope operation) =>
-        HistoricalCheckedStopRequiresReview(operation) ? Providers.EffectHold("change-push") : Providers.EffectReview(operation);
+        CheckedStopWithoutLegacyReviewRoute(operation) && EstateModel.BodyString(operation, "action") is { } action
+            ? Providers.EffectHold(action) : Providers.EffectReview(operation);
+
+    private bool RequiresRegisteredEffectReview(RecordEnvelope operation) =>
+        Providers.RequiresEffectHold(operation) || CheckedStopWithoutLegacyReviewRoute(operation);
+
+    private string? LegacyEffectBase(EstateModel model, RecordEnvelope operation) =>
+        (ReviewProviderFor(operation) as ICheckedEffectReview)?.LegacyBase(model, operation);
+
+    private string EffectBaseIdentity(EstateModel model, RecordEnvelope operation) =>
+        EffectStopIdentity.Base(operation, candidate => LegacyEffectBase(model, candidate));
+
+    private RecordEnvelope LatestEffectStop(EstateModel model, RecordEnvelope operation) =>
+        EffectStopIdentity.Latest(model, EffectBaseIdentity(model, operation), operation,
+            candidate => LegacyEffectBase(model, candidate));
+
+    private bool CurrentUndispatchedEffect(EstateModel model, RecordEnvelope operation) =>
+        EffectStopIdentity.IsCurrentUndispatched(model, operation, candidate => LegacyEffectBase(model, candidate));
 
     // Checked entry points using this policy have no dispatch callback.
     private ChangeResponse HoldCheckedChange<TRequest>(string product, string? repository, string by, string action,
@@ -40,29 +53,26 @@ public sealed partial class EstateService
             lock (gate)
             {
                 RequireChangeAuthority(by);
-                if (string.IsNullOrEmpty(head) || !Patterns.Commit.IsMatch(head) || string.IsNullOrWhiteSpace(branch) || branch.Length > 200 || branch.StartsWith('-'))
-                    return ChangeProblem("An exact commit and an explicit branch are required.");
                 if (session.Manifest.RecordFormat < 3)
                     return ChangeProblem("Upgrade the estate to record the held intent and its request.");
                 EstateModel model = session.Load();
                 configuration = ChangeConfigurationFor(model, product, repository, currentDeclaration: true);
-                if (branch == configuration.Target)
-                    return ChangeProblem(TargetPush, $"A checked push never goes to the declared target branch {configuration.Target} ({TargetPush}). Nothing was recorded or pushed.");
                 IEffectReviewProvider? policy = Providers.EffectHold(action);
-                if (policy is not IEffectReviewPreparer<TRequest> registered)
+                if (policy is not IEffectReviewPreparer<TRequest> registered || policy is not ICheckedEffectReview checkedReview)
                     return ChangeProblem(missingPolicy);
                 producer = registered;
+                if (checkedReview.TargetProblem(branch, head, configuration.Target) is { } invalid)
+                    return ChangeProblem(invalid.Code, invalid.Message) with { Problem = invalid };
 
                 string identity = ChangeIdentity(model, configuration, action, branch, head);
                 RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
                 RecordEnvelope? first = prior is null ? null : model.ById[model.Chain(prior)[0]];
                 RecordEnvelope? held = first is null ? null : OutwardExposure.IsStop(first) ? first
-                    : model.OfType("operation").FirstOrDefault(o => OutwardExposure.IsStop(o)
-                        && EstateModel.BodyString(o, "identity") == ReplacementStopIdentity(identity, first.Id));
+                    : checkedReview.HistoricalStop(model, first, identity);
                 if (held is not null)
                 {
-                    replacing = LatestChangeStop(model, identity, held);
-                    if (OperatorReviewStop(replacing) || replacing.By != by || !EffectStopIdentity.IsCurrentUndispatched(model, replacing)
+                    replacing = LatestEffectStop(model, held);
+                    if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !CurrentUndispatchedEffect(model, replacing)
                         || !OperatorRequestType.StopRequestRoots(model, replacing).Any(model.Counts))
                         return HeldChangeResponse(replacing, model.Latest(replacing));
                 }
@@ -89,7 +99,7 @@ public sealed partial class EstateService
                 if (exposure is not null && !ChangeExposureProblem(exposure))
                     return ChangeProblem(exposure.Code, exposure.Message);
                 if (exposure is null) HoldOutwardEffect(intent);
-                if (replacing is not null) RetainChangeExposure(replacing.Body.GetProperty("exposure"), intent["exposure"]!.AsObject());
+                if (replacing is not null) RetainOutwardExposure(replacing.Body.GetProperty("exposure"), intent["exposure"]!.AsObject());
 
                 var reservation = (configuration.Repository.Id, action, branch);
                 if (!preparingHeldChanges.Add(reservation))
@@ -100,18 +110,7 @@ public sealed partial class EstateService
             EffectReviewPreparation Prepare()
             {
                 ClientOperationActivity.Report("rendering the exact held effect");
-                EffectReviewPreparation prepared = producer.Prepare(session.Home, session.Manifest.Estate, source(configuration));
-                if (prepared.ExposureInputs is not { } inputs) return prepared;
-
-                lock (gate)
-                {
-                    JsonElement earlier = EstateServiceValues.Element(intent["exposure"]!.AsObject());
-                    Problem? problem = SetOutwardExposure(session.Load(), by, intent, configuration.Product.Reference, inputs: inputs);
-                    if (problem is not null && !ChangeExposureProblem(problem))
-                        throw new ProviderRefusedException(problem.Message);
-                    RetainChangeExposure(earlier, intent["exposure"]!.AsObject());
-                }
-                return prepared;
+                return producer.Prepare(session.Home, session.Manifest.Estate, source(configuration));
             }
 
             (RecordEnvelope? operation, Problem problem) = RecordHeldEffectCore(by, configuration.Product.Reference, intent,

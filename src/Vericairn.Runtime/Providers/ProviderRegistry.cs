@@ -3,6 +3,7 @@
 
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -30,6 +31,8 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
     private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
     private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
+
+    internal ICheckedChangeExposure? CheckedChangeExposure { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
@@ -62,6 +65,15 @@ public sealed class ProviderRegistry
                 ? effectReviews.GetValueOrDefault(action) : null;
     }
 
+    internal bool RequiresEffectHold(RecordEnvelope operation)
+    {
+        if (!OutwardExposure.IsStop(operation) || EstateModel.BodyString(operation, "action") is not { } action) return false;
+        IEffectReviewProvider? provider;
+        lock (gate)
+            provider = effectReviewHolds.Contains(action) ? effectReviews.GetValueOrDefault(action) : null;
+        return provider?.RequiresHold(operation.Body) == true;
+    }
+
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
@@ -71,7 +83,8 @@ public sealed class ProviderRegistry
 
     internal IEffectReviewProvider? EffectReview(string action)
     {
-        lock (gate) return effectReviews.GetValueOrDefault(action);
+        lock (gate) return effectReviewHolds.Contains(action) && conflictingEffectReviews.Contains(action)
+            ? null : effectReviews.GetValueOrDefault(action);
     }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>
