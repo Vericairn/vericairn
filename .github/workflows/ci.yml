@@ -295,8 +295,16 @@ jobs:
           tar -xzf "$dir/$archive" -C "$dir" gitleaks
           "$dir/gitleaks" version
           echo "VERICAIRN_TEST_GITLEAKS=$dir/gitleaks" >> "$GITHUB_ENV"
+      - name: Verify Windows test cleanup
+        if: runner.os == 'Windows' && matrix.share == 5
+        timeout-minutes: 1
+        run: python .github/workflows/run-tests-windows.py --probe
+      - name: Test, with Windows process cleanup
+        if: runner.os == 'Windows'
+        # Use the same share and retry logic with a job for each test command.
+        run: python .github/workflows/run-tests-windows.py --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
       - name: Test
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS'
         # Each failed test is retried once and reported in the run's summary; a second failure fails the job.
         run: python .github/scripts/run-tests.py --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
       - name: Test, with a secret service

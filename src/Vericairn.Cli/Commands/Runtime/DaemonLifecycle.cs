@@ -124,13 +124,15 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             }
 
             DaemonEndpoint? existing = DaemonHost.Discover(root);
-            if (existing is not null && Probe(existing) is not null)
+            if (existing is not null && Probe(existing) is { } existingHealth)
             {
-                return RuntimeStatus(root, json);
+                return WriteRuntimeStatus(root, json, existing, existingHealth);
             }
 
-            string? failure = Launch(root, () => launched = true);
-            return failure is null ? RuntimeStatus(root, json) : context.Fail(failure);
+            string? failure = Launch(root, () => launched = true, out var ready);
+            return ready is { } serving
+                ? WriteRuntimeStatus(root, json, serving.Endpoint, serving.Health)
+                : context.Fail(failure!);
         }
         catch (OperationCanceledException exception) when (launched)
         {
@@ -152,10 +154,12 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
     /// <summary>
     /// Starts this command line's daemon for the estate in the background and waits until it answers: null once it serves, otherwise
-    /// why it did not. <paramref name="launched"/> is called once its process exists; a timeout after that throws.
+    /// why it did not. Returns the readiness observation for the launched process without a second probe.
+    /// <paramref name="launched"/> is called once its process exists; a timeout after that throws.
     /// </summary>
-    private string? Launch(string root, Action launched)
+    private string? Launch(string root, Action launched, out (DaemonEndpoint Endpoint, HealthResponse Health)? ready)
     {
+        ready = null;
         // The daemon's log is opened here first: a log that cannot be written stops the start with its reason, and a daemon
         // that fails before serving is explained from what it wrote there since this point.
         string log = DaemonLogPath(root);
@@ -182,29 +186,47 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             return "The daemon process did not start.";
         }
         launched();
+        try
+        {
+            // Keep the process identity available for cleanup even if the daemon never publishes an endpoint.
+            File.WriteAllText(DaemonLaunchPath(root), FormattableString.Invariant($"{process.Id} {process.StartTime.ToUniversalTime().Ticks}"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            context.Error.WriteLine($"warning: could not record daemon {process.Id}'s launch: {exception.Message}");
+        }
 
         process.StandardInput.Close();
         process.StandardOutput.Close();
         process.StandardError.Close();
 
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (DateTimeOffset.UtcNow < deadline)
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        startup.CancelAfter(TimeSpan.FromSeconds(30));
+        try
         {
-            DaemonEndpoint? endpoint = DaemonHost.Discover(root);
-            if (endpoint is not null && endpoint.ProcessId == process.Id && context.IsAlive(endpoint))
+            while (true)
             {
-                return null;
-            }
+                startup.Token.ThrowIfCancellationRequested();
+                DaemonEndpoint? endpoint = DaemonHost.Discover(root);
+                if (endpoint is not null && endpoint.ProcessId == process.Id
+                    && ServingRuntime.Probe(endpoint, startup.Token).Health is { Api: ApiVersion.Current } health)
+                {
+                    ready = (endpoint, health);
+                    return null;
+                }
 
-            if (process.HasExited)
-            {
-                return $"The daemon exited with code {process.ExitCode} before serving{LogSince(log, logStart)}. Its log is {log}.";
-            }
+                if (process.HasExited)
+                {
+                    return $"The daemon exited with code {process.ExitCode} before serving{LogSince(log, logStart)}. Its log is {log}.";
+                }
 
-            Task.Delay(200, context.CancellationToken).GetAwaiter().GetResult();
+                Task.Delay(200, startup.Token).GetAwaiter().GetResult();
+            }
         }
-
-        throw new ClientTimeoutException(true);
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested && startup.IsCancellationRequested)
+        {
+            throw new ClientTimeoutException(true);
+        }
     }
 
     /// <summary>
@@ -285,6 +307,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
         DaemonEndpoint? endpoint = DaemonHost.Discover(root);
         HealthResponse? health = endpoint is null ? null : Probe(endpoint);
+        return WriteRuntimeStatus(root, json, endpoint, health);
+    }
+
+    private int WriteRuntimeStatus(string root, bool json, DaemonEndpoint? endpoint, HealthResponse? health)
+    {
         bool alive = health is not null;
         string requestedHome = VericairnHome.Path();
         string? servingHome = null;
@@ -459,7 +486,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         string? failure;
         try
         {
-            failure = Launch(root, () => { });
+            failure = Launch(root, () => { }, out _);
         }
         catch (Exception exception) when (!context.CancellationToken.IsCancellationRequested
             && exception is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
@@ -784,6 +811,8 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
     /// <summary>Where a daemon started by 'runtime start' writes its output and its failures for an estate on this machine.</summary>
     internal static string DaemonLogPath(string root) => Path.Combine(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!, DaemonLogName);
+
+    internal static string DaemonLaunchPath(string root) => Path.Combine(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!, "daemon-launch");
 
     /// <summary>What the daemon wrote to its log after an offset, quoted briefly for a failed start, or nothing.</summary>
     private static string LogSince(string log, long start)

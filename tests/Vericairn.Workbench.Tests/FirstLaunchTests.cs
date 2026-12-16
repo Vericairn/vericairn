@@ -16,6 +16,26 @@ namespace Vericairn.Workbench.Tests;
 public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 {
     [Fact]
+    public async Task FirstLaunchReconnectsWhenTheDaemonMissesTheFirstProbeAfterStart()
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-reconnect");
+        using var connection = new MeteredConnection(estate.Root) { ProbesBeforeReady = 2 };
+        var shell = new ShellViewModel(_ => connection, new StartingRuntime(connection), new Preferences(preferences));
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal("daemon", shell.RuntimeMode);
+            Assert.Equal("Test Estate", shell.EstateName);
+            Assert.Single(connection.Meter.Calls, call => call.Name == "Status");
+        }
+        finally
+        {
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AFailedSharedProgressReadStillProducesMandatoryUnknownAttention()
     {
         using var estate = new TestEstate();
@@ -97,22 +117,30 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     private sealed class MeteredConnection(string root) : IEstateConnection
     {
         private EstateService? service;
+        private IEstateApi? started;
+        private int probesAfterStart;
         public string Root => root;
-        public IEstateApi? Api { get; private set; }
+        public IEstateApi? Api => probesAfterStart >= ProbesBeforeReady ? started : null;
         public string Mode => Api is null ? "unavailable" : "daemon";
         public string Where => "Fixture service in process";
         public ApiMeter Meter => (ApiMeter)Api!;
         public EstateService Service => service!;
         public bool FailProgress { get; init; }
+        public int ProbesBeforeReady { get; init; }
         public double StartMilliseconds { get; private set; }
-        public void Refresh() { }
+        public void Refresh()
+        {
+            if (started is not null) probesAfterStart++;
+        }
+
         public void Start()
         {
             var watch = Stopwatch.StartNew();
             service = EstateService.Open(root);
-            Api = DispatchProxy.Create<IEstateApi, ApiMeter>();
-            Meter.Target = service;
-            Meter.FailProgress = FailProgress;
+            started = DispatchProxy.Create<IEstateApi, ApiMeter>();
+            var meter = (ApiMeter)started;
+            meter.Target = service;
+            meter.FailProgress = FailProgress;
             StartMilliseconds = watch.Elapsed.TotalMilliseconds;
         }
         public void Dispose() => service?.Dispose();

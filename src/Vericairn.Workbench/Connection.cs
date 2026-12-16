@@ -96,7 +96,8 @@ public sealed class DaemonConnection : IEstateConnection
                 finally { probe?.Dispose(); }
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException
+            or ClientTimeoutException)
         {
             Where = exception.Message;
             return;

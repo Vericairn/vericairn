@@ -351,7 +351,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         paired.PathChanged += OnPairedPathChanged;
         connection = paired;
         EstateOpened();
-        await RefreshCoreAsync(cancellationToken).ConfigureAwait(true);
+        await RefreshCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
     }
 
     private void OnPairedPathChanged(object? sender, EventArgs args)
@@ -429,6 +429,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Status = "No daemon answers for this estate; starting the runtime.";
             await StartRuntimeCoreAsync(cancellationToken).ConfigureAwait(true);
         }
+        else
+        {
+            await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+        }
 
         preferences.Remember(root);
         if (!Recent.Contains(root))
@@ -436,19 +440,21 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Recent.Insert(0, root);
         }
 
-        await RefreshCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
         EstateOpened();
     }
 
     /// <summary>Refreshes every view from the runtime.</summary>
-    private async Task RefreshCoreAsync(CancellationToken cancellationToken = default)
+    private async Task RefreshCoreAsync(bool rediscover = true, CancellationToken cancellationToken = default)
     {
         if (connection is null)
         {
             return;
         }
 
-        await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
+        if (rediscover)
+        {
+            await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
+        }
         Raise(nameof(RuntimeMode));
         Raise(nameof(RuntimeLabel));
         Raise(nameof(RuntimeWhere));
@@ -674,12 +680,6 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         envelope.TryGetProperty("supersedes", out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     /// <summary>Starts the daemon through the runtime manager and reconnects.</summary>
-    private async Task StartRuntimeCommandCoreAsync(CancellationToken cancellationToken = default)
-    {
-        await StartRuntimeCoreAsync(cancellationToken).ConfigureAwait(true);
-        await RefreshCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
-    }
-
     private async Task StartRuntimeCoreAsync(CancellationToken cancellationToken = default)
     {
         if (connection is null || !CanManageRuntime)
@@ -689,6 +689,35 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         RuntimeOutcome outcome = await runtime.StartAsync(connection.Root, cancellationToken).ConfigureAwait(true);
         Log($"runtime start: {(outcome.Ok ? "answered" : "did not answer")}: {outcome.Output}");
+        // The command and the desktop use independent connections. A published endpoint may still be
+        // coming up after the command returns, or its first health request may miss under load.
+        TimeSpan wait = TimeSpan.FromSeconds(10);
+        using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        reconnect.CancelAfter(wait);
+        try
+        {
+            do
+            {
+                await connection.RefreshAsync(reconnect.Token).ConfigureAwait(true);
+                if (connection.Api is not null) break;
+                await Task.Delay(TimeSpan.FromMilliseconds(200), reconnect.Token).ConfigureAwait(true);
+            }
+            while (!reconnect.IsCancellationRequested);
+        }
+        catch (OperationCanceledException) when (reconnect.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The reconnect window elapsed. The last transport detail is kept below.
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+        if (connection.Api is null)
+        {
+            string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
+            Status = $"Workbench could not connect to the daemon for {connection.Root} within {wait.TotalSeconds:0} seconds. "
+                + $"Last connection check: {connection.Where}.{startDetail}";
+            Log(Status);
+        }
     }
 
     /// <summary>Asks the daemon to stop and refreshes.</summary>
