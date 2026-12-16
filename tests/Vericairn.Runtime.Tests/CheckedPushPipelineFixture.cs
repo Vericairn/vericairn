@@ -10,12 +10,12 @@ namespace Vericairn.Runtime.Tests;
 
 // Adapter and transport tests exercise the separate checked pipeline in process. Standalone entry-point
 // tests use ChangesPush, and the operator record tests exercise the authorization before this pipeline.
-internal static class CheckedPushPipelineFixture
+public static class CheckedPushPipelineFixture
 {
     private static readonly MethodInfo CheckedPush = typeof(EstateService).GetMethod("ChangesPushChecked",
         BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingMethodException(nameof(EstateService), "ChangesPushChecked");
 
-    internal static Task<ChangeResponse> ExerciseCheckedPushAsync(this EstateService service, ChangesPushRequest request, CancellationToken cancellationToken) =>
+    public static Task<ChangeResponse> ExerciseCheckedPushAsync(this EstateService service, ChangesPushRequest request, CancellationToken cancellationToken) =>
         ClientOperation.RunSynchronousAsync(nameof(IEstateApi.ChangesPush), () => service.ExerciseCheckedPush(request), true, service, cancellationToken);
 
     internal static ChangeResponse ExerciseCheckedPush(this EstateService service, ChangesPushRequest request)
