@@ -17,10 +17,12 @@ internal static class NativeSavedHookProbe
         #include <fcntl.h>
         #include <io.h>
         #include <windows.h>
+        #include <wchar.h>
         #else
         #include <errno.h>
         #include <sys/stat.h>
         #include <unistd.h>
+        extern char **environ;
         #endif
 
         static int inspect_input(const char *address, int require_pipe) {
@@ -41,10 +43,77 @@ internal static class NativeSavedHookProbe
             return ferror(stdin) ? 48 : 0;
         }
 
+        static int environment_failure(const char *name) {
+            fputs(name, stderr);
+            fputc('\n', stderr);
+            return 51;
+        }
+
+        static int inspect_environment(const char *expected, int script_child) {
+            const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+            if (marker == NULL || strcmp(marker, "pipe fixture") != 0)
+                return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+            int conversion_present;
+            int conversion_empty;
+            int launcher_present;
+        #ifdef _WIN32
+            // The Win32 block distinguishes an empty entry from an absent one.
+            wchar_t *block = GetEnvironmentStringsW();
+            if (block == NULL) return 49;
+            conversion_present = conversion_empty = launcher_present = 0;
+            for (const wchar_t *entry = block; *entry != L'\0'; entry += wcslen(entry) + 1) {
+                const wchar_t *equals = wcschr(entry, L'=');
+                if (equals == NULL || equals == entry) continue;
+                int length = (int)(equals - entry);
+                if (CompareStringOrdinal(entry, length, L"MSYS2_ARG_CONV_EXCL", -1, TRUE) == CSTR_EQUAL) {
+                    conversion_present = 1;
+                    conversion_empty = equals[1] == L'\0';
+                }
+                if (CompareStringOrdinal(entry, length, L"VERICAIRN_TEST_LAUNCHER_ONLY", -1, TRUE) == CSTR_EQUAL)
+                    launcher_present = 1;
+
+                int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry, length, NULL, 0, NULL, NULL);
+                char *name = size > 0 ? malloc((size_t)size) : NULL;
+                if (name == NULL || WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry, length, name, size, NULL, NULL) != size) {
+                    free(name);
+                    FreeEnvironmentStringsW(block);
+                    return 49;
+                }
+                fwrite(name, 1, (size_t)size, stdout);
+                putchar('\n');
+                free(name);
+            }
+            FreeEnvironmentStringsW(block);
+        #else
+            const char *conversion = getenv("MSYS2_ARG_CONV_EXCL");
+            conversion_present = conversion != NULL;
+            conversion_empty = conversion_present && *conversion == '\0';
+            launcher_present = getenv("VERICAIRN_TEST_LAUNCHER_ONLY") != NULL;
+            for (char **variable = environ; *variable != NULL; ++variable) {
+                const char *equals = strchr(*variable, '=');
+                if (equals != NULL) printf("%.*s\n", (int)(equals - *variable), *variable);
+            }
+        #endif
+            int expect_empty = strcmp(expected, "empty") == 0;
+        #ifdef _WIN32
+            // The shell already checked the setting before MSYS converted its native child's environment.
+            int verify_conversion = !script_child;
+        #else
+            (void)script_child;
+            int verify_conversion = 1;
+        #endif
+            if (verify_conversion && (conversion_present != expect_empty || (expect_empty && !conversion_empty)))
+                return environment_failure("MSYS2_ARG_CONV_EXCL");
+            if (launcher_present) return environment_failure("VERICAIRN_TEST_LAUNCHER_ONLY");
+            return ferror(stdout) ? 50 : 0;
+        }
+
         int main(int argc, char **argv) {
             if (argc != 3) return 40;
             if (strcmp(argv[1], "inspect-pipe") == 0) return inspect_input(argv[2], 1);
             if (strcmp(argv[1], "inspect-control") == 0) return inspect_input(argv[2], 0);
+            if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2], 0);
+            if (strcmp(argv[1], "inspect-environment-script") == 0) return inspect_environment(argv[2], 1);
 
             if (strcmp(argv[1], "print") == 0) {
                 puts(argv[2]);
@@ -56,8 +125,9 @@ internal static class NativeSavedHookProbe
             if (strcmp(argv[1], "replay") == 0) puts(argv[2]);
             else printf("remote=<%s> address=<%s>\n", argv[1], argv[2]);
             if (inspect) {
-                const char *value = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
-                puts(value == NULL ? "(unset)" : value);
+                const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
+                if (marker == NULL || strcmp(marker, "saved-hook fixture") != 0)
+                    return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
             }
 
             int next;
@@ -76,7 +146,13 @@ internal static class NativeSavedHookProbe
             File.WriteAllText(file, Source);
             bool windows = OperatingSystem.IsWindows();
             string output = windows ? Path.Combine(source.FullName, "native-hook.exe") : Path.GetFullPath(path);
-            var start = new ProcessStartInfo(windows ? "gcc.exe" : "/usr/bin/cc")
+            string? visualCpp = windows ? Environment.GetEnvironmentVariable("VERICAIRN_TEST_NATIVE_C_COMPILER") : null;
+            Assert.False(windows && Environment.GetEnvironmentVariable("CI") == "true" && visualCpp is null,
+                "The CI runner must provision the Visual C++ compiler for the native hook fixture.");
+            if (visualCpp is not null)
+                Assert.True(Path.IsPathFullyQualified(visualCpp) && File.Exists(visualCpp), "The configured Visual C++ compiler is unavailable.");
+
+            var start = new ProcessStartInfo(visualCpp ?? (windows ? "gcc.exe" : "/usr/bin/cc"))
             {
                 WorkingDirectory = source.FullName,
                 UseShellExecute = false,
@@ -84,12 +160,26 @@ internal static class NativeSavedHookProbe
                 RedirectStandardError = true,
             };
             RepositoryProgramProbe.Allowlist(start);
-            if (windows) start.ArgumentList.Add("-static");
-            foreach (string argument in new[] { "-o", output, file })
-                start.ArgumentList.Add(argument);
+            if (visualCpp is null)
+            {
+                if (windows) start.ArgumentList.Add("-static");
+                foreach (string argument in new[] { "-o", output, file })
+                    start.ArgumentList.Add(argument);
+            }
+            else
+            {
+                foreach (string name in new[] { "INCLUDE", "LIB" })
+                {
+                    string? value = Environment.GetEnvironmentVariable(name);
+                    Assert.True(!string.IsNullOrEmpty(value), $"The Visual C++ developer environment is missing {name}.");
+                    start.Environment[name] = value;
+                }
+                foreach (string argument in new[] { "/nologo", "/TC", "/MT", "/D_CRT_SECURE_NO_WARNINGS", "/Fe" + output, file })
+                    start.ArgumentList.Add(argument);
+            }
+
             ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 },
-                $"The native hook fixture did not build ({result.Description}).{Environment.NewLine}{result.StandardError}");
+            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, $"The native hook fixture did not build ({result.Description}).");
             if (windows) File.Move(output, path);
         }
         finally { source.Delete(recursive: true); }

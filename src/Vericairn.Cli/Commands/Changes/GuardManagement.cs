@@ -73,7 +73,7 @@ internal sealed class GuardManagement(CommandContext context)
     }
 
     internal static void InstallGuard(RepositoryClones.Inventory inventory, string root, string repository, GitPushGuardHooks.Location location,
-        bool keepExisting, string? registration, Action publish)
+        bool keepExisting, string? registration, Action publish, Action<string>? checkpoint = null)
     {
         IReadOnlyList<string> command = CommandLine();
         using var pinned = GitPushGuardHooks.PinCheckout(location);
@@ -82,16 +82,21 @@ internal sealed class GuardManagement(CommandContext context)
         {
             throw new ProviderRefusedException("guard.unavailable: finish the pending guard removal before enrolling this checkout.", exception);
         }
+        if (!inventory.MatchesPendingGuardEnrollment(repository, location.Root, location.Identity, registration, keepExisting))
+            throw new ProviderRefusedException("guard.unavailable: a different guard enrollment is pending at the recorded checkout. "
+                + "Retry the original enrollment with the same resource and options.");
         GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting, registration: registration);
-        inventory.TrackGuard(repository, location.Root, location.Identity);
+        inventory.TrackGuard(repository, location.Root, location.Identity, enrollmentPending: true, registration: registration, keepExisting: keepExisting);
+        checkpoint?.Invoke("inventory-pending");
         GitPushGuardHooks.Install(location, root, repository, command, keepExisting, () =>
         {
             using var current = GitPushGuardHooks.PinCheckout(location);
             publish();
-        }, registration: registration);
+            if (registration is null) inventory.CompleteGuardEnrollment(repository, location.Root, location.Identity);
+        }, checkpoint, registration);
     }
 
-    internal int Remove(string root, string? resourceId, string path, bool json, bool inventoryOnly) => Run(json, () => context.WithApi(root, api =>
+    internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
     {
         string estate = api.Health().Estate;
         using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
@@ -106,46 +111,45 @@ internal sealed class GuardManagement(CommandContext context)
             return Failure(json, "guard.unavailable", "This clone is not known for that repository. Specify the tracked clone path and repository resource ID.");
 
         RepositoryClones.KnownClone[] selected = matches.Where(match => match.Repository == repository).Select(match => match.Clone).ToArray();
-        string clonePath = RemoveGuard(inventory, root, repository, selected, inventoryOnly: inventoryOnly);
-        if (!inventoryOnly) return Report(json, "removed", repository, clonePath);
-        const string message = "Only the inventory entry was removed. This verified nothing about the former checkout or hook.";
-        context.Output.WriteLine(json ? JsonSerializer.Serialize(new { state = "inventory-only", repository, path = clonePath, message }, ProtocolJson.Options) : message);
-        return Clean;
+        string clonePath = RemoveGuard(inventory, root, repository, selected);
+        return Report(json, "removed", repository, clonePath);
     }, readOnly: true));
 
     internal static string RemoveGuard(RepositoryClones.Inventory inventory, string root, string repository,
-        IReadOnlyList<RepositoryClones.KnownClone> selected, Action? beforeInventoryWrite = null, bool inventoryOnly = false)
+        IReadOnlyList<RepositoryClones.KnownClone> selected, Action? beforeInventoryWrite = null)
     {
         // Use the recorded spelling after selection. Resolve a live checkout only when the inventory row has been chosen.
         string clonePath = selected[0].Path;
         string checkout = SystemAliases(clonePath);
+        if (!RecordedPathExists(checkout))
+            throw new ProviderRefusedException($"guard.unavailable: the recorded clone is absent at {clonePath}. "
+                + "The clone must be present at that root to verify its checkout and Git administration before removal. Its inventory entry stays tracked for recovery.");
+        GitPushGuardHooks.Location location;
+        try { location = GitPushGuardHooks.LocateExact(checkout); }
+        catch (ProviderRefusedException exception) { throw StaleClone(exception); }
+        string[] identities = selected.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        if (identities.Length != 1 || identities[0] != location.Identity)
+            throw StaleClone();
+        if (selected.Any(clone => clone.EnrollmentPending))
+            throw new ProviderRefusedException("guard.unavailable: guard enrollment is pending. Finish the verified enrollment before removing its guard.");
         string? evidence = inventory.RemovalEvidence(clonePath, selected);
-        if (RecordedPathExists(checkout))
-        {
-            if (inventoryOnly)
-                throw new ProviderRefusedException("guard.unavailable: --inventory-only requires an absent additional clone.");
-            GitPushGuardHooks.Location location;
-            try { location = GitPushGuardHooks.LocateExact(checkout); }
-            catch (ProviderRefusedException exception) { throw StaleClone(exception); }
-            string[] identities = selected.Select(clone => clone.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            if (identities.Length != 1 || identities[0] != location.Identity)
-                throw StaleClone();
-            GitPushGuardHooks.Remove(location, root, repository, evidence,
-                intent => inventory.BeginRemoval(clonePath, selected, location.Identity, intent), Finish);
-        }
-        else
-        {
-            if (evidence is not null || selected.Any(clone => clone.Registered)) throw StaleClone();
-            if (!inventoryOnly)
-                throw new ProviderRefusedException("guard.unavailable: the additional clone is absent and stays tracked for recovery. Use --inventory-only with --remove to forget its inventory entry without verifying the former checkout or hook.");
-            Finish();
-        }
+        GitPushGuardHooks.Remove(location, root, repository, evidence,
+            intent => inventory.BeginRemoval(clonePath, selected, location.Identity, intent), Finish);
         return clonePath;
 
         void Finish()
         {
             beforeInventoryWrite?.Invoke();
             inventory.FinishRemoval(clonePath, selected);
+        }
+    }
+
+    internal static bool RecordedCloneIsAbsent(string path)
+    {
+        try { return !RecordedPathExists(SystemAliases(path)); }
+        catch (Exception exception) when (exception is ProviderRefusedException or ArgumentException or NotSupportedException)
+        {
+            return false;
         }
     }
 

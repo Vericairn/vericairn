@@ -89,18 +89,21 @@ public sealed partial class GuardManagementTests
             Assert.Empty(Doctor(estate));
 
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", additional, "--keep-existing");
-            CliHarness.Outcome liveInventoryOnly = CliHarness.Run("--estate", estate, "changes", "guard", "--remove", additional, "--inventory-only");
-            Assert.Equal(2, liveInventoryOnly.Code);
-            Assert.Contains("requires an absent additional clone", liveInventoryOnly.Err, StringComparison.Ordinal);
             Assert.True(File.Exists(hook + ".before-vericairn"));
             CliHarness.Delete(additional);
-            Assert.Equal("unavailable", Finding(Doctor(estate), additional).GetProperty("state").GetString());
-            RefusesRemoval(estate, additional, "stays tracked for recovery");
-            Assert.Equal("unavailable", Finding(Doctor(estate), additional).GetProperty("state").GetString());
-            JsonElement forgotten = CliHarness.Ok("--estate", estate, "--json", "changes", "guard", "--remove", additional, "--inventory-only").Json;
-            Assert.Equal("inventory-only", forgotten.GetProperty("state").GetString());
-            Assert.Contains("verified nothing", forgotten.GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.Empty(Doctor(estate));
+            CliHarness.Outcome unknownOption = CliHarness.Run("--estate", estate, "changes", "guard", "--remove", additional, "--inventory-only");
+            Assert.NotEqual(0, unknownOption.Code);
+            Assert.DoesNotContain("--inventory-only", CliHarness.Ok("changes", "guard", "--help").Out, StringComparison.Ordinal);
+            CliHarness.Outcome refused = CliHarness.Run("--estate", estate, "--json", "changes", "guard", "--remove", additional);
+            Assert.Equal(2, refused.Code);
+            JsonElement problem = refused.Json.GetProperty("problem");
+            Assert.Equal("guard.unavailable", problem.GetProperty("code").GetString());
+            string message = problem.GetProperty("message").GetString()!;
+            Assert.Contains(additional, message, StringComparison.Ordinal);
+            Assert.Contains("must be present at that root", message, StringComparison.Ordinal);
+            JsonElement absent = Finding(Doctor(estate), additional);
+            Assert.Equal("unavailable", absent.GetProperty("state").GetString());
+            Assert.Contains("clone is absent", absent.GetProperty("detail").GetString(), StringComparison.Ordinal);
 
             probe.Git("checkout", "--orphan", "different-root");
             probe.Git("commit", "--allow-empty", "-qm", "Different root commit");

@@ -27,7 +27,8 @@ internal static partial class GitPushGuardHooks
         {
             if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
                 keepExisting: keepExisting, verifyOnly: true)) return;
-            _ = InstallationPrevious(hooks, location, estate, repository, keepExisting, ReadHook(hooks, Hook));
+            HookFile? current = InstallationIncumbent(hooks, out bool suffixed);
+            _ = InstallationPrevious(hooks, location, estate, repository, keepExisting, current, suffixed);
         }
     });
 
@@ -40,9 +41,10 @@ internal static partial class GitPushGuardHooks
         RequireUnshadowed(location, hooks);
         if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
             commandLine, keepExisting, publish, checkpoint)) return;
-        HookFile? current = ReadHook(hooks, Hook);
-        string? previous = InstallationPrevious(hooks, location, estate, repository, keepExisting, current);
-        byte[] shim = CreateClone(commandLine, estate, repository, location.Identity, previous);
+        HookFile? current = InstallationIncumbent(hooks, out bool suffixed);
+        (string? previous, bool previousWasSuffixed) = InstallationPrevious(hooks, location, estate, repository, keepExisting,
+            current, suffixed);
+        byte[] shim = CreateClone(commandLine, estate, repository, location.Identity, previous, previousWasSuffixed);
         if (current is { Executable: true } && current.Bytes.AsSpan().SequenceEqual(shim))
         {
             RequirePublished(location, current.Identity, shim);
@@ -51,30 +53,46 @@ internal static partial class GitPushGuardHooks
             return;
         }
 
-        Replace(hooks, location, current, shim, publish, checkpoint, registration);
+        Replace(hooks, location, current, shim, publish, checkpoint, registration, suffixed);
     });
 
-    private static string? InstallationPrevious(OpenedDirectory hooks, Location location, string estate, string repository,
-        bool keepExisting, HookFile? current)
+    private static HookFile? InstallationIncumbent(OpenedDirectory hooks, out bool suffixed)
+    {
+        HookFile? current = ReadHook(hooks, Hook);
+        // Git for Windows checks the extensionless entry first, then falls back to the executable suffix.
+        if (current is null && OperatingSystem.IsWindows() && ReadHook(hooks, HookWithExecutableSuffix) is { } native)
+        {
+            suffixed = true;
+            return native with { Binding = null };
+        }
+        suffixed = false;
+        return current;
+    }
+
+    private static (string? Identity, bool Suffixed) InstallationPrevious(OpenedDirectory hooks, Location location,
+        string estate, string repository, bool keepExisting, HookFile? current, bool suffixed)
     {
         if (current?.Binding is { } ours)
         {
             RequireBinding(ours, location, estate, repository);
             HookFile? previous = PreviousHook(hooks, ours);
             if (previous is not null) RequireChainable(hooks, Previous, previous.Identity);
-            return previous?.Identity;
+            return (previous?.Identity, ours.SavedHookWasSuffixed);
         }
         if (hooks.HasEntry(Previous)) throw new ProviderRefusedException(RecoverOriginal);
-        if (current is null) return null;
+        if (current is null) return (null, false);
+        string leaf = suffixed ? HookWithExecutableSuffix : Hook;
         if (OlderContract(current.Bytes))
-            throw new ProviderRefusedException("guard.unavailable: the pre-push hook uses an older guard contract. Recover that hook before installing the current guard.");
-        if (!keepExisting)
-            throw new ProviderRefusedException("guard.unavailable: a pre-push hook already exists. Use --keep-existing to run it after the guard.");
+            throw new ProviderRefusedException($"guard.unavailable: the {leaf} hook uses an older guard contract. Recover that hook before installing the current guard.");
+        if (!keepExisting) throw KeepHookConsent(leaf);
         if (!current.Executable)
-            throw new ProviderRefusedException("guard.unavailable: the existing pre-push hook is not executable. Make it executable before saving it.");
-        RequireChainable(hooks, Hook, current.Identity);
-        return current.Identity;
+            throw new ProviderRefusedException($"guard.unavailable: the existing {leaf} hook is not executable. Make it executable before saving it.");
+        RequireChainable(hooks, leaf, current.Identity);
+        return (current.Identity, suffixed);
     }
+
+    private static ProviderRefusedException KeepHookConsent(string leaf)
+        => new($"guard.unavailable: a {leaf} hook already exists. Use --keep-existing to run it after the guard.");
 
     internal static Finding Probe(string path, string estate, string repository, IReadOnlyList<string> commandLine, bool repair,
         Action<string>? checkpoint = null)
@@ -105,25 +123,22 @@ internal static partial class GitPushGuardHooks
                 if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false, commandLine: commandLine);
                 HookFile? current = hooks is null ? null : ReadHook(hooks, Hook);
                 if (hooks is null || current is null)
-                    return new("missing", hooks?.HasEntry(Previous) == true ? RecoverOriginal : "no pre-push hook");
+                {
+                    if (hooks?.HasEntry(Previous) == true) return new("missing", RecoverOriginal);
+                    if (OperatingSystem.IsWindows() && hooks?.HasEntry(HookWithExecutableSuffix) == true)
+                        return new("missing", "the pre-push.exe hook belongs to another program or estate");
+                    return new("missing", "no pre-push hook");
+                }
                 if (current.Binding is not { } binding)
                     return new("missing", OlderContract(current.Bytes) ? "the pre-push hook uses an older guard contract"
                         : "the pre-push hook belongs to another program or estate");
                 if (!Matches(binding, location, estate, repository))
                     return new("missing", "the pre-push hook belongs to another checkout, repository, or estate");
-                string? previous = PreviousHook(hooks, binding)?.Identity;
-                if (previous is not null) RequireChainable(hooks, Previous, previous);
-                byte[] expected = CreateClone(commandLine, estate, repository, location.Identity, previous);
-                bool stale = !current.Bytes.AsSpan().SequenceEqual(expected);
-                if (commandLine.Any(path => !File.Exists(path)))
-                    return new("missing", "the current command line cannot run or reinstall the guard");
-                if (!stale && current.Executable) return new("present", $"pre-push guard contract {Contract}");
-                if (!repair)
-                {
-                    string detail = OlderContract(current.Bytes) ? "the pre-push guard uses a prior contract"
-                        : stale ? "the pre-push guard launcher path is stale" : "the pre-push guard is not executable";
-                    return new("missing", detail);
-                }
+                if (!RunnableCommand(commandLine)) return new("missing", "the current command line cannot run or reinstall the guard");
+                byte[] expected = ExpectedHook(hooks, location, estate, repository, binding, commandLine);
+                if (CurrentHookDetail(current, expected) is not { } detail)
+                    return new("present", $"pre-push guard contract {Contract}");
+                if (!repair) return new("missing", detail);
 
                 Replace(hooks, location, current, expected, publish: null, checkpoint);
                 return new("present", $"repaired pre-push guard contract {Contract}");
@@ -141,7 +156,8 @@ internal static partial class GitPushGuardHooks
         }
     }
 
-    internal static void RequirePresent(string directory, string registeredDirectory, string? registeredIdentity, string estate, string repository)
+    internal static void RequirePresent(string directory, string registeredDirectory, string? registeredIdentity, string estate,
+        string repository, IReadOnlyList<string> commandLine)
     {
         try
         {
@@ -150,11 +166,13 @@ internal static partial class GitPushGuardHooks
             VerifyCheckout(directory, parent);
             using OpenedDirectory? hooks = OpenHooks(parent);
             if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
-            if (hooks is not null && ReadHook(hooks, Hook) is { Executable: true, Binding: { } binding }
-                && Matches(binding, parent, estate, repository) && binding.Command.All(File.Exists))
+            if (hooks is not null && ReadHook(hooks, Hook) is { Binding: { } binding } current
+                && Matches(binding, parent, estate, repository))
             {
-                if (PreviousHook(hooks, binding) is { } previous) RequireChainable(hooks, Previous, previous.Identity);
-                return;
+                if (!RunnableCommand(commandLine)) throw new ProviderRefusedException("The current command line cannot run the guard.");
+                byte[] expected = ExpectedHook(hooks, parent, estate, repository, binding, commandLine);
+                if (CurrentHookDetail(current, expected) is not { } detail) return;
+                throw new ProviderRefusedException(detail);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or ProviderRefusedException)
@@ -163,6 +181,23 @@ internal static partial class GitPushGuardHooks
         }
         throw new ProviderRefusedException("The worktree must share the registered clone's current executable pre-push guard. Run vericairn doctor.");
     }
+
+    private static bool RunnableCommand(IReadOnlyList<string> commandLine)
+        => commandLine.Count is 1 or 2 && CanExecutePath(commandLine[0])
+            && (commandLine.Count == 1 || File.Exists(commandLine[1]));
+
+    private static byte[] ExpectedHook(OpenedDirectory hooks, Location location, string estate, string repository, Binding binding,
+        IReadOnlyList<string> commandLine)
+    {
+        string? previous = PreviousHook(hooks, binding)?.Identity;
+        if (previous is not null) RequireChainable(hooks, Previous, previous);
+        return CreateClone(commandLine, estate, repository, location.Identity, previous, binding.SavedHookWasSuffixed);
+    }
+
+    private static string? CurrentHookDetail(HookFile current, byte[] expected)
+        => OlderContract(current.Bytes) ? "the pre-push guard uses a prior contract"
+            : !current.Bytes.AsSpan().SequenceEqual(expected) ? "the pre-push guard launcher path is stale"
+            : !current.Executable ? "the pre-push guard is not executable" : null;
 
     private static void RequireUnshadowed(Location location, OpenedDirectory? hooks)
     {
@@ -181,6 +216,8 @@ internal static partial class GitPushGuardHooks
 
     private static HookFile? PreviousHook(OpenedDirectory hooks, Binding binding)
     {
+        if (binding.SavedHookWasSuffixed && hooks.HasEntry(HookWithExecutableSuffix))
+            throw new ProviderRefusedException(RecoverOriginal);
         if (binding.SavedHookIdentity is null)
         {
             if (hooks.HasEntry(Previous)) throw new ProviderRefusedException(RecoverOriginal);

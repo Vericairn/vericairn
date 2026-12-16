@@ -31,10 +31,13 @@ public sealed partial class GuardManagementTests
             string resource = Adopt(estate, probe.Repository);
             string hook = Hook(probe.Repository);
             string script = Path.Combine(probe.Root, "native argument ' probe.ps1");
-            File.WriteAllText(script, "[Console]::WriteLine('native=<' + $args[0] + '>')");
+            File.WriteAllText(script, """
+                [Console]::WriteLine('native-argument-matches=' + ($args[0] -ceq '/vericairn-fixture/a space/$literal').ToString())
+                """);
             WriteShellHook(hook, """
                 [ "${GIT_CONFIG_PARAMETERS+x}" != x ] || exit 41
-                printf 'name=<%s>\nremote=<%s> address=<%s>\nmarker=<%s>\nconversion-present=<%s>\n' "$0" "$1" "$2" "$VERICAIRN_NATIVE_TEST_MARKER" "${MSYS2_ARG_CONV_EXCL+x}"
+                [ "$VERICAIRN_NATIVE_TEST_MARKER" = 'fixture marker' ] || exit 47
+                printf 'name=<%s>\nremote=<%s> address=<%s>\nconversion-present=<%s>\n' "$0" "$1" "$2" "${MSYS2_ARG_CONV_EXCL+x}"
                 "$VERICAIRN_NATIVE_TEST_PROGRAM" -NoLogo -NoProfile -NonInteractive -File "$VERICAIRN_NATIVE_TEST_SCRIPT" "$VERICAIRN_NATIVE_TEST_ARGUMENT"
                 """);
             ProcessResult direct = Invoke();
@@ -42,10 +45,9 @@ public sealed partial class GuardManagementTests
             string[] original = direct.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
             Assert.StartsWith("name=<", original[0], StringComparison.Ordinal);
             Assert.Equal("pre-push", Path.GetFileName(original[0][6..^1]));
-            Assert.Contains($"remote=<{remoteName}> address=<{remote}>\nmarker=<fixture marker>\nconversion-present=<{(conversion is null ? "" : "x")}>\n",
+            Assert.Contains($"remote=<{remoteName}> address=<{remote}>\nconversion-present=<{(conversion is null ? "" : "x")}>\n",
                 original[1], StringComparison.Ordinal);
-            if (conversion is null) Assert.DoesNotContain($"native=<{argument}>", original[1], StringComparison.Ordinal);
-            else Assert.Contains($"native=<{argument}>", original[1], StringComparison.Ordinal);
+            Assert.Contains($"native-argument-matches={conversion is not null}", original[1], StringComparison.Ordinal);
 
             CliHarness.Ok("--estate", estate, "changes", "guard", "--install", probe.Repository, "--repository", resource, "--keep-existing");
             ProcessResult saved = Invoke();

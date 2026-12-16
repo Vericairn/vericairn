@@ -40,6 +40,8 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter
     private readonly Func<ProcessStartInfo, ProcessResult> textRun;
     private readonly int textLimit;
 
+    internal Func<IReadOnlyList<string>>? GuardCommandLine { get; init; }
+
     /// <summary>Each git process has bounded output and a two-minute deadline.</summary>
     public GitPushAdapter() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), cancellationToken: PushGuardCancellation.Token),
         info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), DefaultTextLimit, cancellationToken: PushGuardCancellation.Token), DefaultTextLimit) { }

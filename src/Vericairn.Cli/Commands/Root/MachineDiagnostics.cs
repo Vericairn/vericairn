@@ -171,8 +171,12 @@ internal sealed class MachineDiagnostics(CommandContext context)
             string[] identities = clone.Select(row => row.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
             bool registered = clone.Any(row => row.Registered);
             string resource = currentResources?[repository].SingleOrDefault()?.Id ?? repository;
-            GitPushGuardHooks.Finding finding = clone.Any(row => row.RemovalPending)
-                ? new("missing", "guard removal is pending. Retry vericairn changes guard --remove at the recorded path.")
+            GitPushGuardHooks.Finding finding = GuardManagement.RecordedCloneIsAbsent(path)
+                ? new("unavailable", "the recorded clone is absent")
+                : clone.Any(row => row.RemovalPending)
+                    ? new("missing", "guard removal is pending. Retry vericairn changes guard --remove at the recorded path.")
+                : clone.Any(row => row.EnrollmentPending)
+                    ? new("missing", "guard enrollment is pending. Rerun the same verified enrollment at the recorded path.")
                 : command is null ? new("unavailable", "the current command line's launch path is unknown")
                 : identities.Length != 1 ? UnboundGuard(path, resource, registered, identities.Length)
                 : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);

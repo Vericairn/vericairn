@@ -68,6 +68,11 @@ internal static partial class RegularFileHandle
         return OpenUnixFile(-1, full, full, singleLink: false, out _);
     }
 
+    // The installed command may use a normal system symlink. Check the path's actual execute access.
+    internal static bool CanExecutePath(string path)
+        => Path.IsPathFullyQualified(path) && File.Exists(path)
+            && (OperatingSystem.IsWindows() || faccessat(-1, path, 1, 0) == 0); // An absolute path ignores the directory descriptor.
+
     // Case aliases are accepted only when the volume opens the very same file.
     internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
         => Identity(first) == Identity(second);

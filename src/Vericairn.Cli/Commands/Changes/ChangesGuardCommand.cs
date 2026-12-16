@@ -20,28 +20,17 @@ internal sealed class ChangesGuardCommand : Command
         var repository = new Option<string?>("--repository") { Description = "Repository resource id." };
         var install = new Option<string?>("--install") { Description = "Install the guard in a matching clone." };
         var remove = new Option<string?>("--remove") { Description = "Remove this estate's guard and restore any retained hook." };
-        var inventoryOnly = new Option<bool>("--inventory-only")
-        {
-            Description = "With --remove, forget an absent additional clone. This verifies nothing about the former checkout or hook.",
-        };
-        var keep = new Option<bool>("--keep-existing") { Description = "Run the verified saved copy of the current pre-push hook after the guard passes. The hook sees the saved copy's path as its name. Adapt hooks that depend on their own name or location." };
+        var keep = new Option<bool>("--keep-existing") { Description = KeepExistingDescription };
         var workspace = new Option<bool>("--workspace") { Description = "Refuse a push from a managed workspace." };
-        var savedHook = new Option<string?>("--run-saved-hook") { Hidden = true };
-        var savedInput = new Option<string?>("--saved-hook-input") { Hidden = true };
-        var savedShell = new Option<string?>("--saved-hook-shell") { Hidden = true };
-        var savedConversion = new Option<string?>("--saved-hook-conversion") { Hidden = true };
+        var savedHook = new Option<bool>(GitPushGuardShim.RunKept) { Hidden = true };
         var remoteName = new Argument<string?>("remote-name") { Arity = ArgumentArity.ZeroOrOne, Description = "Remote name supplied by Git." };
         var remoteAddress = new Argument<string?>("remote-address") { Arity = ArgumentArity.ZeroOrOne, Description = "Remote address supplied by Git." };
         Options.Add(repository);
         Options.Add(install);
         Options.Add(remove);
-        Options.Add(inventoryOnly);
         Options.Add(keep);
         Options.Add(workspace);
         Options.Add(savedHook);
-        Options.Add(savedInput);
-        Options.Add(savedShell);
-        Options.Add(savedConversion);
         Arguments.Add(remoteName);
         Arguments.Add(remoteAddress);
         Validators.Add(result =>
@@ -51,22 +40,14 @@ internal sealed class ChangesGuardCommand : Command
             bool inWorkspace = result.GetValue(workspace);
             string? resource = result.GetValue(repository);
             bool hasRemote = result.GetValue(remoteName) is not null || result.GetValue(remoteAddress) is not null;
-            bool chaining = result.GetValue(savedHook) is not null;
-            string? shell = result.GetValue(savedShell);
-            string? conversion = result.GetValue(savedConversion);
-            if ((shell is not null || conversion is not null) && (!chaining || !OperatingSystem.IsWindows()
-                || shell is null || conversion is null || conversion != "unset" && !conversion.StartsWith("set:", StringComparison.Ordinal)))
-                result.AddError("A Windows saved-hook invocation needs its Git shell and original argument conversion setting.");
-            else if (chaining != (result.GetValue(savedInput) is not null) || chaining && (installing || removing || inWorkspace))
-                result.AddError("A saved hook invocation needs its running shim and input paths.");
+            if (result.GetValue(savedHook) && (installing || removing || inWorkspace || hasRemote))
+                result.AddError("A saved hook invocation needs Git's arguments and input from the current shim.");
             else if (installing && removing || inWorkspace && (installing || removing || resource is not null))
                 result.AddError("Choose one mode: --install, --remove, --workspace, or a Git hook invocation.");
             else if ((installing || removing) && hasRemote)
                 result.AddError("Use a clone path with --install or --remove. Git's remote arguments apply to the hook.");
             else if (result.GetValue(keep) && !installing)
                 result.AddError("--keep-existing requires --install.");
-            else if (result.GetValue(inventoryOnly) && !removing)
-                result.AddError("--inventory-only requires --remove.");
         });
         SetAction(result =>
         {
@@ -79,34 +60,52 @@ internal sealed class ChangesGuardCommand : Command
             if (result.GetValue(install) is string destination)
                 return new GuardManagement(context).Install(root, resource, destination, result.GetValue(keep), json);
             if (result.GetValue(remove) is string path)
-                return new GuardManagement(context).Remove(root, resource, path, json, result.GetValue(inventoryOnly));
-            string? name = result.GetValue(remoteName);
-            if (string.IsNullOrWhiteSpace(resource) || string.IsNullOrWhiteSpace(name)
-                || result.GetValue(remoteAddress) is not { Length: > 0 } address)
+                return new GuardManagement(context).Remove(root, resource, path, json);
+            bool chaining = result.GetValue(savedHook);
+            string? address = result.GetValue(remoteAddress);
+            if (string.IsNullOrWhiteSpace(resource) || !chaining
+                && (string.IsNullOrWhiteSpace(result.GetValue(remoteName)) || string.IsNullOrEmpty(address)))
                 return Refuse(context, json, "guard.unavailable", "The hook needs its repository resource and Git's two remote arguments. Check it with vericairn doctor.");
             string directory = Directory.GetCurrentDirectory();
-            int verdict = Judge(context, json, TimeSpan.FromMinutes(5), token =>
+            using Stream stdin = Console.OpenStandardInput();
+            GitPushGuardInput? kept = null;
+            try
             {
-                using EstateService service = EstateService.OpenReadOnly(root);
-                using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
-                return service.ChangesGuard(resource, directory, address, GitPrePushUpdates.Read(input), token);
-            });
-            if (verdict != CommandContext.Clean || result.GetValue(savedHook) is not string shim || result.GetValue(savedInput) is not string replay)
-                return verdict;
-            GitPushGuardHooks.WindowsSavedHookLaunch? windowsLaunch = result.GetValue(savedShell) is string shell
-                ? new(shell, result.GetValue(savedConversion) is { } value && value != "unset" ? value[4..] : null)
-                : null;
-            return Chain(context, json, directory, shim, replay, root, resource, name, address, windowsLaunch);
+                int verdict = Judge(context, json, TimeSpan.FromMinutes(5), token =>
+                {
+                    if (chaining) kept = GitPushGuardInput.Read(stdin, token);
+                    using EstateService service = EstateService.OpenReadOnly(root);
+                    using var input = new StreamReader(kept?.Refs ?? stdin, new UTF8Encoding(false, true),
+                        detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+                    return service.ChangesGuard(resource, directory, kept?.RemoteAddress ?? address!, GitPrePushUpdates.Read(input), token);
+                });
+                return verdict == CommandContext.Clean && kept is not null
+                    ? Chain(context, json, directory, kept, root, resource)
+                    : verdict;
+            }
+            finally { kept?.Dispose(); }
         });
     }
 
-    private static int Chain(CommandContext context, bool json, string directory, string shim, string input, string root,
-        string repository, string remoteName, string address, GitPushGuardHooks.WindowsSavedHookLaunch? windowsLaunch)
+    internal const string KeepExistingDescription =
+        "Run the verified saved copy after the guard passes. The hook sees the saved copy's path as its name. "
+        + "Adapt hooks that depend on their own name or location. The hook receives Git's environment at the shim's first command. "
+        + "Shell start-up can set PWD and SHLVL on macOS, PWD on Linux (SHLVL also with Bash), "
+        + "and PWD, SHLVL, TERM, MSYSTEM, SYSTEMROOT and WINDIR in Git for Windows. "
+        + "Git for Windows also normalizes PATH, HOME, LD_LIBRARY_PATH, TMPDIR, TMP and TEMP during shell start-up. "
+        + "When already exported, dash also manages IFS, OPTIND and PPID. Bash also manages BASH, BASHOPTS, BASH_VERSION, "
+        + "BASH_VERSINFO, BASH_SUBSHELL, BASH_COMMAND, COMP_WORDBREAKS, HISTCMD, IFS, LINENO, OLDPWD, OPTERR, OPTIND, "
+        + "POSIXLY_CORRECT, PPID, PS1, PS2, RANDOM and SHELLOPTS. The Windows conversion override applies only to the guard launcher.";
+
+    private static int Chain(CommandContext context, bool json, string directory, GitPushGuardInput kept, string root,
+        string repository)
     {
         try
         {
-            ProcessResult result = GitPushGuardHooks.RunSavedHook(directory, shim, input, root, repository, remoteName, address,
-                windowsLaunch: windowsLaunch, cancellationToken: context.CancellationToken);
+            kept.Rewind();
+            ProcessResult result = GitPushGuardHooks.RunSavedHook(directory, kept.Shim, kept.Refs, root, repository,
+                kept.RemoteName, kept.RemoteAddress, kept.Environment, windowsShell: kept.WindowsShell,
+                cancellationToken: context.CancellationToken);
             if (result is not { Outcome: ProcessOutcome.Exited, ExitCode: int code })
                 return Refuse(context, json, "guard.unavailable", "The saved pre-push hook " + result.Description + ".");
             context.Output.Write(result.StandardOutput);

@@ -7,6 +7,7 @@ using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
@@ -101,40 +102,57 @@ public sealed class GuardJudgmentTests
     [Fact]
     public void ADeclaredBookEditionUsesItsTargetThroughAnAliasWithoutAPullRequestProvider()
     {
-        using var f = new Fixture();
-        const string recorded = "https://press.example.invalid/books/first";
-        const string alias = "https://press.example.invalid/edition/first";
-        string resource = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+        using var estate = new TestEstate(recordFormat: 3);
+        const string recorded = BookGuardDestination.Recorded;
+        const string alias = BookGuardDestination.Alias;
+        string resource = estate.Add("resource", estate.OperatorId, $$"""
             {"kind":"repository","name":"Book destination","role":"Publication","location":{"url":"{{recorded}}"},"visibility":"private"}
             """).Id;
-        string aliasResource = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+        string aliasResource = estate.Add("resource", estate.OperatorId, $$"""
             {"kind":"repository","name":"Book edition","role":"Publication","location":{"url":"{{alias}}"},"visibility":"private"}
             """).Id;
-        JsonObject entry = f.Entry("code");
-        entry["repository"] = resource;
-        entry["provider"] = "book-editions";
-        entry["target"] = "release";
-        f.Declare(f.Product, entry);
-        Assert.True(f.Service.Providers.RegisterIfAbsent(new BookGuardDestination()));
-        Assert.Null(f.Service.Providers.PullRequests("book-editions"));
-        f.Adapter.GuardDefaultBranch = "unrelated";
+        estate.Add("product", estate.OperatorId, $$"""
+            {"name":"First Book","slug":"first-book","summary":"The first book from the press.",
+             "editions":[{"name":"First","slug":"first","summary":"First edition."}],
+             "surfaces":[{"name":"Press","slug":"press","summary":"Publication."}],
+             "changes":{"repositories":[{"key":"first-edition","role":"other","repository":"{{resource}}",
+                                         "provider":"book-editions","target":"release","requiredChecks":[]}]}
+            }
+            """);
+        var adapter = new TestPushAdapter { GuardDefaultBranch = "unrelated" };
+        var scanner = new TestScanner();
+        int scans = 0;
+        scanner.BeforeScan = () => scans++;
+        using EstateService service = EstateService.OpenReadOnly(estate.Root);
+        service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
+        var destination = new BookGuardDestination();
+        Assert.True(service.Providers.RegisterIfAbsent(destination));
 
-        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("release"), aliasResource, alias)).Code);
-        Assert.Empty(Judge(f, Update("draft"), aliasResource, alias));
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => JudgeEdition("release", alias)).Code);
+        Assert.Empty(JudgeEdition("draft", alias));
         Assert.Equal("guard.remote", Assert.Throws<GuardRefusedException>(
-            () => Judge(f, Update("draft"), aliasResource, "https://press.example.invalid/books/another")).Code);
-        Assert.Equal(0, f.Adapter.GuardDefaultReads);
+            () => JudgeEdition("draft", "https://press.example.invalid/books/another")).Code);
+        Assert.Equal(0, adapter.GuardDefaultReads);
+        Assert.Equal(1, scans);
+        Assert.Same(destination, Assert.Single(service.Providers.GuardDestinationProviders));
+        Assert.Null(service.Providers.PullRequests(destination.Provider));
+        Assert.Null(service.Providers.PullRequests("memory-pull-requests"));
+
+        IReadOnlyList<string> JudgeEdition(string edition, string remote) =>
+            service.ChangesGuard(aliasResource, estate.Root, remote, [new(edition, Head, null)]);
     }
 
     private sealed class BookGuardDestination : IGuardDestinationProvider
     {
-        private const string Recorded = "https://press.example.invalid/books/first";
-        private const string Alias = "https://press.example.invalid/edition/first";
+        internal const string Recorded = "https://press.example.invalid/books/first";
+        internal const string Alias = "https://press.example.invalid/edition/first";
 
         public string Provider => "book-editions";
 
         public GuardDestination? Resolve(JsonElement location) =>
-            SoftwareGuardDestinations.Text(location, "url") is Recorded or Alias ? new(Recorded, "first") : null;
+            location.ValueKind == JsonValueKind.Object && location.TryGetProperty("url", out JsonElement url)
+            && url.ValueKind == JsonValueKind.String && url.GetString() is Recorded or Alias
+                ? new(Recorded, "first") : null;
 
         public bool LocationsMatch(JsonElement first, JsonElement second) =>
             Resolve(first) is { } resolved && resolved == Resolve(second);

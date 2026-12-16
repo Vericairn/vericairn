@@ -14,7 +14,7 @@ internal sealed class SourcesCloneCommand : Command
         var pathArgument = new Argument<string>("path") { Description = "Path of a git working tree on this machine; never recorded." };
         var resourceOption = new Option<string>("--resource") { Description = "Resource record id of the adopted repository.", Required = true };
         var boundaryOption = new Option<string?>("--boundary") { Description = "Operator-selected local directory that may contain the repository and its Git metadata. Defaults to the repository root." };
-        var keepExisting = new Option<bool>("--keep-existing") { Description = "Run the verified saved copy of the current pre-push hook after the guard passes. The hook sees the saved copy's path as its name. Adapt hooks that depend on their own name or location." };
+        var keepExisting = new Option<bool>("--keep-existing") { Description = ChangesGuardCommand.KeepExistingDescription };
         Arguments.Add(pathArgument);
         Options.Add(boundaryOption);
         Options.Add(resourceOption);

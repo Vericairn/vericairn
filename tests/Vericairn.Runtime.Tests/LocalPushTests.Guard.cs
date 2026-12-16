@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Records.Estate;
 using Vericairn.Packs.Software;
@@ -287,6 +288,81 @@ public sealed partial class LocalPushTests
         Assert.Equal("known-failure", result.Status);
         Assert.False(fixture.Current("change-push").Body.TryGetProperty("dispatchedAt", out _));
         Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CheckedWorktreePushRefusesAStaleLauncherOrPriorContractBeforeScanAndDispatch(bool priorContract, bool replaceDuringHandoff)
+    {
+        (string worktree, _, string head) = StartWorktree();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(fixture);
+        fixture.Provider.Remote = remote;
+        GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(repository);
+        string hook = Path.Combine(location.Hooks, GitPushGuardShim.Hook);
+        BindingFixture(location, hook, priorContract, out byte[] replacement);
+        bool scanned = false;
+        bool observedLateTarget = false;
+        bool pushed = false;
+        bool replaced = false;
+        if (!replaceDuringHandoff) Replace();
+
+        fixture.Service.Providers = new()
+        {
+            PushAdapter = Adapter((info, _) =>
+            {
+                if (info.ArgumentList.Contains("push")) pushed = true;
+                if (replaceDuringHandoff && observedLateTarget && info.ArgumentList.Contains("--show-scope")) Replace();
+                if (scanned && info.ArgumentList.Contains("ls-remote") && info.ArgumentList.Contains("refs/heads/main"))
+                    observedLateTarget = true;
+            }),
+            SecretScanner = new WorktreeScanner((_, _) => scanned = true),
+        };
+        fixture.Service.Providers.Register(fixture.Provider);
+
+        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+
+        Assert.True(replaced);
+        Assert.Equal(replaceDuringHandoff, scanned);
+        Assert.False(pushed);
+        Assert.Equal("known-failure", result.Status);
+        Assert.False(fixture.Current("change-push").Body.TryGetProperty("dispatchedAt", out _));
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        void Replace()
+        {
+            if (replaced) return;
+            File.WriteAllBytes(hook, replacement);
+            replaced = true;
+        }
+    }
+
+    private static void BindingFixture(GitPushGuardHooks.Location location, string hook, bool priorContract, out byte[] replacement)
+    {
+        byte[] current = File.ReadAllBytes(hook);
+        var binding = Assert.IsType<GitPushGuardShim.Binding>(GitPushGuardShim.ReadBinding(current));
+        if (priorContract)
+        {
+            string script = Encoding.UTF8.GetString(current).Replace($"push guard contract {GitPushGuardShim.Contract}\n",
+                "push guard contract 2\n", StringComparison.Ordinal);
+            if (OperatingSystem.IsWindows())
+            {
+                script = script.Replace("MSYS2_ARG_CONV_EXCL='*' exec ", "exec ", StringComparison.Ordinal);
+                script = script.Insert(script.IndexOf("if [", StringComparison.Ordinal), "export MSYS2_ARG_CONV_EXCL='*'\n");
+            }
+            replacement = Encoding.UTF8.GetBytes(script);
+        }
+        else
+        {
+            string old = Path.Combine(location.Root, OperatingSystem.IsWindows() ? "old launcher.exe" : "old launcher");
+            File.WriteAllText(old, "#!/bin/sh\nexit 0\n");
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(old, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            replacement = GitPushGuardShim.CreateClone([old], binding.Estate!, binding.Repository!, location.Identity, savedHookIdentity: null);
+        }
+        Assert.NotNull(GitPushGuardShim.ReadBinding(replacement));
     }
 
     [Fact]

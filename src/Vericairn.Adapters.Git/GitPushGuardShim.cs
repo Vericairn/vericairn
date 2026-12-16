@@ -4,6 +4,7 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
 
@@ -12,17 +13,21 @@ namespace Vericairn.Adapters.Git;
 /// <summary>The versioned pre-push shim Git runs, including in Git for Windows.</summary>
 internal static class GitPushGuardShim
 {
-    internal const int Contract = 3;
+    internal const int Contract = 4;
+    internal const string RunKept = "--run-saved-hook";
     internal const string Hook = "pre-push";
+    internal const string HookWithExecutableSuffix = "pre-push.exe";
     internal const string Previous = "pre-push.before-vericairn";
     private const string ContractPrefix = "#!/bin/sh\n# vericairn push guard contract ";
-    private const string PriorHeader = ContractPrefix + "2\n# ";
+    private const string Contract2 = ContractPrefix + "2\n# ";
+    private const string Contract3 = ContractPrefix + "3\n# ";
     private const string WindowsConversion = "MSYS2_ARG_CONV_EXCL='*' ";
     private const string LegacyConversion = "export MSYS2_ARG_CONV_EXCL='*'\n";
     private static readonly string Header = FormattableString.Invariant($"{ContractPrefix}{Contract}\n# ");
     private const UnixFileMode Executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    internal sealed record Binding(string[] Command, string? Estate, string? Repository, string? CloneIdentity, string? SavedHookIdentity);
+    internal sealed record Binding(string[] Command, string? Estate, string? Repository, string? CloneIdentity, string? SavedHookIdentity,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedHookWasSuffixed = false);
 
     internal static IReadOnlyList<string> CommandLine(Assembly commandAssembly)
     {
@@ -42,33 +47,59 @@ internal static class GitPushGuardShim
         => Render(new(commandLine.ToArray(), null, null, null, null));
 
     internal static byte[] CreateClone(IReadOnlyList<string> commandLine, string estate, string repository, string cloneIdentity,
-        string? savedHookIdentity)
-        => Render(new(commandLine.ToArray(), Path.TrimEndingDirectorySeparator(Path.GetFullPath(estate)), repository, cloneIdentity, savedHookIdentity));
+        string? savedHookIdentity, bool savedHookWasSuffixed = false)
+        => Render(new(commandLine.ToArray(), Path.TrimEndingDirectorySeparator(Path.GetFullPath(estate)), repository, cloneIdentity,
+            savedHookIdentity, savedHookWasSuffixed));
 
-    private static byte[] Render(Binding binding, bool prior = false, bool legacyUnixLauncherEnvironment = false)
+    private static byte[] Render(Binding binding, int version = Contract, bool legacyUnixLauncherEnvironment = false)
     {
         if (binding.Command is not { Length: 1 or 2 } || binding.Command.Any(p => !Absolute(p))
             || binding.Estate is not null && !Absolute(binding.Estate)
             || binding.Estate is not null && (string.IsNullOrEmpty(binding.Repository) || string.IsNullOrEmpty(binding.CloneIdentity))
             || binding.Repository?.Any(char.IsControl) == true
+            || binding.SavedHookWasSuffixed && (!OperatingSystem.IsWindows() || binding.SavedHookIdentity is null)
             || binding.Estate is null && (binding.Repository is not null || binding.CloneIdentity is not null || binding.SavedHookIdentity is not null))
             throw new ArgumentException("The guard requires absolute launch and estate paths and a verified clone identity.");
 
         string launcher = string.Join(" ", binding.Command.Select(QuotePath));
         string mode = binding.Estate is null ? " --workspace" : $" --estate {QuotePath(binding.Estate)} --repository {Quote(binding.Repository!)}";
+        bool prior = version == 2;
+        string header = version switch { 2 => Contract2, 3 => Contract3, _ => Header };
         string invocation = $"{launcher} changes guard{mode} -- \"$@\"";
-        string script = (prior ? PriorHeader : Header) + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n"
-            + (prior && (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment) ? LegacyConversion : string.Empty)
+        string script = header + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n";
+        string checks = (prior && (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment) ? LegacyConversion : string.Empty)
             + $"if [ ! -f {QuotePath(binding.Command[0])} ]; then\n"
             + "    printf '%s\\n' 'guard.unavailable: the installed command line is missing. Run vericairn doctor --repair-guard.' >&2\n"
             + "    exit 1\nfi\n";
         if (binding.Command.Length == 2)
         {
-            script += $"if [ ! -f {QuotePath(binding.Command[1])} ]; then\n"
+            checks += $"if [ ! -f {QuotePath(binding.Command[1])} ]; then\n"
                 + "    printf '%s\\n' 'guard.unavailable: the installed command assembly is missing. Run vericairn doctor --repair-guard.' >&2\n"
                 + "    exit 1\nfi\n";
         }
 
+        if (version == Contract && binding.SavedHookIdentity is not null)
+        {
+            // Capture with the first command. The only reader of this anonymous pipe is the
+            // guard. On Windows, env is an MSYS process, so its snapshot includes empty entries
+            // that MSYS would omit when starting a native executable.
+            string launcherConversion = OperatingSystem.IsWindows() ? WindowsConversion : string.Empty;
+            string paths = OperatingSystem.IsWindows()
+                ? "shim=$(/usr/bin/cygpath -am -- \"$0\") || exit 1\n"
+                    + "shell=$(/usr/bin/cygpath -am -- /bin/sh.exe) || exit 1\n"
+                : "shim=$0\nshell=\n";
+            return Encoding.UTF8.GetBytes(script + "{\n( exec /usr/bin/env -0 ) && printf '\\000' || exit 1\n" + checks
+                + "[ \"$#\" -eq 2 ] || exit 1\n" + paths
+                + "printf '%s\\000' \"$shim\" \"$shell\" \"$1\" \"$2\" && /bin/cat && printf '\\000'\n"
+                + "} | (\n"
+                + $"    ( {launcherConversion}exec {launcher} changes guard{mode} {RunKept} )\n"
+                // An absent launcher can close the pipe before the capture command finishes.
+                // Keep the diagnostic if the producer could not reach its check.
+                + "    status=$?\n    if [ \"$status\" -ne 0 ]; then\n" + checks
+                + "    fi\n    exit \"$status\"\n)\n");
+        }
+
+        script += checks;
         string conversion = OperatingSystem.IsWindows() && !prior ? WindowsConversion : string.Empty;
         if (binding.SavedHookIdentity is null) return Encoding.UTF8.GetBytes(script + $"{conversion}exec {invocation}\n");
 
@@ -102,8 +133,9 @@ internal static class GitPushGuardShim
     internal static Binding? ReadBinding(byte[] bytes)
     {
         string text = Encoding.UTF8.GetString(bytes);
-        bool prior = text.StartsWith(PriorHeader, StringComparison.Ordinal);
-        string header = prior ? PriorHeader : Header;
+        string header = text.StartsWith(Contract2, StringComparison.Ordinal) ? Contract2
+            : text.StartsWith(Contract3, StringComparison.Ordinal) ? Contract3 : Header;
+        int version = header == Contract2 ? 2 : header == Contract3 ? 3 : Contract;
         if (!text.StartsWith(header, StringComparison.Ordinal)) return null;
         int end = text.IndexOf('\n', header.Length);
         if (end < 0) return null;
@@ -111,8 +143,9 @@ internal static class GitPushGuardShim
         {
             Binding? binding = JsonSerializer.Deserialize<Binding>(Convert.FromBase64String(text[header.Length..end]));
             return binding is not null && (binding.Estate is null) == (binding.Repository is null)
-                && (bytes.AsSpan().SequenceEqual(Render(binding, prior))
-                    || prior && !OperatingSystem.IsWindows() && bytes.AsSpan().SequenceEqual(Render(binding, prior, legacyUnixLauncherEnvironment: true)))
+                && (bytes.AsSpan().SequenceEqual(Render(binding, version))
+                    || version == 2 && !OperatingSystem.IsWindows()
+                        && bytes.AsSpan().SequenceEqual(Render(binding, version, legacyUnixLauncherEnvironment: true)))
                 ? binding : null;
         }
         catch (Exception exception) when (exception is JsonException or FormatException or ArgumentException)
@@ -120,9 +153,6 @@ internal static class GitPushGuardShim
             return null;
         }
     }
-
-    internal static bool LegacyLauncherEnvironment(byte[] bytes)
-        => Encoding.UTF8.GetString(bytes).Contains('\n' + LegacyConversion, StringComparison.Ordinal);
 
     internal static bool OlderContract(byte[] bytes)
     {

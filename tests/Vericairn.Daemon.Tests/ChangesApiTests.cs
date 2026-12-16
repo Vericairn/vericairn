@@ -164,7 +164,7 @@ public sealed class ChangesApiTests
 
     private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
     {
-        private readonly IPushGuardAdapter guard = new GitPushAdapter();
+        private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
         private string? remoteHead;
         internal string? Worktree { get; private set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)

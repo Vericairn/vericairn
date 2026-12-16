@@ -25,58 +25,51 @@ public sealed partial class GitPushGuardHookTests
         string saved = Path.Combine(clone.Hooks, GitPushGuardShim.Previous);
         string displaced = saved + ".displaced";
         const string environmentName = "VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT";
+        const string marker = "saved-hook fixture";
         const string remoteAddress = "/an/address with a space/$literal";
         string remoteName = "inspect";
         if (OperatingSystem.IsWindows())
         {
             remoteName = "quoted ' remote & name";
-            Executable(hook, "#!/bin/sh\nprintf 'remote=<%s> address=<%s>\\n' \"$1\" \"$2\"; printf '%s\\n' \"$VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT\"; cat; exit 23\n");
+            Executable(hook, "#!/bin/sh\n[ \"$VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT\" = 'saved-hook fixture' ] || exit 51\n"
+                + "printf 'remote=<%s> address=<%s>\\n' \"$1\" \"$2\"; cat; exit 23\n");
         }
         else NativeSavedHookProbe.Write(hook);
         GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
 
         bool verified = false;
-        string? priorEnvironment = Environment.GetEnvironmentVariable(environmentName);
-        Environment.SetEnvironmentVariable(environmentName, "inherited environment");
-        try
-        {
-            ProcessResult result = GitPushGuardHooks.RunSavedHook(probe.Repository, invocation, input, probe.Root, "repository", remoteName,
-                remoteAddress, cancellationToken: TestContext.Current.CancellationToken, afterVerification: () =>
-                {
-                    verified = true;
-                    if (OperatingSystem.IsWindows())
-                    {
-                        Assert.ThrowsAny<IOException>(() => File.Move(saved, displaced));
-                        Assert.ThrowsAny<IOException>(() =>
-                        {
-                            using var held = new FileStream(saved, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-                        });
-                    }
-                    else
-                    {
-                        File.Move(saved, displaced);
-                        Executable(saved, "#!/bin/sh\nprintf 'replacement ran\\n'\nexit 19\n");
-                    }
-                }, windowsLaunch: SavedHookLaunch(probe));
-            Assert.True(verified);
-            Assert.Equal(23, result.ExitCode);
-            string output = result.StandardOutput.ReplaceLineEndings("\n");
-            if (!OperatingSystem.IsWindows())
+        ProcessResult result = RunSavedFixture(probe, probe.Repository, invocation, input, remoteName, remoteAddress,
+            environment: (environmentName, marker), afterVerification: () =>
             {
-                string[] lines = output.Split('\n', 2);
-                Assert.StartsWith("argv0=<", lines[0], StringComparison.Ordinal);
-                string snapshot = lines[0][7..^1];
-                Assert.Equal(GitPushGuardShim.Previous, Path.GetFileName(snapshot));
-                Assert.False(Directory.Exists(Path.GetDirectoryName(snapshot)));
-                output = lines[1];
-            }
-            Assert.Equal($"remote=<{remoteName}> address=<{remoteAddress}>\ninherited environment\nold ref new ref\n", output);
-            Assert.Equal(!OperatingSystem.IsWindows(), File.Exists(displaced));
-        }
-        finally
+                verified = true;
+                if (OperatingSystem.IsWindows())
+                {
+                    Assert.ThrowsAny<IOException>(() => File.Move(saved, displaced));
+                    Assert.ThrowsAny<IOException>(() =>
+                    {
+                        using var held = new FileStream(saved, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    });
+                }
+                else
+                {
+                    File.Move(saved, displaced);
+                    Executable(saved, "#!/bin/sh\nprintf 'replacement ran\\n'\nexit 19\n");
+                }
+            });
+        Assert.True(verified);
+        Assert.Equal(23, result.ExitCode);
+        string output = result.StandardOutput.ReplaceLineEndings("\n");
+        if (!OperatingSystem.IsWindows())
         {
-            Environment.SetEnvironmentVariable(environmentName, priorEnvironment);
+            string[] lines = output.Split('\n', 2);
+            Assert.StartsWith("argv0=<", lines[0], StringComparison.Ordinal);
+            string snapshot = lines[0][7..^1];
+            Assert.Equal(GitPushGuardShim.Previous, Path.GetFileName(snapshot));
+            Assert.False(Directory.Exists(Path.GetDirectoryName(snapshot)));
+            output = lines[1];
         }
+        Assert.Equal($"remote=<{remoteName}> address=<{remoteAddress}>\nold ref new ref\n", output);
+        Assert.Equal(!OperatingSystem.IsWindows(), File.Exists(displaced));
     }
 
     [Theory]
@@ -100,44 +93,40 @@ public sealed partial class GitPushGuardHookTests
         const string remoteName = "inspect ' a $literal";
         const string remoteAddress = "https://example.invalid/a b.git";
         const string marker = "VERICAIRN_TEST_SAVED_SCRIPT_MARKER";
+        const string markerValue = "saved ' script fixture";
         const string refs = "refs/heads/a 0123 refs/heads/b 4567\nrefs/heads/c 89ab refs/heads/d cdef\n";
         File.WriteAllText(input, refs);
         Executable(hook, (interpreter is null ? string.Empty : "#!" + interpreter + "\n")
             + (interpreter == "/bin/bash" ? "[ \"$0\" = \"${BASH_SOURCE[0]}\" ] || exit 91\n" : string.Empty)
-            + "printf 'name=<%s>\\nremote=<%s> address=<%s>\\nmarker=<%s>\\n' \"$0\" \"$1\" \"$2\" \"$VERICAIRN_TEST_SAVED_SCRIPT_MARKER\"\n"
+            + "[ \"$VERICAIRN_TEST_SAVED_SCRIPT_MARKER\" = \"saved ' script fixture\" ] || exit 93\n"
+            + "printf 'name=<%s>\\nremote=<%s> address=<%s>\\n' \"$0\" \"$1\" \"$2\"\n"
             + "IFS= read -r first || exit 92\nprintf 'first=<%s>\\n' \"$first\"\ncat\n");
 
-        string? prior = Environment.GetEnvironmentVariable(marker);
-        Environment.SetEnvironmentVariable(marker, "inherited ' marker");
-        try
-        {
-            ProcessResult control = Hook(probe.Repository, input, remoteName, remoteAddress, environment: (marker, "inherited ' marker"));
-            Assert.True(control is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, control.StandardError);
-            string[] direct = control.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
-            Assert.Equal("name=<.git/hooks/pre-push>", direct[0]);
-            Assert.Equal($"remote=<{remoteName}> address=<{remoteAddress}>\nmarker=<inherited ' marker>\n"
-                + "first=<refs/heads/a 0123 refs/heads/b 4567>\nrefs/heads/c 89ab refs/heads/d cdef\n", direct[1]);
+        ProcessResult control = Hook(probe.Repository, input, remoteName, remoteAddress, environment: (marker, markerValue));
+        Assert.True(control is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, control.StandardError);
+        string[] direct = control.StandardError.ReplaceLineEndings("\n").Split('\n', 2);
+        Assert.Equal("name=<.git/hooks/pre-push>", direct[0]);
+        Assert.Equal($"remote=<{remoteName}> address=<{remoteAddress}>\n"
+            + "first=<refs/heads/a 0123 refs/heads/b 4567>\nrefs/heads/c 89ab refs/heads/d cdef\n", direct[1]);
 
-            GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
-            byte[] active = File.ReadAllBytes(hook);
-            ProcessResult chained = GitPushGuardHooks.RunSavedHook(probe.Repository, Path.GetRelativePath(probe.Repository, hook),
-                input, probe.Root, "repository", remoteName, remoteAddress, afterVerification: () =>
-                {
-                    Executable(saved, "#!/bin/sh\nprintf 'in-place edit ran\\n'\nexit 22\n");
-                    File.Move(saved, saved + ".displaced");
-                    Executable(saved, "#!/bin/sh\nprintf 'replacement ran\\n'\nexit 23\n");
-                    Assert.Equal(active, File.ReadAllBytes(hook));
-                }, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, chained.StandardError);
-            string[] replayed = chained.StandardOutput.ReplaceLineEndings("\n").Split('\n', 2);
-            Assert.StartsWith("name=<", replayed[0], StringComparison.Ordinal);
-            string invoked = replayed[0][6..^1];
-            Assert.Equal(GitPushGuardShim.Previous, Path.GetFileName(invoked));
-            Assert.False(Directory.Exists(Path.GetDirectoryName(invoked)));
-            Assert.Equal(direct[1], replayed[1]);
-            Assert.Equal(active, File.ReadAllBytes(hook));
-        }
-        finally { Environment.SetEnvironmentVariable(marker, prior); }
+        GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
+        byte[] active = File.ReadAllBytes(hook);
+        ProcessResult chained = RunSavedFixture(probe, probe.Repository, Path.GetRelativePath(probe.Repository, hook),
+            input, remoteName, remoteAddress, environment: (marker, markerValue), afterVerification: () =>
+            {
+                Executable(saved, "#!/bin/sh\nprintf 'in-place edit ran\\n'\nexit 22\n");
+                File.Move(saved, saved + ".displaced");
+                Executable(saved, "#!/bin/sh\nprintf 'replacement ran\\n'\nexit 23\n");
+                Assert.Equal(active, File.ReadAllBytes(hook));
+            });
+        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, chained.StandardError);
+        string[] replayed = chained.StandardOutput.ReplaceLineEndings("\n").Split('\n', 2);
+        Assert.StartsWith("name=<", replayed[0], StringComparison.Ordinal);
+        string invoked = replayed[0][6..^1];
+        Assert.Equal(GitPushGuardShim.Previous, Path.GetFileName(invoked));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(invoked)));
+        Assert.Equal(direct[1], replayed[1]);
+        Assert.Equal(active, File.ReadAllBytes(hook));
     }
 
     [Fact]
@@ -170,11 +159,10 @@ public sealed partial class GitPushGuardHookTests
         Assert.Equal("missing", stale.State);
         Assert.Contains("prior contract", stale.Detail, StringComparison.Ordinal);
         Assert.Equal("present", GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [launcher], repair: true).State);
-        Assert.StartsWith("#!/bin/sh\n# vericairn push guard contract 3\n", File.ReadAllText(hook), StringComparison.Ordinal);
+        Assert.StartsWith($"#!/bin/sh\n# vericairn push guard contract {GitPushGuardShim.Contract}\n", File.ReadAllText(hook), StringComparison.Ordinal);
         Assert.Equal(original, File.ReadAllBytes(saved));
-        ProcessResult verified = GitPushGuardHooks.RunSavedHook(probe.Repository, hook, Path.Combine(probe.Repository, "README.md"),
-            probe.Root, "repository", remoteName, remoteAddress, windowsLaunch: SavedHookLaunch(probe),
-            cancellationToken: TestContext.Current.CancellationToken);
+        ProcessResult verified = RunSavedFixture(probe, probe.Repository, hook, Path.Combine(probe.Repository, "README.md"),
+            remoteName, remoteAddress);
         Assert.Equal(0, verified.ExitCode);
         Assert.Equal("original\n", verified.StandardOutput.ReplaceLineEndings("\n"));
 
@@ -213,10 +201,9 @@ public sealed partial class GitPushGuardHookTests
             + $"exec {Quote(native)} -NoLogo -NoProfile -NonInteractive -File {Quote(childScript)} {Quote(ready)}\n");
         GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        GitPushGuardHooks.WindowsSavedHookLaunch? shell = SavedHookLaunch(probe);
-        Task<ProcessResult> run = Task.Run(() => GitPushGuardHooks.RunSavedHook(probe.Repository, hook,
-            Path.Combine(probe.Repository, "README.md"), probe.Root, "repository", "origin", "https://example.invalid/a.git",
-            windowsLaunch: shell, cancellationToken: stop.Token), TestContext.Current.CancellationToken);
+        Task<ProcessResult> run = Task.Run(() => RunSavedFixture(probe, probe.Repository, hook,
+            Path.Combine(probe.Repository, "README.md"), "origin", "https://example.invalid/a.git",
+            cancellationToken: stop.Token), TestContext.Current.CancellationToken);
 
         Process? child = null;
         try
@@ -250,11 +237,24 @@ public sealed partial class GitPushGuardHookTests
         static string Quote(string text) => "'" + text.Replace('\\', '/').Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    private static GitPushGuardHooks.WindowsSavedHookLaunch? SavedHookLaunch(RepositoryProgramProbe probe)
+    private static ProcessResult RunSavedFixture(RepositoryProgramProbe probe, string directory, string shim, string input,
+        string remoteName, string remoteAddress, (string Name, string Value)? environment = null, Action? afterVerification = null,
+        CancellationToken? cancellationToken = null)
+    {
+        var start = new ProcessStartInfo();
+        RepositoryProgramProbe.Allowlist(start);
+        if (environment is { } marker) start.Environment[marker.Name] = marker.Value;
+        using FileStream refs = File.OpenRead(input);
+        return GitPushGuardHooks.RunSavedHook(directory, shim, refs, probe.Root, "repository", remoteName, remoteAddress,
+            new Dictionary<string, string?>(start.Environment), afterVerification, windowsShell: SavedHookShell(probe),
+            cancellationToken: cancellationToken ?? TestContext.Current.CancellationToken);
+    }
+
+    private static string? SavedHookShell(RepositoryProgramProbe probe)
     {
         if (!OperatingSystem.IsWindows()) return null;
         string shell = Path.GetFullPath(Path.Combine(probe.Git("--exec-path"), "..", "..", "..", "usr", "bin", "sh.exe"));
         Assert.True(File.Exists(shell), $"Git for Windows' POSIX shell was not found at {shell}.");
-        return new(shell, Environment.GetEnvironmentVariable("MSYS2_ARG_CONV_EXCL"));
+        return shell;
     }
 }

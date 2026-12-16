@@ -70,13 +70,13 @@ public sealed partial class GitPushGuardHookTests
         string launcher = GuardLauncher(probe);
         GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(probe.Repository);
         GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
-        GitPushGuardHooks.RequirePresent(linked, probe.Repository, location.Identity, probe.Root, "repository");
+        GitPushGuardHooks.RequirePresent(linked, probe.Repository, location.Identity, probe.Root, "repository", [launcher]);
 
         SetEffectiveHooks(probe, linked, alternate, "--worktree");
 
-        GitPushGuardHooks.RequirePresent(probe.Repository, probe.Repository, location.Identity, probe.Root, "repository");
+        GitPushGuardHooks.RequirePresent(probe.Repository, probe.Repository, location.Identity, probe.Root, "repository", [launcher]);
         var refusal = Assert.Throws<ProviderRefusedException>(() =>
-            GitPushGuardHooks.RequirePresent(linked, probe.Repository, location.Identity, probe.Root, "repository"));
+            GitPushGuardHooks.RequirePresent(linked, probe.Repository, location.Identity, probe.Root, "repository", [launcher]));
         Assert.Contains("core.hooksPath", refusal.InnerException!.Message, StringComparison.Ordinal);
     }
 
@@ -96,9 +96,9 @@ public sealed partial class GitPushGuardHookTests
         GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(registered);
         GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
         SetEffectiveHooks(probe, other, location.Hooks);
-        GitPushGuardHooks.RequirePresent(registered, registered, location.Identity, probe.Root, "repository");
+        GitPushGuardHooks.RequirePresent(registered, registered, location.Identity, probe.Root, "repository", [launcher]);
         var refusal = Assert.Throws<ProviderRefusedException>(() =>
-            GitPushGuardHooks.RequirePresent(other, registered, location.Identity, probe.Root, "repository"));
+            GitPushGuardHooks.RequirePresent(other, registered, location.Identity, probe.Root, "repository", [launcher]));
         Assert.Contains("does not share", refusal.InnerException!.Message, StringComparison.Ordinal);
     }
 
@@ -121,7 +121,7 @@ public sealed partial class GitPushGuardHookTests
         GitPushGuardHooks.Install(location, probe.Root, "repository", [launcher], keepExisting: false);
         Assert.Equal("present", GitPushGuardHooks.Probe(probe.Repository, probe.Root, "repository", [launcher],
             repair: false, expectedIdentity: location.Identity).State);
-        GitPushGuardHooks.RequirePresent(probe.Repository, probe.Repository, location.Identity, probe.Root, "repository");
+        GitPushGuardHooks.RequirePresent(probe.Repository, probe.Repository, location.Identity, probe.Root, "repository", [launcher]);
     }
 
     private static (string Default, string Alternate) CaseDistinctHooks(RepositoryProgramProbe probe)

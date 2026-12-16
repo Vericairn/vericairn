@@ -94,13 +94,18 @@ public static class RepositoryClones
     private static readonly JsonSerializerOptions IndentedInventory = new() { WriteIndented = true };
     private const string IdentitiesKey = "checkout-identities";
     private const string RemovalsKey = "guard-removals";
+    private const string EnrollmentKey = "enrollment-pending";
     // Management resolves safe spelling aliases before writing. Windows folders can distinguish case.
     private static readonly StringComparer Paths = StringComparer.Ordinal;
+
+    internal sealed record GuardEnrollment(string? Registration, bool KeepExisting);
 
     /// <summary>One clone to inspect for a pre-push guard, with its observed local identity when available.</summary>
     internal sealed record KnownClone(string Repository, string Path, bool Registered, string? Identity)
     {
         internal bool RemovalPending { get; init; }
+        internal GuardEnrollment? PendingEnrollment { get; init; }
+        internal bool EnrollmentPending => PendingEnrollment is not null;
     }
 
     /// <summary>The registered clone of a repository resource, or null.</summary>
@@ -167,10 +172,29 @@ public static class RepositoryClones
             });
         }
 
-        // Keep a candidate visible before the hook is changed. If the process stops between writes, the prior
-        // source registration is still active and doctor can inspect the candidate as an additional clone.
-        internal void TrackGuard(string resourceId, string clone, string identity)
-            => Update(next => AddGuard(next, resourceId, Path.GetFullPath(clone), identity));
+        // Keep a first enrollment discoverable across interruption, without claiming that its guard is active.
+        internal void TrackGuard(string resourceId, string clone, string identity,
+            bool enrollmentPending = false, string? registration = null, bool keepExisting = false)
+            => Update(next => AddGuard(next, resourceId, Path.GetFullPath(clone), identity,
+                enrollmentPending ? new GuardEnrollment(registration, keepExisting) : null));
+
+        internal bool MatchesPendingGuardEnrollment(string resourceId, string path, string identity, string? registration, bool keepExisting)
+        {
+            var proposed = new GuardEnrollment(registration, keepExisting);
+            return !Guarded(state).Any(guard => guard.PendingEnrollment is { } pending
+                && (Paths.Equals(guard.Path, path) || guard.Identity == identity)
+                && (!Paths.Equals(guard.Path, path) || guard.Identity != identity || guard.Repository != resourceId || pending != proposed));
+        }
+
+        internal void CompleteGuardEnrollment(string resourceId, string clone, string identity)
+            => Update(next =>
+            {
+                if (next[GuardedKey] is not JsonArray guards) return;
+                foreach (JsonObject row in guards.OfType<JsonObject>())
+                    if (GuardedClone(row) is { EnrollmentPending: true } guard && guard.Repository == resourceId
+                        && Paths.Equals(guard.Path, clone) && guard.Identity == identity)
+                        row.Remove(EnrollmentKey);
+            });
 
         internal void RequireNoRemoval(string path, string? identity, string? registration = null)
         {
@@ -253,22 +277,30 @@ public static class RepositoryClones
         KnownClone[] guarded = Guarded(state).ToArray();
         var registeredPaths = registered.ToDictionary(clone => clone.Repository, clone => clone.Path, StringComparer.Ordinal);
         // An in-progress installation can verify a legacy registered path before its registration row is upgraded.
-        return registered.Select(clone => clone.Identity is not null ? clone : clone with
+        return registered.Select(clone =>
             {
-                Identity = guarded.FirstOrDefault(guard => guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path))?.Identity
+                KnownClone? guard = guarded.FirstOrDefault(guard => guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path));
+                return clone with
+                {
+                    Identity = clone.Identity ?? guard?.Identity,
+                    PendingEnrollment = guard?.PendingEnrollment,
+                };
             })
             .Concat(guarded.Where(clone => !registeredPaths.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
             .Select(clone => clone with { RemovalPending = (state[RemovalsKey] as JsonObject)?.ContainsKey(clone.Path) == true })
             .OrderBy(clone => clone.Repository, StringComparer.Ordinal).ThenBy(clone => clone.Path, Paths).ToArray();
     }
 
-    private static void AddGuard(JsonObject state, string resource, string path, string? identity)
+    private static void AddGuard(JsonObject state, string resource, string path, string? identity, GuardEnrollment? enrollment = null)
     {
         KnownClone? existing = Guarded(state).FirstOrDefault(clone => clone.Repository == resource && Paths.Equals(clone.Path, path));
         if (existing is not null && (identity is null || existing.Identity == identity)) return;
         RemoveGuard(state, resource, path);
         if (state[GuardedKey] is not JsonArray entries) state[GuardedKey] = entries = [];
-        entries.Add(new JsonObject { ["repository"] = resource, ["path"] = path, ["identity"] = identity });
+        var row = new JsonObject { ["repository"] = resource, ["path"] = path, ["identity"] = identity };
+        if (enrollment is { } pending)
+            row[EnrollmentKey] = new JsonObject { ["registration"] = pending.Registration, ["keep-existing"] = pending.KeepExisting };
+        entries.Add(row);
     }
 
     private static void RemoveGuard(JsonObject state, string resource, string path)
@@ -281,7 +313,20 @@ public static class RepositoryClones
 
     private static KnownClone? GuardedClone(JsonNode? node) => node is JsonObject row
         && Text(row["repository"]) is string repository && Text(row["path"]) is string path
-        ? new(repository, path, false, Text(row["identity"])) : null;
+        ? new(repository, path, false, Text(row["identity"]))
+        {
+            PendingEnrollment = ReadGuardEnrollment(row[EnrollmentKey]),
+        }
+        : null;
+
+    private static GuardEnrollment? ReadGuardEnrollment(JsonNode? node) => node switch
+    {
+        null => null,
+        JsonObject pending when pending["keep-existing"] is JsonValue option && option.TryGetValue(out bool keepExisting)
+            && (pending["registration"] is null || Text(pending["registration"]) is not null)
+            => new(Text(pending["registration"]), keepExisting),
+        _ => throw new JsonException("The pending guard enrollment could not be read."),
+    };
 
     private static KnownClone? RegisteredClone(JsonObject state, string repository)
     {

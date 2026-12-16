@@ -80,6 +80,26 @@ public class ContinuousIntegrationTests
     }
 
     [Fact]
+    public void WindowsNativeHookFixturesUseTheHostedVisualCppToolchain()
+    {
+        string github = Path.Combine(RepositoryRoot(), ".github");
+        foreach ((string file, string job) in new[] { ("ci.yml", "build-test:"), ("release.yml", "verify:") })
+        {
+            string workflow = Read(Path.Combine(github, "workflows", file));
+            string windows = Block(Block(workflow, job, 2), "- name: Test with the hosted Visual C++ toolchain", 6);
+            Assert.Contains("if: runner.os == 'Windows'", windows, StringComparison.Ordinal);
+            Assert.Contains("shell: pwsh", windows, StringComparison.Ordinal);
+            Assert.Contains("run: ./.github/scripts/test-windows.ps1 --share", windows, StringComparison.Ordinal);
+        }
+        string setup = Read(Path.Combine(github, "scripts", "test-windows.ps1"));
+        Assert.Contains("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", setup, StringComparison.Ordinal);
+        Assert.Contains("Launch-VsDevShell.ps1", setup, StringComparison.Ordinal);
+        Assert.Contains("Test-Path -LiteralPath $compiler -PathType Leaf", setup, StringComparison.Ordinal);
+        Assert.Contains("$env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler", setup, StringComparison.Ordinal);
+        Assert.Contains("python .github/scripts/run-tests.py @args", setup, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PullRequestsCheckAllowedActionsAndTheirFullCommitPins()
     {
         string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
@@ -660,6 +680,7 @@ public class ContinuousIntegrationTests
         {
             string steps = Block(Read(Path.Combine(workflows, file)), job, 2);
             Assert.Contains("        run: python .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "\n", steps, StringComparison.Ordinal);
+            Assert.Contains("        run: ./.github/scripts/test-windows.ps1 --share ${{ matrix.share }}" + options + "\n", steps, StringComparison.Ordinal);
             Assert.Contains("            python3 .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "'\n", steps, StringComparison.Ordinal);
             Assert.DoesNotContain("dotnet test --no-build", steps, StringComparison.Ordinal);
         }
@@ -744,7 +765,7 @@ public class ContinuousIntegrationTests
         Assert.Contains("dbus-run-session -- bash", linux, StringComparison.Ordinal);
         Assert.Contains("gnome-keyring-daemon --unlock", linux, StringComparison.Ordinal);
         Assert.Contains("secret-tool lookup", linux, StringComparison.Ordinal);
-        Assert.Contains("        if: runner.os != 'Linux'\n", Block(steps, "- name: Test", 6), StringComparison.Ordinal);
+        Assert.Contains("        if: runner.os == 'macOS'\n", Block(steps, "- name: Test", 6), StringComparison.Ordinal);
         Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
         Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
     }

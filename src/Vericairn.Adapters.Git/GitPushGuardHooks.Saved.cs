@@ -14,10 +14,9 @@ namespace Vericairn.Adapters.Git;
 
 internal static partial class GitPushGuardHooks
 {
-    internal sealed record WindowsSavedHookLaunch(string Shell, string? ArgumentConversion);
-
-    internal static ProcessResult RunSavedHook(string directory, string shim, string input, string estate, string repository,
-        string remoteName, string remoteAddress, Action? afterVerification = null, WindowsSavedHookLaunch? windowsLaunch = null,
+    internal static ProcessResult RunSavedHook(string directory, string shim, Stream input, string estate, string repository,
+        string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment,
+        Action? afterVerification = null, string? windowsShell = null,
         CancellationToken cancellationToken = default)
     {
         try
@@ -34,7 +33,7 @@ internal static partial class GitPushGuardHooks
                 if (hooks is null || !SamePointer(hooks, Hook, path) || ReadHook(hooks, Hook) is not { Executable: true, Binding: { } binding } active
                     || !Matches(binding, parent, estate, repository) || PreviousHook(hooks, binding) is not { } previous)
                     throw new ProviderRefusedException(RecoverOriginal);
-                if (LegacyLauncherEnvironment(active.Bytes))
+                if (OlderContract(active.Bytes))
                     throw new ProviderRefusedException("guard.unavailable: the saved hook needs the current launcher. Run vericairn doctor --repair-guard.");
 
                 using var saved = new FileStream(hooks.OpenPinnedRead(Previous), FileAccess.Read);
@@ -42,18 +41,17 @@ internal static partial class GitPushGuardHooks
                     throw new ProviderRefusedException(RecoverOriginal);
                 RequireEntry(hooks, Previous, previous.Identity);
 
-                using var replay = new FileStream(Open(Path.GetFullPath(input, directory)), FileAccess.Read);
                 if (OperatingSystem.IsWindows())
                 {
                     // The anchored directory handles and the saved file's share-read handle deny renames,
                     // deletion, and writes to the verified entry while Git for Windows opens it.
-                    if (windowsLaunch is null || !Path.IsPathFullyQualified(windowsLaunch.Shell))
+                    if (windowsShell is null || !Path.IsPathFullyQualified(windowsShell))
                         throw new ProviderRefusedException("guard.unavailable: the saved hook needs Git for Windows' shell. Run vericairn doctor --repair-guard.");
-                    return RunWindowsSavedHook(saved, directory, Path.Combine(parent.Hooks, Previous), replay,
-                        remoteName, remoteAddress, windowsLaunch, afterVerification, cancellationToken);
+                    return RunWindowsSavedHook(saved, directory, Path.Combine(parent.Hooks, Previous), input,
+                        remoteName, remoteAddress, environment, windowsShell, afterVerification, cancellationToken);
                 }
 
-                return RunUnixSavedHook(saved, directory, replay, remoteName, remoteAddress, afterVerification, cancellationToken);
+                return RunUnixSavedHook(saved, directory, input, remoteName, remoteAddress, environment, afterVerification, cancellationToken);
             });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
@@ -63,21 +61,19 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunWindowsSavedHook(FileStream saved, string directory, string path,
-        Stream input, string remoteName, string remoteAddress, WindowsSavedHookLaunch launch,
+        Stream input, string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment, string windowsShell,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // Keep native arguments away from the MSYS shell's path conversion. For scripts, let Git's shell
         // dispatch the saved interpreter and retain its normal conversion when the script calls native tools.
         bool native = saved.ReadByte() == 'M' && saved.ReadByte() == 'Z';
-        ProcessStartInfo start = SavedHookStart(native ? path : launch.Shell, directory);
+        ProcessStartInfo start = SavedHookStart(native ? path : windowsShell, directory, environment);
         if (!native)
         {
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add("exec \"$0\" \"$@\"");
             start.ArgumentList.Add(path.Replace('\\', '/'));
         }
-        if (launch.ArgumentConversion is null) start.Environment.Remove("MSYS2_ARG_CONV_EXCL");
-        else start.Environment["MSYS2_ARG_CONV_EXCL"] = launch.ArgumentConversion;
         start.ArgumentList.Add(remoteName);
         start.ArgumentList.Add(remoteAddress);
         afterVerification?.Invoke();
@@ -93,7 +89,7 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,
-        Stream input, string remoteName, string remoteAddress,
+        Stream input, string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // The private directory is outside the checkout. A replacement at the saved hook path cannot
@@ -115,7 +111,7 @@ internal static partial class GitPushGuardHooks
             using var verified = new FileStream(temporary.OpenPinnedRead(Previous), FileAccess.Read);
             if (Identity(verified.SafeFileHandle) != identity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
                 throw new ProviderRefusedException(RecoverOriginal);
-            ProcessStartInfo start = SavedHookStart(Path.Combine(scratch.FullName, Previous), directory);
+            ProcessStartInfo start = SavedHookStart(Path.Combine(scratch.FullName, Previous), directory, environment);
             start.ArgumentList.Add(remoteName);
             start.ArgumentList.Add(remoteAddress);
             afterVerification?.Invoke();
@@ -163,11 +159,17 @@ internal static partial class GitPushGuardHooks
         }
     }
 
-    private static ProcessStartInfo SavedHookStart(string executable, string directory) => new(executable)
+    private static ProcessStartInfo SavedHookStart(string executable, string directory, IReadOnlyDictionary<string, string?> environment)
     {
-        WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true,
-        RedirectStandardError = true, CreateNoWindow = true,
-    };
+        var start = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true,
+            RedirectStandardError = true, CreateNoWindow = true,
+        };
+        start.Environment.Clear();
+        foreach (var variable in environment) start.Environment.Add(variable.Key, variable.Value);
+        return start;
+    }
 
     private static void RequireChainable(OpenedDirectory hooks, string leaf, string expectedIdentity)
     {

@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="vericairn" />
+    <InternalsVisibleTo Include="Vericairn.Cli.Tests" />
     <InternalsVisibleTo Include="Vericairn.Runtime.Tests" />
     <InternalsVisibleTo Include="Vericairn.Daemon.Tests" />
     <ProjectReference Include="../Vericairn.Runtime/Vericairn.Runtime.csproj" />

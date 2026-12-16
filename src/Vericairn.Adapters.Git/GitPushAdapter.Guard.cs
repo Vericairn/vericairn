@@ -60,7 +60,12 @@ public sealed partial class GitPushAdapter
     /// <inheritdoc />
     void IPushGuardAdapter.RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository)
     {
-        try { GitPushGuardHooks.RequirePresent(directory, registeredDirectory, registeredIdentity, estateRoot, repository); }
+        try
+        {
+            IReadOnlyList<string> command = GuardCommandLine?.Invoke()
+                ?? throw new ProviderRefusedException("The installed guard command line could not be verified. Run vericairn doctor.");
+            GitPushGuardHooks.RequirePresent(directory, registeredDirectory, registeredIdentity, estateRoot, repository, command);
+        }
         catch (ProviderRefusedException error) { throw ProviderRefusedException.WorktreeCheckout(error.Message, error); }
     }
 }

@@ -3,6 +3,7 @@
 
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Runtime.Providers;
 using static Vericairn.Adapters.Git.GitPushGuardShim;
 using static Vericairn.Records.Processes.RegularFileHandle;
@@ -17,15 +18,19 @@ internal static partial class GitPushGuardHooks
     private const string EnrollmentPending = "guard.unavailable: source enrollment was interrupted. Rerun the same verified enrollment command at the recorded checkout.";
 
     private sealed record Replacement(string Checkout, string Stage, string? Next, string Digest, string? Prior,
-        string? Parked, string? Estate = null, string? Repository = null, string? Registration = null);
+        string? Parked, string? Estate = null, string? Repository = null, string? Registration = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PriorWasSuffixed = false)
+    {
+        internal string PriorLeaf => PriorWasSuffixed ? HookWithExecutableSuffix : Hook;
+    }
 
     private static void Replace(OpenedDirectory hooks, Location location, HookFile? current, byte[] shim,
-        Action? publish, Action<string>? checkpoint, string? registration = null)
+        Action? publish, Action<string>? checkpoint, string? registration = null, bool priorWasSuffixed = false)
     {
         Binding binding = ReadBinding(shim) ?? throw new ProviderRefusedException(RecoverOriginal);
         string? parked = current is null ? null : current.Binding is null ? Previous : ParkedName;
         var plan = new Replacement(location.Identity, TemporaryName(), null, Digest(shim), current?.Identity,
-            parked, binding.Estate, binding.Repository, registration);
+            parked, binding.Estate, binding.Repository, registration, priorWasSuffixed);
         string staging = Publish(hooks, StagingName, JsonSerializer.SerializeToUtf8Bytes(plan), overwrite: false);
         checkpoint?.Invoke("staging");
 
@@ -86,18 +91,33 @@ internal static partial class GitPushGuardHooks
             throw new ProviderRefusedException(RecoverOriginal);
         if (intent.Parked is { } parked)
         {
-            if (!hooks.HasEntry(parked)) hooks.LinkForReplacement(Hook, parked, intent.Prior!);
+            if (!hooks.HasEntry(parked)) hooks.LinkForReplacement(intent.PriorLeaf, parked, intent.Prior!);
             RequireEntry(hooks, parked, intent.Prior!, allowPair: true);
             checkpoint?.Invoke("preserved");
             RequireEntry(hooks, parked, intent.Prior!, allowPair: true);
+            RequireEntry(hooks, intent.PriorLeaf, intent.Prior!, allowPair: true);
         }
 
-        // Both names refer to the original until the staged shim is renamed over pre-push.
-        hooks.Move(intent.Stage, hooks, Hook, overwrite: intent.Prior is not null, sourceIdentity: intent.Next,
-            targetIdentity: intent.Prior, linkedTarget: intent.Prior is not null);
+        // The original stays effective until the extensionless shim is atomically published.
+        bool overwrite = intent.Prior is not null && !intent.PriorWasSuffixed;
+        hooks.Move(intent.Stage, hooks, Hook, overwrite, sourceIdentity: intent.Next,
+            targetIdentity: overwrite ? intent.Prior : null, linkedTarget: overwrite);
         checkpoint?.Invoke("published");
         RequirePublished(location, intent.Next!, bytes);
+        FinishSuffixedReplacement(hooks, intent, checkpoint);
         _ = PreviousHook(hooks, ReadBinding(bytes) ?? throw new ProviderRefusedException(RecoverOriginal));
+    }
+
+    private static void FinishSuffixedReplacement(OpenedDirectory hooks, Replacement intent, Action<string>? checkpoint,
+        bool verifyOnly = false)
+    {
+        if (!intent.PriorWasSuffixed) return;
+        RequireEntry(hooks, Previous, intent.Prior!, allowPair: true);
+        if (!hooks.HasEntry(HookWithExecutableSuffix)) return;
+        RequireEntry(hooks, HookWithExecutableSuffix, intent.Prior!, allowPair: true);
+        if (verifyOnly) return;
+        hooks.Remove(HookWithExecutableSuffix, intent.Prior, allowPair: true);
+        checkpoint?.Invoke("suffix-cleaned");
     }
 
     private static void FinishReplacement(OpenedDirectory hooks, Replacement intent, string journal, string? staging, Action<string>? checkpoint)
@@ -142,19 +162,26 @@ internal static partial class GitPushGuardHooks
         if (intent.Registration is not null && (!installing || intent.Registration != registration || !verifyOnly && publish is null))
             throw new ProviderRefusedException(EnrollmentPending);
         if (installing && intent.Parked == Previous && !keepExisting)
-            throw new ProviderRefusedException(EnrollmentPending);
+            throw KeepHookConsent(intent.PriorLeaf);
 
         HookFile? active = ReadHook(hooks, Hook, allowPair: true);
         if (readyJournal is not null && active?.Identity == intent.Next)
         {
             VerifyReplacement(active!, intent, location, estate, repository);
             RequirePublished(location, intent.Next!, active!.Bytes);
-            _ = PreviousHook(hooks, active.Binding!);
+            FinishSuffixedReplacement(hooks, intent, checkpoint, verifyOnly);
+            if (!verifyOnly || !intent.PriorWasSuffixed || !hooks.HasEntry(HookWithExecutableSuffix))
+                _ = PreviousHook(hooks, active.Binding!);
             if (verifyOnly) return true;
             bool registering = intent.Registration is not null;
             if (registering) PublishRegistration(publish, checkpoint);
             FinishReplacement(hooks, intent, readyJournal.Identity, stagedJournal?.Identity, checkpoint);
             return registering;
+        }
+        if (intent.PriorWasSuffixed)
+        {
+            if (active is not null) throw new ProviderRefusedException(RecoverOriginal);
+            active = ReadHook(hooks, HookWithExecutableSuffix, allowPair: true);
         }
 
         HookFile? stage = readyJournal is null ? null : ReadHook(hooks, intent.Stage);
@@ -173,8 +200,8 @@ internal static partial class GitPushGuardHooks
             if (backup.Identity != intent.Prior) throw new ProviderRefusedException(RecoverOriginal);
             if (parked == ParkedName) RequireBinding(backup.Binding ?? throw new ProviderRefusedException(RecoverOriginal), location, estate, repository);
             if (verifyOnly) return true;
-            hooks.Move(parked, hooks, Hook, overwrite: false, sourceIdentity: intent.Prior);
-            active = ReadHook(hooks, Hook);
+            hooks.Move(parked, hooks, intent.PriorLeaf, overwrite: false, sourceIdentity: intent.Prior);
+            active = ReadHook(hooks, intent.PriorLeaf);
         }
 
         if (active?.Identity != intent.Prior) throw new ProviderRefusedException(RecoverOriginal);
@@ -200,7 +227,8 @@ internal static partial class GitPushGuardHooks
             if (commandLine is null || !installing && intent.Parked == Previous)
                 throw new ProviderRefusedException(EnrollmentPending);
             string? previous = intent.Parked == Previous ? intent.Prior : active?.Binding?.SavedHookIdentity;
-            bytes = CreateClone(commandLine, estate, repository, location.Identity, previous);
+            bool previousWasSuffixed = intent.PriorWasSuffixed || active?.Binding?.SavedHookWasSuffixed == true;
+            bytes = CreateClone(commandLine, estate, repository, location.Identity, previous, previousWasSuffixed);
             if (Digest(bytes) != intent.Digest || stage is not null && !bytes.AsSpan().StartsWith(stage.Bytes))
                 throw new ProviderRefusedException(RecoverOriginal);
             if (stage is not null) hooks.Remove(intent.Stage, intent.Next);
@@ -234,6 +262,7 @@ internal static partial class GitPushGuardHooks
         catch (JsonException exception) { throw new ProviderRefusedException(RecoverOriginal, exception); }
         if (intent.Checkout != location.Identity || !IsStageName(intent.Stage) || ready != !string.IsNullOrEmpty(intent.Next)
             || (intent.Prior is null) != (intent.Parked is null) || intent.Parked is not (null or Previous or ParkedName)
+            || intent.PriorWasSuffixed && (!OperatingSystem.IsWindows() || intent.Parked != Previous)
             || (intent.Estate is null) != (intent.Repository is null)
             || (intent.Estate is null ? !ready || intent.Registration is not null : !SamePath(intent.Estate, estate) || intent.Repository != repository))
             throw new ProviderRefusedException(RecoverOriginal);
@@ -243,7 +272,7 @@ internal static partial class GitPushGuardHooks
     private static void VerifyReplacement(HookFile hook, Replacement intent, Location location, string estate, string repository)
     {
         if (!hook.Executable || hook.Identity != intent.Next || Digest(hook.Bytes) != intent.Digest || hook.Binding is not { } binding
-            || intent.Parked == Previous && binding.SavedHookIdentity != intent.Prior)
+            || intent.Parked == Previous && (binding.SavedHookIdentity != intent.Prior || binding.SavedHookWasSuffixed != intent.PriorWasSuffixed))
             throw new ProviderRefusedException(RecoverOriginal);
         RequireBinding(binding, location, estate, repository);
     }

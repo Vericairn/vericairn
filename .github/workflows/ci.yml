@@ -296,9 +296,13 @@ jobs:
           "$dir/gitleaks" version
           echo "VERICAIRN_TEST_GITLEAKS=$dir/gitleaks" >> "$GITHUB_ENV"
       - name: Test
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS'
         # Each failed test is retried once and reported in the run's summary; a second failure fails the job.
         run: python .github/scripts/run-tests.py --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
+      - name: Test with the hosted Visual C++ toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/test-windows.ps1 --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
       - name: Test, with a secret service
         if: runner.os == 'Linux'
         env:

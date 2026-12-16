@@ -474,7 +474,7 @@ public sealed partial class LocalPushTests : IDisposable
         ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
         afterRun?.Invoke(info, result);
         return result;
-    });
+    }) { GuardCommandLine = () => [Environment.ProcessPath!] };
 
     private string Git(string workingDirectory, params string[] args)
     {

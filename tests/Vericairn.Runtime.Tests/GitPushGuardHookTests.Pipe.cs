@@ -12,13 +12,10 @@ namespace Vericairn.Runtime.Tests;
 public sealed partial class GitPushGuardHookTests
 {
     private const string PipeChildRoot = "VERICAIRN_TEST_PIPE_HOOK_ROOT";
-    private const string PipeChildShim = "VERICAIRN_TEST_PIPE_HOOK_SHIM";
-    private const string PipeChildInput = "VERICAIRN_TEST_PIPE_HOOK_INPUT";
-    private const string PipeChildShell = "VERICAIRN_TEST_PIPE_HOOK_SHELL";
-    private const string PipeChildRemote = "VERICAIRN_TEST_PIPE_HOOK_REMOTE";
-    private const string PipeChildAddress = "VERICAIRN_TEST_PIPE_HOOK_ADDRESS";
     private const string PipeAddress = "https://example.invalid/a space/$literal.git";
     private const string PipeMarker = "VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT";
+    private const string LauncherOnly = "VERICAIRN_TEST_LAUNCHER_ONLY";
+    private const string Conversion = "MSYS2_ARG_CONV_EXCL";
 
     [Theory]
     [InlineData("native")]
@@ -27,76 +24,87 @@ public sealed partial class GitPushGuardHookTests
     public void SavedHooksReceiveTheExactRefBytesThroughANonSeekablePipe(string interpreter)
     {
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
-        string launcher = Path.Combine(probe.Root, "command");
         GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
-        NativeSavedHookProbe.Write(hook);
+        string nativeHook = OperatingSystem.IsWindows() ? hook + ".exe" : hook;
+        NativeSavedHookProbe.Write(nativeHook);
 
         // Include CR, LF, NUL and non-UTF-8 bytes. More than a pipe buffer also exercises concurrent feeding and draining.
         byte[] payload = Enumerable.Range(0, 128 * 1024).Select(i => (byte)(i % 256)).ToArray();
         string input = Path.Combine(probe.Root, "input");
         File.WriteAllBytes(input, payload);
         string expected = $"address=<{PipeAddress}>\n" + Convert.ToHexString(payload);
-        ProcessResult direct = InvokeGit("inspect-control");
+        ProcessResult direct = RunGitPipeProbe(probe, "inspect-control", PipeAddress, input);
         Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, direct.Description);
         Assert.Equal(expected, direct.StandardError.ReplaceLineEndings("\n"));
 
         if (interpreter != "native")
         {
             string native = Path.Combine(probe.Root, "inspect input ' bytes" + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
-            File.Move(hook, native);
+            File.Move(nativeHook, native);
             Executable(hook, "#!/bin/" + interpreter + " -e\n"
                 + "case \"$-\" in *e*) ;; *) exit 49 ;; esac\nset -f\n"
                 + "case \"$0\" in */pre-push.before-vericairn) ;; *) exit 50 ;; esac\n"
-                + $"exec {Quote(native)} \"$@\"\n");
+                + $"exec {QuotePipePath(native)} \"$@\"\n");
         }
-        string child = typeof(GitPushGuardHookTests).FullName + "." + nameof(SavedHookPipeChild);
-        // A stand-in judge accepts the fixture's bytes and then uses the same verified chain as the CLI.
-        Executable(launcher, "#!/bin/sh\n"
-            + $"{PipeChildShim}=\"${{8}}\" {PipeChildInput}=\"${{10}}\" "
-            + (OperatingSystem.IsWindows()
-                ? $"{PipeChildShell}=\"${{12}}\" {PipeChildRemote}=\"${{16}}\" {PipeChildAddress}=\"${{17}}\" "
-                : $"{PipeChildRemote}=\"${{12}}\" {PipeChildAddress}=\"${{13}}\" ")
-            + $"exec {Quote(ProgramPath.Resolve("dotnet"))} {Quote(typeof(GitPushGuardHookTests).Assembly.Location)} "
-            + $"--filter-method {child}\n");
-        GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
-
-        ProcessResult chained = InvokeGit("inspect-pipe");
-        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, chained.StandardError);
+        InstallPipeProbe(probe, clone);
+        ProcessResult chained = RunGitPipeProbe(probe, "inspect-pipe", PipeAddress, input);
+        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
         Assert.Equal(expected, File.ReadAllText(Path.Combine(probe.Root, "output")));
-
-        ProcessResult InvokeGit(string mode)
-        {
-            var start = new ProcessStartInfo("git")
-            {
-                WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            };
-            RepositoryProgramProbe.Allowlist(start);
-            start.Environment[PipeChildRoot] = probe.Root;
-            start.Environment[PipeMarker] = "pipe fixture";
-            if (OperatingSystem.IsWindows()) start.Environment["MSYS"] = "noglob";
-            foreach (string argument in new[] { "hook", "run", "--to-stdin=" + input, "pre-push", "--", mode, PipeAddress })
-                start.ArgumentList.Add(argument);
-            return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-        }
-
-        static string Quote(string path) => "'" + path.Replace('\\', '/').Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
     [Fact]
     public void SavedHookPipeChild()
     {
         if (Environment.GetEnvironmentVariable(PipeChildRoot) is not { } root) return;
+        Environment.SetEnvironmentVariable(LauncherOnly, "launcher fixture");
         string repository = Path.Combine(root, "repository");
-        GitPushGuardHooks.WindowsSavedHookLaunch? windows = Environment.GetEnvironmentVariable(PipeChildShell) is { } shell
-            ? new(shell, null) : null;
-        string shim = Environment.GetEnvironmentVariable(PipeChildShim)!;
-        string input = Environment.GetEnvironmentVariable(PipeChildInput)!;
-        ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, shim, input, root,
-            "repository", Environment.GetEnvironmentVariable(PipeChildRemote)!, Environment.GetEnvironmentVariable(PipeChildAddress)!,
-            windowsLaunch: windows,
-            cancellationToken: TestContext.Current.CancellationToken);
-        Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, $"Kept hook returned {result.Outcome}/{result.ExitCode}: {result.StandardError}");
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        using GitPushGuardInput kept = GitPushGuardInput.Read(Console.OpenStandardInput(), cancellation);
+        ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, kept.Shim, kept.Refs, root,
+            "repository", kept.RemoteName, kept.RemoteAddress, kept.Environment, windowsShell: kept.WindowsShell,
+            cancellationToken: cancellation);
+        Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
         File.WriteAllText(Path.Combine(root, "output"), result.StandardOutput.ReplaceLineEndings("\n"));
     }
+
+    private static void InstallPipeProbe(RepositoryProgramProbe probe, GitPushGuardHooks.Location clone)
+    {
+        // The stand-in judge accepts the fixture input and exercises the CLI's verified chaining path.
+        string launcher = Path.Combine(probe.Root, "command");
+        string child = typeof(GitPushGuardHookTests).FullName + "." + nameof(SavedHookPipeChild);
+        Executable(launcher, "#!/bin/sh\n"
+            + $"exec {QuotePipePath(ProgramPath.Resolve("dotnet"))} {QuotePipePath(typeof(GitPushGuardHookTests).Assembly.Location)} "
+            + $"--filter-method {child}\n");
+        GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: true);
+    }
+
+    private static ProcessResult RunGitPipeProbe(RepositoryProgramProbe probe, string mode, string address,
+        string input, bool emptyConversion = false)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment[PipeChildRoot] = probe.Root;
+        start.Environment[PipeMarker] = "pipe fixture";
+        if (OperatingSystem.IsWindows()) start.Environment["MSYS"] = "noglob";
+        if (emptyConversion) start.Environment[Conversion] = "";
+        start.ArgumentList.Add("hook");
+        start.ArgumentList.Add("run");
+        start.ArgumentList.Add("--to-stdin=" + input);
+        foreach (string argument in new[] { "pre-push", "--", mode, address })
+            start.ArgumentList.Add(argument);
+        return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+    }
+
+    private static string PipeProbeFailure(ProcessResult result)
+    {
+        string variables = string.Join(", ", new[] { PipeMarker, Conversion, LauncherOnly }
+            .Where(name => result.StandardError.Contains(name, StringComparison.Ordinal)));
+        return $"Kept hook returned {result.Outcome}/{result.ExitCode}. Reported variables: {variables}";
+    }
+
+    private static string QuotePipePath(string path) => "'" + path.Replace('\\', '/').Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 }
