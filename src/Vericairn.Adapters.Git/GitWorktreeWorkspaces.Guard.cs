@@ -68,7 +68,7 @@ public sealed partial class GitWorktreeWorkspaces
             byte[] updated = File.ReadAllBytes(copy);
 
             // Reserve Git's normal lock with an atomic move. Its ownership marker is complete
-            // before the fixed name exists. Other worker processes hold the same administration mutex.
+            // before the fixed name exists. All worker processes serialize on the same administration lock.
             string lockIdentity = PublishWorkspaceFile(git, WorkspaceConfigLock, GuardLockBytes);
             try
             {

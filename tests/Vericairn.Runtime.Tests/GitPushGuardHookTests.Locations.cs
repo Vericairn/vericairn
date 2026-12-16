@@ -103,6 +103,88 @@ public sealed partial class GitPushGuardHookTests
         Assert.Contains("does not share", refusal.InnerException!.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("installed")]
+    [InlineData("replacement")]
+    [InlineData("removal")]
+    public void WindowsCaseDistinctEstatesCannotShareAGuardOrItsRecovery(string phase)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "This test exercises case-sensitive Windows directories.");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string parent = Directory.CreateDirectory(Path.Combine(probe.Root, "estates")).FullName;
+        EnableWindowsCaseSensitivity(probe, parent);
+        string estate = Directory.CreateDirectory(Path.Combine(parent, "Estate")).FullName;
+        string other = Path.Combine(parent, "estate");
+        RequireIndependentName(other);
+        Directory.CreateDirectory(other);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string launcher = GuardLauncher(probe);
+        const string repository = "repository";
+        string shim = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+
+        if (phase == "replacement")
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                GitPushGuardHooks.Install(clone, estate, repository, [launcher], keepExisting: false,
+                    checkpoint: stage =>
+                    {
+                        if (stage == "staging") throw new InvalidOperationException("fixture interruption");
+                    }));
+            Assert.Throws<ProviderRefusedException>(() =>
+                GitPushGuardHooks.CheckInstall(clone, other, repository, keepExisting: false));
+            Assert.False(File.Exists(shim));
+            GitPushGuardHooks.Install(clone, estate, repository, [launcher], keepExisting: false);
+            Assert.True(File.Exists(shim));
+            return;
+        }
+
+        GitPushGuardHooks.Install(clone, estate, repository, [launcher], keepExisting: false);
+        byte[] installed = File.ReadAllBytes(shim);
+        if (phase == "installed")
+        {
+            Assert.Throws<ProviderRefusedException>(() =>
+                GitPushGuardHooks.CheckInstall(clone, other, repository, keepExisting: false));
+            GitPushGuardHooks.CheckInstall(clone, estate, repository, keepExisting: false);
+            Assert.Equal(installed, File.ReadAllBytes(shim));
+            return;
+        }
+
+        string? evidence = null;
+        Assert.Throws<InvalidOperationException>(() =>
+            GitPushGuardHooks.Remove(clone, estate, repository, begin: plan => evidence = plan,
+                publish: () => throw new InvalidOperationException("fixture interruption")));
+        Assert.NotNull(evidence);
+        Assert.False(File.Exists(shim));
+        Assert.Throws<ProviderRefusedException>(() => GitPushGuardHooks.Remove(clone, other, repository, evidence));
+        bool completed = false;
+        GitPushGuardHooks.Remove(clone, estate, repository, evidence, publish: () => completed = true);
+        Assert.True(completed);
+        Assert.False(File.Exists(shim));
+    }
+
+    [Fact]
+    public void AnEstateRootAliasIsAcceptedOnlyForTheSameDirectory()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "This fixture uses a Unix directory alias.");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string estate = Directory.CreateDirectory(Path.Combine(probe.Root, "estate")).FullName;
+        string other = Directory.CreateDirectory(Path.Combine(probe.Root, "other-estate")).FullName;
+        string alias = Path.Combine(probe.Root, "estate-alias");
+        Directory.CreateSymbolicLink(alias, estate);
+        try
+        {
+            GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+            string launcher = GuardLauncher(probe);
+            GitPushGuardHooks.Install(clone, estate, "repository", [launcher], keepExisting: false);
+            GitPushGuardHooks.CheckInstall(clone, alias, "repository", keepExisting: false);
+            Directory.Delete(alias);
+            Directory.CreateSymbolicLink(alias, other);
+            Assert.Throws<ProviderRefusedException>(() =>
+                GitPushGuardHooks.CheckInstall(clone, alias, "repository", keepExisting: false));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
     [Fact]
     public void OnePhysicalHooksDirectoryCanBeVerifiedThroughACaseAlias()
     {

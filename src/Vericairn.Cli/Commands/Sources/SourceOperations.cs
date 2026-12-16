@@ -150,13 +150,13 @@ internal sealed class SourceOperations(CommandContext context)
                     registration = previous;
                 }
 
-                RepositoryClones.KnownClone[] registered = GuardManagement.VerifiedRegistrations(api, inventory, recorded, original, observation);
+                RepositoryClones.KnownClone[] verified = GuardManagement.VerifiedEnrollmentRows(api, inventory, recorded, original, observation);
                 GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, registration, () =>
                 {
                     if (RepositoryClones.Find(estate, resource.Id) is null)
                         RepositoryBaselines.Remember(estate, observation);
-                    inventory.Register(resource.Id, location.Root, original, location.Identity, registered, retainPendingEnrollment: true);
-                });
+                    inventory.Register(resource.Id, location.Root, original, location.Identity, verified, retainPendingEnrollment: true);
+                }, displaced: verified.Where(row => row.DisplacedRegistration).ToArray());
             }
             catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }
             catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)

@@ -241,7 +241,7 @@ internal static partial class GitPushGuardHooks
     }
 
     private static bool Matches(Binding binding, Location location, string estate, string repository)
-        => binding.CloneIdentity == location.Identity && binding.Estate is not null && SamePath(binding.Estate, estate)
+        => binding.CloneIdentity == location.Identity && binding.Estate is not null && SameEstateRoot(binding.Estate, estate)
             && binding.Repository == repository;
 
     private static void RequireBinding(Binding binding, Location location, string estate, string repository)
@@ -263,15 +263,15 @@ internal static partial class GitPushGuardHooks
     {
         const string busy = "guard.unavailable: another operation is managing this clone's pre-push guard.";
         TimeSpan timeout = TimeSpan.FromSeconds(10);
-        if (OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsWindows())
         {
-            // Serialize on the administration itself, independent of temporary roots and aliases.
-            if (!administration.TryLockMacExclusive(timeout)) throw new ProviderRefusedException(busy);
+            // Serialize on the administration itself, independent of runtime directories and aliases.
+            if (!administration.TryLockUnixExclusive(timeout)) throw new ProviderRefusedException(busy);
             return action();
         }
 
         string name = "vericairn-guard-" + administration.Identity;
-        using var held = new Mutex(false, OperatingSystem.IsWindows() ? @"Global\" + name : name);
+        using var held = new Mutex(false, @"Global\" + name);
         try
         {
             if (!held.WaitOne(timeout)) throw new ProviderRefusedException(busy);

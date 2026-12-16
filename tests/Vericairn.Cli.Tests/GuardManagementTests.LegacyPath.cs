@@ -8,6 +8,41 @@ namespace Vericairn.Cli.Tests;
 
 public sealed partial class GuardManagementTests
 {
+    [Fact]
+    public void ADisplacedInsideTreeRegistrationRecoversWithoutReplacingTheNewRegistration()
+    {
+        string estate = CliHarness.TempDirectory("guard-displaced-path");
+        using var probe = GuardProbe();
+        string path = Path.Combine(probe.Repository, "inside tree");
+        string replacement = Path.Combine(probe.Root, "replacement");
+        try
+        {
+            Directory.CreateDirectory(path);
+            string resource = Adopt(estate, probe.Repository);
+            string estateId = EstateId(estate);
+            RepositoryClones.Register(estateId, resource, path);
+            probe.Git("clone", "--no-hardlinks", "--", probe.Repository, replacement);
+            CliHarness.Ok("--estate", estate, "sources", "clone", replacement, "--resource", resource);
+
+            var finding = Finding(Doctor(estate, "--repair-guard"), path);
+            Assert.Equal("missing", finding.GetProperty("state").GetString());
+            Assert.False(finding.GetProperty("registered").GetBoolean());
+            string? detail = finding.GetProperty("detail").GetString();
+            Assert.Contains($"changes guard --install <recorded-path> --repository {resource}", detail, StringComparison.Ordinal);
+            CliHarness.Ok(LegacyEnrollment(sources: false, estate, path, resource));
+
+            Assert.Contains("including an inside-tree path", detail, StringComparison.Ordinal);
+            Assert.Equal(WorkspacePaths.Canonical(replacement), RepositoryClones.Find(estateId, resource));
+            var rows = RepositoryClones.Known(estateId);
+            Assert.Equal(2, rows.Count);
+            var recovered = Assert.Single(rows, row => !row.Registered);
+            Assert.Equal(WorkspacePaths.Canonical(probe.Repository), recovered.Path);
+            Assert.NotNull(recovered.Identity);
+            Assert.All(Doctor(estate), guard => Assert.Equal("present", guard.GetProperty("state").GetString()));
+        }
+        finally { CliHarness.Delete(estate); }
+    }
+
     [Theory]
     [InlineData(true, "none")]
     [InlineData(false, "none")]

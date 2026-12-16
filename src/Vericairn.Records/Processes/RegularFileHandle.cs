@@ -111,11 +111,11 @@ internal static partial class RegularFileHandle
         internal string Identity => RegularFileHandle.Identity(handle);
 
         // The lock follows the verified directory and is released when this handle closes.
-        [System.Runtime.Versioning.SupportedOSPlatform("macos")]
-        internal bool TryLockMacExclusive(TimeSpan timeout)
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal bool TryLockUnixExclusive(TimeSpan timeout)
         {
             const int exclusiveNonBlocking = 2 | 4; // LOCK_EX | LOCK_NB
-            const int wouldBlock = 35; // EWOULDBLOCK
+            int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
             long started = Stopwatch.GetTimestamp();
             do
             {

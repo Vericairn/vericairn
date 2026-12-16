@@ -3,9 +3,8 @@
 
 using System.Diagnostics;
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -51,7 +50,7 @@ internal static partial class GitPushGuardHooks
                         windows, afterVerification, cancellationToken);
                 }
 
-                return RunUnixSavedHook(saved, directory, input.Refs, (GitPushGuardInput.UnixInput)input.Native,
+                return RunUnixSavedHook(saved, directory, parent.Hooks, hooks, input.Refs, (GitPushGuardInput.UnixInput)input.Native,
                     afterVerification, cancellationToken);
             });
         }
@@ -96,55 +95,43 @@ internal static partial class GitPushGuardHooks
         .Replace("'", "\\047", StringComparison.Ordinal)
         .Replace("\"", "\\042", StringComparison.Ordinal) + "'";
 
-    private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,
+    [UnsupportedOSPlatform("windows")]
+    private static ProcessResult RunUnixSavedHook(FileStream saved, string directory, string hooksPath, OpenedDirectory hooks,
         Stream input, GitPushGuardInput.UnixInput unix,
         Action? afterVerification, CancellationToken cancellationToken)
     {
-        // The private directory is outside the checkout. A replacement at the saved hook path cannot
-        // redirect either the verified read or the execution pathname.
-        string scratchPath = CreateSavedHookDirectory();
+        // Use the hooks filesystem so a noexec temporary mount does not prevent execution.
+        string leaf = "vericairn-saved-hook-" + Guid.NewGuid().ToString("N");
+        string scratchPath = Path.Combine(hooksPath, leaf);
+        using OpenedDirectory temporary = hooks.CreatePrivateUnixDirectory(leaf);
+        string? identity = null;
         try
         {
-            using OpenedDirectory temporary = OpenUnredirectedRoot(scratchPath);
             byte[] expected = SHA256.HashData(saved);
             saved.Position = 0;
-            string identity;
             using (var snapshot = new FileStream(temporary.CreateFile(Previous,
                 UnixFileMode.UserRead | UnixFileMode.UserExecute, exactMode: true), FileAccess.Write))
             {
+                identity = Identity(snapshot.SafeFileHandle);
                 saved.CopyTo(snapshot);
                 snapshot.Flush(flushToDisk: true);
-                identity = Identity(snapshot.SafeFileHandle);
             }
             using var verified = new FileStream(temporary.OpenPinnedRead(Previous), FileAccess.Read);
-            if (Identity(verified.SafeFileHandle) != identity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
-                throw new ProviderRefusedException(RecoverOriginal);
             ProcessStartInfo start = SavedHookStart(Path.Combine(scratchPath, Previous), directory);
             afterVerification?.Invoke();
+            if (!SameDirectory(hooks, hooksPath) || !SameDirectory(temporary, scratchPath)
+                || Identity(verified.SafeFileHandle) != identity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
+                throw new ProviderRefusedException(RecoverOriginal);
+            RequireEntry(temporary, Previous, identity);
             return RunSavedHookWithPipe(start, input,
                 (info, stdin) => ContainedProcess.StartVerifiedUnix(info, stdin, unix.Environment, unix.Arguments), cancellationToken);
         }
         finally
         {
-            Directory.Delete(scratchPath, recursive: true);
+            if (identity is not null) temporary.Remove(Previous, identity);
+            hooks.RemoveEmptyUnixDirectory(leaf, temporary.Identity);
         }
     }
-
-    private static string CreateSavedHookDirectory()
-    {
-        // Select the physical temporary root before creating the private directory so an
-        // alias cannot send creation and cleanup to different locations.
-        string root = WorkspacePaths.Canonical(Path.GetTempPath());
-        byte[] template = Encoding.UTF8.GetBytes(Path.Combine(root, "vericairn-saved-hook-XXXXXX") + "\0");
-        if (mkdtemp(template) == 0)
-            throw new IOException("The saved hook's private directory could not be created.");
-        return Encoding.UTF8.GetString(template.AsSpan(0, template.Length - 1));
-    }
-
-#pragma warning disable SYSLIB1054
-    [DllImport("libc", SetLastError = true)]
-    private static extern nint mkdtemp([In, Out] byte[] pathTemplate);
-#pragma warning restore SYSLIB1054
 
     private static ProcessResult RunSavedHookWithPipe(ProcessStartInfo start, Stream input,
         Func<ProcessStartInfo, SafeFileHandle, ContainedProcess> launch, CancellationToken cancellationToken)

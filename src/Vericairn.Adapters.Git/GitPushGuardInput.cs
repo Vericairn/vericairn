@@ -40,7 +40,9 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
         var utf8 = new UTF8Encoding(false, true);
         int snapshotStart = data.Length;
         Dictionary<string, string>? windowsEntries = OperatingSystem.IsWindows()
-            ? new(StringComparer.OrdinalIgnoreCase) : null;
+            ? new(StringComparer.Ordinal) : null;
+        Dictionary<string, string>? windowsValues = windowsEntries is null
+            ? null : new(StringComparer.OrdinalIgnoreCase);
         ReadOnlySpan<byte> entry;
         while (!(entry = Field(ref data, MaxEnvironmentBytes)).IsEmpty)
         {
@@ -48,7 +50,14 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
             if (windowsEntries is null) continue;
             string text = Decode(entry, utf8);
             int equals = text.IndexOf('=', text[0] == '=' ? 1 : 0);
-            if (equals <= 0 || !windowsEntries.TryAdd(text[..equals], text)) throw InvalidInput();
+            if (equals <= 0) throw InvalidInput();
+            string entryName = text[..equals];
+            if (!windowsEntries.TryAdd(entryName, text)) throw InvalidInput();
+            // CreateProcess can make case-insensitive duplicate values equal. Retain both spellings
+            // when the values already agree, and fail closed if replay could change a captured value.
+            string value = text[(equals + 1)..];
+            if (!windowsValues!.TryAdd(entryName, value) && windowsValues[entryName] != value)
+                throw new ProviderRefusedException("guard.unavailable: Windows cannot replay case-distinct environment entries with different values.");
         }
 
         Span<byte> snapshot = buffer.GetBuffer().AsSpan(0, snapshotStart - data.Length);

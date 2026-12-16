@@ -181,7 +181,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
                 : pending.Length > 1 ? new("unavailable", "the clone inventory has conflicting pending enrollments")
                 : pending.Length == 1 ? PendingGuard(root, repository, pending[0], model, currentResource)
                 : command is null ? new("unavailable", "the current command line's launch path is unknown")
-                : identities.Length != 1 ? UnboundGuard(path, resource, registered, identities.Length)
+                : identities.Length != 1 ? UnboundGuard(path, resource, registered, clone.Any(row => row.DisplacedRegistration), identities.Length)
                 : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
             string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
             string detail = off is null ? finding.Detail
@@ -238,13 +238,18 @@ internal sealed class MachineDiagnostics(CommandContext context)
         }
     }
 
-    private static GitPushGuardHooks.Finding UnboundGuard(string path, string resource, bool registered, int identities) => identities > 1
-        ? new("unavailable", "the clone inventory has conflicting checkout identities")
-        : new(Directory.Exists(path) ? "missing" : "unavailable",
-            "the clone inventory has no verified checkout identity. Re-enroll the recorded path with "
-            + (registered ? GuardManagement.SourceEnrollmentCommand(resource, keepExisting: false)
-                + ". If the recorded path is inside the checkout, use that path to verify and register its containing root." :
-                $"vericairn changes guard --install <recorded-path> --repository {resource}."));
+    private static GitPushGuardHooks.Finding UnboundGuard(string path, string resource, bool registered, bool displaced, int identities)
+    {
+        if (identities > 1) return new("unavailable", "the clone inventory has conflicting checkout identities");
+        if (!registered && !displaced) return new("unavailable", GuardManagement.MissingDisplacedProvenance);
+        string recovery = registered
+            ? GuardManagement.SourceEnrollmentCommand(resource, keepExisting: false)
+                + ". If the recorded path is inside the checkout, use that path to verify and register its containing root."
+            : $"vericairn changes guard --install <recorded-path> --repository {resource}."
+                + " Use the recorded path, including an inside-tree path, to verify the checkout against its original registration.";
+        return new(Directory.Exists(path) ? "missing" : "unavailable",
+            "the clone inventory has no verified checkout identity. Re-enroll the recorded path with " + recovery);
+    }
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {

@@ -232,8 +232,18 @@ internal static partial class GitPushGuardHooks
     private static ProviderRefusedException ChangedCheckout()
         => new("guard.unavailable: the recorded checkout or its Git administration has changed.");
 
-    private static bool SamePath(string first, string second)
-        => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private static bool SameEstateRoot(string recorded, string selected)
+    {
+        if (!Path.IsPathFullyQualified(recorded) || !Path.IsPathFullyQualified(selected)) return false;
+        try
+        {
+            using OpenedDirectory expected = OpenRoot(recorded);
+            using OpenedDirectory actual = OpenRoot(selected);
+            return expected.Identity == actual.Identity;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
 }

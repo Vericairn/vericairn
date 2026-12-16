@@ -9,6 +9,7 @@ namespace Vericairn.TestSupport;
 internal static class NativeSavedHookProbe
 {
     private const string Source = """
+        #include <errno.h>
         #include <stdio.h>
         #include <stdlib.h>
         #include <string.h>
@@ -19,7 +20,6 @@ internal static class NativeSavedHookProbe
         #include <windows.h>
         #include <wchar.h>
         #else
-        #include <errno.h>
         #include <sys/stat.h>
         #include <unistd.h>
         extern char **environ;
@@ -31,19 +31,71 @@ internal static class NativeSavedHookProbe
             return 51;
         }
 
+        #ifdef _WIN32
+        static int marker_matches(const char *name, const char *expected) {
+            const char *value = getenv(name);
+            return value != NULL && strcmp(value, expected) == 0;
+        }
+
+        static int inspect_case_markers(void) {
+            wchar_t *block = GetEnvironmentStringsW();
+            if (block == NULL) return 49;
+            int upper = 0, lower = 0;
+            for (const wchar_t *entry = block; *entry != L'\0'; entry += wcslen(entry) + 1) {
+                if (wcscmp(entry, L"VERICAIRN_TEST_CASE_MARKER=upper fixture") == 0) upper = 1;
+                if (wcscmp(entry, L"vericairn_test_case_marker=upper fixture") == 0) lower = 1;
+            }
+            FreeEnvironmentStringsW(block);
+            if (!upper || !lower) return environment_failure("fixture-case-marker-mismatch");
+            puts("fixture-case-markers-match");
+            return 0;
+        }
+        #endif
+
         static int inspect_input(const char *address, int require_pipe) {
         #ifdef _WIN32
-            if (require_pipe && (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
-                _lseeki64(_fileno(stdin), 0, SEEK_CUR) != -1)) return environment_failure("fixture-stdin-not-pipe");
-            if (_setmode(_fileno(stdin), _O_BINARY) == -1) return environment_failure("fixture-binary-mode-failed");
+            int fd = _fileno(stdin);
+            if (require_pipe) {
+                DWORD win32_type = GetFileType(GetStdHandle(STD_INPUT_HANDLE));
+                fprintf(stderr, "fixture-stdin-win32-type=%lu\n", win32_type);
+                DWORD crt_type = fd < 0 ? FILE_TYPE_UNKNOWN : GetFileType((HANDLE)_get_osfhandle(fd));
+                fprintf(stderr, "fixture-stdin-crt-type=%lu\n", crt_type);
+                if (win32_type != FILE_TYPE_PIPE || crt_type != FILE_TYPE_PIPE) return 52;
+                errno = 0;
+                __int64 current = _lseeki64(fd, 0, SEEK_CUR);
+                int error = errno;
+                fprintf(stderr, "fixture-stdin-seek-current=%lld\nfixture-stdin-seek-current-errno=%d\n", current, error);
+            }
+            if (fd < 0 || _setmode(fd, _O_BINARY) == -1) return environment_failure("fixture-binary-mode-failed");
         #else
-            struct stat input;
-            if (require_pipe && (fstat(STDIN_FILENO, &input) != 0 || !S_ISFIFO(input.st_mode) ||
-                lseek(STDIN_FILENO, 0, SEEK_CUR) != -1 || errno != ESPIPE)) return environment_failure("fixture-stdin-not-pipe");
+            if (require_pipe) {
+                struct stat input;
+                int fifo = fstat(STDIN_FILENO, &input) == 0 && S_ISFIFO(input.st_mode);
+                fprintf(stderr, "fixture-stdin-posix-fifo=%d\n", fifo);
+                if (!fifo) return 52;
+                errno = 0;
+                off_t position = lseek(STDIN_FILENO, 0, SEEK_CUR);
+                int error = errno;
+                fprintf(stderr, "fixture-stdin-seek=%lld\nfixture-stdin-seek-errno=%d\n", (long long)position, error);
+                if (position != -1 || error != ESPIPE) return 53;
+            }
         #endif
             const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
             if (marker == NULL || strcmp(marker, "pipe fixture") != 0) return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
             printf("address=<%s>\n", address);
+        #ifdef _WIN32
+            if (require_pipe) {
+                unsigned char first;
+                // Bypass stdio buffering for the first byte so a rewind of a disk file would
+                // repeat that byte. The CRT's seek return value on a pipe is undefined.
+                if (_read(fd, &first, 1) != 1) return environment_failure("fixture-stdin-first-read-failed");
+                errno = 0;
+                __int64 position = _lseeki64(fd, 0, SEEK_SET);
+                int error = errno;
+                fprintf(stderr, "fixture-stdin-seek=%lld\nfixture-stdin-seek-errno=%d\n", position, error);
+                printf("%02X", (unsigned int)first);
+            }
+        #endif
             int next;
             while ((next = getchar()) != EOF) printf("%02X", (unsigned int)next);
             return ferror(stdin) ? environment_failure("fixture-stdin-read-failed") : 0;
@@ -84,6 +136,9 @@ internal static class NativeSavedHookProbe
                 free(name);
             }
             FreeEnvironmentStringsW(block);
+            puts(marker_matches("BASH_EXECUTION_STRING", "shell command fixture")
+                ? "shell-command-marker" : "shell-command-startup");
+            puts(marker_matches("PS1", "shell prompt fixture") ? "shell-prompt-marker" : "shell-prompt-startup");
         #else
             const char *conversion = getenv("MSYS2_ARG_CONV_EXCL");
             conversion_present = conversion != NULL;
@@ -120,6 +175,9 @@ internal static class NativeSavedHookProbe
             if (strcmp(argv[1], "inspect-pipe") == 0) return inspect_input(argv[2], 1);
             if (strcmp(argv[1], "inspect-control") == 0) return inspect_input(argv[2], 0);
             if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2]);
+        #ifdef _WIN32
+            if (strcmp(argv[1], "inspect-env") == 0) return inspect_case_markers();
+        #endif
         #ifndef _WIN32
             if (strcmp(argv[1], "inspect-opaque") == 0) {
                 int opaque = inspect_opaque();

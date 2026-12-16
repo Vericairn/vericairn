@@ -29,6 +29,10 @@ public sealed partial class GitPushGuardHookTests
             fail("MSYS2_ARG_CONV_EXCL") if
                 (exists $ENV{"MSYS2_ARG_CONV_EXCL"}) != ($ARGV[0] eq "empty") ||
                 (($ENV{"MSYS2_ARG_CONV_EXCL"} // "") ne "");
+            print ($ENV{"BASH_EXECUTION_STRING"} && $ENV{"BASH_EXECUTION_STRING"} eq "shell command fixture"
+                ? "shell-command-marker\n" : "shell-command-startup\n");
+            print ($ENV{"PS1"} && $ENV{"PS1"} eq "shell prompt fixture"
+                ? "shell-prompt-marker\n" : "shell-prompt-startup\n");
             print "$_\n" for keys %ENV;
         ' -- "$2"
         """;
@@ -79,10 +83,85 @@ public sealed partial class GitPushGuardHookTests
         Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
         string output = File.ReadAllText(Path.Combine(probe.Root, "output"));
         AssertEnvironmentNames(entry.StandardError, output, allowStartup: !native);
+        if (windows)
+        {
+            Assert.Contains("shell-command-marker", EnvironmentNames(baseline.StandardError));
+            Assert.Contains("shell-prompt-marker", EnvironmentNames(baseline.StandardError));
+            Assert.Contains("shell-prompt-startup", EnvironmentNames(entry.StandardError));
+            Assert.Contains("shell-prompt-startup", EnvironmentNames(output));
+            string entryCommand = Assert.Single(EnvironmentNames(entry.StandardError), IsShellCommandObservation);
+            string keptCommand = Assert.Single(EnvironmentNames(output), IsShellCommandObservation);
+            if (native) Assert.Equal(entryCommand, keptCommand);
+        }
         if (native && !windows)
             Assert.Equal(ShellLevelMarker(entry.StandardError), ShellLevelMarker(output));
 
         ProcessResult Invoke() => RunGitPipeProbe(probe, "inspect-environment", setting, input, emptyConversion, seedObservation: true);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void WindowsMsysFirstCommandHandlesCaseDistinctNames(bool differentValues, bool native)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "This test exercises MSYS and native Windows environment boundaries.");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        string seed = Path.Combine(probe.Root, "seed-msys.sh");
+        // MSYS can export distinct names which the native ProcessStartInfo dictionary cannot represent.
+        File.WriteAllText(seed, """
+            export VERICAIRN_TEST_CASE_MARKER='upper fixture'
+            export vericairn_test_case_marker="$3"
+            exec "$1" inspect-env "$2" < /dev/null
+            """);
+        const string observe = """
+            [ "${VERICAIRN_TEST_CASE_MARKER-}" = 'upper fixture' ] || exit 51
+            case "$2" in
+                equal) [ "${vericairn_test_case_marker-}" = 'upper fixture' ] || exit 52 ;;
+                different) [ "${vericairn_test_case_marker-}" = 'lower fixture' ] || exit 53 ;;
+                *) exit 54 ;;
+            esac
+            printf '%s\n' fixture-case-markers-match
+            """;
+        Executable(hook, FirstPipeline(observe));
+        ProcessResult direct = Invoke();
+        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
+        Assert.Contains("fixture-case-markers-match", direct.StandardOutput, StringComparison.Ordinal);
+
+        if (native)
+        {
+            File.Delete(hook);
+            NativeSavedHookProbe.Write(hook + ".exe");
+        }
+        else Executable(hook, "#!/bin/sh\n" + observe + "\n");
+        InstallPipeProbe(probe, clone);
+        ProcessResult chained = Invoke();
+        string observations = Path.Combine(probe.Root, "output");
+        if (differentValues)
+        {
+            Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: not 0 }, PipeProbeFailure(chained));
+            Assert.True((chained.StandardError + chained.StandardOutput).Contains(
+                "Windows cannot replay case-distinct environment entries with different values.", StringComparison.Ordinal),
+                "The guard did not report the reason it refused the fixture.");
+            Assert.False(File.Exists(observations));
+        }
+        else
+        {
+            Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
+            Assert.Equal("fixture-case-markers-match\n", File.ReadAllText(observations));
+        }
+
+        ProcessResult Invoke()
+        {
+            ProcessStartInfo start = PipeProbeStart(probe, SavedHookShell(probe)!, opaqueMarker: false);
+            foreach (string argument in new[] { seed.Replace('\\', '/'), hook.Replace('\\', '/'),
+                differentValues ? "different" : "equal", differentValues ? "lower fixture" : "upper fixture" })
+                start.ArgumentList.Add(argument);
+            return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
@@ -159,11 +238,11 @@ public sealed partial class GitPushGuardHookTests
         Assert.DoesNotContain(LauncherOnly, chainedNames, comparison);
 
         string[] addedAtStartup = OperatingSystem.IsWindows()
-            ? ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR"]
+            ? ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR", "BASH_EXECUTION_STRING"]
             : ["PWD", "SHLVL"];
         string[] clearedAtStartup =
         [
-            "BASH", "BASHOPTS", "BASH_VERSION", "BASH_VERSINFO", "BASH_SUBSHELL", "BASH_COMMAND",
+            "BASH", "BASHOPTS", "BASH_VERSION", "BASH_VERSINFO", "BASH_SUBSHELL", "BASH_COMMAND", "BASH_EXECUTION_STRING",
             "COMP_WORDBREAKS", "HISTCMD", "IFS", "LINENO", "OLDPWD", "OPTERR", "OPTIND",
             "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
         ];
@@ -177,7 +256,12 @@ public sealed partial class GitPushGuardHookTests
 
     private static string[] ExportNames(string output) => EnvironmentNames(output)
         .Where(name => name != FirstCommandObserved && name != "opaque-marker-present"
+            && !IsShellCommandObservation(name) && !IsShellPromptObservation(name)
             && !name.StartsWith("shell-level-", StringComparison.Ordinal)).ToArray();
+
+    private static bool IsShellCommandObservation(string name) => name is "shell-command-marker" or "shell-command-startup";
+
+    private static bool IsShellPromptObservation(string name) => name is "shell-prompt-marker" or "shell-prompt-startup";
 
     private static string? ShellLevelMarker(string output) => EnvironmentNames(output)
         .SingleOrDefault(name => name.StartsWith("shell-level-", StringComparison.Ordinal));
@@ -190,6 +274,7 @@ public sealed partial class GitPushGuardHookTests
 
         static bool IsObservation(string name) => name is "opaque-marker-present" or FirstCommandObserved
             or "shell-level-fixture" or "shell-level-next" or "shell-level-other"
+            || IsShellCommandObservation(name) || IsShellPromptObservation(name)
             || name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
             || name.Length == 3 && name[0] == '=' && char.IsAsciiLetter(name[1]) && name[2] == ':';
     }

@@ -16,6 +16,7 @@ public class WorkspaceGuardTests
     private const string UpgradeChildHome = "VERICAIRN_TEST_WORKSPACE_GUARD_HOME";
     private const string UpgradeChildStep = "VERICAIRN_TEST_WORKSPACE_GUARD_STEP";
     private const string UpgradeReady = "workspace-guard-ready";
+    private const string UpgradeContender = "workspace-guard-contender";
 
     [Fact]
     public void GitRunsTheWorkspaceGuardDespiteTheGlobalHooksPath()
@@ -98,10 +99,17 @@ public class WorkspaceGuardTests
     }
 
     [Theory]
-    [InlineData("hook-published")]
-    [InlineData("config-published")]
-    public async Task KilledReusedPreparationCanRetryWithoutReplacingWorkspaceFiles(string step)
+    [InlineData("hook-published", false)]
+    [InlineData("config-published", false)]
+    [InlineData("hook-published", true)]
+    public async Task KilledReusedPreparationCanRetryWithoutReplacingWorkspaceFiles(string step, bool differentRuntimeDirectories)
     {
+        if (differentRuntimeDirectories && OperatingSystem.IsWindows())
+        {
+            Assert.Skip("The Unix lock is exercised across distinct runtime directories.");
+            return;
+        }
+
         using var run = new RunEstate();
         List<string> launcher = FakeHarness.ScopeCommand();
         var provider = new GitWorktreeWorkspaces(launcher);
@@ -117,18 +125,8 @@ public class WorkspaceGuardTests
         Assert.False(File.Exists(Path.Combine(hooks, "pre-push")));
         File.Delete(lockPath);
 
-        var start = new ProcessStartInfo(launcher[0])
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-        };
-        RepositoryProgramProbe.Allowlist(start);
-        start.Environment[UpgradeChildRoot] = run.Scratch;
-        start.Environment[UpgradeChildHome] = VericairnHome.Path();
-        start.Environment[UpgradeChildStep] = step;
-        foreach (string argument in launcher.Skip(1)) start.ArgumentList.Add(argument);
-        start.ArgumentList.Add("--filter-method");
-        start.ArgumentList.Add(typeof(WorkspaceGuardTests).FullName + "." + nameof(ReusedPreparationChild));
-
+        ProcessStartInfo start = PreparationChild(launcher, run.Scratch, step,
+            differentRuntimeDirectories ? "guard-runtime-holder" : null);
         using Process child = Process.Start(start) ?? throw new InvalidOperationException("The preparation child did not start.");
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         Task output = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cancellation);
@@ -145,6 +143,20 @@ public class WorkspaceGuardTests
             Assert.True(File.Exists(lockPath));
             Assert.True(File.Exists(Path.Combine(hooks, "pre-push")));
             Assert.Equal(step == "hook-published", before.AsSpan().SequenceEqual(File.ReadAllBytes(config)));
+
+            if (differentRuntimeDirectories)
+            {
+                byte[] liveLock = File.ReadAllBytes(lockPath);
+                ProcessStartInfo contender = PreparationChild(launcher, run.Scratch, UpgradeContender, "guard-runtime-contender");
+                ProcessResult result = BoundedProcess.Run(contender, TestTiming.HangTimeout, cancellationToken: cancellation);
+                string marker = Path.Combine(run.Scratch, UpgradeContender);
+                string status = File.Exists(marker) ? File.ReadAllText(marker) : "missing";
+                Assert.True(result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0 && status == "busy",
+                    $"The contender should stop at the administration lock. Result: {result.Outcome}/{result.ExitCode}. Marker: {status}.");
+                Assert.False(child.HasExited);
+                Assert.Equal(liveLock, File.ReadAllBytes(lockPath));
+                Assert.Equal(before, File.ReadAllBytes(config));
+            }
         }
         finally
         {
@@ -164,6 +176,29 @@ public class WorkspaceGuardTests
         Assert.Equal("preserve this work", File.ReadAllText(Path.Combine(workspace.Path, "uncommitted.txt")));
     }
 
+    private static ProcessStartInfo PreparationChild(List<string> launcher, string root, string step, string? runtimeDirectory)
+    {
+        var start = new ProcessStartInfo(launcher[0])
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment[UpgradeChildRoot] = root;
+        start.Environment[UpgradeChildHome] = VericairnHome.Path();
+        start.Environment[UpgradeChildStep] = step;
+        if (runtimeDirectory is not null && !OperatingSystem.IsWindows())
+        {
+            string path = Path.Combine(root, runtimeDirectory);
+            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            start.Environment["XDG_RUNTIME_DIR"] = path;
+            if (OperatingSystem.IsMacOS()) start.Environment["TMPDIR"] = path;
+        }
+        foreach (string argument in launcher.Skip(1)) start.ArgumentList.Add(argument);
+        start.ArgumentList.Add("--filter-method");
+        start.ArgumentList.Add(typeof(WorkspaceGuardTests).FullName + "." + nameof(ReusedPreparationChild));
+        return start;
+    }
+
     [Fact]
     public void ReusedPreparationChild()
     {
@@ -174,15 +209,32 @@ public class WorkspaceGuardTests
         VericairnHome.Scope = () => home;
         try
         {
+            string clone = Path.Combine(root, "widget"), workspace = Path.Combine(root, "workspace");
+            if (step == UpgradeContender)
+            {
+                var contender = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+                string status = "entered";
+                try { contender.Prepare(clone, UpgradeBranch, null, workspace); }
+                catch (ProviderRefusedException exception)
+                {
+                    status = exception.Message.Contains("another operation is managing this clone's pre-push guard", StringComparison.Ordinal)
+                        ? "busy" : "other-refusal";
+                }
+                File.WriteAllText(Path.Combine(root, UpgradeContender), status);
+                Assert.Equal("busy", status);
+                return;
+            }
+
             var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand(), guardCheckpoint: reached =>
             {
                 if (reached != step) return;
                 string ready = Path.Combine(root, UpgradeReady);
                 File.WriteAllText(ready + ".tmp", reached);
                 File.Move(ready + ".tmp", ready);
-                Thread.Sleep(TimeSpan.FromSeconds(45));
+                // The parent keeps this pipe open until it has checked the lock and killed the holder.
+                _ = Console.Read();
             });
-            provider.Prepare(Path.Combine(root, "widget"), UpgradeBranch, null, Path.Combine(root, "workspace"));
+            provider.Prepare(clone, UpgradeBranch, null, workspace);
             Assert.Fail("The parent must terminate the preparation child.");
         }
         finally { VericairnHome.Scope = original; }

@@ -10,6 +10,28 @@ internal static partial class RegularFileHandle
 {
     internal sealed partial class OpenedDirectory
     {
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal OpenedDirectory CreatePrivateUnixDirectory(string leaf)
+        {
+            if (!SafeName(leaf)) throw new IOException("the directory has an unsafe name.");
+            const UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            if (mkdirat(Descriptor, leaf, (int)privateMode) != 0)
+                throw NativeFailure("the private directory could not be created exclusively.");
+            return OpenDirectory(leaf);
+        }
+
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal void RemoveEmptyUnixDirectory(string leaf, string expectedIdentity)
+        {
+            if (!SafeName(leaf)) throw new IOException("the directory has an unsafe name.");
+            using OpenedDirectory inspected = OpenDirectory(leaf);
+            if (inspected.Identity != expectedIdentity)
+                throw new IOException("the private directory's identity has changed.");
+            int removeDirectory = OperatingSystem.IsMacOS() ? 0x80 : 0x200; // AT_REMOVEDIR
+            if (unlinkat(Descriptor, leaf, removeDirectory) != 0)
+                throw NativeFailure("the private directory could not be removed.");
+        }
+
         internal OpenedDirectory OpenOrCreateDirectory(string leaf, UnixFileMode mode = (UnixFileMode)0x1ff)
         {
             try { return OpenDirectory(leaf); }

@@ -124,7 +124,7 @@ internal static partial class GitPushGuardHooks
         try { removal = JsonSerializer.Deserialize<Removal>(evidence); }
         catch (JsonException exception) { throw new ProviderRefusedException(RecoverOriginal, exception); }
         if (removal is null || removal.Checkout != location.Identity || removal.Repository != repository
-            || string.IsNullOrEmpty(removal.Estate) || !SamePath(removal.Estate, estate)
+            || string.IsNullOrEmpty(removal.Estate) || !SameEstateRoot(removal.Estate, estate)
             || string.IsNullOrEmpty(removal.Shim) || string.IsNullOrEmpty(removal.ShimDigest)
             || removal.RestoredWasSuffixed && (!OperatingSystem.IsWindows() || removal.Restored is null)
             || (removal.Restored is null) != (removal.RestoredDigest is null))

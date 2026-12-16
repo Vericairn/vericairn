@@ -2,9 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
@@ -38,6 +41,17 @@ public sealed partial class GitPushGuardHookTests
         ProcessResult direct = RunGitPipeProbe(probe, "inspect-control", PipeAddress, input);
         Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
         AssertPipeObservation(expected, direct.StandardError.ReplaceLineEndings("\n"));
+        if (OperatingSystem.IsWindows())
+        {
+            // The managed Process launcher supplies its own stdin pipe, independent of the replay path.
+            byte[] sample = payload[..256];
+            ProcessResult control = RunIndependentWindowsPipeProbe(probe, nativeHook, sample);
+            string observation = PipeProbeFailure(control);
+            TestContext.Current.TestOutputHelper?.WriteLine($"Independent pipe: {observation}");
+            Assert.True(control is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, observation);
+            AssertPipeObservation($"address=<{PipeAddress}>\n" + Convert.ToHexString(sample),
+                control.StandardOutput.ReplaceLineEndings("\n"), observation);
+        }
 
         if (interpreter != "native")
         {
@@ -50,14 +64,72 @@ public sealed partial class GitPushGuardHookTests
         }
         InstallPipeProbe(probe, clone);
         ProcessResult chained = RunGitPipeProbe(probe, "inspect-pipe", PipeAddress, input);
-        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
-        AssertPipeObservation(expected, File.ReadAllText(Path.Combine(probe.Root, "output")));
+        string report = Path.Combine(probe.Root, "pipe-diagnostics");
+        string diagnostics = File.Exists(report) ? File.ReadAllText(report) : "The replay child reported no result.";
+        TestContext.Current.TestOutputHelper?.WriteLine($"Chained pipe: {diagnostics}");
+        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, $"{PipeProbeFailure(chained)} {diagnostics}");
+        AssertPipeObservation(expected, File.ReadAllText(Path.Combine(probe.Root, "output")), diagnostics);
     }
 
-    private static void AssertPipeObservation(string expected, string actual)
+    [Fact]
+    public void WindowsVerifiedLaunchRefusesARegularFileForReplayedInput()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "This fixture checks the Windows native pipe launch.");
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string executable = Path.Combine(probe.Root, "probe.exe");
+        NativeSavedHookProbe.Write(executable);
+        File.WriteAllText(probe.Marker, "fixture input");
+        using var input = File.OpenHandle(probe.Marker);
+        ProcessStartInfo start = PipeProbeStart(probe, executable, opaqueMarker: false);
+        start.ArgumentList.Add("print");
+        start.ArgumentList.Add("fixture started");
+        string environment = string.Join('\0', start.Environment.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(entry => entry.Key + "=" + entry.Value)) + "\0\0";
+
+        ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout,
+            start: info => ContainedProcess.StartVerifiedWindows(info, input, environment),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result is { Outcome: ProcessOutcome.NotStarted, Started: false }, PipeProbeFailure(result));
+    }
+
+    private static ProcessResult RunIndependentWindowsPipeProbe(RepositoryProgramProbe probe, string executable, byte[] payload)
+    {
+        ProcessStartInfo start = PipeProbeStart(probe, executable, opaqueMarker: false);
+        start.RedirectStandardInput = true;
+        start.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        start.CreateNoWindow = true;
+        start.ArgumentList.Add("inspect-pipe");
+        start.ArgumentList.Add(PipeAddress);
+        using Process child = Process.Start(start) ?? throw new InvalidOperationException("The independent pipe fixture did not start.");
+        Task<string> output = child.StandardOutput.ReadToEndAsync();
+        Task<string> error = child.StandardError.ReadToEndAsync();
+        try
+        {
+            // A pipe can close early if the probe fails. Read its exit code and diagnostics in that case too.
+            try
+            {
+                child.StandardInput.BaseStream.Write(payload);
+                child.StandardInput.Close();
+            }
+            catch (IOException) { }
+            if (!child.WaitForExit(TestTiming.HangTimeoutMilliseconds))
+                return new(ProcessOutcome.TimedOut, true, null, "", "");
+            return new(ProcessOutcome.Exited, true, child.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                child.WaitForExit(TestTiming.HangTimeoutMilliseconds);
+            }
+        }
+    }
+
+    private static void AssertPipeObservation(string expected, string actual, string diagnostics = "")
     {
         Assert.True(actual == expected,
-            $"Expected exact fixture argument and ref bytes, got {actual.Length} characters (expected {expected.Length}).");
+            $"Expected exact fixture argument and ref bytes, got {actual.Length} characters (expected {expected.Length}). {diagnostics}");
     }
 
     [Fact]
@@ -70,6 +142,7 @@ public sealed partial class GitPushGuardHookTests
         using GitPushGuardInput kept = GitPushGuardInput.Read(Console.OpenStandardInput(), cancellation);
         ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, kept, root, "repository",
             cancellationToken: cancellation);
+        File.WriteAllText(Path.Combine(root, "pipe-diagnostics"), PipeProbeFailure(result));
         Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
         File.WriteAllText(Path.Combine(root, "output"), result.StandardOutput.ReplaceLineEndings("\n"));
     }
@@ -95,6 +168,11 @@ public sealed partial class GitPushGuardHookTests
             start.Environment["_"] = "observer fixture";
             start.Environment["SHLVL"] = "17";
             start.Environment[ExtraExport] = "extra export fixture";
+            if (OperatingSystem.IsWindows())
+            {
+                start.Environment["BASH_EXECUTION_STRING"] = "shell command fixture";
+                start.Environment["PS1"] = "shell prompt fixture";
+            }
         }
         start.ArgumentList.Add("hook");
         start.ArgumentList.Add("run");
@@ -127,10 +205,17 @@ public sealed partial class GitPushGuardHookTests
         string markers = string.Join(", ", new[]
         {
             PipeMarker, Conversion, LauncherOnly, OpaqueMarker, FirstCommandObserved,
-            "fixture-argv-count", "fixture-stdin-not-pipe", "fixture-binary-mode-failed", "fixture-stdin-read-failed",
+            "fixture-argv-count", "fixture-binary-mode-failed", "fixture-stdin-first-read-failed", "fixture-stdin-read-failed",
         }.Where(name => result.StandardError.Contains(name, StringComparison.Ordinal)
             || result.StandardOutput.Contains(name, StringComparison.Ordinal)));
-        return $"{NativeSavedHookProbe.DescribeHookResult(result)}. Reported markers: {markers}.";
+        string observations = string.Join(", ", result.StandardError.Split('\n', StringSplitOptions.TrimEntries)
+            .Select(line => line.Split('=', 2))
+            .Where(fields => fields.Length == 2 && fields[0] is "fixture-stdin-win32-type" or "fixture-stdin-crt-type"
+                or "fixture-stdin-posix-fifo" or "fixture-stdin-seek" or "fixture-stdin-seek-errno"
+                or "fixture-stdin-seek-current" or "fixture-stdin-seek-current-errno")
+            .Where(fields => long.TryParse(fields[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+            .Select(fields => fields[0] + "=" + fields[1]));
+        return $"{NativeSavedHookProbe.DescribeHookResult(result)}. Reported markers: {markers}. Pipe observations: {observations}.";
     }
 
     private static string QuotePipePath(string path) => "'" + path.Replace('\\', '/').Replace("'", "'\\''", StringComparison.Ordinal) + "'";

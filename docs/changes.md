@@ -557,15 +557,20 @@ clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
 requires `--keep-existing`. On Windows, Git checks `pre-push` first and falls back
 to `pre-push.exe`. The installer can retain an executable regular hook when
 `pre-push.before-vericairn` is free. After the guard passes, it runs the verified
-saved copy of the script or native hook with Git's arguments and replays the
-exact bytes of Git's standard input through a pipe. The hook sees the saved
-copy's path as its own name. Adapt hooks that depend on their own name or
-location. Removing the guard restores the original hook name and bytes.
+saved copy of the script or native hook with Git's arguments and supplies its
+standard input through a pipe. On Unix the guard executes a private verified
+snapshot on the hooks filesystem and removes it when execution finishes. The
+snapshot can run when the temporary directory is on a noexec mount and the
+hooks filesystem permits execution. The hook sees the saved copy's path as its
+own name. Adapt hooks that depend on their own name or location. Removing the
+guard restores the original hook name and bytes.
 
 The kept hook receives the exported environment from the shim's first
 command. The snapshot stays in an anonymous pipe and process memory for
 the hook invocation. On Unix, the guard passes the captured entries byte for byte at process start.
-Windows starts the hook with a native Unicode environment block.
+Windows starts the hook with a native Unicode environment block. The guard
+refuses to run a kept hook if Windows would assign the same value to
+case-distinct entries whose captured values differ.
 The kept hook receives the original presence and value
 of the Windows argument conversion setting, including an empty value.
 The override applies only to the guard launcher. Launcher and transport
@@ -576,12 +581,13 @@ Shell startup can set `PWD` and `SHLVL` on macOS, and `PWD` on Linux with
 can set `PWD`, `SHLVL`, and `TERM`, and the shell runtime can supply
 `MSYSTEM`, `SYSTEMROOT`, and `WINDIR`. It can normalize `PATH`, `HOME`,
 `LD_LIBRARY_PATH`, `TMPDIR`, `TMP`, and `TEMP`. The interpreter used to
-start a kept Windows script can make the same startup changes.
+start a kept Windows script can make the same startup changes. Its
+`-c` dispatch also initializes `BASH_EXECUTION_STRING`.
 
 When Git already exports shell-owned entries, dash also initializes `IFS`,
 `OPTIND` and `PPID`. The Bash versions used for `sh` can initialize or clear
 `BASH`, `BASHOPTS`, `BASH_VERSION`, `BASH_VERSINFO`, `BASH_SUBSHELL`,
-`BASH_COMMAND`, `COMP_WORDBREAKS`, `HISTCMD`, `IFS`, `LINENO`, `OLDPWD`,
+`BASH_COMMAND`, `BASH_EXECUTION_STRING`, `COMP_WORDBREAKS`, `HISTCMD`, `IFS`, `LINENO`, `OLDPWD`,
 `OPTERR`, `OPTIND`, `POSIXLY_CORRECT`, `PPID`, `PS1`, `PS2`, `RANDOM`
 and `SHELLOPTS`.
 
@@ -589,11 +595,12 @@ The clone's own hooks directory must be effective. Remove an overriding
 `core.hooksPath` before installing. A verified linked worktree shares its
 registered clone's guard when that clone's hooks directory is also effective
 for the worktree. If doctor reports a registration without a verified checkout
-identity, rerun `sources clone <recorded-path> --resource <resource-id>` using
-the recorded path. Enrollment can migrate an older path inside a checkout to
-its containing root. It verifies the working tree, its own Git administration,
-and each unbound row against its recorded resource revision before updating
-the hook or registration.
+identity, rerun `sources clone <recorded-path> --resource <resource-id>`. If
+another clone has replaced the original registration, use
+`changes guard --install <recorded-path> --repository <resource-id>` as
+directed by doctor. Both routes can migrate an older path inside a checkout
+to its containing root. They verify the working tree, its Git administration,
+and the original resource revision before updating the hook or inventory.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.

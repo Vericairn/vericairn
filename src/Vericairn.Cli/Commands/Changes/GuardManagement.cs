@@ -33,9 +33,9 @@ internal sealed class GuardManagement(CommandContext context)
                     : "Several repository resources match this working tree. Specify a repository resource ID.");
             string current = matches[0].Id;
             string repository = Original(api, matches[0]);
-            RepositoryClones.KnownClone[] registered = VerifiedRegistrations(api, inventory, recorded, repository, observation);
-            string? registration = registered.FirstOrDefault(row => row.Repository == current)?.Repository
-                ?? registered.FirstOrDefault()?.Repository;
+            RepositoryClones.KnownClone[] verified = VerifiedEnrollmentRows(api, inventory, recorded, repository, observation);
+            string? registration = verified.FirstOrDefault(row => row.Registered && row.Repository == current)?.Repository
+                ?? verified.FirstOrDefault(row => row.Registered)?.Repository;
             if (registration is not null && registration != current)
             {
                 // Only source enrollment can reconcile a superseded reservation and its provenance.
@@ -47,8 +47,8 @@ internal sealed class GuardManagement(CommandContext context)
             InstallGuard(inventory, root, repository, location, keepExisting, registration, () =>
             {
                 if (registration is not null)
-                    inventory.Register(registration, location.Root, repository, location.Identity, registered, retainPendingEnrollment: true);
-            });
+                    inventory.Register(registration, location.Root, repository, location.Identity, verified, retainPendingEnrollment: true);
+            }, displaced: verified.Where(row => row.DisplacedRegistration).ToArray());
             return Report(json, "installed", repository, location.Root);
         }, readOnly: true);
     });
@@ -62,7 +62,8 @@ internal sealed class GuardManagement(CommandContext context)
         GitPushGuardHooks.Location location;
         try
         {
-            bool legacy = recorded.Any(row => row.Registered) && recorded.All(row => row.Identity is null);
+            bool legacy = recorded.Any(row => row.Registered || row.DisplacedRegistration)
+                && recorded.All(row => row.Identity is null);
             location = legacy ? GitPushGuardHooks.LocateLegacyRegistration(selected) : GitPushGuardHooks.LocateExact(selected);
         }
         catch (ProviderRefusedException exception)
@@ -78,13 +79,16 @@ internal sealed class GuardManagement(CommandContext context)
         return (location, recorded);
     }
 
-    internal static RepositoryClones.KnownClone[] VerifiedRegistrations(IEstateApi api, RepositoryClones.Inventory inventory,
+    internal static RepositoryClones.KnownClone[] VerifiedEnrollmentRows(IEstateApi api, RepositoryClones.Inventory inventory,
         RepositoryClones.KnownClone[] recorded, string repository, RepositoryObservation observation)
     {
         var matching = new List<RepositoryClones.KnownClone>();
         foreach (RepositoryClones.KnownClone clone in recorded)
         {
-            bool unbound = (clone.Registered ? inventory.RegistrationIdentity(clone.Repository) : clone.Identity) is null;
+            bool unbound = clone.DisplacedRegistration
+                || (clone.Registered ? inventory.RegistrationIdentity(clone.Repository) : clone.Identity) is null;
+            if (unbound && !clone.Registered && !clone.DisplacedRegistration)
+                throw new ProviderRefusedException("guard.unavailable: " + MissingDisplacedProvenance);
             if (api.Record(clone.Repository) is not { Type: "resource" } row || Original(api, row) != repository)
             {
                 if (unbound)
@@ -94,13 +98,14 @@ internal sealed class GuardManagement(CommandContext context)
             if (unbound && !MatchesProvenance(ProviderRegistry.Current, row, observation))
                 throw new ProviderRefusedException($"guard.unavailable: the checkout does not match the recorded provenance of resource {row.Id}. "
                     + "Verify the original checkout and its Git administration before changing this registration.");
-            if (clone.Registered) matching.Add(clone);
+            if (clone.Registered || clone.DisplacedRegistration) matching.Add(clone);
         }
         return matching.ToArray();
     }
 
     internal static void InstallGuard(RepositoryClones.Inventory inventory, string root, string repository, GitPushGuardHooks.Location location,
-        bool keepExisting, string? registration, Action publish, Action<string>? checkpoint = null)
+        bool keepExisting, string? registration, Action publish, Action<string>? checkpoint = null,
+        IReadOnlyList<RepositoryClones.KnownClone>? displaced = null)
     {
         IReadOnlyList<string> command = CommandLine();
         using var pinned = GitPushGuardHooks.PinCheckout(location);
@@ -117,7 +122,8 @@ internal sealed class GuardManagement(CommandContext context)
             publish();
         }, checkpoint, registration);
         // Preserve the original resource and consent until the hook journal has settled.
-        inventory.CompleteGuardEnrollment(repository, location.Root, location.Identity, registered: registration is not null);
+        using var migrated = displaced?.Count > 0 ? GitPushGuardHooks.PinCheckout(location) : null;
+        inventory.CompleteGuardEnrollment(repository, location.Root, location.Identity, registered: registration is not null, displaced ?? []);
     }
 
     internal static void RequireNoRemoval(RepositoryClones.Inventory inventory, GitPushGuardHooks.Location location, string? registration)
@@ -292,6 +298,9 @@ internal sealed class GuardManagement(CommandContext context)
 
     internal const string PendingSourceProvenanceRecovery = "Guard enrollment is pending. Verify the original checkout and Git administration, "
         + "and have the resource owner reconcile the current resource in the original lineage with the checkout's recorded provenance before resuming.";
+
+    internal const string MissingDisplacedProvenance = "the unbound guarded row has no recorded registration revision. "
+        + "Recover its original registration before changing its guard.";
 
     internal static string SourceEnrollmentCommand(string resource, bool keepExisting)
         => $"vericairn sources clone <recorded-path> --resource {resource}" + (keepExisting ? " --keep-existing" : string.Empty);

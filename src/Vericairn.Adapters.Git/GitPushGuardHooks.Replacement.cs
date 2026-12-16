@@ -274,7 +274,7 @@ internal static partial class GitPushGuardHooks
             || (intent.Prior is null) != (intent.Parked is null) || intent.Parked is not (null or Previous or ParkedName)
             || intent.PriorWasSuffixed && (!OperatingSystem.IsWindows() || intent.Parked != Previous)
             || (intent.Estate is null) != (intent.Repository is null)
-            || (intent.Estate is null ? !ready || intent.Registration is not null : !SamePath(intent.Estate, estate) || intent.Repository != repository))
+            || (intent.Estate is null ? !ready || intent.Registration is not null : !SameEstateRoot(intent.Estate, estate) || intent.Repository != repository))
             throw new ProviderRefusedException(RecoverOriginal);
         return intent;
     }

@@ -95,6 +95,7 @@ public static class RepositoryClones
     private const string IdentitiesKey = "checkout-identities";
     private const string RemovalsKey = "guard-removals";
     private const string EnrollmentKey = "enrollment-pending";
+    private const string DisplacedRegistrationKey = "displaced-registration";
     // Management resolves safe spelling aliases before writing. Windows folders can distinguish case.
     private static readonly StringComparer Paths = StringComparer.Ordinal;
 
@@ -104,6 +105,7 @@ public static class RepositoryClones
     internal sealed record KnownClone(string Repository, string Path, bool Registered, string? Identity)
     {
         internal bool RemovalPending { get; init; }
+        internal bool DisplacedRegistration { get; init; }
         internal GuardEnrollment? PendingEnrollment { get; init; }
         internal bool EnrollmentPending => PendingEnrollment is not null;
     }
@@ -152,26 +154,34 @@ public static class RepositoryClones
         internal IReadOnlyList<KnownClone> RemovalRows() => Registered(state).Concat(Guarded(state)).ToArray();
 
         internal void Register(string resourceId, string clone, string guardRepository, string? identity,
-            IReadOnlyList<KnownClone>? verifiedRegistrations = null, bool retainPendingEnrollment = false)
+            IReadOnlyList<KnownClone>? verifiedRows = null, bool retainPendingEnrollment = false)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
             ArgumentException.ThrowIfNullOrWhiteSpace(clone);
             string full = Path.GetFullPath(clone);
             RequireNoRemoval(full, identity, resourceId);
-            foreach (KnownClone row in verifiedRegistrations ?? [])
+            KnownClone[] verifiedRegistrations = (verifiedRows ?? []).Where(row => row.Registered).ToArray();
+            foreach (KnownClone row in verifiedRegistrations)
                 RequireNoRemoval(row.Path, identity, row.Repository);
             Update(next =>
             {
                 if (RegisteredClone(next, resourceId) is { } previous)
                 {
                     if (Paths.Equals(previous.Path, full)) identity ??= previous.Identity;
-                    else if (verifiedRegistrations?.Any(row => row.Repository == resourceId && row.Path == previous.Path) != true)
-                        AddGuard(next, guardRepository, previous.Path, previous.Identity);
+                    else if (!verifiedRegistrations.Any(row => row.Repository == resourceId && Paths.Equals(row.Path, previous.Path)))
+                    {
+                        // The old row still needs the exact revision's provenance and may point inside the checkout.
+                        if (previous.Identity is null)
+                            AddGuard(next, previous.Repository, previous.Path, identity: null, displacedRegistration: true);
+                        else
+                            AddGuard(next, guardRepository, previous.Path, previous.Identity);
+                    }
                 }
-                identity ??= Guarded(next).FirstOrDefault(guard => guard.Repository == guardRepository && Paths.Equals(guard.Path, full))?.Identity;
+                identity ??= Guarded(next).FirstOrDefault(guard => !guard.DisplacedRegistration
+                    && guard.Repository == guardRepository && Paths.Equals(guard.Path, full))?.Identity;
                 // The caller verified every selected registration. Upgrade its identity and replace
                 // any legacy inside-tree path with the containing root in the same inventory write.
-                foreach (KnownClone row in verifiedRegistrations ?? [])
+                foreach (KnownClone row in verifiedRegistrations)
                 {
                     next[row.Repository] = full;
                     SetRegisteredIdentity(next, row.Repository, full, identity);
@@ -196,13 +206,21 @@ public static class RepositoryClones
                 && (!Paths.Equals(guard.Path, path) || guard.Identity != identity || guard.Repository != resourceId || pending != proposed));
         }
 
-        internal void CompleteGuardEnrollment(string resourceId, string clone, string identity, bool registered)
+        internal void CompleteGuardEnrollment(string resourceId, string clone, string identity, bool registered,
+            IReadOnlyList<KnownClone> recovered)
             => Update(next =>
             {
                 if (next[GuardedKey] is not JsonArray guards) return;
                 for (int index = guards.Count - 1; index >= 0; index--)
                 {
-                    if (guards[index] is not JsonObject row || GuardedClone(row) is not { EnrollmentPending: true } guard
+                    if (guards[index] is not JsonObject row || GuardedClone(row) is not { } guard)
+                        continue;
+                    if (guard.DisplacedRegistration && recovered.Contains(guard))
+                    {
+                        guards.RemoveAt(index);
+                        continue;
+                    }
+                    if (!guard.EnrollmentPending
                         || guard.Repository != resourceId || !Paths.Equals(guard.Path, clone) || guard.Identity != identity)
                         continue;
                     if (registered) guards.RemoveAt(index);
@@ -293,36 +311,43 @@ public static class RepositoryClones
         // An in-progress installation can verify a legacy registered path before its registration row is upgraded.
         return registered.Select(clone =>
             {
-                KnownClone? guard = guarded.FirstOrDefault(guard => guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path));
+                KnownClone? guard = guarded.FirstOrDefault(guard => !guard.DisplacedRegistration
+                    && guard.Repository == clone.Repository && Paths.Equals(guard.Path, clone.Path));
                 return clone with
                 {
                     Identity = clone.Identity ?? guard?.Identity,
                     PendingEnrollment = guard?.PendingEnrollment,
                 };
             })
-            .Concat(guarded.Where(clone => !registeredPaths.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
+            .Concat(guarded.Where(clone => clone.DisplacedRegistration
+                || !registeredPaths.TryGetValue(clone.Repository, out string? path) || !Paths.Equals(path, clone.Path)))
             .Select(clone => clone with { RemovalPending = (state[RemovalsKey] as JsonObject)?.ContainsKey(clone.Path) == true })
             .OrderBy(clone => clone.Repository, StringComparer.Ordinal).ThenBy(clone => clone.Path, Paths).ToArray();
     }
 
-    private static void AddGuard(JsonObject state, string resource, string path, string? identity, GuardEnrollment? enrollment = null)
+    private static void AddGuard(JsonObject state, string resource, string path, string? identity,
+        GuardEnrollment? enrollment = null, bool displacedRegistration = false)
     {
-        KnownClone? existing = Guarded(state).FirstOrDefault(clone => clone.Repository == resource && Paths.Equals(clone.Path, path));
+        KnownClone? existing = Guarded(state).FirstOrDefault(clone => clone.Repository == resource
+            && Paths.Equals(clone.Path, path) && clone.DisplacedRegistration == displacedRegistration);
         if (existing is not null && (identity is null || existing.Identity == identity)
             && (enrollment is null || existing.PendingEnrollment == enrollment)) return;
-        RemoveGuard(state, resource, path);
+        RemoveGuard(state, resource, path, displacedRegistration);
         if (state[GuardedKey] is not JsonArray entries) state[GuardedKey] = entries = [];
         var row = new JsonObject { ["repository"] = resource, ["path"] = path, ["identity"] = identity };
+        if (displacedRegistration)
+            row[DisplacedRegistrationKey] = true;
         if (enrollment is { } pending)
             row[EnrollmentKey] = new JsonObject { ["registration"] = pending.Registration, ["keep-existing"] = pending.KeepExisting };
         entries.Add(row);
     }
 
-    private static void RemoveGuard(JsonObject state, string resource, string path)
+    private static void RemoveGuard(JsonObject state, string resource, string path, bool displacedRegistration = false)
     {
         if (state[GuardedKey] is not JsonArray entries) return;
         for (int index = entries.Count - 1; index >= 0; index--)
-            if (GuardedClone(entries[index]) is { } known && known.Repository == resource && Paths.Equals(known.Path, path))
+            if (GuardedClone(entries[index]) is { } known && known.Repository == resource && Paths.Equals(known.Path, path)
+                && known.DisplacedRegistration == displacedRegistration)
                 entries.RemoveAt(index);
     }
 
@@ -330,6 +355,8 @@ public static class RepositoryClones
         && Text(row["repository"]) is string repository && Text(row["path"]) is string path
         ? new(repository, path, false, Text(row["identity"]))
         {
+            DisplacedRegistration = row[DisplacedRegistrationKey] is JsonValue value
+                && value.TryGetValue(out bool displaced) && displaced,
             PendingEnrollment = ReadGuardEnrollment(row[EnrollmentKey]),
         }
         : null;

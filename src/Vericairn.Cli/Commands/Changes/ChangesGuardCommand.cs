@@ -89,13 +89,15 @@ internal sealed class ChangesGuardCommand : Command
 
     internal const string KeepExistingDescription =
         "Run the verified saved copy after the guard passes. The hook sees the saved copy's path as its name. "
+        + "The Unix snapshot runs on the hooks filesystem, including when the temporary directory is on a noexec mount. "
         + "Adapt hooks that depend on their own name or location. The hook receives Git's environment at the shim's first command. "
         + "Shell start-up can set PWD and SHLVL on macOS, PWD on Linux (SHLVL also with Bash), "
         + "and PWD, SHLVL, TERM, MSYSTEM, SYSTEMROOT and WINDIR in Git for Windows. "
         + "Git for Windows also normalizes PATH, HOME, LD_LIBRARY_PATH, TMPDIR, TMP and TEMP during shell start-up. "
         + "When already exported, dash also manages IFS, OPTIND and PPID. Bash also manages BASH, BASHOPTS, BASH_VERSION, "
-        + "BASH_VERSINFO, BASH_SUBSHELL, BASH_COMMAND, COMP_WORDBREAKS, HISTCMD, IFS, LINENO, OLDPWD, OPTERR, OPTIND, "
-        + "POSIXLY_CORRECT, PPID, PS1, PS2, RANDOM and SHELLOPTS. The Windows conversion override applies only to the guard launcher.";
+        + "BASH_VERSINFO, BASH_SUBSHELL, BASH_COMMAND, BASH_EXECUTION_STRING, COMP_WORDBREAKS, HISTCMD, IFS, LINENO, OLDPWD, OPTERR, OPTIND, "
+        + "POSIXLY_CORRECT, PPID, PS1, PS2, RANDOM and SHELLOPTS. The Windows conversion override applies only to the guard launcher. "
+        + "On Windows, case-distinct environment entries with different values stop the push.";
 
     private static int Chain(CommandContext context, bool json, string directory, GitPushGuardInput kept, string root,
         string repository)

@@ -87,13 +87,17 @@ internal sealed class ContainedProcess
         }
     }
 
-    internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle input,
+    internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle inputPipe,
         string environmentBlock, Func<string, string>? encodeArgument = null)
     {
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Windows program needs an absolute path.", nameof(info));
+        // The inheritable duplicate used for stdin must refer to the same pipe object.
+        const uint fileTypePipe = 3;
+        if (GetFileType(inputPipe) != fileTypePipe)
+            throw new IOException("A verified Windows program needs a pipe for standard input.");
         string command = string.Join(' ', new[] { Quote(info.FileName) }.Concat(info.ArgumentList.Select(encodeArgument ?? Quote)));
-        return StartWindows(info, info.FileName, command, input, environmentBlock);
+        return StartWindows(info, info.FileName, command, inputPipe, environmentBlock);
     }
 
     /// <summary>
@@ -828,6 +832,7 @@ internal sealed class ContainedProcess
     [DllImport("libc")] private static extern int posix_spawn_file_actions_addchdir_np(nint actions, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
     [DllImport("libc")] private static extern int posix_spawnp(out int pid, [MarshalAs(UnmanagedType.LPUTF8Str)] string executable, nint actions, nint attributes, nint arguments, nint environment);
     [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll")] private static extern uint GetFileType(SafeFileHandle handle);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DuplicateHandle(nint sourceProcess, SafeFileHandle source, nint targetProcess,
         out SafeFileHandle duplicate, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
