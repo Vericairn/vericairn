@@ -654,12 +654,15 @@ public class ContinuousIntegrationTests
     {
         string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
         Assert.True(File.Exists(Path.Combine(RepositoryRoot(), ".github", "scripts", "run-tests.py")));
+        Assert.True(File.Exists(Path.Combine(workflows, "run-tests-windows.py")));
         // CI-12: ci.yml's shares come from the shard plan for the leg's platform, and each leg keeps its test reports.
         const string plan = " --platform ${{ matrix.os }} --reports artifacts/test-reports";
         foreach ((string file, string job, string options) in new[] { ("ci.yml", "build-test:", plan), ("release.yml", "verify:", "") })
         {
             string steps = Block(Read(Path.Combine(workflows, file)), job, 2);
             Assert.Contains("        run: python .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "\n", steps, StringComparison.Ordinal);
+            string windows = Block(steps, "- name: Test, with Windows process cleanup", 6);
+            Assert.Contains("        run: python .github/workflows/run-tests-windows.py --share ${{ matrix.share }}" + options + "\n", windows, StringComparison.Ordinal);
             Assert.Contains("            python3 .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "'\n", steps, StringComparison.Ordinal);
             Assert.DoesNotContain("dotnet test --no-build", steps, StringComparison.Ordinal);
         }
@@ -744,9 +747,20 @@ public class ContinuousIntegrationTests
         Assert.Contains("dbus-run-session -- bash", linux, StringComparison.Ordinal);
         Assert.Contains("gnome-keyring-daemon --unlock", linux, StringComparison.Ordinal);
         Assert.Contains("secret-tool lookup", linux, StringComparison.Ordinal);
-        Assert.Contains("        if: runner.os != 'Linux'\n", Block(steps, "- name: Test", 6), StringComparison.Ordinal);
-        Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
-        Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
+        string mac = Block(steps, "- name: Test", 6);
+        Assert.Contains("        if: runner.os == 'macOS'\n", mac, StringComparison.Ordinal);
+        string windows = Block(steps, "- name: Test, with Windows process cleanup", 6);
+        Assert.Contains("        if: runner.os == 'Windows'\n", windows, StringComparison.Ordinal);
+        Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf(mac, StringComparison.Ordinal));
+        Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf(linux, StringComparison.Ordinal));
+
+        if (file == "ci.yml")
+        {
+            string probe = Block(steps, "- name: Verify Windows test cleanup", 6);
+            Assert.Contains("        if: runner.os == 'Windows' && matrix.share == 5\n", probe, StringComparison.Ordinal);
+            Assert.Contains("        run: python .github/workflows/run-tests-windows.py --probe\n", probe, StringComparison.Ordinal);
+            Assert.True(steps.IndexOf(probe, StringComparison.Ordinal) < steps.IndexOf(windows, StringComparison.Ordinal));
+        }
     }
 
     [Fact]
