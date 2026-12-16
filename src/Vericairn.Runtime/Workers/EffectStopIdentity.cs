@@ -115,6 +115,27 @@ internal static class EffectStopIdentity
         Func<RecordEnvelope, RecordEnvelope?>? legacyPredecessor = null) =>
         Revisions(model, operation, legacyPredecessor).Any(revision => model.Counts(revision) && HasDispatchEvidence(revision));
 
+    // An unclassified historical stop can reserve an earlier attempt without authorizing a lifecycle action.
+    // The earlier root's entire target must match the signed stop even though its writer omitted a hash pin.
+    internal static RecordEnvelope? UnclassifiedHistoricalPredecessor(EstateModel model, RecordEnvelope stop)
+    {
+        if (HasLineage(stop) || EffectReviewPolicy.IsRequired(stop) || !Verified(model, stop)
+            || EstateModel.BodyString(stop, "status") != "not-started"
+            || EstateModel.BodyString(stop, "identity") is not { } identity) return null;
+        int separator = identity.LastIndexOf(LegacySeparator, StringComparison.Ordinal);
+        if (separator < 0) return null;
+        string id = identity[(separator + LegacySeparator.Length)..];
+        if (!Ulid.IsValid(id) || !model.ById.TryGetValue(id, out RecordEnvelope? attempt) || !Verified(model, attempt)
+            || RunExposure.Text(RunExposure.Child(attempt.Body, "exposure"), "verdict") != "pass"
+            || !KeepsPredecessor(stop, attempt, checkedBaseIdentity: identity[..separator])) return null;
+        JsonElement target = stop.Body.GetProperty("target");
+        if (!attempt.Body.GetProperty("target").EnumerateObject().All(pin =>
+                target.TryGetProperty(pin.Name, out JsonElement value) && JsonElement.DeepEquals(pin.Value, value))) return null;
+        return model.Chain(model.Latest(attempt)).Select(revision => model.ById[revision]).Any(revision =>
+            revision.By == stop.By && StringComparer.Ordinal.Compare(revision.At, stop.At) <= 0
+            && EstateModel.BodyString(revision, "status") == "known-failure" && Verified(model, revision)) ? attempt : null;
+    }
+
     internal static IEnumerable<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope operation,
         Func<RecordEnvelope, RecordEnvelope?>? legacyPredecessor = null)
     {

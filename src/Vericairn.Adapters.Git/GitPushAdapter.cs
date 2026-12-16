@@ -80,29 +80,42 @@ public sealed class GitPushAdapter : IPushAdapter
         => ReadOutgoingPlan(directory, remote, branch, target, head, recorded, worktree);
 
     private PushPlan ReadOutgoingPlan(string directory, string remote, string branch, string target, string head,
-        IReadOnlyList<string> recorded, string? worktree)
+        IReadOnlyList<string> recorded, string? worktree, bool reviewing = false)
     {
         ArgumentNullException.ThrowIfNull(recorded);
         if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("A push needs an exact head.");
         if (Read(directory, "rev-parse", "--is-shallow-repository").Trim() != "false")
-            throw new ProviderRefusedException("A checked push requires complete local history; a shallow clone cannot establish every commit in its scan range.");
+            throw Refuse("A checked push requires complete local history; a shallow clone cannot establish every commit in its scan range.",
+                "The clone is shallow and cannot establish the exact outgoing range. "
+                    + "Fetch complete history into the registered clone, then prepare the held push again.");
         Branch(directory, branch);
         Branch(directory, target);
         if (string.Equals(branch, target, StringComparison.Ordinal))
             throw new ProviderRefusedException("A checked push never updates its target branch; push another branch and merge it through its pull request.");
 
         string reference = "refs/heads/" + branch;
-        if (worktree is not null) RequireWorktreeCheckout(directory, worktree, reference, head);
+        if (worktree is not null)
+        {
+            try { RequireWorktreeCheckout(directory, worktree, reference, head); }
+            catch (ProviderRefusedException error) when (reviewing && error.SharedSummary is not null)
+            {
+                throw ProviderRefusedException.WithSharedReason(error.SharedSummary
+                    + " Select the registered worktree at the intended branch and head, then prepare the hold again.");
+            }
+        }
         string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
         if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
-            throw new ProviderRefusedException("The local branch or checked-out head moved.");
+            throw Refuse("The local branch or checked-out head moved.", "The local branch or checked-out head moved. "
+                + "Check the intended branch and head in the registered checkout, then prepare a hold for that exact head.");
         string? remoteHead = Observe(directory, remote, branch);
         string targetHead = Observe(directory, remote, target) ?? throw ProviderRefusedException.WithSharedReason(
             "The remote target branch does not exist. Restore the declared target at the receiver, then run the same push command again to prepare a fresh rendering.");
         // Use the live target head. The clone must hold that commit before it can establish the exact range.
         if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
         if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
-            throw new ProviderRefusedException("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.");
+            throw Refuse("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.",
+                "The remote branch is not a known ancestor of this head. "
+                    + "Fetch and reconcile the remote topic outside this operation before preparing the held push again.");
 
         // A still-covered prior push supplies the scan base, otherwise use the observed target's merge base.
         string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
@@ -110,6 +123,9 @@ public sealed class GitPushAdapter : IPushAdapter
         basis ??= Read(directory, "merge-base", targetHead, head).Trim();
         if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
         return new(branch, target, head, basis, remoteHead, targetHead);
+
+        ProviderRefusedException Refuse(string detail, string reviewGuidance) =>
+            reviewing ? ProviderRefusedException.WithSharedReason(reviewGuidance) : new(detail);
     }
 
     // Whether the clone holds the commit, by the real objects.
@@ -224,13 +240,13 @@ public sealed class GitPushAdapter : IPushAdapter
         return endpoint.AbsoluteUri;
     }
 
-    /// <inheritdoc />
+    /// <summary>Reads the exact held material and receiver without preparing transport or updating refs.</summary>
     public (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target, string head,
         IReadOnlyList<string> recorded, string? worktree)
     {
         bool local = Protocol(destination) == "file";
         string? identity = local ? ReadLocalReceiverIdentity(destination) : null;
-        PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree);
+        PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree, reviewing: true);
         if (RenderOutgoing(directory, plan, reportSize: true) is not { } rendering
             || Observe(directory, destination, branch) != plan.RemoteHead || Observe(directory, destination, target) != plan.TargetHead
             || local && ReadLocalReceiverIdentity(destination) != identity)
@@ -248,7 +264,7 @@ public sealed class GitPushAdapter : IPushAdapter
         return $"local-git:{root.Identity}/{objects.Identity}/{refs.Identity}/{RegularFileHandle.FileIdentity(config)}/{RegularFileHandle.FileIdentity(head)}";
     }
 
-    /// <inheritdoc />
+    /// <summary>Renders the exact material beyond the prepared range and observed receiver refs.</summary>
     public string? RenderOutgoing(string directory, PushPlan plan) => RenderOutgoing(directory, plan, reportSize: false);
 
     private string? RenderOutgoing(string directory, PushPlan plan, bool reportSize)

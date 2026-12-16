@@ -57,7 +57,7 @@ public sealed partial class EffectReviewTests
         Assert.NotNull((await service.OperatorHeldReviewAsync(by, request.Id, token)).ExactReview);
 
         pack.ReadDifferentMaterial = true;
-        Assert.Equal("custody-unavailable", Assert.Single(service.OperatorActItems(by).Held).Availability);
+        Assert.Equal("custody-unavailable", Assert.Single(service.OperatorActItems(by, heldCommands: true).Held).Availability);
         Assert.Null((await service.OperatorHeldReviewAsync(by, request.Id, complete: true, token)).ExactReview);
     }
 
@@ -75,14 +75,20 @@ public sealed partial class EffectReviewTests
         RecordEnvelope request = RequestFor(service, stop);
         CancellationToken token = TestContext.Current.CancellationToken;
 
-        OperatorHeldItem list = Assert.Single(service.OperatorActItems(by).Held);
+        using var local = service.ForLocalSocketRequest();
+        OperatorHeldItem list;
+        using (service.ForDeviceRequest(signer.Device, signer.PublicKey))
+            list = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(1, pack.Reads);
         Assert.False(list.LocalPreviewAvailable);
-        Assert.Contains("--review-request", list.Reason, StringComparison.Ordinal);
-        using var local = service.ForLocalSocketRequest();
+        Assert.Contains("exceeds Workbench's preview limit", list.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("--review-request", list.Reason, StringComparison.Ordinal);
+        Assert.Contains("--review-request " + request.Id, list.CompleteReviewCommand, StringComparison.Ordinal);
         Assert.Null((await service.OperatorHeldReviewAsync(by, request.Id, complete: true, token)).ExactReview);
         using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
-        Assert.Null((await service.OperatorHeldReviewAsync(by, request.Id, token)).ExactReview);
+        OperatorActListResponse preview = await service.OperatorHeldReviewAsync(by, request.Id, token);
+        Assert.Null(preview.ExactReview);
+        Assert.Contains("--review-request " + request.Id, preview.Problem?.Message, StringComparison.Ordinal);
         Assert.Equal(2, pack.Reads);
         OperatorHeldReview export = Assert.IsType<OperatorHeldReview>(
             (await service.OperatorHeldReviewAsync(by, request.Id, complete: true, token)).ExactReview);
@@ -97,9 +103,10 @@ public sealed partial class EffectReviewTests
         Assert.Null(oversized.ExactReview);
         Assert.Contains("custody material could not be verified", oversized.Problem?.Message, StringComparison.Ordinal);
         Assert.Equal(4, pack.Reads);
-        OperatorHeldItem unavailable = Assert.Single(service.OperatorActItems(by).Held);
+        OperatorHeldItem unavailable = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, unavailable.Hold);
         Assert.DoesNotContain("--review-request", unavailable.Reason, StringComparison.Ordinal);
+        Assert.Null(unavailable.CompleteReviewCommand);
     }
 
     [Theory]
@@ -118,12 +125,13 @@ public sealed partial class EffectReviewTests
             new PaperbackEdition(estate.Estate.Reference, manuscript)).Operation);
         RecordEnvelope request = RequestFor(service, stop);
 
-        OperatorHeldItem item = Assert.Single(service.OperatorActItems(by).Held);
+        OperatorHeldItem item = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
         Assert.Equal("export-too-large", item.Availability);
         Assert.Contains(stop.Id, item.Reason, StringComparison.Ordinal);
         Assert.Contains("signed export limit", item.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain("--review-request", item.Reason, StringComparison.Ordinal);
+        Assert.Null(item.CompleteReviewCommand);
         Assert.DoesNotContain("operator done", item.Clears, StringComparison.Ordinal);
         Assert.False(string.IsNullOrWhiteSpace(item.Clears));
         Assert.Equal(encodedDocument ? 1 : 0, pack.Reads);

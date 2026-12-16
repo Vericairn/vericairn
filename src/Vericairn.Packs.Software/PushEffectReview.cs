@@ -24,6 +24,14 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
         "Open the held push rendering from the runtime's Mac.");
     private const string MaterialName = "Outgoing commit range and payload";
+    private const string PreparationUnavailable = "The exact outgoing material could not be rendered during preparation.";
+    private const string InspectionUnavailable = "The push adapter could not inspect the exact outgoing material. "
+        + "Check the adapter and registered checkout before preparing the held push again.";
+
+    private sealed record Inspection(IPushAdapter Adapter, PushReviewInspector Read);
+    private volatile Inspection? inspection;
+
+    internal void DeclareInspection(IPushAdapter adapter, PushReviewInspector read) => inspection = new(adapter, read);
 
     public string Action => PushReviewPins.Action;
 
@@ -49,7 +57,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
 
         JsonElement target = operation.Body.GetProperty("target");
         if (Text(target, PushReviewPins.PayloadHash) is not { } hash)
-            return Unavailable("The exact outgoing material could not be rendered during preparation.");
+            return Unavailable(EffectReviewPolicy.PreparationRefusal(operation) ?? PreparationUnavailable);
         if (!ContentHash.IsValid(hash))
             return Unavailable("The stopped push has an invalid custody digest.");
         if (!CompletePins(target))
@@ -77,54 +85,75 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
     public EffectReviewPreparation Prepare(string home, string estate,
         (EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request) input)
     {
-        const string unavailable = "The exact outgoing material could not be rendered during preparation.";
         (EstateService service, EstateService.ChangeConfiguration configuration, ChangesPushRequest request) = input;
-        if (service.Providers.PushAdapter is not { } adapter) return new(null, unavailable);
+        if (inspection is not { } installed || !ReferenceEquals(service.Providers.PushAdapter, installed.Adapter))
+            return new(null, "The registered push adapter has no read-only review capability.");
         try
         {
             string directory = service.ChangeClone(configuration);
             string destination = configuration.Provider.PushRemote(configuration.Destination);
             var bases = PushCoverage.Covering(service.Session.Load(), configuration.Repository.Id,
                 configuration.Destination, request.Branch, configuration.Target);
-            EffectReviewPreparation prepared = PrepareOutgoing(home, estate, adapter, directory, destination, configuration.Target, request, bases);
+            EffectReviewPreparation prepared = PrepareOutgoing(home, estate, installed.Adapter, installed.Read, directory, destination,
+                configuration.Target, request, bases);
             if (prepared.Pins?["targetHead"]?.GetValue<string>() is not { } targetHead) return prepared;
             string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
-            return prepared with { Exposure = ChangeExposure.Instance.Prepare(service, configuration, request.Head,
-                request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
+            try
+            {
+                return prepared with { Exposure = ChangeExposure.Prepare(service, configuration, request.Head,
+                    request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
+            }
+            catch (Exception)
+            {
+                // The pack supplements the exact payload with read-only provider observations during preparation.
+                return new(null, InspectionUnavailable);
+            }
         }
-        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
+        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? PreparationUnavailable); }
         catch (Exception error) when (error is ProviderUncertainException or IOException or UnauthorizedAccessException)
         {
-            return new(null, unavailable);
+            return new(null, PreparationUnavailable);
         }
     }
 
-    private static EffectReviewPreparation PrepareOutgoing(string home, string estate, IPushAdapter adapter, string directory,
-        string endpoint, string target, ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> bases)
+    private static EffectReviewPreparation PrepareOutgoing(string home, string estate, IPushAdapter adapter, PushReviewInspector inspector,
+        string directory, string endpoint, string target, ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> bases)
     {
-        const string unavailable = "The exact outgoing material could not be rendered during preparation.";
+        string destination;
+        bool local;
+        (PushPlan Plan, string? ReceiverIdentity, string Text) inspection;
+        string[] recorded = [.. bases.Select(item => item.Head)];
         try
         {
-            string destination = adapter.ResolveDestination(endpoint);
-            bool local = Path.IsPathFullyQualified(destination);
+            destination = adapter.ResolveDestination(endpoint);
+            local = Path.IsPathFullyQualified(destination);
             if (destination.Any(c => char.IsControl(c) || char.IsSurrogate(c))
                 || !local && !HttpsDestination(destination))
-                return new(null, unavailable);
+                return new(null, PreparationUnavailable);
 
-            string[] recorded = [.. bases.Select(item => item.Head)];
-            if (adapter.InspectOutgoing(directory, destination, request.Branch, target, request.Head,
-                recorded, request.Worktree) is not { } inspection)
-                return new(null, unavailable);
+            if (inspector(directory, destination, request.Branch, target, request.Head,
+                recorded, request.Worktree) is not { } material)
+                return new(null, PreparationUnavailable);
+            inspection = material;
+        }
+        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? InspectionUnavailable); }
+        catch (Exception)
+        {
+            // An adapter failure cannot lose the stop or place its exception text in a signed record.
+            return new(null, InspectionUnavailable);
+        }
 
+        try
+        {
             (PushPlan plan, string? identity, string text) = inspection;
-            if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != target
+            if (plan is null || plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != target
                 || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
                 || plan.RemoteHead is { } topicHead && !Patterns.Commit.IsMatch(topicHead)
                 || string.IsNullOrEmpty(text) || text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
-                return new(null, unavailable);
+                return new(null, PreparationUnavailable);
 
             string? receiver = ReceiverPin(destination, identity);
-            if (local && receiver is null) return new(null, unavailable);
+            if (local && receiver is null) return new(null, PreparationUnavailable);
             string evidence = receiver is null ? "" : $"Receiver identity digest: {receiver}\n";
             string heading = $"Receiving repository: {destination}\n{evidence}\n";
             var encoding = new UTF8Encoding(false, true);
@@ -151,11 +180,9 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             if (!local && receiver is not null) pins[PushReviewPins.ProviderRepository] = receiver;
             return new(pins) { Material = new([], [new(MaterialName, payload, bytes.Length)]) };
         }
-        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
-        catch (Exception error) when (error is ProviderUncertainException or IOException
-            or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return new(null, unavailable);
+            return new(null, PreparationUnavailable);
         }
     }
 

@@ -13,6 +13,7 @@ namespace Vericairn.Cli;
 /// <summary>
 /// From 0.9.4 (OPS-22): writes a request's pinned files, under their names, and its guide into a folder, from the estate's objects, so the
 /// operator can fetch and inspect it from any copy of the estate. It includes the current hold when the runtime reports one.
+/// A held operation can also be fetched by its exact ID for its current reason and next step.
 /// It refuses before writing anything when an object is missing or does not
 /// match its hash, a name is not a plain file name, or a file it would write exists already. It signs and records nothing.
 /// </summary>
@@ -22,9 +23,9 @@ internal sealed class OperatorFetchCommand : Command
     internal const string GuideName = "guide.md";
 
     public OperatorFetchCommand(CommandContext context)
-        : base("fetch", "Write a request's pinned files, under their names, and its guide (guide.md) into a folder, read from the estate's objects and checked against their hashes. Refuses, writing nothing, when an object is missing, a name is not a plain file name or a file exists already. Records nothing.")
+        : base("fetch", "Write a request's pinned files and guide (guide.md), or a held operation's guide, into a folder. Refuses, writing nothing, when an object is missing, a name is not a plain file name or a file exists already. Records nothing.")
     {
-        var id = new Argument<string>("request") { Description = "The current revision of the operator request." };
+        var id = new Argument<string>("request") { Description = "The current operator request or exact held operation ID." };
         var to = new Option<string>("--to") { Required = true, Description = "The folder to write into; created when missing. Existing files are never replaced." };
         Arguments.Add(id);
         Options.Add(to);
@@ -32,10 +33,10 @@ internal sealed class OperatorFetchCommand : Command
         {
             bool json = parse.GetValue(context.JsonOption);
             RecordResponse? response = api.Record(parse.GetValue(id)!);
+            if (response?.Type == "operation")
+                return WriteHeldGuide(response.Id, response.Hash, ExposureItem(api.Status().Json, response.Id, response.Hash));
             if (response is null || response.Type != "operator-request")
-                return Refuse("No operator request has that id; nothing was written.");
-            if (!response.Current)
-                return Refuse($"Request revision {response.Id} is superseded; fetch its current revision, which vericairn operator list shows. Nothing was written.");
+                return Refuse("No operator request or held operation has that ID. Nothing was written.");
             var findings = new FindingList();
             // The envelope as the record's file holds it, in canonical form; its signatures and hash are the runtime's to have checked.
             if (RecordParser.Parse(Records.Canonical.CanonicalJson.SerializePrettyUtf8(response.Envelope), response.Path, findings) is not RecordEnvelope request
@@ -48,7 +49,11 @@ internal sealed class OperatorFetchCommand : Command
                 JsonElement hold = QueueItem(queue, "pendingEffects", operation.Id, operationHash);
                 if (Text(hold, "availability") == "request-audience-unavailable")
                     return Refuse(string.Join('\n', new[] { Text(hold, "reason"), Text(hold, "nextStep") }.OfType<string>()));
+                if (hold.ValueKind == JsonValueKind.Object)
+                    return WriteHeldGuide(operation.Id, operationHash, hold);
             }
+            if (!response.Current)
+                return Refuse($"Request revision {response.Id} is superseded. Fetch its current revision, which vericairn operator list shows. Nothing was written.");
 
             var files = new List<(string Name, string Hash, byte[] Bytes)>();
             var problems = new List<string>();
@@ -110,6 +115,25 @@ internal sealed class OperatorFetchCommand : Command
 
             return CommandContext.Clean;
 
+            int WriteHeldGuide(string operationId, string hash, JsonElement hold)
+            {
+                if (Text(hold, "reason") is not { Length: > 0 } reason)
+                    return Refuse("The exact operation has no current held guide. Nothing was written.");
+                string destination = Path.GetFullPath(parse.GetValue(to)!);
+                string guidePath = Path.Combine(destination, GuideName);
+                if (File.Exists(guidePath) || Directory.Exists(guidePath))
+                    return Refuse($"Nothing was written. {GuideName} already exists in the folder.");
+                string guidance = Text(hold, "nextStep") is { Length: > 0 } next ? $"\n{next}\n" : "";
+                Directory.CreateDirectory(destination);
+                Write(guidePath, System.Text.Encoding.UTF8.GetBytes($"# Held operation\n\nOperation {operationId} at {hash}.\n\n{reason}\n{guidance}"));
+                if (json)
+                    context.Output.WriteLine(JsonSerializer.Serialize(new { operation = operationId, hash, guide = GuideName, files = Array.Empty<string>() },
+                        ProtocolJson.Options));
+                else
+                    context.Output.WriteLine($"Wrote {GuideName} for held operation {operationId}.");
+                return CommandContext.Clean;
+            }
+
             int Refuse(string message)
             {
                 if (json) context.Output.WriteLine(JsonSerializer.Serialize(new { problem = new Problem("refused", message, []) }, ProtocolJson.Options));
@@ -133,6 +157,12 @@ internal sealed class OperatorFetchCommand : Command
         queue.ValueKind == JsonValueKind.Object && queue.TryGetProperty(bucket, out JsonElement items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().FirstOrDefault(item => item.ValueKind == JsonValueKind.Object
                 && Text(item, "revision") == id && Text(item, "hash") == hash)
+            : default;
+
+    private static JsonElement ExposureItem(JsonElement status, string id, string hash) =>
+        status.ValueKind == JsonValueKind.Object && status.TryGetProperty("exposureStops", out JsonElement stops) && stops.ValueKind == JsonValueKind.Array
+            ? stops.EnumerateArray().FirstOrDefault(stop => stop.ValueKind == JsonValueKind.Object
+                && stop.TryGetProperty("operation", out JsonElement operation) && Text(operation, "id") == id && Text(operation, "hash") == hash)
             : default;
 
     private static string? Text(JsonElement element, string name) =>

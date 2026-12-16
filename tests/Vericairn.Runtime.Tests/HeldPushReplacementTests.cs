@@ -2,10 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
-using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -16,6 +16,80 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class HeldPushReplacementTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACheckedRetryRepairsOnlyTheCurrentOperationAfterTheRequestWriteWasInterrupted(bool replacing)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Grant();
+        string by = fixture.Estate.BuilderId;
+        var issuer = fixture.Estate.AdmitFileSigner();
+        fixture.Estate.AdmitFileSigner(by, issuer);
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        ChangesPushRequest push = fixture.Push with { By = by };
+        if (replacing)
+        {
+            Assert.NotNull(fixture.Service.ChangesPush(push).Operation);
+            fixture.Adapter.Outgoing = $"commit {Head}\nThe replacement has a different retained patch.\n";
+        }
+
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "operator-request"))
+                throw new IOException("The operator request write was interrupted.");
+        };
+        RecordWritten pinned = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        EstateModel interrupted = fixture.Service.Session.Load();
+        RecordEnvelope original = interrupted.ById[pinned.Id];
+        string? material = RunExposure.Text(original.Body.GetProperty("target"), EffectReviewPolicy.MaterialHashField);
+        Assert.NotNull(material);
+        Assert.Empty(interrupted.About(original.Id, "operator-request"));
+        int inspections = fixture.Adapter.Inspections;
+
+        using var retry = EstateService.Open(fixture.Service.Root);
+        retry.Providers = fixture.Service.Providers;
+        retry.KeyStores = fixture.Service.KeyStores;
+        Assert.Equal(pinned, retry.ChangesPush(push).Operation);
+        EstateModel repaired = retry.Session.Load();
+        RecordEnvelope request = Assert.Single(repaired.About(original.Id, "operator-request"));
+        Assert.Equal(original.Reference, request.Subject);
+        Assert.Equal(material, RunExposure.Text(repaired.ById[pinned.Id].Body.GetProperty("target"), EffectReviewPolicy.MaterialHashField));
+        Assert.Equal(replacing ? 2 : 1, repaired.OfType("operation").Count(operation => operation.Supersedes is null));
+        Assert.Equal(inspections, fixture.Adapter.Inspections);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    [Fact]
+    public async Task TheCurrentOperatorCanCancelWhenTheOriginalProducerHasLostAuthority()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        string by = fixture.RotateOperator();
+        fixture.EndRepositoryWriteAuthority();
+        ChangeResponse refused = fixture.Service.ChangesPush(fixture.Push);
+        Assert.False(refused.Ok);
+        Assert.Contains("repository-write authority", refused.Message, StringComparison.Ordinal);
+
+        using var signer = fixture.DesktopSigner();
+        using var local = fixture.Service.ForLocalSocketRequest();
+        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        string command = $"vericairn changes observe --operation {fixture.Operation.Id} --by {by} --cancel <reason>";
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal(fixture.Operation.Id, held.Subject.Id);
+        Assert.Equal("command", held.NextStepKind);
+        Assert.Equal(command, held.Clears);
+        Assert.DoesNotContain(fixture.Request.Id, fixture.Service.Status().Json.GetRawText(), StringComparison.Ordinal);
+        OperatorActListResponse preview = await fixture.Service.OperatorHeldReviewAsync(by, fixture.Request.Id, TestContext.Current.CancellationToken);
+        Assert.NotNull(preview.Problem);
+        Assert.Null(preview.ExactReview);
+
+        ChangeResponse canceled = fixture.Service.ChangesObserve(new(fixture.Operation.Id, by, "The request's author no longer has authority."));
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Equal("canceled", canceled.Status);
+        Assert.Empty(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
     [Theory]
     [InlineData("canceled", "canceled")]
     [InlineData("replacement", "not-started")]
@@ -125,7 +199,6 @@ public sealed class HeldPushReplacementTests
         if (!installedPack)
         {
             service.Providers = new ProviderRegistry();
-            SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
         }
 
         ChangeResponse observed = service.ChangesObserve(new(legacy.Id, by));
@@ -135,7 +208,8 @@ public sealed class HeldPushReplacementTests
         Assert.False(canceled.Ok);
         Assert.Equal("uncertain", canceled.Status);
         Assert.Equal(OperatorHeldItem.EffectReconcile,
-            Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id).Hold);
+            Assert.Single(service.OperatorActItems(by, heldCommands: true).Held,
+                item => item.Subject.Id == (installedPack ? request.Id : legacy.Id)).Hold);
         if (installedPack)
         {
             ChangeResponse retried = service.ChangesPush(fixture.Push);
@@ -182,7 +256,7 @@ public sealed class HeldPushReplacementTests
         Assert.Equal(legacy.ComputedHash, pins.GetProperty("effectPredecessorHash").GetString());
         Assert.Equal(prior.Latest(attempt).Reference, model.Latest(attempt).Reference);
         RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject == current.Reference);
-        Assert.DoesNotContain(service.OperatorActItems(by).Held, item => model.ById[item.Subject.Id].Subject == legacy.Reference);
+        Assert.DoesNotContain(service.OperatorActItems(by, heldCommands: true).Held, item => model.ById[item.Subject.Id].Subject == legacy.Reference);
         using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null);
         using var local = service.ForLocalSocketRequest();
         using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
@@ -232,7 +306,7 @@ public sealed class HeldPushReplacementTests
         RecordWritten first = Assert.IsType<RecordWritten>(held.Operation);
         Assert.NotEqual(canceled.Id, first.Id);
         RecordEnvelope firstRequest = RequestFor(first);
-        OperatorHeldItem firstItem = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == firstRequest.Id);
+        OperatorHeldItem firstItem = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == firstRequest.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, firstItem.Hold);
         using var signer = new WritePresenceSigner(fixture.Estate, service, "desktop", charterPresence: null);
         Assert.Contains("Exact test push payload.", (await Preview(firstRequest)).Rendering.GetRawText(), StringComparison.Ordinal);
@@ -248,7 +322,7 @@ public sealed class HeldPushReplacementTests
         RecordWritten second = Assert.IsType<RecordWritten>(retried.Operation);
         Assert.NotEqual(first.Id, second.Id);
         RecordEnvelope secondRequest = RequestFor(second);
-        Assert.DoesNotContain(service.OperatorActItems(by).Held, item => item.Subject.Id == firstRequest.Id);
+        Assert.DoesNotContain(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == firstRequest.Id);
         Assert.Contains("Refreshed material after settlement.", (await Preview(secondRequest)).Rendering.GetRawText(), StringComparison.Ordinal);
         EstateModel model = service.Session.Load();
         var secondPins = model.ById[second.Id].Body.GetProperty("target");
@@ -305,7 +379,7 @@ public sealed class HeldPushReplacementTests
         Assert.False(service.ChangesPush(push).Ok);
         Assert.Equal(1, interrupted);
         service.BeforeValidatingRecords = null;
-        OperatorHeldItem invalidated = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == originalRequest.Id);
+        OperatorHeldItem invalidated = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == originalRequest.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, invalidated.Hold);
         Assert.Contains("invalidated", invalidated.Reason, StringComparison.Ordinal);
         Assert.Null((await Preview(originalRequest)).ExactReview);
@@ -324,7 +398,7 @@ public sealed class HeldPushReplacementTests
         Assert.Equal(replacement.Hash, preview.Effect.Hash);
         Assert.Contains("Replacement push material.", preview.Rendering.GetRawText(), StringComparison.Ordinal);
         Assert.DoesNotContain("Exact test push payload.", preview.Rendering.GetRawText(), StringComparison.Ordinal);
-        Assert.DoesNotContain(service.OperatorActItems(by).Held, item => item.Subject.Id == originalRequest.Id);
+        Assert.DoesNotContain(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == originalRequest.Id);
         Assert.Null((await Preview(originalRequest)).ExactReview);
 
         EstateModel model = service.Session.Load();

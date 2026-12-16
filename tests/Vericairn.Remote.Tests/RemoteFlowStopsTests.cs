@@ -179,7 +179,8 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
             Assert.Contains(card.Reason!, card.Detail, StringComparison.Ordinal);
             Assert.Equal("held", card.State);
             Assert.Equal("guidance", card.NextStepKind);
-            Assert.Equal("Reconcile the original operation before preparing another effect.", card.NextStep);
+            Assert.StartsWith("Reconcile the original operation before preparing another effect.", card.NextStep, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.NextStep, StringComparison.Ordinal);
             Assert.Contains(card.NextStep!, card.Detail, StringComparison.Ordinal);
             Assert.Equal(0, connections.SignedWrites);
             return true;

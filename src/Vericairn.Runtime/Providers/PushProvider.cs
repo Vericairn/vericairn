@@ -106,19 +106,6 @@ public interface IPushAdapter
     string? Observe(string directory, string remote, string branch);
 
     /// <summary>
-    /// Inspects a held push's exact outgoing material without preparing a dispatch, transferring objects or changing any ref.
-    /// Returns null if the adapter cannot provide that evidence.
-    /// </summary>
-    (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target, string head,
-        IReadOnlyList<string> recorded, string? worktree) => null;
-
-    /// <summary>
-    /// Renders the complete ordered outgoing commits and their payload for a prepared push, excluding ancestry already held by
-    /// its observed target and topic heads. Returns null if the exact material cannot be rendered for operator review.
-    /// </summary>
-    string? RenderOutgoing(string directory, PushPlan plan) => null;
-
-    /// <summary>
     /// The text the plan's commits would publish: their messages and the lines they add. Null when the adapter cannot read it,
     /// which refuses a push while a disclosure hold is in force.
     /// </summary>

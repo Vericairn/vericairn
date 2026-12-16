@@ -27,6 +27,26 @@ public sealed partial class EffectReviewTests
     }
 
     [Theory]
+    [InlineData("InspectOutgoing")]
+    [InlineData("RenderOutgoing")]
+    [InlineData("StoreOpening")]
+    [InlineData("ReadOpening")]
+    public void RuntimeDoesNotOwnSoftwareReviewAndCompatibilityContracts(string member)
+    {
+        var interfaces = typeof(ProviderRegistry).Assembly.GetTypes().Where(type => type.IsInterface);
+        Assert.DoesNotContain(interfaces.SelectMany(type => type.GetMethods()), method => method.Name == member);
+    }
+
+    [Fact]
+    public void RuntimeHasNoCompatibilityInterfaceForReadingBranchAndTargetTips()
+    {
+        var interfaces = typeof(ProviderRegistry).Assembly.GetTypes().Where(type => type.IsInterface);
+        Assert.DoesNotContain(interfaces.SelectMany(type => type.GetMethods()), method =>
+            method.GetParameters().Select(parameter => parameter.Name).TakeLast(3)
+                .SequenceEqual(["branch", "targetHead", "remoteHead"]));
+    }
+
+    [Theory]
     [InlineData("contentHash", false)]
     [InlineData("operatorRecord", true)]
     public void ABookTargetUsesOnlyItsDeclaredReviewPins(string field, bool registeredPack)

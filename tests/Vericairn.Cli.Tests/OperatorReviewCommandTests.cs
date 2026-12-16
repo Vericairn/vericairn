@@ -25,6 +25,11 @@ public sealed class OperatorReviewCommandTests
         Assert.Empty(unsigned.Out);
 
         using IDisposable signed = stop.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        CliHarness.Outcome listed = CliHarness.RunWithApi(stop.Service, null,
+            "--estate", stop.Service.Root, "operator", "act", "--ready", "--by", stop.Resume.By);
+        Assert.True(listed.Code == 0, listed.Err);
+        Assert.Contains($"vericairn operator act --review-request {stop.Request.Id} --device <device-id> --by {stop.Resume.By}",
+            listed.Out, StringComparison.Ordinal);
         CliHarness.Outcome canonical = CliHarness.RunWithApi(stop.Service, null, command);
         Assert.True(canonical.Code == 0, canonical.Err);
         byte[] bytes = Encoding.UTF8.GetBytes(canonical.Out);

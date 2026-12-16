@@ -15,21 +15,29 @@ namespace Vericairn.Workbench;
 public sealed class OperatorEffectStopRow(OperatorHeldItem item) : Observable
 {
     private string? previewRestriction;
+    private bool commandsCurrent = true;
 
     /// <summary>The runtime's disposition of the stopped effect.</summary>
     public OperatorHeldItem Item { get; } = item;
 
     /// <summary>Whether the exact review is available from this connection.</summary>
-    public bool CanOpen => Item.LocalPreviewAvailable == true && previewRestriction is null;
+    public bool CanOpen => commandsCurrent && Item.LocalPreviewAvailable == true && previewRestriction is null;
 
     /// <summary>The exact subject and next step for the held effect.</summary>
     public string Label => CutRenderingJson.EscapeInvisibleCharacters(
-        $"{Item.Title}\n{(Item.SubjectType == "operation" ? "Operation" : "Request")} {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{Item.Clears}"
-        + (Item.LocalPreviewAvailable == true && previewRestriction is not null ? "\n" + previewRestriction : ""));
+        $"{Item.Title}\n{(Item.SubjectType == "operation" ? "Operation" : "Request")} {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{NextStep}"
+        + (commandsCurrent && Item.CompleteReviewCommand is { } reviewCommand ? "\n" + reviewCommand : "")
+        + (commandsCurrent && Item.LocalPreviewAvailable == true && previewRestriction is not null ? "\n" + previewRestriction : ""));
 
-    internal void SetPreviewRestriction(string? restriction)
+    private string NextStep => commandsCurrent || Item.NextStepKind == "guidance" ? Item.Clears
+        : "Refresh Operator act for the current held-change commands.";
+
+    internal void SetPreviewRestriction(string? restriction) => SetAccess(commandsCurrent, restriction);
+
+    internal void SetAccess(bool fresh, string? restriction)
     {
-        if (previewRestriction == restriction) return;
+        if (commandsCurrent == fresh && previewRestriction == restriction) return;
+        commandsCurrent = fresh;
         previewRestriction = restriction;
         Raise(nameof(CanOpen));
         Raise(nameof(Label));
@@ -77,7 +85,8 @@ public sealed class OperatorActRow : Observable
 /// reason, reviews the act as it will be signed and confirms it; the runtime then signs the rest on the operator's own device under one
 /// presence session whose announced list names each record, and signs nothing outside the list. A changed item refuses the whole act.
 /// </summary>
-public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> author, Func<string?, string?> previewRestriction) : Document("Operator act", "operator-act")
+public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> author, Func<string?, string?> previewRestriction,
+    Func<string?>? signingDevice = null) : Document("Operator act", "operator-act")
 {
     private string? by;
     private string stake = "low";
@@ -88,6 +97,10 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
 
     /// <summary>The ready items and the choices made for them.</summary>
     public ObservableCollection<OperatorActRow> Rows { get; } = [];
+
+    private (IEstateApi? Api, string? Author, string? Device) heldContext;
+    private int heldAccessVersion;
+    private bool heldCommandsCurrent;
 
     /// <summary>Stopped effects and the next steps their runtime supports.</summary>
     public ObservableCollection<OperatorEffectStopRow> EffectStops { get; } = [];
@@ -141,10 +154,13 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
         UnfinishedActionStatus = string.Empty;
+        InvalidateHeldCommands();
         await ReadAsync(async estate =>
         {
-            OperatorActListResponse listing = await estate.OperatorActItemsAsync(author(), cancellationToken).ConfigureAwait(true);
-            Show(listing);
+            var queried = (Api: estate, Author: author(), Device: signingDevice?.Invoke());
+            int version = heldAccessVersion;
+            OperatorActListResponse listing = await estate.OperatorActItemsAsync(queried.Author, heldCommands: true, cancellationToken).ConfigureAwait(true);
+            Show(listing, queried, version);
             Note = !listing.Ok ? listing.Problem!.Code + ": " + listing.Problem.Message
                 : Rows.Count == 0 ? "No operator item is ready." : "Unselect any item to leave it waiting, or dismiss a request with your reason; review the act, confirm it, then sign.";
 
@@ -177,6 +193,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
             return;
         }
 
+        InvalidateHeldCommands();
         OperatorActChoice[] choices = [.. Rows.Select(r => r.Item.Choose(r.Choice, r.Choice == "dismiss" ? r.Reason.Trim() : null))];
         await ReadAsync(async estate =>
         {
@@ -185,14 +202,17 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
             foreach (OperatorActReceipt receipt in response.Written)
                 outcome.Append(outcome.Length == 0 ? string.Empty : "\n").Append(receipt.Choice == "dismiss" ? "Dismissed " : "Signed ").Append(receipt.Item).Append(" as ").Append(receipt.Record.Id).Append(" at ").Append(receipt.Record.Hash);
             if (response.Problem is { } problem) outcome.Append(outcome.Length == 0 ? string.Empty : "\n").Append(problem.Code).Append(": ").Append(problem.Message);
-            OperatorActListResponse after = await estate.OperatorActItemsAsync(actor, cancellationToken).ConfigureAwait(true);
-            Show(after);
+            var queried = (Api: estate, Author: (string?)actor, Device: signingDevice?.Invoke());
+            int version = heldAccessVersion;
+            OperatorActListResponse after = await estate.OperatorActItemsAsync(actor, heldCommands: true, cancellationToken).ConfigureAwait(true);
+            Show(after, queried, version);
             Note = outcome.ToString();
         }).ConfigureAwait(true);
     }
 
-    private void Show(OperatorActListResponse listing)
+    private void Show(OperatorActListResponse listing, (IEstateApi? Api, string? Author, string? Device) queried, int version)
     {
+        heldCommandsCurrent = listing.Ok && version == heldAccessVersion && queried == ViewContext();
         Rows.Clear();
         EffectStops.Clear();
         By = listing.By;
@@ -203,7 +223,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
         foreach (OperatorHeldItem item in stops)
         {
             var row = new OperatorEffectStopRow(item);
-            row.SetPreviewRestriction(restriction);
+            row.SetAccess(heldCommandsCurrent, restriction);
             EffectStops.Add(row);
         }
         Changed();
@@ -211,9 +231,24 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
 
     internal void RefreshEffectPreviewAccess()
     {
-        if (!EffectStops.Any(stop => stop.Item.LocalPreviewAvailable == true)) return;
-        string? restriction = previewRestriction(By);
-        foreach (OperatorEffectStopRow stop in EffectStops) stop.SetPreviewRestriction(restriction);
+        if (heldContext != ViewContext()) InvalidateHeldCommands();
+        else ApplyHeldAccess();
+    }
+
+    private (IEstateApi? Api, string? Author, string? Device) ViewContext() => (api(), author(), signingDevice?.Invoke());
+
+    private void InvalidateHeldCommands()
+    {
+        heldContext = ViewContext();
+        heldAccessVersion++;
+        heldCommandsCurrent = false;
+        ApplyHeldAccess();
+    }
+
+    private void ApplyHeldAccess()
+    {
+        string? restriction = heldCommandsCurrent && EffectStops.Any(stop => stop.Item.LocalPreviewAvailable == true) ? previewRestriction(By) : null;
+        foreach (OperatorEffectStopRow stop in EffectStops) stop.SetAccess(heldCommandsCurrent, restriction);
     }
 
     private void Changed()

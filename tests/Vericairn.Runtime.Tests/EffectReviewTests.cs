@@ -59,13 +59,13 @@ public sealed partial class EffectReviewTests
         using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
         string by = estate.OperatorId;
         CancellationToken token = TestContext.Current.CancellationToken;
-        OperatorHeldItem unavailable = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+        OperatorHeldItem unavailable = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, unavailable.Hold);
         Assert.Empty(unavailable.Clears);
 
         provider.Disposition = new("Paperback edition", "Publish the approved edition.", "Cancel the prepared edition.");
         Assert.Equal(OperatorHeldItem.EffectReview,
-            Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id).Hold);
+            Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id).Hold);
         using (service.ForLocalSocketRequest())
         using (service.ForDeviceRequest(signer.Device, signer.PublicKey))
         {
@@ -79,7 +79,7 @@ public sealed partial class EffectReviewTests
         dispatched["status"] = "dispatched";
         dispatched["dispatchedAt"] = RecordParser.FormatTimestamp(estate.Clock);
         estate.Add("operation", by, dispatched.ToJsonString(), operation.Subject, operation.Id);
-        OperatorHeldItem unsettled = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+        OperatorHeldItem unsettled = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectReconcile, unsettled.Hold);
         Assert.Equal(reconcile, unsettled.Clears);
         Assert.Null(unsettled.LocalPreviewAvailable);
@@ -188,7 +188,7 @@ public sealed partial class EffectReviewTests
         Assert.NotEqual(approval?.Reference, replacementApproval.Reference);
 
         OperatorHeldItem Held(EstateService service, RecordEnvelope request) =>
-            Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+            Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
 
         async Task<OperatorActListResponse> Preview(EstateService service, RecordEnvelope request)
         {
@@ -221,7 +221,7 @@ public sealed partial class EffectReviewTests
         OperatorActListResponse preview = await service.OperatorHeldReviewAsync(estate.OperatorId, request.Id,
             TestContext.Current.CancellationToken);
         Assert.Null(preview.ExactReview);
-        OperatorHeldItem held = Assert.Single(service.OperatorActItems(estate.OperatorId).Held, item => item.Subject.Id == request.Id);
+        OperatorHeldItem held = Assert.Single(service.OperatorActItems(estate.OperatorId, heldCommands: true).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, held.Hold);
         Assert.Contains(reason, held.Reason, StringComparison.Ordinal);
         WriteOutcome close = service.OperatorRequestDone(request.Id, new(estate.OperatorId, Expected: request.ComputedHash));

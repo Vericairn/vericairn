@@ -35,6 +35,12 @@ public sealed partial class EstateService
         EffectStopIdentity.Latest(model, EffectBaseIdentity(model, operation), operation,
             candidate => LegacyEffectBase(model, candidate));
 
+    private ChangeResponse RepairAndDescribeHeldEffect(RecordEnvelope operation, string by)
+    {
+        RepairExactCurrentEffectRequest(operation, by, model => RequireChangeAuthority(model, by));
+        return HeldChangeResponse(session.Load(), operation);
+    }
+
     // Checked entry points using this policy have no dispatch callback.
     private ChangeResponse HoldCheckedChange<TRequest>(string product, string? repository, string by, string action,
         string branch, string head, string? reconciliation, Func<ChangeConfiguration, TRequest> source)
@@ -80,7 +86,7 @@ public sealed partial class EstateService
                         return ChangeExposureStop(replacing);
                     if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !DispositionOf(model, replacing).Replaceable
                         || !OperatorRequestType.StopRequestRoots(model, replacing).Any(model.Counts))
-                        return HeldChangeResponse(model, replacing);
+                        return RepairAndDescribeHeldEffect(replacing, by);
                 }
                 else
                 {
@@ -90,7 +96,7 @@ public sealed partial class EstateService
                     if (UnresolvedChange(model, configuration, action, branch, identity) is { } unresolved)
                     {
                         RecordEnvelope root = model.ById[model.Chain(unresolved)[0]];
-                        return OutwardExposure.IsStop(root) ? HeldChangeResponse(model, root)
+                        return OutwardExposure.IsStop(root) ? RepairAndDescribeHeldEffect(root, by)
                             : ChangePriorRefusal(unresolved, "An earlier head of this change has an unresolved effect; reconcile that original identity first.");
                     }
                     if (prior is not null) configuration = ChangeConfigurationForOperation(model, prior);

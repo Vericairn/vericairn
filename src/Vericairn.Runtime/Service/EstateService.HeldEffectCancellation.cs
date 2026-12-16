@@ -3,6 +3,8 @@
 
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
@@ -10,10 +12,21 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private (string? Command, string? Wait) HeldEffectCancellation(EstateModel model, string by, string? command, string? recovery = null)
+    private string? EffectCancellationProblem(EstateModel model, RecordEnvelope stop, string by, EffectDisposition disposition)
+    {
+        if (Providers.UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
+        if (!disposition.Cancellable) return disposition.Reason;
+        IEffectReviewProvider? declaration = Providers.DeclaredEffectReview(stop);
+        if (declaration is null && RequiresEffectReview(stop))
+            return "Restore the Domain Pack's verified cancellation policy before canceling this held effect.";
+        return declaration?.CancellationProblem(model, stop) ?? declaration?.DescribeStop(model, stop, by)?.CancellationProblem;
+    }
+
+    private (string? Command, string? Wait) HeldEffectCancellation(EstateModel model, RecordEnvelope stop,
+        string by, EffectDisposition state, string? command)
     {
         if (string.IsNullOrWhiteSpace(command)) return (null, null);
-        if (recovery is not null) return (null, recovery);
+        if (EffectCancellationProblem(model, stop, by, state) is { } recovery) return (null, recovery);
         if (CloseModelProblem(model) is not null)
             return (null, "Resolve the estate's record errors before canceling the held effect.");
 

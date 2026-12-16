@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
@@ -22,67 +23,11 @@ namespace Vericairn.Remote.Tests;
 /// </summary>
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task AStandalonePushShowsItsHoldAndDesktopRouteWithoutAChoiceToSign(bool reviewAvailable, bool localPreviewAvailable)
-    {
-        using TestEstate estate = RemoteFixtures.Seeded(3);
-        string request = Ulid.NewUlid().Value;
-        string operation = Ulid.NewUlid().Value;
-        string hash = "sha256:" + new string('a', 64);
-        string reason = reviewAvailable
-            ? localPreviewAvailable ? " is ready to review." : " exceeds Workbench's preview limit."
-            : " has exact material missing from custody.";
-        var held = new OperatorHeldItem("request:" + request, "effect-stop", null, "Push to Example/widget (work/topic)", "operator-request",
-            new(request, hash), reviewAvailable ? "effect-review" : "effect-unavailable",
-            "Operation " + operation + reason,
-            reviewAvailable ? "vericairn --embedded operator done " + request : "vericairn changes observe --cancel <reason>", [])
-        { LocalPreviewAvailable = localPreviewAvailable };
-        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
-        await fixture.UiAsync(async () =>
-        {
-            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            model.SelectedArea = RemoteViewModel.AttentionArea;
-            (Window window, RemoteView view) = RemoteFixtures.Show(model);
-            try
-            {
-                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
-                await model.ReadActCommand.ExecuteAsync();
-                RemotePhoneLayoutTests.Settle(window);
-
-                ItemsControl stops = Assert.Single(view.GetVisualDescendants().OfType<ItemsControl>(),
-                    control => AutomationProperties.GetName(control) == "Held effects");
-                SelectableTextBlock card = Assert.Single(stops.GetVisualDescendants().OfType<SelectableTextBlock>());
-                Assert.True(card.IsEffectivelyVisible);
-                Assert.Contains(operation, card.Text, StringComparison.Ordinal);
-                Assert.Contains(held.Title, card.Text, StringComparison.Ordinal);
-                if (localPreviewAvailable)
-                    Assert.Contains("open the exact effect review in Workbench's Operator act", card.Text, StringComparison.Ordinal);
-                else
-                {
-                    Assert.Contains(reviewAvailable ? "exceeds Workbench's preview limit" : "missing from custody", card.Text, StringComparison.Ordinal);
-                    Assert.DoesNotContain("open the exact effect review", card.Text, StringComparison.Ordinal);
-                }
-                Assert.Contains(held.Clears, card.Text, StringComparison.Ordinal);
-                Assert.Empty(model.ActChoices);
-                Assert.False(model.SignActCommand.CanExecute(null));
-                Assert.Equal(0, connections.PreparedCalls);
-                Assert.Equal(0, connections.SignedWrites);
-            }
-            finally { window.Close(); }
-            return true;
-        });
-    }
-
     [Fact]
-    public async Task ReadyItemErrorsLeaveVerifiedHeldEffectsVisibleAfterClearingTheReviewedAct()
+    public async Task ReadyItemErrorsClearTheReviewedAct()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
         Ask(estate, "Read the draft?", "Read it.");
-        const string guidance = "Resolve the estate's record errors and refresh the held items.";
-        OperatorHeldItem held = Reconciliation("The original effect needs reconciliation.", guidance) with { NextStepKind = "guidance" };
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
         await fixture.UiAsync(async () =>
         {
@@ -92,16 +37,12 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             model.ActReviewed = true;
             connections.RewriteActListing = list => list with
             {
-                Problem = new("rejected", "The estate has record errors.", []), Held = [held],
+                Problem = new("rejected", "The estate has record errors.", []),
             };
 
             await model.ReadActCommand.ExecuteAsync();
 
             Assert.Contains("The estate has record errors.", model.ReadActMessage, StringComparison.Ordinal);
-            string status = Assert.Single(model.ActEffectStops);
-            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
-            Assert.Contains(guidance, status, StringComparison.Ordinal);
-            Assert.DoesNotContain("On the runtime's Mac, run", status, StringComparison.Ordinal);
             Assert.Empty(model.ActChoices);
             Assert.False(model.ActReviewed);
             Assert.False(model.SignActCommand.CanExecute(null));
@@ -132,126 +73,98 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             await model.ReadActCommand.ExecuteAsync();
-            string card = Assert.Single(model.ActEffectStops);
-            Assert.Contains(operation.ComputedHash, card, StringComparison.Ordinal);
-            Assert.Contains("Reconcile the original operation's record lineage", card, StringComparison.Ordinal);
-            Assert.DoesNotContain("open the exact effect review", card, StringComparison.Ordinal);
+            var card = Assert.Single(model.ExposureStops);
+            Assert.Contains(operation.ComputedHash, card.Detail, StringComparison.Ordinal);
+            Assert.Contains("lineage", card.Detail, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("open the exact effect review", card.Detail, StringComparison.Ordinal);
             Assert.Empty(model.ActChoices);
             Assert.False(model.SignActCommand.CanExecute(null));
             Assert.Equal(0, connections.SignedWrites);
-            return true;
-        });
-    }
-
-    [Fact]
-    public async Task ARenderedHoldOffersTheDesktopPreviewWithoutAnApprovalCommand()
-    {
-        using TestEstate estate = RemoteFixtures.Seeded(3);
-        string request = Ulid.NewUlid().Value;
-        string hash = "sha256:" + new string('a', 64);
-        var held = new OperatorHeldItem("request:" + request, OperatorHeldItem.EffectStop, null, "Push to Example/widget", "operator-request",
-            new(request, hash), OperatorHeldItem.EffectUnavailable, "The exact rendering is available. The push stays held.", "", [])
-            { LocalPreviewAvailable = true };
-        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
-        await fixture.UiAsync(async () =>
-        {
-            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            await model.ReadActCommand.ExecuteAsync();
-
-            string status = Assert.Single(model.ActEffectStops);
-            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
-            Assert.Contains("open the exact effect review in Workbench's Operator act", status, StringComparison.Ordinal);
-            Assert.DoesNotContain("operator done", status, StringComparison.Ordinal);
-            Assert.Empty(model.ActChoices);
-            Assert.False(model.SignActCommand.CanExecute(null));
             return true;
         });
     }
 
     [Theory]
-    [InlineData("Use the addressed operator's admitted signing session to cancel the held effect, or leave it waiting.")]
-    [InlineData("Reconcile the open reading run before canceling the held effect from this signing session.")]
-    public async Task HeldEffectGuidanceIsDisplayedAsText(string guidance)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryRefreshShowsOnlyCurrentHeldStatusAfterCancellationOrReplacement(bool replaced)
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
-        OperatorHeldItem held = Reconciliation("The exact effect remains held.", guidance) with { NextStepKind = "guidance" };
-        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
-        await fixture.UiAsync(async () =>
+        var previous = new AttentionReference("operation", Ulid.NewUlid().Value, "sha256:" + new string('a', 64));
+        var replacement = new AttentionReference("operation", Ulid.NewUlid().Value, "sha256:" + new string('b', 64));
+        var request = new AttentionReference("operator-request", Ulid.NewUlid().Value, "sha256:" + new string('c', 64));
+        const string previousReason = "The original outgoing material is held.";
+        const string replacementReason = "The replacement's material needs a new review.";
+        const string previousCommand = "vericairn changes observe --cancel earlier";
+        const string replacementCommand = "vericairn changes observe --cancel replacement";
+        var oldActItem = new OperatorHeldItem("request:" + request.Id, OperatorHeldItem.EffectStop, null, "Held change",
+            request.Type, new(request.Id, request.Hash!), OperatorHeldItem.EffectUnavailable, previousReason, previousCommand, [])
+            { NextStepKind = "command", LocalPreviewAvailable = true };
+
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [oldActItem] } };
+        bool refreshed = false;
+        connections.RewriteStatus = status =>
         {
-            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            await model.ReadActCommand.ExecuteAsync();
-
-            string status = Assert.Single(model.ActEffectStops);
-            Assert.Contains(guidance, status, StringComparison.Ordinal);
-            Assert.DoesNotContain("run\n" + guidance, status, StringComparison.Ordinal);
-            Assert.Empty(model.ActChoices);
-            return true;
-        });
-    }
-
-    [Fact]
-    public async Task AReconciliationWithoutAnApplicableCommandShowsOnlyItsReason()
-    {
-        using TestEstate estate = RemoteFixtures.Seeded(3);
-        OperatorHeldItem held = Reconciliation("The original receiver identity is unavailable.", string.Empty);
-        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [held] } };
-        await fixture.UiAsync(async () =>
-        {
-            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            await model.ReadActCommand.ExecuteAsync();
-
-            string status = Assert.Single(model.ActEffectStops);
-            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
-            Assert.DoesNotContain("On the runtime's Mac", status, StringComparison.Ordinal);
-            Assert.DoesNotContain("On the runtime's desktop", status, StringComparison.Ordinal);
-            Assert.Empty(model.ActChoices);
-            return true;
-        });
-    }
-
-    [Fact]
-    public async Task AChangedReadyListingPublishesItsCurrentHeldStatusBeforeNotifyingEitherHasChanged()
-    {
-        using TestEstate estate = RemoteFixtures.Seeded(3);
-        RecordEnvelope first = Ask(estate, "First?", "Take the first.");
-        OperatorHeldItem previous = Reconciliation("The original receiver can be observed.", "vericairn changes observe");
-        OperatorHeldItem current = previous with { Reason = "The original receiver identity is unavailable.", Clears = string.Empty };
-        using var connections = new FakeConnections(estate.Root)
-        {
-            EnableSignedWrites = true,
-            RewriteActListing = list => list with { Held = [previous] },
+            JsonObject document = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+            ExposureStopRow? stop = !refreshed ? Row(previous, previousReason, previousCommand, request)
+                : replaced ? Row(replacement, replacementReason, replacementCommand, null) : null;
+            document["exposureStops"] = JsonSerializer.SerializeToNode(stop is null ? [] : new[] { stop }, ProtocolJson.Options);
+            return status with { Json = JsonSerializer.SerializeToElement(document, ProtocolJson.Options) };
         };
+        const string at = "2026-12-16T15:00:00Z";
+        connections.NotificationAttention = new(estate.OperatorId, at, [
+            new("operator-request", "Held change", previousReason, "held", at, previousCommand,
+                request.Type, request.Id, "first") { NextActionKind = "command" },
+        ]);
+
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
-            await model.ReadActCommand.ExecuteAsync();
-            Assert.Single(model.ActChoices);
-            Assert.Contains(previous.Reason, Assert.Single(model.ActEffectStops), StringComparison.Ordinal);
-            model.ActReviewed = true;
-            RecordEnvelope second = Ask(estate, "Second?", "Take the second.");
-            connections.RewriteActListing = list => list with { Held = [current] };
-
-            var observed = new List<(string[] Ready, string[] Held)>();
-            model.PropertyChanged += (_, change) =>
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
             {
-                if (change.PropertyName is nameof(RemoteViewModel.ActChoices) or nameof(RemoteViewModel.ActEffectStops))
-                    observed.Add(([.. model.ActChoices.Select(choice => choice.Item.Id)], [.. model.ActEffectStops]));
-            };
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                Assert.Contains(previousReason, Assert.Single(model.ExposureStops).Detail, StringComparison.Ordinal);
 
-            await model.SignActCommand.ExecuteAsync();
+                refreshed = true;
+                connections.NotificationAttention = new(estate.OperatorId, at, replaced ? [
+                    new("operator-request", "Replacement held", replacementReason, "held", at, replacementCommand,
+                        replacement.Type, replacement.Id, "second") { NextActionKind = "command" },
+                ] : []);
+                await model.RefreshCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
 
-            Assert.NotEmpty(observed);
-            Assert.All(observed, listing =>
-            {
-                Assert.Equal(["answer:" + first.Id, "answer:" + second.Id], listing.Ready);
-                string status = Assert.Single(listing.Held);
-                Assert.Contains(current.Reason, status, StringComparison.Ordinal);
-                Assert.DoesNotContain(previous.Clears, status, StringComparison.Ordinal);
-            });
-            Assert.Equal(0, connections.PreparedCalls);
-            Assert.Equal(0, connections.SignedWrites);
+                if (replaced)
+                {
+                    var stop = Assert.Single(model.ExposureStops);
+                    Assert.Contains(replacement.Id, stop.Detail, StringComparison.Ordinal);
+                    Assert.Contains(replacementReason, stop.Detail, StringComparison.Ordinal);
+                    Assert.Contains("command line", stop.Detail, StringComparison.Ordinal);
+                    Assert.DoesNotContain(replacementCommand, stop.Detail, StringComparison.Ordinal);
+                    Assert.DoesNotContain(previous.Id, stop.Detail, StringComparison.Ordinal);
+                    Assert.Equal(OperatorHeldItem.CommandLineGuidance, Assert.Single(model.Attention).NextAction);
+                }
+                else
+                {
+                    Assert.Empty(model.ExposureStops);
+                    Assert.Empty(model.Attention);
+                }
+
+                Assert.DoesNotContain(view.GetVisualDescendants().OfType<ItemsControl>(),
+                    control => AutomationProperties.GetName(control) == "Held effects");
+                Assert.Empty(model.ActChoices);
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally { window.Close(); }
             return true;
         });
+
+        static ExposureStopRow Row(AttentionReference operation, string reason, string command, AttentionReference? currentRequest) =>
+            new(operation, currentRequest, "Outward effect", "operation.exposure", reason, JsonSerializer.SerializeToElement(new { }))
+            { State = "held", NextStep = command, NextStepKind = "command" };
     }
 
     [Fact]
@@ -378,14 +291,6 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         Assert.Equal("wait", choice.Choice);
         Assert.Equal("sign", new RemoteActChoice(acceptance with { Id = "answer:x", Kind = "answer", RecordType = "decision" }).Choice);
         Assert.Contains($"Review {review.Id} at {review.Hash} by {review.By}: pass, independent-agent, of {review.SubjectHash}", choice.Label, StringComparison.Ordinal);
-    }
-
-    private static OperatorHeldItem Reconciliation(string reason, string command)
-    {
-        string request = Ulid.NewUlid().Value;
-        string hash = "sha256:" + new string('a', 64);
-        return new("request:" + request, OperatorHeldItem.EffectStop, null, "Push to Example/widget (work/topic)",
-            "operator-request", new(request, hash), OperatorHeldItem.EffectReconcile, reason, command, []);
     }
 
     private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation) => estate.Add("ask", estate.BuilderId,

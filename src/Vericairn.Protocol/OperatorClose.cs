@@ -46,6 +46,10 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? LocalPreviewAvailable { get; init; }
 
+    /// <summary>Read the verified complete rendering from the command line when it exceeds the desktop preview limit.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CompleteReviewCommand { get; init; }
+
     /// <summary>Identifies the next step as a command or guidance when one is available.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? NextStepKind { get; init; }
@@ -56,6 +60,21 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
 
     /// <summary>The item is a stopped effect.</summary>
     public const string EffectStop = "effect-stop";
+
+    /// <summary>Guidance for surfaces that display a held effect without commands.</summary>
+    public const string CommandLineGuidance = "Use the command line on the runtime's desktop for held-change commands.";
+
+    /// <summary>Guidance when the effect requires a Domain Pack the runtime does not host.</summary>
+    public const string CommandLineWithPackGuidance = "Use the command line on a host with the Domain Pack for this effect.";
+
+    /// <summary>Keep applicable explanatory guidance and direct the operator to the command line.</summary>
+    public static string DisplayGuidance(string? next, string? kind)
+    {
+        if (kind != "guidance" || string.IsNullOrEmpty(next)) return CommandLineGuidance;
+        if ((next is CommandLineGuidance or CommandLineWithPackGuidance)
+            || next.EndsWith("\n" + CommandLineGuidance, StringComparison.Ordinal)) return next;
+        return next + "\n" + CommandLineGuidance;
+    }
 
     /// <summary>The runtime verified the exact material for review.</summary>
     public const string EffectReview = "effect-review";

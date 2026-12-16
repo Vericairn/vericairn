@@ -65,6 +65,42 @@ public sealed class OperatorFetchCommandTests
         Assert.Equal(0, fixture.Pushes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FetchWritesOnlyTheOperationGuideWhenTheRequestIsMissingOrUnverified(bool unverifiedSuccessor)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: !unverifiedSuccessor);
+        RecordEnvelope? unverified = unverifiedSuccessor ? fixture.ImportRequestWithUnverifiedContent() : null;
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        string? reason = row.GetProperty("reason").GetString();
+        string? next = row.GetProperty("nextStep").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(reason));
+        Assert.False(string.IsNullOrWhiteSpace(next));
+        string[] ids = unverifiedSuccessor ? [fixture.Operation.Id, fixture.Request.Id] : [fixture.Operation.Id];
+        foreach (string id in ids)
+        {
+            string folder = Path.Combine(fixture.Service.Root, "held-guide-" + id);
+            CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+                ["--estate", fixture.Service.Root, "operator", "fetch", id, "--to", folder, "--json"]);
+
+            Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+            Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+            string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+            Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+            Assert.Contains(reason, guide, StringComparison.Ordinal);
+            Assert.Contains(next, guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator dismiss", guide, StringComparison.Ordinal);
+            if (unverified is not null)
+            {
+                Assert.DoesNotContain(unverified.Id, guide, StringComparison.Ordinal);
+                Assert.DoesNotContain(fixture.Request.Id, guide, StringComparison.Ordinal);
+            }
+        }
+        Assert.Equal(0, fixture.Pushes);
+    }
+
     [Fact]
     public void FetchShowsTheActiveHoldAfterDismissalAndReportsItsCorruptCustody()
     {
@@ -72,7 +108,7 @@ public sealed class OperatorFetchCommandTests
         fixture.Dismiss();
         fixture.LoseReviewMaterial(corrupt: true);
         string folder = Path.Combine(fixture.Service.Root, "closed-held-request");
-        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By, heldCommands: true).Held);
 
         CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
             ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
@@ -98,7 +134,10 @@ public sealed class OperatorFetchCommandTests
 
         Assert.Equal(1, outcome.Code);
         Assert.Contains(fixture.Operation.ComputedHash, outcome.Err, StringComparison.Ordinal);
-        Assert.Contains("Ask the original producer to prepare a replacement", outcome.Err, StringComparison.Ordinal);
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        string? next = row.GetProperty("nextStep").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(next));
+        Assert.Contains(next, outcome.Err, StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Request.Id, outcome.Err + outcome.Out, StringComparison.Ordinal);
         Assert.False(Directory.Exists(folder));
     }

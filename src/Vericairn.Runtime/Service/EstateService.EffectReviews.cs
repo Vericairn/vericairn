@@ -66,6 +66,23 @@ public sealed partial class EstateService
         return (operation, CompleteHeldEffectRequest(model, operation));
     }
 
+    // An entry-point retry can find the replacement itself rather than the predecessor that prepared it.
+    // Follow verified lineage under the working-tree lock and repair only the exact current authored stop.
+    private void RepairExactCurrentEffectRequest(RecordEnvelope operation, string by, Action<EstateModel> validate) =>
+        _ = UnderWriteLock(() =>
+        {
+            EstateModel model = session.Load();
+            if (RequestDeviceRefusal(model) is { } denied) return denied;
+            EffectDisposition state = DispositionOf(model, operation);
+            while (state.State == EffectState.Superseded) state = DispositionOf(model, state.Stop);
+            if (state.State != EffectState.Active || state.Stop.By != by || HasEffectRequest(model, state.Stop)
+                || EffectRequestDestination(state.Stop) is null || session.IsReadOnly || CurrentDeviceSigning is not null)
+                return new Problem("refused", state.Reason, []);
+
+            validate(model);
+            return CompleteHeldEffectRequest(model, state.Stop);
+        }, problem => problem);
+
     private Problem CompleteHeldEffectRequest(EstateModel model, RecordEnvelope operation)
     {
         if (!model.ById.TryGetValue(operation.Id, out RecordEnvelope? recorded) || recorded.Reference != operation.Reference

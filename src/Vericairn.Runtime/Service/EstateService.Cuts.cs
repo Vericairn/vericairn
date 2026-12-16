@@ -75,6 +75,8 @@ public sealed partial class EstateService
         EffectReviewPolicy? policy = null;
         if (judged is { } effect)
         {
+            if (Providers.UnclassifiedEffectStop(effect.Operation))
+                return (draft, null, new("refused", EffectReviewPolicy.CommandLineWithPack, []));
             if (EffectReviewPolicy.PreparationRefusal(effect.Operation) is { } preparation)
                 return (draft, null, new("refused", preparation, []));
             provider = ReviewProviderFor(effect.Operation);
@@ -101,7 +103,7 @@ public sealed partial class EstateService
             if (policy is not null && provider is not null && judged is { } held)
             {
                 EffectReviewStop? disposition = DescribeHeldEffect(model, draft.By, new(held.Request, held.Operation, provider));
-                (string? cancel, string? wait) = HeldEffectCancellation(model, draft.By, disposition?.Cancel, disposition?.CancellationProblem);
+                (string? cancel, string? wait) = HeldEffectCancellation(model, held.Operation, draft.By, DispositionOf(model, held.Operation), disposition?.Cancel);
                 string message = "Exact review unavailable. " + read.Problem;
                 return (draft, null, new("refused", message + (cancel is not null ? "\n" + cancel : wait is not null ? " " + wait : ""), []));
             }

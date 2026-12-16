@@ -77,7 +77,7 @@ public sealed class OperatorActApiTests
         using var signer = stop.DesktopSigner();
         using (runtime.ForLocalSocketRequest())
         {
-            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
+            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, heldCommands: true, token);
             Assert.DoesNotContain(listed.Items, item => item.Subject.Id == stop.Request.Id);
             OperatorHeldItem held = Assert.Single(listed.Held, item => item.Kind == "effect-stop");
             Assert.Equal(("effect-unavailable", stop.Request.Id), (held.Hold, held.Subject.Id));
@@ -92,7 +92,7 @@ public sealed class OperatorActApiTests
             Assert.Equal("denied", unsigned.Problem?.Code);
             Assert.Null(unsigned.ExactReview);
             using EstateService.RequestDeviceScope signedLocal = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
-            OperatorActListResponse signedListing = await client.OperatorActItemsAsync(by, token);
+            OperatorActListResponse signedListing = await client.OperatorActItemsAsync(by, heldCommands: true, token);
             Assert.EndsWith("--cancel <reason>", Assert.Single(signedListing.Held, item => item.Subject.Id == stop.Request.Id).Clears,
                 StringComparison.Ordinal);
             local = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
@@ -109,7 +109,7 @@ public sealed class OperatorActApiTests
 
         using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey, "local-network"))
         {
-            OperatorActListResponse phone = await client.OperatorActItemsAsync(by, token);
+            OperatorActListResponse phone = await client.OperatorActItemsAsync(by, heldCommands: true, token);
             Assert.Contains(phone.Held, item => item.Subject.Id == stop.Request.Id);
             Assert.Null(phone.ExactReview);
             OperatorActListResponse denied = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
@@ -141,11 +141,22 @@ public sealed class OperatorActApiTests
         using (runtime.ForLocalSocketRequest())
         using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey))
         {
-            OperatorActListResponse available = await client.OperatorActItemsAsync(by, token);
-            Assert.True(Assert.Single(available.Held, item => item.Subject.Id == stop.Request.Id).LocalPreviewAvailable);
+            OperatorActListResponse available = await client.OperatorActItemsAsync(by, heldCommands: true, token);
+            OperatorHeldItem actionable = Assert.Single(available.Held, item => item.Subject.Id == stop.Request.Id);
+            Assert.True(actionable.LocalPreviewAvailable);
+            Assert.Equal(cancel, actionable.Clears);
+
+            OperatorActListResponse act = await client.OperatorActItemsAsync(by, token);
+            OperatorHeldItem display = Assert.Single(act.Held, item => item.Subject.Id == stop.Request.Id);
+            Assert.Equal(actionable.Reason, display.Reason);
+            Assert.Equal(OperatorHeldItem.CommandLineGuidance, display.Clears);
+            Assert.Equal("guidance", display.NextStepKind);
+            Assert.Null(display.LocalPreviewAvailable);
+            Assert.Null(act.ExactReview);
+            Assert.DoesNotContain(act.Items, item => item.Subject.Id == stop.Request.Id);
             stop.LoseReviewMaterial(corrupt);
 
-            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, token);
+            OperatorActListResponse listed = await client.OperatorActItemsAsync(by, heldCommands: true, token);
             AssertUnavailable(listed);
             OperatorActListResponse opened = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
             Assert.Null(opened.ExactReview);
@@ -155,7 +166,7 @@ public sealed class OperatorActApiTests
         }
 
         using (runtime.ForDeviceRequest(signer.Device, signer.PublicKey, "local-network"))
-            AssertUnavailable(await client.OperatorActItemsAsync(by, token));
+            AssertUnavailable(await client.OperatorActItemsAsync(by, heldCommands: true, token));
         Assert.Empty(runtime.Records("operator-request-close"));
         Assert.Equal(0, stop.Pushes);
 
@@ -248,6 +259,18 @@ public sealed class OperatorActApiTests
             ClientRefusedException denied = await Assert.ThrowsAsync<ClientRefusedException>(
                 () => unsigned.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token));
             Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+            OperatorActListResponse actionable = await signed.OperatorActItemsAsync(by, heldCommands: true, token);
+            OperatorActListResponse displayed = await signed.OperatorActItemsAsync(by, token);
+            OperatorHeldItem commandItem = Assert.Single(actionable.Held);
+            OperatorHeldItem displayItem = Assert.Single(displayed.Held);
+            Assert.Equal(commandItem.Reason, displayItem.Reason);
+            Assert.Null(displayItem.CompleteReviewCommand);
+            Assert.Null(displayItem.LocalPreviewAvailable);
+            Assert.Equal(tooLarge ? $"vericairn operator act --review-request {stop.Request.Id} --device <device-id> --by {by}" : null,
+                commandItem.CompleteReviewCommand);
+            int listingSignatures = signer.Signatures;
+            Assert.Equal(2, listingSignatures);
+
             OperatorActListResponse preview = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, token);
             Assert.Equal(!tooLarge, preview.Ok);
             if (tooLarge)
@@ -271,7 +294,7 @@ public sealed class OperatorActApiTests
             Assert.EndsWith("Exact test push payload.\n" + new string('x', extraPayloadBytes), payload, StringComparison.Ordinal);
             Assert.Equal(stop.Operation.Body.GetProperty("target").GetProperty("pushPayloadHash").GetString(),
                 ContentHash.Sha256(Encoding.UTF8.GetBytes(payload)));
-            Assert.Equal(2, signer.Signatures);
+            Assert.Equal(2, signer.Signatures - listingSignatures);
             Assert.Empty(runtime.Records("operator-request-close"));
             Assert.Equal(0, stop.Pushes);
         }
@@ -409,9 +432,8 @@ public sealed class OperatorActApiTests
         Assert.True(RequestScope.Covers(typeof(OperatorActRequest)));
         using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
         JsonElement path = contract.RootElement.GetProperty("paths").GetProperty("/v1/operator/act");
-        Assert.Equal("by", path.GetProperty("get").GetProperty("parameters")[0].GetProperty("name").GetString());
-        Assert.Equal("reviewRequest", path.GetProperty("get").GetProperty("parameters")[1].GetProperty("name").GetString());
-        Assert.Equal("completeReview", path.GetProperty("get").GetProperty("parameters")[2].GetProperty("name").GetString());
+        Assert.Equal(["by", "heldCommands", "reviewRequest", "completeReview"],
+            path.GetProperty("get").GetProperty("parameters").EnumerateArray().Select(parameter => parameter.GetProperty("name").GetString()));
         Assert.Equal("#/components/schemas/OperatorActRequest", path.GetProperty("post").GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));

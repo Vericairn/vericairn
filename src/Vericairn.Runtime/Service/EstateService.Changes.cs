@@ -422,7 +422,15 @@ public sealed partial class EstateService
 
                 RecordEnvelope? push = ScannedPush(claim, pull.Branch, request.Head, complete: true);
                 if (push is null)
-                    throw new ProviderRefusedException("No complete checked push of this exact head to the pull request's branch is recorded, one whose scan covered every commit it carries that the target does not hold; push it with vericairn changes push, which scans from the merge base or from the branch's last complete push, before merging.");
+                {
+                    const string coverage = "No complete checked push of this exact head to the pull request's branch is recorded. "
+                        + "Checked merge requires recorded scan coverage for every incoming commit the target does not hold.";
+                    string route = operatorCommit is not null
+                        ? " Rerun the original checked operator record command to establish that coverage."
+                        : " If this head belongs to a checked operator record action, rerun its original operator record command. "
+                            + "Other standalone pushes remain held in 0.9.7.";
+                    throw new ProviderRefusedException(coverage + route);
+                }
                 claim.MergeTargetHead = pull.TargetHead is { } observedHead && Patterns.Commit.IsMatch(observedHead) ? observedHead : null;
                 if (claim.MergeTargetHead != claim.Head)
                 {
@@ -743,8 +751,9 @@ public sealed partial class EstateService
                 return new() { Repository = claim.Configuration.Repository, Commits = [claim.Head], ExactOperatorCommitDelta = true };
         }
 
-        if (Providers.CheckedChangeSupport is { } collector)
-            return collector.Read(this, claim.Configuration, claim.Head, branch, targetHead, remoteHead);
+        if (Providers.CheckedChanges is { } collector)
+            return collector.CollectInputs(this, claim.Configuration.Repository, () => ChangeClone(claim.Configuration),
+                JsonSerializer.SerializeToElement(new { head = claim.Head, branch, target = claim.Configuration.Target, targetHead, remoteHead }));
 
         // An embedded host with a history adapter but no pack cannot prove that the effect carries no uncovered material.
         return Providers.Workspaces.Count != 0
@@ -795,13 +804,15 @@ public sealed partial class EstateService
         {
             lock (gate)
             {
-                RequireChangeAuthority(request.By);
                 EstateModel model = session.Load();
                 if (request.Cancel is not null && (!model.HasRole(request.By, Roles.Operator)
                     || string.IsNullOrWhiteSpace(request.Cancel) || request.Cancel.Length > 4000))
                     throw new ProviderRefusedException("Only the operator can cancel an intent, with a reason of at most 4000 characters.");
                 if (!Ulid.IsValid(request.Operation) || !model.ById.TryGetValue(request.Operation, out RecordEnvelope? named) || !ChangeOperationRulesForRuntime(named))
+                {
+                    RequireChangeAuthority(model, request.By);
                     throw new ProviderRefusedException("Name a recorded push, opening or merge operation.");
+                }
                 RecordEnvelope current = model.Latest(named);
                 RecordEnvelope first = model.ById[model.Chain(current)[0]];
                 if (changeEffects.Contains(EstateModel.BodyString(current, "identity")!))
@@ -809,6 +820,12 @@ public sealed partial class EstateService
                 bool stopped = OutwardExposure.IsStop(first);
                 bool reviewed = WantsExactEffectReview(first);
                 EffectDisposition? disposition = stopped ? DispositionOf(model, first) : null;
+                if (disposition is { Holds: true } && Providers.UnclassifiedEffectStop(first))
+                    return ExactHeldChangeResponse(model, disposition);
+                if (disposition is { Holds: true } && reviewed && request.Cancel is null
+                    && (disposition.State != EffectState.PossibleDispatch || CheckedResumeFor(first) is null))
+                    return HeldChangeResponse(model, first);
+                RequireChangeAuthority(model, request.By);
                 if (disposition?.State == EffectState.Superseded)
                 {
                     if (request.Cancel is null) return HeldChangeResponse(model, disposition.Stop);
@@ -1196,9 +1213,10 @@ public sealed partial class EstateService
             throw new ProviderRefusedException("The repository declaration changed before the effect.");
     }
 
-    private void RequireChangeAuthority(string by)
+    private void RequireChangeAuthority(string by) => RequireChangeAuthority(session.Load(), by);
+
+    private void RequireChangeAuthority(EstateModel model, string by)
     {
-        EstateModel model = session.Load();
         if (session.Manifest.RecordFormat < 2) throw new ProviderRefusedException("Repository changes require record format 2 so target failures can raise an operator ask.");
         if (CheckedChangeUpgrade.CheckedWriteProblem(model) is { } recovery)
             throw new ProviderRefusedException(recovery);
@@ -1372,7 +1390,7 @@ public sealed partial class EstateService
         // The original verdict is immutable. Settle this attempt without an effect. The separate stop
         // records the detailed facts, which may exceed the settlement summary's length limit.
         FinishChange(claim, "known-failure", problem.Code == "operation.range-review"
-            ? Providers.CheckedChangeSupport?.RangeHoldReason ?? "Review the incoming range before retrying the held effect." : OutwardStopMessage);
+            ? Providers.CheckedChanges?.RangeHoldReason ?? "Review the incoming range before retrying the held effect." : OutwardStopMessage);
         RecordEnvelope? existing = problem.Code == "operation.range-review"
             ? model.OfType("operation").FirstOrDefault(operation => MergeRangeStop(operation)
                 && EstateModel.BodyString(operation, "identity") == intent["identity"]!.GetValue<string>()) : null;
@@ -1446,8 +1464,8 @@ public sealed partial class EstateService
         if (openingPayload is not null)
         {
             JsonNode target = body["target"]!;
-            if (Providers.CheckedChangeSupport is { } support)
-                target["contentHash"] = support.StoreOpening(session.Home, session.Manifest.Estate, openingPayload);
+            if (Providers.CheckedChanges is { } support)
+                target["contentHash"] = support.RetainPayload(session.Home, session.Manifest.Estate, openingPayload);
             else
             {
                 target[EffectReviewPolicy.RequiredField] = "required";
@@ -1603,7 +1621,10 @@ public sealed partial class EstateService
     private static ChangeResponse ChangeDispositionResponse(EffectDisposition disposition)
     {
         RecordEnvelope pinned = disposition.State == EffectState.UnverifiedLineage ? disposition.Stop : disposition.Current;
-        ChangeResponse response = ChangePriorRefusal(pinned, disposition.Reason);
+        ChangeResponse response = ChangePriorRefusal(pinned, disposition.Reason) with
+        {
+            PullRequest = ChangeText(RunExposure.Child(pinned.Body, "target"), "pullRequest"),
+        };
         return disposition.Holds ? response with { Status = "uncertain" } : response;
     }
 
@@ -1622,11 +1643,7 @@ public sealed partial class EstateService
             if (held.Hold == OperatorHeldItem.EffectReview && held.NextStepKind == "command") nextAfterApproval = route.Resume;
         }
         else
-        {
-            RecordEnvelope? stored = OperatorRequestType.StopRequestRoots(model, stopped).FirstOrDefault(model.Counts);
-            held = OperationOnlyHeldEffect(model, addressed, stopped, state, stored is not null,
-                reassignRequest: stored is not null && ActorRefusal(model, EstateModel.BodyString(stored, "to")) is not null);
-        }
+            held = OperationOnlyHeldEffect(model, addressed, stopped, state);
 
         string next = held.Clears.Length == 0 ? ""
             : held.NextStepKind == "command" ? $"\nRun {held.Clears}." : "\n" + held.Clears;
@@ -1667,8 +1684,7 @@ public sealed partial class EstateService
     private static ChangeResponse ChangePriorRefusal(RecordEnvelope prior, string message) => new(EstateModel.BodyString(prior, "identity")!,
         EstateModel.BodyString(prior, "status") is "not-started" or "dispatched" ? "uncertain" : EstateModel.BodyString(prior, "status")!, message, false,
         new(prior.ExpectedPath, prior.Id, prior.ComputedHash), Head: ChangeText(prior.Body.GetProperty("target"), "head"), Problem: new("refused", message, []));
-    private static bool ChangeOperationRulesForRuntime(RecordEnvelope record) => record.Type == "operation"
-        && EstateModel.BodyString(record, "action") is "change-push" or "change-open" or "change-merge";
+    private static bool ChangeOperationRulesForRuntime(RecordEnvelope record) => CheckedChangeFacade.IsOperation(record);
     private static string? ChangeText(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out JsonElement text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
     private static string Now() => RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
 

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text.Json;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -133,7 +134,7 @@ public sealed partial class EffectReviewTests
 
         Assert.Equal("observed-success", EstateModel.BodyString(settled, "status"));
         Assert.Empty(service.Status().Json.GetProperty("exposureStops").EnumerateArray());
-        Assert.Empty(service.OperatorActItems(by).Held);
+        Assert.Empty(service.OperatorActItems(by, heldCommands: true).Held);
     }
 
     [Theory]
@@ -165,7 +166,7 @@ public sealed partial class EffectReviewTests
         Assert.Null(refusal.Written);
         Assert.Contains("original provider", refusal.Problem?.Message, StringComparison.Ordinal);
         Assert.Equal(dispatch.Reference, service.Session.Load().Latest(stop).Reference);
-        Assert.Equal(OperatorHeldItem.EffectReconcile, Assert.Single(service.OperatorActItems(by).Held).Hold);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, Assert.Single(service.OperatorActItems(by, heldCommands: true).Held).Hold);
     }
 
     [Fact]
@@ -184,7 +185,36 @@ public sealed partial class EffectReviewTests
 
         Assert.Equal("canceled", EstateModel.BodyString(canceled, "status"));
         Assert.Empty(service.Status().Json.GetProperty("exposureStops").EnumerateArray());
-        Assert.Empty(service.OperatorActItems(by).Held);
+        Assert.Empty(service.OperatorActItems(by, heldCommands: true).Held);
+    }
+
+    [Fact]
+    public void ABookPackCancellationHookWithholdsTheCommandAndRefusesTheWrite()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        const string required = "Confirm the distributor's inventory before canceling the edition.";
+        var book = new BookEffectReview
+        {
+            HoldPublication = true,
+            Disposition = new("Paperback edition", null, "vericairn books cancel <edition>"),
+            CancellationRefusal = required,
+        };
+        InstallPublicBook(service, book);
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, by, book.Action,
+            new(estate.Estate.Reference, PaperbackText)).Operation);
+        using var local = service.ForLocalSocketRequest();
+        using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
+
+        OperatorHeldItem held = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal("guidance", held.NextStepKind);
+        Assert.Equal(required, held.Clears);
+        WriteOutcome refusal = LoadPublicBookFixture().Revise(service, by, stop, "canceled");
+        Assert.Null(refusal.Written);
+        Assert.Contains(required, refusal.Problem?.Message, StringComparison.Ordinal);
+        Assert.Equal(stop.Reference, service.Session.Load().Latest(stop).Reference);
     }
 
     [Fact]
@@ -219,7 +249,7 @@ public sealed partial class EffectReviewTests
         Assert.Null(stale.Written);
         Assert.Contains("verified exact approval", stale.Problem?.Message, StringComparison.Ordinal);
         Assert.Equal(stop.Reference, service.Session.Load().Latest(stop).Reference);
-        Assert.Contains("invalidated", Assert.Single(service.OperatorActItems(by).Held).Reason, StringComparison.Ordinal);
+        Assert.Contains("invalidated", Assert.Single(service.OperatorActItems(by, heldCommands: true).Held).Reason, StringComparison.Ordinal);
     }
 
     [Fact]

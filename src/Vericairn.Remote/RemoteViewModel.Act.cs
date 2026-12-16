@@ -60,7 +60,6 @@ public sealed partial class RemoteViewModel
     private string actMessage = string.Empty;
     private string readActMessage = string.Empty;
     private string unfinishedActionStatus = string.Empty;
-    private IReadOnlyList<string> actEffectStops = [];
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
@@ -81,9 +80,6 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The unfinished operator action as last reported by the selected runtime, when present.</summary>
     public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
-
-    /// <summary>Held effect status and the next step on the runtime's desktop.</summary>
-    public IReadOnlyList<string> ActEffectStops => actEffectStops;
 
     /// <summary>Each answer's decision stake.</summary>
     public string ActStake
@@ -187,24 +183,18 @@ public sealed partial class RemoteViewModel
     private void SetActListing(OperatorActListResponse? listing, string reviewReset = "", bool retainChoices = false)
     {
         IReadOnlyList<OperatorActItem> items = listing is { Ok: true } ? listing.Items : [];
-        string[] stops = listing is null
-            ? []
-            : [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop).Select(EffectStopLabel)];
         foreach (RemoteActChoice old in ActChoices) old.PropertyChanged -= ChoiceChanged;
         RemoteActChoice[] choices = [.. items.Select(item =>
             (retainChoices ? ActChoices.FirstOrDefault(choice => SameActItem(item, choice.Item)) : null)
             ?? new RemoteActChoice(item))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
-        bool stopsChanged = !actEffectStops.SequenceEqual(stops, StringComparer.Ordinal);
         actChoices = choices;
-        actEffectStops = stops;
         actCurrent = listing is { Ok: true };
         ClearActReviewed();
         actReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(ActReviewed));
         Raise(nameof(ActChoices));
         Raise(nameof(HasActChoices));
-        if (stopsChanged) Raise(nameof(ActEffectStops));
         NotifyActCommands();
 
         void ChoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -214,17 +204,6 @@ public sealed partial class RemoteViewModel
             Raise(nameof(ActReviewed));
             NotifyActCommands();
         }
-    }
-
-    private static string EffectStopLabel(OperatorHeldItem item)
-    {
-        bool preview = item.LocalPreviewAvailable == true;
-        string subject = item.SubjectType == "operation" ? "Operation" : "Request";
-        var text = new StringBuilder($"{item.Title}\n{subject} {item.Subject.Id} at {item.Subject.Hash}\n{item.Reason}");
-        if (preview) text.Append("\nOn the runtime's desktop, open the exact effect review in Workbench's Operator act.");
-        if (!string.IsNullOrWhiteSpace(item.Clears))
-            text.Append(item.NextStepKind == "command" ? "\nOn the runtime's Mac, run\n" : "\n").Append(item.Clears);
-        return CutRenderingJson.EscapeInvisibleCharacters(text.ToString());
     }
 
     private async Task ReadActAsync()

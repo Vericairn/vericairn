@@ -27,7 +27,7 @@ public sealed partial class EstateService
             || !model.ById.TryGetValue(supersedes, out RecordEnvelope? prior)) return null;
         RecordEnvelope stop = model.ById[model.Chain(prior)[0]];
         if (!OutwardExposure.IsStop(stop)) return null;
-        return CancelsBeforeDispatch(record) || (ReviewedEffectLifecycle(stop) || RenderOnlyEffect(stop))
+        return CancelsBeforeDispatch(record) || (ReviewedEffectLifecycle(stop) || RenderOnlyEffect(stop) || Providers.UnclassifiedEffectStop(stop))
             && (EffectStopIdentity.HasDispatchEvidence(record) || EffectStopIdentity.HasDispatchEvidence(prior)
                 || EstateModel.BodyString(record, "status") == "observed-success") ? stop : null;
     }
@@ -90,15 +90,9 @@ public sealed partial class EstateService
             return "Record the held effect's outcome from an eligible human operator's session outside any open reading run.";
 
         if (cancel)
-        {
-            if (!disposition.Cancellable)
-                return StaleEffectRevision(record);
-            IEffectReviewProvider? declaration = Providers.DeclaredEffectReview(stop);
-            if (declaration is null && (ReviewedEffectLifecycle(stop) || RenderOnlyEffect(stop)))
-                return "Restore the Domain Pack's verified cancellation policy before canceling this held effect.";
-            return declaration?.CancellationProblem(model, stop) ?? declaration?.DescribeStop(model, stop, record.By)?.CancellationProblem;
-        }
+            return EffectCancellationProblem(model, stop, record.By, disposition);
 
+        if (Providers.UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
         if (RenderOnlyEffect(stop)) return "This effect is held for rendering only. Dispatch and settlement are unavailable.";
         if (EstateModel.BodyString(record, "status") == "dispatched")
         {

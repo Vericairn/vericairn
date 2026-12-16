@@ -46,6 +46,21 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
 
     /// <summary>The canonical effect rendering, returned only for a supported request on a signed local desktop connection.</summary>
     public OperatorHeldReview? ExactReview { get; init; }
+
+    /// <summary>Shows the same held effects and reasons without offering held-change commands or previews.</summary>
+    public OperatorActListResponse WithoutHeldCommands() => this with
+    {
+        Held = [.. Held.Select(item => item.Kind == OperatorHeldItem.EffectStop
+            ? item with
+            {
+                Clears = OperatorHeldItem.DisplayGuidance(item.Clears, item.NextStepKind),
+                NextStepKind = "guidance",
+                LocalPreviewAvailable = null,
+                CompleteReviewCommand = null,
+            }
+            : item)],
+        ExactReview = null,
+    };
 }
 
 /// <summary>The exact effect and request rendered for the addressed operator.</summary>
@@ -75,12 +90,26 @@ public partial interface IEstateApi
     /// <summary>From 0.9.4 (OPS-24): every operator item whose command is ready for the operator named, or the root operator, with what each signature records. Reading signs nothing.</summary>
     OperatorActListResponse OperatorActItems(string? principal = null) => new(principal, [], new("unsupported", "This API implementation does not list ready operator items.", []));
 
+    /// <summary>Read the ready items, with an explicit option to include available held-change commands.</summary>
+    OperatorActListResponse OperatorActItems(string? principal, bool heldCommands)
+    {
+        OperatorActListResponse listed = OperatorActItems(principal);
+        return heldCommands ? listed : listed.WithoutHeldCommands();
+    }
+
     /// <summary>From 0.9.4 (OPS-24): signs the chosen items as the operator in one reviewed act; nothing outside the choices is signed.</summary>
     OperatorActResponse OperatorAct(OperatorActRequest request) => new(null, [], new("unsupported", "This API implementation does not sign operator acts.", []));
 
     /// <summary>Cancellable read of the ready operator items.</summary>
     Task<OperatorActListResponse> OperatorActItemsAsync(string? principal = null, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal), false, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>Cancellable read with an explicit option to include available held-change commands.</summary>
+    async Task<OperatorActListResponse> OperatorActItemsAsync(string? principal, bool heldCommands, CancellationToken cancellationToken = default)
+    {
+        OperatorActListResponse listed = await OperatorActItemsAsync(principal, cancellationToken).ConfigureAwait(false);
+        return heldCommands ? listed : listed.WithoutHeldCommands();
+    }
 
     /// <summary>Read the exact rendering for one held request on the runtime's desktop.</summary>
     Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>

@@ -107,7 +107,7 @@ public sealed class StoppedChangeOpeningTests
         var draft = new RecordDraft("operator-request-close", by,
             JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference);
         Assert.Null(fixture.Service.RenderCut(model, draft));
-        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, held.Hold);
         Assert.Contains("declarations conflict", held.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);

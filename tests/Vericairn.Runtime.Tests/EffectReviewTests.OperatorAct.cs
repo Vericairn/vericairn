@@ -29,14 +29,14 @@ public sealed partial class EffectReviewTests
         }));
         using var local = service.ForLocalSocketRequest();
         using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
-        OperatorActListResponse valid = service.OperatorActItems(by);
+        OperatorActListResponse valid = service.OperatorActItems(by, heldCommands: true);
         OperatorActItem ready = Assert.Single(valid.Items);
         Assert.True(Assert.Single(valid.Held).LocalPreviewAvailable);
         int reads = pack.Reads;
 
         estate.Add("unknown-record", by, "{}");
 
-        OperatorActListResponse listed = service.OperatorActItems(by);
+        OperatorActListResponse listed = service.OperatorActItems(by, heldCommands: true);
         Assert.Equal("rejected", listed.Problem?.Code);
         Assert.Empty(listed.Items);
         OperatorHeldItem held = Assert.Single(listed.Held);

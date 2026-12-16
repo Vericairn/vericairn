@@ -30,7 +30,8 @@ public sealed class ChangesApiTests
     [InlineData(true)]
     public async Task RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts(bool overListener)
     {
-        const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head.";
+        const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head. "
+            + "Select the registered worktree at the intended branch and head, then prepare the hold again.";
         const string missingDetail = "The worktree path must name a readable, absolute directory.";
         const string nestedDetail = "The worktree path must name the root of the checkout.";
         var log = new ConcurrentQueue<string>();
@@ -46,9 +47,10 @@ public sealed class ChangesApiTests
             """).Id;
         string head = EstateGit.Init(estate.Root, service);
         RepositoryClones.Register(estate.Estate.Id, repository, estate.Root);
-        service.Providers = new() { PushAdapter = new GitPushAdapter() };
+        var push = new GitPushAdapter();
+        service.Providers = new() { PushAdapter = push };
         service.Providers.Register(new MemoryPullRequestProvider());
-        SoftwareEffectReviews.Register(service.Providers);
+        SoftwareEffectReviews.Register(service.Providers, push.InspectOutgoing);
         using VericairnClient remote = fixture.Phone(estate.OperatorId, "Operator phone");
         string missing = Path.Combine(estate.Root, "missing");
         string nested = Directory.CreateDirectory(Path.Combine(estate.Root, "nested")).FullName;
@@ -138,7 +140,7 @@ public sealed class ChangesApiTests
         Assert.Null(missingPolicy.Operation);
         Assert.Equal((0, 0, 0), (push.Preparations, push.Inspections, push.Pushes));
 
-        SoftwareEffectReviews.Register(service.Providers);
+        SoftwareEffectReviews.Register(service.Providers, push.InspectOutgoing);
         ChangeResponse held = api.ChangesPush(standalone);
         Assert.False(held.Ok);
         Assert.Equal("not-started", held.Status);

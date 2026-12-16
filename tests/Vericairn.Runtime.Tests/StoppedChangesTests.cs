@@ -169,7 +169,7 @@ public sealed class StoppedChangesTests
         Assert.NotNull(settlement.Subject?.Hash);
         Assert.Equal(f.Service.Session.Load().ById[operation].Subject, settlement.Subject);
         f.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("A canceled effect reached the signer.");
-        Assert.DoesNotContain(f.Service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
+        Assert.DoesNotContain(f.Service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
 
         using (f.Service.ForLocalSocketRequest())
         using (f.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
@@ -218,6 +218,7 @@ public sealed class StoppedChangesTests
         };
         Assert.NotSame(f.Service.Providers.PushAdapter, secondAdapter);
         f.Service.Providers.PushAdapter = secondAdapter;
+        SoftwareEffectReviews.Register(f.Service.Providers, secondAdapter.InspectOutgoing);
         string by = f.Estate.OperatorId;
 
         ChangeResponse stop = f.Service.ChangesPush(f.Push with { By = exposed ? f.Estate.BuilderId : by });
@@ -226,7 +227,7 @@ public sealed class StoppedChangesTests
         Assert.Contains("Standalone pushes are held in 0.9.7", stop.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", stop.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("--resume", stop.Message, StringComparison.Ordinal);
-        OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by).Held);
+        OperatorHeldItem item = Assert.Single(f.Service.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
         Assert.True(item.LocalPreviewAvailable);
         Assert.StartsWith("Use the addressed operator's admitted signing session", item.Clears, StringComparison.Ordinal);

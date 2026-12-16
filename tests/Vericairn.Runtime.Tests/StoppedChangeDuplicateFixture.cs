@@ -183,6 +183,16 @@ public sealed class StoppedChangeFixture : IDisposable
         return Resume.By;
     }
 
+    internal void EndRepositoryWriteAuthority()
+    {
+        RecordEnvelope grant = Assert.Single(Service.Session.Load().Current("authority"),
+            record => EstateModel.BodyString(record, "grantee") == Push.By);
+        JsonObject body = JsonNode.Parse(grant.Body.GetRawText())!.AsObject();
+        body["scope"] = new JsonArray("local-engineering");
+        WriteOutcome ended = Service.NewRecord(new("authority", Resume.By, JsonSerializer.SerializeToElement(body), Supersedes: grant.Id));
+        Assert.True(ended.Ok, ended.Problem?.Message);
+    }
+
     internal void RemoveCurrentOperatorRole()
     {
         DateTimeOffset after = fixture.Estate.Clock > Operation.AtTime ? fixture.Estate.Clock : Operation.AtTime;
@@ -264,6 +274,15 @@ public sealed class StoppedChangeFixture : IDisposable
         Assert.True(File.Exists(path));
         if (corrupt) File.WriteAllText(path, "These are not the exact review bytes.");
         else File.Delete(path);
+    }
+
+    public RecordEnvelope ImportRequestWithUnverifiedContent()
+    {
+        StoreSigner key = Assert.IsType<StoreSigner>(builder);
+        fixture.Estate.SetClock(Request.AtTime.AddSeconds(1));
+        JsonObject body = JsonNode.Parse(Request.Body.GetRawText())!.AsObject();
+        body["content"]!.AsArray()[0]!["hash"] = ContentHash.Sha256(Encoding.UTF8.GetBytes("Different review content."));
+        return fixture.Estate.Add("operator-request", Request.By, body.ToJsonString(), Operation.Reference, Request.Id, signer: key);
     }
 
     internal RecordEnvelope ImportDuplicateRequest()

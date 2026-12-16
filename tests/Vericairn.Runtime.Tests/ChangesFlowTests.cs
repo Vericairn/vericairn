@@ -1355,6 +1355,9 @@ public sealed class ChangesFlowTests
         ChangeResponse result = f.Service.ChangesMerge(f.Merge);
         Assert.False(result.Ok);
         Assert.Contains("No complete checked push of this exact head", result.Message, StringComparison.Ordinal);
+        Assert.Contains("recorded scan coverage for every incoming commit", result.Message, StringComparison.Ordinal);
+        Assert.Contains("original operator record command", result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("vericairn changes push", result.Message, StringComparison.Ordinal);
         Assert.Null(f.Provider.MergedHead);
     }
 
@@ -1373,13 +1376,18 @@ public sealed class ChangesFlowTests
         // A clone, when given, is registered for the declared repository in place of the estate's own folder.
         private readonly bool rangeEvidence;
         private readonly bool renderAndHold;
+        private readonly bool checkedCompatibility;
+        private readonly (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview;
 
         internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
-            bool renderAndHold = false, long recordFormat = 3)
+            bool renderAndHold = false, long recordFormat = 3, bool checkedCompatibility = true,
+            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null)
         {
             Estate = new(recordFormat);
             this.rangeEvidence = rangeEvidence;
             this.renderAndHold = renderAndHold;
+            this.checkedCompatibility = checkedCompatibility;
+            this.pushReview = pushReview;
             RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
             JsonObject product = JsonNode.Parse($$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
@@ -1437,14 +1445,20 @@ public sealed class ChangesFlowTests
         private bool ScannedPush() => Service.Session.Load().Current("operation").Any(o => EstateModel.BodyString(o, "action") == "change-push" && EstateModel.BodyString(o, "status") == "observed-success");
         internal RecordEnvelope Current(string action) => Service.Session.Load().Current("operation").Last(o => EstateModel.BodyString(o, "action") == action);
         internal void IntentExists(string action) => Assert.Contains(Service.Session.Load().OfType("operation"), o => o.Supersedes is null && EstateModel.BodyString(o, "action") == action && EstateModel.BodyString(o, "status") == "not-started");
-        internal void Reopen() { Service.Dispose(); Service = OpenService(); }
-        private EstateService OpenService()
+        internal void Reopen(bool bareRegistry = false) { Service.Dispose(); Service = OpenService(bareRegistry); }
+        private EstateService OpenService(bool bareRegistry = false)
         {
             var service = EstateService.Open(Estate.Root);
-            service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
+            if (bareRegistry)
+            {
+                service.Providers = new();
+                return service;
+            }
+            service.Providers = new() { PushAdapter = pushReview?.Adapter ?? Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
-            if (renderAndHold) SoftwareEffectReviews.Register(service.Providers);
-            else SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
+            if (renderAndHold) SoftwareEffectReviews.Register(service.Providers,
+                pushReview is { } review ? review.Inspect : Adapter.InspectOutgoing);
+            else if (checkedCompatibility) SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }

@@ -45,6 +45,8 @@ public sealed partial class EstateService
                 return new("The pinned operation is unavailable in this view.", null) { Availability = "operation-unavailable" };
             if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
                 return null;
+            if (VerifiedCurrentEffectRequest(model, effect.Operation)?.Reference != request.Reference)
+                return new("The exact request lineage is unavailable.", null) { State = Requests.OutsideAudience };
             if (!CanSeeEffectRequest(model, request))
                 return new("The request is available only to its addressed operator.", null) { State = Requests.OutsideAudience };
             EffectDisposition state = DispositionOf(model, effect.Operation);
@@ -80,7 +82,18 @@ public sealed partial class EstateService
                     }))];
 
     /// <inheritdoc />
-    public OperatorActListResponse OperatorActItems(string? principal = null) => OperatorActItems(principal, null);
+    public OperatorActListResponse OperatorActItems(string? principal = null) => OperatorActItems(principal, heldCommands: false);
+
+    /// <inheritdoc />
+    public OperatorActListResponse OperatorActItems(string? principal, bool heldCommands)
+    {
+        OperatorActListResponse listed = OperatorActItems(principal, reviewRequest: null);
+        return heldCommands ? listed : listed.WithoutHeldCommands();
+    }
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorActItemsAsync(string? principal, bool heldCommands, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal, heldCommands), false, this, cancellationToken);
 
     /// <inheritdoc />
     public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>

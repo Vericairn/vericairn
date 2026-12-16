@@ -34,7 +34,7 @@ public sealed partial class EstateService
 
     private bool RequiresEffectReview(RecordEnvelope operation) =>
         EffectReviewPolicy.IsRequired(operation) || RequiresRegisteredEffectReview(operation)
-        || Providers.HasEffectReviewConflict(operation);
+        || Providers.HasEffectReviewConflict(operation) || Providers.UnclassifiedEffectStop(operation);
 
     private bool WantsExactEffectReview(RecordEnvelope operation) =>
         RequiresEffectReview(operation) || ReviewProviderFor(operation)?.Policy(operation) is not null;
@@ -43,6 +43,8 @@ public sealed partial class EstateService
     {
         EffectDisposition disposition = state ?? DispositionOf(model, stop.Operation);
         if (!disposition.Holds) return null;
+        if (Providers.UnclassifiedEffectStop(stop.Operation))
+            return new("Held effect", null, null, BasicHeldEffectReason(stop.Operation, disposition));
         EffectReviewStop? route = stop.Provider?.DescribeStop(model, stop.Operation, by);
         if (route is not null && RenderOnlyEffect(stop.Operation))
             route = route with { Resume = null, ReviewProblem = route.ReviewProblem ?? "The effect is held for rendering only." };
@@ -77,17 +79,30 @@ public sealed partial class EstateService
         if (!disposition.PreviewWhileHeld && disposition.ReviewProblem is null && !string.IsNullOrWhiteSpace(disposition.Resume)) return null;
 
         string reason = disposition.ReviewProblem ?? "There is no checked resume route for this effect.";
-        (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel, disposition.CancellationProblem);
+        (string? cancel, string? wait) = HeldEffectCancellation(model, stop.Operation, by, state, disposition.Cancel);
         return new("refused", (disposition.PreviewWhileHeld ? "Approval is unavailable. " : "Exact review unavailable. ") + reason
             + (cancel is not null ? " Cancel the held intent with this command.\n" + cancel : wait is not null ? " " + wait : ""), []);
+    }
+
+    private static RecordEnvelope? VerifiedCurrentEffectRequest(EstateModel model, RecordEnvelope operation)
+    {
+        RecordEnvelope[] roots = [.. OperatorRequestType.StopRequestRoots(model, operation).Where(model.Counts)];
+        if (roots is not [{ } root] || DuplicateChangeStopRequests(model, operation) is not null
+            || root.By != operation.By || EstateModel.BodyString(root, "askedBy") != operation.By)
+            return null;
+        RecordEnvelope current = model.Latest(root);
+        return model.IsCurrent(current) && current.Subject == operation.Reference
+            && EstateModel.BodyString(current, "to") == EstateModel.BodyString(root, "to")
+            && model.Chain(current).All(id => EffectStopIdentity.Verified(model, model.ById[id])) ? current : null;
     }
 
     private IEnumerable<OperatorHeldItem> HeldEffects(EstateModel model, string by)
     {
         foreach (RecordEnvelope request in model.Current("operator-request"))
         {
-            if (EstateModel.BodyString(request, "to") != by || !EffectStopIdentity.Verified(model, request)
-                || HeldEffectFor(model, request) is not { } stop || !HeldEffectRootReadable(model, stop.Operation))
+            if (EstateModel.BodyString(request, "to") != by || !CanSeeEffectRequest(model, request)
+                || HeldEffectFor(model, request) is not { } stop || !HeldEffectRootReadable(model, stop.Operation)
+                || VerifiedCurrentEffectRequest(model, stop.Operation)?.Reference != request.Reference)
                 continue;
 
             EffectDisposition state = DispositionOf(model, stop.Operation);
@@ -100,8 +115,7 @@ public sealed partial class EstateService
 
     private IEnumerable<OperatorHeldItem> PendingHeldEffects(EstateModel model, string? by)
     {
-        string? addressed = OutwardRequestOperator(model);
-        if (addressed is not null && by is not null && by != addressed) yield break;
+        string? acting = by ?? OutwardRequestOperator(model);
         foreach (RecordEnvelope operation in model.OfType("operation"))
         {
             if (operation.Supersedes is not null || !OutwardExposure.IsStop(operation)
@@ -110,15 +124,10 @@ public sealed partial class EstateService
             EffectDisposition state = DispositionOf(model, operation);
             if (!state.Holds) continue;
 
-            RecordEnvelope[] roots = [.. OperatorRequestType.StopRequestRoots(model, operation)];
-            RecordEnvelope? request = roots.FirstOrDefault(root => HeldEffectRootReadable(model, root))
-                ?? roots.FirstOrDefault(root => SignatureChecks.IsAuthentic(model, root)
-                    && ActorRefusal(model, EstateModel.BodyString(root, "to")) is not null);
-            if (request is not null && CanSeeEffectRequest(model, request) && (by is null || EstateModel.BodyString(request, "to") == by))
+            RecordEnvelope? request = VerifiedCurrentEffectRequest(model, operation);
+            if (request is not null && CanSeeEffectRequest(model, request) && (acting is null || EstateModel.BodyString(request, "to") == acting))
                 continue;
-
-            bool reassignRequest = request is not null && ActorRefusal(model, EstateModel.BodyString(request, "to")) is not null;
-            yield return OperationOnlyHeldEffect(model, addressed, operation, state, request is not null, reassignRequest);
+            yield return OperationOnlyHeldEffect(model, acting, operation, state);
         }
     }
 
@@ -134,34 +143,59 @@ public sealed partial class EstateService
                 || RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == addressed);
     }
 
-    private OperatorHeldItem OperationOnlyHeldEffect(EstateModel model, string? by, RecordEnvelope operation,
-        EffectDisposition state, bool requestOutsideAudience = false, bool reassignRequest = false)
+    private OperatorHeldItem OperationOnlyHeldEffect(EstateModel model, string? by, RecordEnvelope operation, EffectDisposition state)
     {
         EffectReviewStop? route = ReviewProviderFor(operation)?.DescribeStop(model, operation, by ?? operation.By);
-        string audienceReason = reassignRequest ? "The held operation needs a request for the current operator."
-            : "The request is available to its addressed operator.";
-        string details = state.State == EffectState.Active
-            ? requestOutsideAudience ? audienceReason : "The effect is held while its operator request is pending."
-            : state.Reason;
-        string next = state.State == EffectState.UnverifiedLineage ? "Reconcile the original operation's record lineage and refresh the held items."
-            : by is null ? "A current human operator is needed to record its request."
-            : model.Findings.HasErrors ? HeldEffectEstateRepair
-            : state.Reconciliation && !state.Replaceable ? "Reconcile the original operation before preparing another effect."
-            : reassignRequest ? "Ask the original producer to prepare a replacement for the current operator."
-            : requestOutsideAudience ? "Ask the addressed operator to review the operation."
-            : "Retry the original preparation to repair the request.";
-        JsonElement exposure = RunExposure.Child(operation.Body, "exposure");
-        string? packReason = Providers.DescribeEffectRequest(operation)?.Reason ?? route?.ReviewProblem;
-        string? signedStop = StopCode(exposure) is { } code ? $"Recorded stop {code}." : null;
-        string reason = string.Join(' ', new[] { details, packReason, signedStop, EffectReviewPolicy.PreparationRefusal(operation) }
-            .OfType<string>().Select(EffectReviewText.Bounded));
-        return new("operation:" + operation.Id, OperatorHeldItem.EffectStop, null, route?.Title ?? "Held effect", operation.Type,
-            new(operation.Id, operation.ComputedHash), state.Reconciliation ? OperatorHeldItem.EffectReconcile : OperatorHeldItem.EffectUnavailable,
-            EffectHoldDetail(operation, reason), next, [])
+        RecordEnvelope? request = VerifiedCurrentEffectRequest(model, operation);
+        bool requestOutsideAudience = request is not null;
+        bool unverifiedRequest = request is null && OperatorRequestType.StopRequestRoots(model, operation).Any();
+        bool needsReassignment = request is not null && ActorRefusal(model, EstateModel.BodyString(request, "to")) is not null;
+        string details = state.State != EffectState.Active ? state.Reason
+            : unverifiedRequest ? "The exact request lineage could not be verified."
+            : needsReassignment ? "The held operation needs a request for the current operator."
+            : requestOutsideAudience ? "The request is available to its addressed operator."
+            : "The effect is held while its operator request is pending.";
+        string next;
+        string nextKind = "guidance";
+        if (Providers.UnclassifiedEffectStop(operation))
+            next = EffectReviewPolicy.CommandLineWithPack;
+        else if (state.State == EffectState.UnverifiedLineage || unverifiedRequest)
+            next = "Reconcile the record lineage and refresh the held items.";
+        else if (by is null)
+            next = "A current human operator is needed to record its request.";
+        else if (model.Findings.HasErrors)
+            next = HeldEffectEstateRepair;
+        else if (state.Reconciliation && !state.Replaceable)
+            next = "Reconcile the original operation before preparing another effect.";
+        else
         {
-            Availability = requestOutsideAudience ? "request-audience-unavailable" : state.Reconciliation ? "reconciliation" : "request-pending",
-            NextStepKind = "guidance",
+            (string? cancel, string? wait) = HeldEffectCancellation(model, operation, by, state, route?.Cancel);
+            next = cancel ?? (needsReassignment ? wait ?? "Use the current operator's admitted signing session to recover the held operation."
+                : requestOutsideAudience ? "Ask the addressed operator to review the operation."
+                : "Retry the original preparation to repair the request.");
+            if (cancel is not null) nextKind = "command";
+        }
+
+        string? packReason = Providers.DescribeEffectRequest(operation)?.Reason ?? route?.ReviewProblem;
+        if (packReason is null && Providers.UnclassifiedEffectStop(operation) && request is not null
+            && by == EstateModel.BodyString(request, "to") && CanSeeEffectRequest(model, request))
+            packReason = EstateModel.BodyString(request, "why");
+        return new("operation:" + operation.Id, OperatorHeldItem.EffectStop, null, route?.Title ?? "Held effect", operation.Type,
+            new(operation.Id, operation.ComputedHash), state.Reconciliation || unverifiedRequest ? OperatorHeldItem.EffectReconcile : OperatorHeldItem.EffectUnavailable,
+            EffectHoldDetail(operation, BasicHeldEffectReason(operation, state, details, packReason)), next, [])
+        {
+            Availability = state.Reconciliation || unverifiedRequest ? "reconciliation"
+                : requestOutsideAudience ? "request-audience-unavailable" : "request-pending",
+            NextStepKind = nextKind,
         };
+    }
+
+    private static string BasicHeldEffectReason(RecordEnvelope operation, EffectDisposition state, string? details = null, string? packReason = null)
+    {
+        JsonElement exposure = RunExposure.Child(operation.Body, "exposure");
+        string? signedStop = StopCode(exposure) is { } code ? $"Recorded stop {code}." : null;
+        return string.Join(' ', new[] { details ?? state.Reason, packReason, signedStop, EffectReviewPolicy.PreparationRefusal(operation) }
+            .OfType<string>().Select(EffectReviewText.Bounded));
     }
 
     private (OperatorHeldItem Item, CutRendering? Rendering) InspectHeldEffect(EstateModel model, string by, HeldEffectRequest stop,
@@ -169,6 +203,8 @@ public sealed partial class EstateService
     {
         (RecordEnvelope request, RecordEnvelope operation, IEffectReviewProvider? provider) = stop;
         state ??= DispositionOf(model, operation);
+        if (Providers.UnclassifiedEffectStop(operation))
+            return (OperationOnlyHeldEffect(model, by, operation, state), null);
         string reason;
         string next;
         string status;
@@ -195,8 +231,7 @@ public sealed partial class EstateService
         CutRendering? rendering = closures.Length == 0 || disposition.PreviewWhileHeld ? read?.Rendering : null;
         string? nextKind;
         bool? previewAvailable = null;
-        string CompleteRead() => "The complete rendering exceeds Workbench's preview limit. On the runtime's desktop, run "
-            + $"vericairn operator act --review-request {request.Id} --device <device-id> --by {by} to read it.";
+        const string completeRead = "The complete rendering exceeds Workbench's preview limit. Use the command line on the runtime's desktop to read it.";
         if (disposition.Reconcile is { } reconcile)
         {
             reason = disposition.ReviewProblem ?? "The original effect may have taken effect. Reconcile its outcome by observation.";
@@ -235,7 +270,7 @@ public sealed partial class EstateService
             string previewDetail = rendering is null
                 ? "Exact review unavailable. " + (read?.Problem
                     ?? "The complete rendering could not be verified from its pinned records and custody material.")
-                : desktopOverflow ? CompleteRead() : "The exact recorded material is available on the runtime's desktop.";
+                : desktopOverflow ? completeRead : "The exact recorded material is available on the runtime's desktop.";
             reason = (disposition.ReviewProblem ?? "The effect remains held.") + " " + previewDetail;
             status = OperatorHeldItem.EffectUnavailable;
             (next, nextKind) = Cancellation();
@@ -252,7 +287,7 @@ public sealed partial class EstateService
         {
             previewAvailable = !desktopOverflow;
             reason = previewAvailable.Value ? "The exact approval material is available for review."
-                : CompleteRead();
+                : completeRead;
             status = OperatorHeldItem.EffectReview;
             next = $"vericairn --embedded operator done {request.Id} --by {by} --expected {request.ComputedHash}";
             nextKind = "command";
@@ -273,15 +308,19 @@ public sealed partial class EstateService
             new(request.Id, request.ComputedHash), status, EffectHoldDetail(operation, reason), next, [])
         {
             LocalPreviewAvailable = previewAvailable, NextStepKind = nextKind,
+            CompleteReviewCommand = previewAvailable == false && HoldReviewAudienceProblem(model, by) is null
+                ? CompleteEffectReviewCommand(request, by) : null,
             Availability = invalidated ? "invalidated" : state.Reconciliation ? "reconciliation"
                 : read?.Code ?? (EffectReviewPolicy.PreparationRefusal(operation) is null ? null : "preparation-unavailable"),
         }, rendering);
 
         (string Next, string? Kind) Cancellation()
         {
-            (string? cancel, string? wait) = HeldEffectCancellation(model, by, disposition.Cancel, disposition.CancellationProblem);
+            (string? cancel, string? wait) = HeldEffectCancellation(model, operation, by, state, disposition.Cancel);
             if (cancel is not null) return (cancel, "command");
             if (wait is not null) return (wait, "guidance");
+            if (EffectReviewPolicy.PreparationRefusal(operation) is { } preparation)
+                return (EffectReviewText.Bounded(preparation), "guidance");
             return read?.Availability == CutAvailability.ExportTooLarge
                 ? ("Ask the Domain Pack maintainer how to prepare material within the signed export limit.", "guidance")
                 : ("", null);
@@ -313,6 +352,9 @@ public sealed partial class EstateService
     private static bool FitsDesktopPreview(CutRendering rendering) =>
         Encoding.UTF8.GetByteCount(rendering.Document.GetRawText()) <= DesktopEffectReviewByteLimit;
 
+    private static string CompleteEffectReviewCommand(RecordEnvelope request, string by) =>
+        $"vericairn operator act --review-request {request.Id} --device <device-id> --by {by}";
+
     private Problem? HoldReviewAudienceProblem(EstateModel model, string by)
     {
         if (McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
@@ -326,8 +368,9 @@ public sealed partial class EstateService
     private OperatorActListResponse OpenHeldEffectReview(EstateModel model, string by, string reviewRequest, bool complete)
     {
         if (CloseModelProblem(model) is { } invalid) return new(by, [], invalid);
-        if (!model.ById.TryGetValue(reviewRequest, out RecordEnvelope? request) || !model.IsCurrent(request) || !model.Counts(request)
-            || EstateModel.BodyString(request, "to") != by || HeldEffectFor(model, request) is not { } stop)
+        if (!model.ById.TryGetValue(reviewRequest, out RecordEnvelope? request)
+            || EstateModel.BodyString(request, "to") != by || HeldEffectFor(model, request) is not { } stop
+            || VerifiedCurrentEffectRequest(model, stop.Operation)?.Reference != request.Reference)
             return new(by, [], new("refused", "The exact request is unavailable or no longer current for the addressed operator.", []));
         EffectDisposition state = DispositionOf(model, stop.Operation);
         if (DescribeHeldEffect(model, by, stop, state) is not { } disposition)
@@ -338,10 +381,14 @@ public sealed partial class EstateService
         if (HoldReviewAudienceProblem(current, by) is { } denied) return new(by, [], denied);
         if (CloseModelProblem(current) is { } currentInvalid) return new(by, [], currentInvalid);
         if (!current.ById.TryGetValue(request.Id, out RecordEnvelope? currentRequest) || currentRequest.Reference != request.Reference
-            || EstateModel.BodyString(currentRequest, "to") != by || !current.IsCurrent(currentRequest) || !current.Counts(currentRequest))
+            || EstateModel.BodyString(currentRequest, "to") != by
+            || VerifiedCurrentEffectRequest(current, stop.Operation)?.Reference != request.Reference)
             return new(by, [], new("refused", "The exact request is unavailable or no longer current for the addressed operator.", []));
         EffectDisposition latest = DispositionOf(current, stop.Operation);
         if (latest.State != EffectState.Active) return new(by, [], new("refused", latest.Reason, []));
+        if (!complete && rendering is not null && item.LocalPreviewAvailable == false)
+            return new(by, [], new("refused", item.Reason
+                + $" Run {CompleteEffectReviewCommand(request, by)} on the runtime's desktop to read the complete rendering.", []));
         if (rendering is null || !complete && item.LocalPreviewAvailable != true)
             return new(by, [], new("refused", item.Reason + (item.Clears.Length == 0 ? "" : "\n" + item.Clears), []));
         return new(by, [])

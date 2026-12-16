@@ -32,7 +32,7 @@ internal static class Composition
         registry.SecretScanner ??= new GitleaksScanner();
         registry.RecordCommitAdapter ??= new GitRecordCommitAdapter();
         registry.RegisterIfAbsent(new GitCommandAdapter());
-        SoftwareEffectReviews.Register(registry);
+        SoftwareEffectReviews.Register(registry, registry.PushAdapter is GitPushAdapter push ? push.InspectOutgoing : null);
         registry.RegisterIfAbsent(new ClaudeCodeLauncher());
         registry.RegisterIfAbsent(new CodexLauncher());
         registry.RegisterIfAbsent(new GenericLauncher());

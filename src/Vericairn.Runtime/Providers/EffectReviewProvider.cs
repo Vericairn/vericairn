@@ -29,6 +29,7 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     public const string PreparationProblemField = "effectReviewProblem";
 
     internal const string ConflictingDeclarationsMessage = "The Domain Pack review declarations conflict. Resolve the registrations and refresh the held items.";
+    internal const string CommandLineWithPack = OperatorHeldItem.CommandLineWithPackGuidance;
 
     internal const string RequestDestinationField = "effectRequestDestination";
     internal const string RenderOnlyField = "effectReviewRenderOnly";

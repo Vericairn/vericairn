@@ -42,6 +42,8 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 RequireChangeStopOperator(model, request.By);
                 stopped = FindStoppedChange(model, request.Operation);
+                if (Providers.UnclassifiedEffectStop(stopped))
+                    return HeldChangeResponse(model, stopped);
                 if (OperatorReviewStop(stopped))
                     throw new ProviderRefusedException("Resume the original operator record command for this action review.");
                 if (DuplicateChangeStopRequests(model, stopped) is { } problem)
@@ -67,7 +69,7 @@ public sealed partial class EstateService
             {
                 case CheckedResumeRoute.Opening:
                     string? hash = ChangeText(target, "contentHash");
-                    byte[]? bytes = hash is null ? null : Providers.CheckedChangeSupport?.ReadOpening(session.Home, session.Manifest.Estate, hash);
+                    byte[]? bytes = hash is null ? null : Providers.CheckedChanges?.ReadPayload(session.Home, session.Manifest.Estate, hash);
                     if (bytes is null || JsonSerializer.Deserialize<OpeningPayload>(bytes) is not { Title: not null, Body: not null } payload)
                         return ChangeProblem("The exact stopped opening payload is unavailable. Cancel the intent before preparing a new opening.");
                     return ChangesOpen(new(product, branch!, head, payload.Title, payload.Body, request.By), stopped.Id);
@@ -115,6 +117,8 @@ public sealed partial class EstateService
     private RecordEnvelope RequireChangeStopApproval(EstateModel model, RecordEnvelope stopped, string by)
     {
         RequireChangeStopOperator(model, by);
+        if (Providers.UnclassifiedEffectStop(stopped))
+            throw new ProviderRefusedException(EffectReviewPolicy.CommandLineWithPack);
         if (MergeRangeStop(stopped))
             throw new ProviderRefusedException("This merge is waiting for a review of the exact incoming range. Record the range review before retrying the merge.");
         if (DuplicateChangeStopRequests(model, stopped) is { } duplicate)
@@ -131,18 +135,14 @@ public sealed partial class EstateService
 
     private static RecordEnvelope? CurrentOutwardStopRequest(EstateModel model, RecordEnvelope stopped, string? reviewer)
     {
-        RecordEnvelope[] roots = [.. OperatorRequestType.StopRequestRoots(model, stopped).Where(model.Counts)];
-        if (roots.Length != 1 || DuplicateChangeStopRequests(model, stopped) is not null) return null;
-        RecordEnvelope root = roots[0];
-        RecordEnvelope request = model.Latest(root);
-        return root.By == stopped.By && EstateModel.BodyString(root, "askedBy") == stopped.By
-            && model.Counts(request) && request.Subject == stopped.Reference
-            && EstateModel.BodyString(request, "to") == reviewer ? request : null;
+        RecordEnvelope? request = VerifiedCurrentEffectRequest(model, stopped);
+        return request is not null && EstateModel.BodyString(request, "to") == reviewer ? request : null;
     }
 
     internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false,
         Func<RecordEnvelope, string?>? render = null)
     {
+        if (Providers.UnclassifiedEffectStop(stopped)) return null;
         if (!requireUsableRoute && WantsExactEffectReview(stopped)
             && (!CurrentUndispatchedEffect(model, stopped) || EffectRenderingInvalidated(model, stopped))) return null;
         if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;

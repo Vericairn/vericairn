@@ -35,7 +35,7 @@ public sealed class ProviderRegistry
     private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
     private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
 
-    internal ICheckedChangeSupport? CheckedChangeSupport { get; set; }
+    internal CheckedChangeFacade? CheckedChanges { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
@@ -102,6 +102,12 @@ public sealed class ProviderRegistry
         return provider?.RequiresHold(operation.Body) == true || historical?.RequiresHold(operation.Body) == true;
     }
 
+    // Old checked records have no signed review requirement. The facade recognizes their public action IDs,
+    // while only the installed pack may classify them and supply review or recovery routes.
+    internal bool UnclassifiedEffectStop(RecordEnvelope operation) =>
+        OutwardExposure.IsStop(operation) && CheckedChangeFacade.IsOperation(operation)
+        && (CheckedChanges is null || DeclaredEffectReview(operation) is null);
+
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
@@ -124,7 +130,8 @@ public sealed class ProviderRegistry
 
     internal RecordEnvelope? HistoricalEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
         EffectReview(operation)?.FindHistoricalPredecessor(model, operation)
-        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation);
+        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation)
+        ?? (UnclassifiedEffectStop(operation) ? EffectStopIdentity.UnclassifiedHistoricalPredecessor(model, operation) : null);
 
     private IEffectReviewProvider? HistoricalEffectReview(RecordEnvelope operation)
     {

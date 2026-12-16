@@ -15,7 +15,8 @@ public sealed partial class ShellViewModel
     public Task<OperatorActDocument?> OpenOperatorActAsync(CancellationToken cancellationToken = default) => RunCommandAsync("Open Operator act", async token =>
     {
         OperatorActDocument page = Documents.OfType<OperatorActDocument>().FirstOrDefault() ?? new OperatorActDocument(
-            () => connection?.Api, () => ActingPrincipalId, by => HeldPreviewAccess(by).Restriction);
+            () => connection?.Api, () => ActingPrincipalId, by => HeldPreviewAccess(by).Restriction,
+            () => connection is PairedEstateConnection paired ? paired.Connection.Device : SelectedActing?.Id);
         await page.RefreshAsync(token).ConfigureAwait(true);
         if (HomeSelected) { SelectedRegion = Regions.First(r => r.Name == "Work"); }
         Inspector = "The operator items whose command is ready, each with what its signature records. Unselect any to leave it waiting or dismiss a request with your reason; the rest sign in one act on your own device, under one presence check where presence sessions apply.";
@@ -31,7 +32,7 @@ public sealed partial class ShellViewModel
     public Task<TextDocument?> OpenHeldEffectAsync(OperatorEffectStopRow row, CancellationToken cancellationToken = default) =>
         RunCommandAsync<TextDocument?>("Open exact effect review", async token =>
         {
-            if (row.Item.LocalPreviewAvailable != true || SelectedDocument is not OperatorActDocument act || !act.EffectStops.Contains(row)
+            if (!row.CanOpen || SelectedDocument is not OperatorActDocument act || !act.EffectStops.Contains(row)
                 || act.By is not { } by || connection?.Api is not { } api)
                 return null;
 
@@ -43,7 +44,7 @@ public sealed partial class ShellViewModel
             }
             using VericairnClient? signed = api is VericairnClient runtime && signer is not null ? new(runtime.Endpoint, signer) : null;
             OperatorActListResponse answer = await (signed ?? api).OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
-            if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act) return null;
+            if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act || !row.CanOpen) return null;
             string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject
                 && review.Rendering.ValueKind == JsonValueKind.Object
                 && review.Hash == ContentHash.Sha256(CutRenderingJson.SerializeUtf8(review.Rendering))

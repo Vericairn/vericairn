@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Protocol;
 
 namespace Vericairn.Presentation;
 
@@ -88,7 +89,7 @@ public sealed record ExposureStopView(string Heading, string Detail)
     /// <summary>Whether the next step is a command or guidance.</summary>
     public string? NextStepKind { get; init; }
 
-    internal static IReadOnlyList<ExposureStopView> From(JsonElement status) => ExposurePresentation.Items(status, "exposureStops")
+    internal static IReadOnlyList<ExposureStopView> From(JsonElement status, bool heldCommands) => ExposurePresentation.Items(status, "exposureStops")
         .Select(stop =>
         {
             string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
@@ -99,11 +100,17 @@ public sealed record ExposureStopView(string Heading, string Detail)
             string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
             string? reason = ExposurePresentation.Text(stop, "reason");
             string? next = ExposurePresentation.Text(stop, "nextStep");
+            string? nextKind = ExposurePresentation.Text(stop, "nextStepKind");
+            if (!heldCommands)
+            {
+                next = OperatorHeldItem.DisplayGuidance(next, nextKind);
+                nextKind = "guidance";
+            }
             string detail = string.Join('\n', new[] { operation, request ?? (state == "request-pending" ? "Operator request pending" : null), reason, next,
                 ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure")) }.Where(line => !string.IsNullOrEmpty(line)));
             return new ExposureStopView(heading, detail)
             {
-                State = state, Reason = reason, NextStep = next, NextStepKind = ExposurePresentation.Text(stop, "nextStepKind"),
+                State = state, Reason = reason, NextStep = next, NextStepKind = nextKind,
             };
         }).ToArray();
 }

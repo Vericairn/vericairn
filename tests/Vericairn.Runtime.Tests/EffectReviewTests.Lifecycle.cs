@@ -50,7 +50,7 @@ public sealed partial class EffectReviewTests
         using var reopened = EstateService.Open(estate.Root);
         reopened.Providers = service.Providers;
         reopened.KeyStores = service.KeyStores;
-        OperatorHeldItem held = Assert.Single(reopened.OperatorActItems(by).Held);
+        OperatorHeldItem held = Assert.Single(reopened.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(pending.Id, held.Subject.Id);
         Assert.Equal("request-pending", held.Availability);
         Assert.Equal("guidance", held.NextStepKind);
@@ -64,7 +64,7 @@ public sealed partial class EffectReviewTests
         Assert.Equal("operation.exposure", stopped.Code);
         RecordEnvelope repaired = RequestFor(reopened, pending);
         Assert.Equal("Book distribution", EstateModel.BodyString(repaired, "destination"));
-        Assert.Equal(repaired.Id, Assert.Single(reopened.OperatorActItems(by).Held).Subject.Id);
+        Assert.Equal(repaired.Id, Assert.Single(reopened.OperatorActItems(by, heldCommands: true).Held).Subject.Id);
         JsonElement repairedExposure = Assert.Single(reopened.Status().Json.GetProperty("exposureStops").EnumerateArray());
         Assert.Equal(repaired.Id, repairedExposure.GetProperty("request").GetProperty("id").GetString());
         Assert.Equal(replacement ? 2 : 1, reopened.Session.Load().OfType("operation").Count(item => item.Supersedes is null));
@@ -86,7 +86,7 @@ public sealed partial class EffectReviewTests
         File.WriteAllText(path, "Corrupted fixture.");
 
         int reads = pack.Reads;
-        OperatorHeldItem item = Assert.Single(service.OperatorActItems(by).Held);
+        OperatorHeldItem item = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(reads + 1, pack.Reads);
         Assert.Equal("custody-unavailable", item.Availability);
         Assert.Contains("custody material could not be verified", item.Reason, StringComparison.Ordinal);

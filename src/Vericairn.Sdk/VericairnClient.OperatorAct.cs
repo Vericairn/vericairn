@@ -19,6 +19,17 @@ public sealed partial class VericairnClient
     public Task<OperatorActListResponse> OperatorActItemsAsync(string? principal = null, CancellationToken cancellationToken = default) =>
         ReadActAsync(ActPath(principal), cancellationToken);
 
+    private static string ActListingPath(string? principal, bool heldCommands) =>
+        ActPath(principal) + (heldCommands ? (principal is null ? "?" : "&") + "heldCommands=true" : "");
+
+    /// <inheritdoc />
+    public OperatorActListResponse OperatorActItems(string? principal, bool heldCommands) =>
+        Get<OperatorActListResponse>(ActListingPath(principal, heldCommands))!;
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorActItemsAsync(string? principal, bool heldCommands, CancellationToken cancellationToken = default) =>
+        ReadActAsync(ActListingPath(principal, heldCommands), cancellationToken);
+
     /// <inheritdoc />
     public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
         OperatorHeldReviewAsync(principal, reviewRequest, complete: false, cancellationToken);

@@ -1,42 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using Vericairn.Packs.Software.Compatibility;
-using Vericairn.Runtime.Changes;
+using System.Text.Json;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed class ChangeExposure : ICheckedChangeSupport
+internal static class ChangeExposure
 {
-    internal static ChangeExposure Instance { get; } = new();
+    internal static OutwardEffectInputs? ReadCheckedIntent(EstateService service, RecordEnvelope repository, Func<string> clone,
+        JsonElement pins) =>
+        Read(service, repository, clone, RunExposure.Text(pins, "target")!, RunExposure.Text(pins, "head")!,
+            RunExposure.Text(pins, "branch")!, RunExposure.Text(pins, "targetHead"), RunExposure.Text(pins, "remoteHead"));
 
-    public string RangeHoldReason => CheckedEffectCompatibility.MergeRangeHoldMessage;
-
-    public string StoreOpening(string home, string estate, byte[] bytes) =>
-        ChangePayload.PutOpening(home, estate, bytes);
-
-    public byte[]? ReadOpening(string home, string estate, string hash) =>
-        ChangePayload.ReadOpening(home, estate, hash);
-
-    internal EffectReviewExposure Prepare(EstateService service, EstateService.ChangeConfiguration configuration,
+    internal static EffectReviewExposure Prepare(EstateService service, EstateService.ChangeConfiguration configuration,
         string head, string branch, string? targetHead, string? remoteHead)
     {
-        if (Read(service, configuration, head, branch, targetHead, remoteHead) is not { } inputs) return new([], []);
+        if (Read(service, configuration.Repository, () => service.ChangeClone(configuration), configuration.Target,
+                head, branch, targetHead, remoteHead) is not { } inputs) return new([], []);
         return new([.. inputs.Records.Concat(inputs.Notes.SelectMany(note => note.Records ?? [])).Distinct()], [])
         {
             Observe = inputs.ObserveCarriedMaterial,
         };
     }
 
-    public OutwardEffectInputs? Read(EstateService service, EstateService.ChangeConfiguration configuration,
+    private static OutwardEffectInputs? Read(EstateService service, RecordEnvelope repository, Func<string> locateClone, string target,
         string head, string branch, string? targetHead, string? remoteHead)
     {
         ProviderRegistry providers = service.Providers;
         if (providers.Workspace("git") is not { } workspace) return null;
-        string clone = service.ChangeClone(configuration);
+        string clone = locateClone();
         WorkspaceHistory Read(string commit) => workspace.CheckCommitHistory(clone, commit);
         WorkspaceHistory history = Read(head);
         var carried = history.Commits.ToHashSet(StringComparer.Ordinal);
@@ -56,20 +52,20 @@ internal sealed class ChangeExposure : ICheckedChangeSupport
         if (history.Problem is not null || history.Head != head || history.Commits.Count == 0) carried.Add(head);
         return new OutwardEffectInputs
         {
-            Repository = configuration.Repository,
+            Repository = repository,
             History = history,
             HistoryOf = Read,
             Commits = [.. carried.Order(StringComparer.Ordinal)],
-            Notes = NoteInputs(service, configuration, head, clone, branch, targetHead, remoteHead, carried),
+            Notes = NoteInputs(service, target, head, clone, branch, targetHead, remoteHead, carried),
         };
     }
 
-    private static List<ReleaseNoteExposure.Source> NoteInputs(EstateService service, EstateService.ChangeConfiguration configuration, string head, string clone, string branch,
+    private static List<ReleaseNoteExposure.Source> NoteInputs(EstateService service, string target, string head, string clone, string branch,
         string? targetHead, string? remoteHead, HashSet<string> carried)
     {
         if (carried.Count == 0 || targetHead is null || service.Providers.PushAdapter is not { } push || service.Providers.Source("git") is not { } source)
             return [];
-        var plan = new PushPlan(branch, configuration.Target, head, remoteHead ?? targetHead, remoteHead, targetHead);
+        var plan = new PushPlan(branch, target, head, remoteHead ?? targetHead, remoteHead, targetHead);
         if (push.ChangedPaths(clone, plan) is not { } paths)
             return [new("release note inventory at the change head", head, null)];
         var notes = new List<ReleaseNoteExposure.Source>();

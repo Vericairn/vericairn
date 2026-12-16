@@ -71,6 +71,55 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task AChangedSigningDeviceOrFailedRefreshRetainsTheReasonAndRetiresHeldCommands()
+    {
+        string by = Ulid.NewUlid().Value;
+        string device = Ulid.NewUlid().Value;
+        var listing = new PushReviewApi { Available = true }.Listing(by);
+        using var handler = new PreviewReadHandler(listing);
+        using var client = new VericairnClient(new HttpClient(handler, disposeHandler: false) { BaseAddress = new("http://fixture.invalid/") });
+        bool connected = true;
+        var act = new OperatorActDocument(() => connected ? client : null, () => by, _ => null, () => device);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await act.RefreshAsync(token);
+
+        string reason = Assert.Single(act.EffectStops).Item.Reason;
+        AssertFresh();
+        device = Ulid.NewUlid().Value;
+        act.RefreshEffectPreviewAccess();
+        AssertStale();
+        await act.RefreshAsync(token);
+        AssertFresh();
+
+        connected = false;
+        await act.RefreshAsync(token);
+        AssertStale();
+        Assert.Contains("runtime did not answer", act.Note, StringComparison.Ordinal);
+        connected = true;
+        act.RefreshEffectPreviewAccess();
+        AssertStale();
+        await act.RefreshAsync(token);
+        AssertFresh();
+
+        void AssertFresh()
+        {
+            string label = Assert.Single(act.EffectStops).Label;
+            Assert.Contains(reason, label, StringComparison.Ordinal);
+            Assert.Contains("--cancel", label, StringComparison.Ordinal);
+            Assert.Contains("--review-request", label, StringComparison.Ordinal);
+        }
+
+        void AssertStale()
+        {
+            OperatorEffectStopRow row = Assert.Single(act.EffectStops);
+            Assert.Contains(reason, row.Label, StringComparison.Ordinal);
+            Assert.DoesNotContain("--cancel", row.Label, StringComparison.Ordinal);
+            Assert.DoesNotContain("--review-request", row.Label, StringComparison.Ordinal);
+            Assert.False(row.CanOpen);
+        }
+    }
+
+    [Fact]
     public async Task ContestedRuntimeSuccessorsRemainVisibleWithoutAnExactReviewOrReadyItems()
     {
         using var estate = new TestEstate(3);
@@ -92,7 +141,7 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
 
         OperatorEffectStopRow held = Assert.Single(act.EffectStops);
         Assert.Contains(operation.ComputedHash, held.Label, StringComparison.Ordinal);
-        Assert.Contains("Reconcile the original operation's record lineage", held.Label, StringComparison.Ordinal);
+        Assert.Contains("lineage", held.Label, StringComparison.Ordinal);
         Assert.False(held.CanOpen);
         Assert.Empty(act.Rows);
         Assert.False(act.CanSign);
@@ -141,6 +190,10 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
             {
                 Assert.Contains(available ? "exceeds Workbench's preview limit" : "missing from custody", held.Label, StringComparison.Ordinal);
                 Assert.Contains("--cancel <reason>", held.Label, StringComparison.Ordinal);
+                if (available)
+                    Assert.Contains("--review-request " + held.Item.Subject.Id, held.Label, StringComparison.Ordinal);
+                else
+                    Assert.DoesNotContain("--review-request", held.Label, StringComparison.Ordinal);
                 Assert.Null(await fixture.UiAsync(() => shell.OpenHeldEffectAsync(held, TestContext.Current.CancellationToken)));
                 Assert.Equal(0, proxy.PreviewReads);
                 return;
@@ -389,7 +442,13 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
                 Available
                     ? LocalPreviewAvailable ? "The exact rendering is available. The push stays held." : "The rendering exceeds Workbench's preview limit."
                     : "Exact review unavailable. Material is missing from custody.",
-                "vericairn changes observe --cancel <reason>", []) { LocalPreviewAvailable = LocalPreviewAvailable }],
+                "vericairn changes observe --cancel <reason>", [])
+                {
+                    LocalPreviewAvailable = LocalPreviewAvailable,
+                    NextStepKind = "command",
+                    CompleteReviewCommand = Available && !LocalPreviewAvailable
+                        ? $"vericairn operator act --review-request {request.Id} --device <device-id> --by {by}" : null,
+                }],
         };
     }
 

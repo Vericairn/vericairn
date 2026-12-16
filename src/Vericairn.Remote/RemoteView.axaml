@@ -948,15 +948,6 @@
                   <TextBlock x:Name="ReadActOutcome" AutomationProperties.AutomationId="Remote.Attention.ReadyReadOutcome" Text="{Binding ReadActMessage}" IsVisible="{Binding ReadActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
                   <SelectableTextBlock x:Name="UnfinishedActionStatusText" AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite"
                                        Text="{Binding UnfinishedActionStatus}" TextWrapping="Wrap" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-                  <ItemsControl ItemsSource="{Binding ActEffectStops}" AutomationProperties.Name="Held effects">
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate x:DataType="x:String">
-                        <Border Classes="card">
-                          <SelectableTextBlock Text="{Binding}" TextWrapping="Wrap" />
-                        </Border>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
                   <ItemsControl ItemsSource="{Binding ActChoices}" AutomationProperties.Name="Ready items, each with what its signature records">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteActChoice">

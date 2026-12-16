@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Packs.Software;
+
+/// <summary>Reads the exact range, receiving repository identity and outgoing payload without preparing transport,
+/// transferring objects or updating refs. Returns null when the exact material is unavailable.</summary>
+/// <remarks>The pack records unavailable material on failure. Adapter diagnostics and process output stay local.</remarks>
+public delegate (PushPlan Plan, string? ReceiverIdentity, string Text)? PushReviewInspector(string directory, string destination,
+    string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree);

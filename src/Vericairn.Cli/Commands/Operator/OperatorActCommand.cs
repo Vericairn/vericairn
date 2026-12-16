@@ -107,7 +107,7 @@ internal sealed partial class OperatorActCommand : Command
                 if (saved is not null)
                     return context.WithBody(saved, body => Run(body.Deserialize<OperatorActListResponse>(ProtocolJson.Options)
                         ?? throw new JsonException("Supply a saved operator act --ready listing.")));
-                return Run(api.OperatorActItems(actor));
+                return Run(api.OperatorActItems(actor, heldCommands: true));
 
                 int Run(OperatorActListResponse listing)
                 {
@@ -147,7 +147,7 @@ internal sealed partial class OperatorActCommand : Command
 
                     // From 0.9.7 (FIX-202): each name is taken against the listing read, and only when it accepts exactly one item, ready or held.
                     // What a refusal says of held items, and every command it prints, comes from the runtime's own listing, never a saved file.
-                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
+                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor, heldCommands: true);
                     IReadOnlyList<OperatorHeldItem> holding = live.Ok ? live.Held ?? [] : [];
                     (string Id, string? Key)[] offered = [.. listing.Items.Select(i => (i.Id, i.Key))];
                     var resolved = new Dictionary<string, string>(StringComparer.Ordinal);

@@ -9,9 +9,11 @@
 > material, it binds the ordered outgoing commits, their payload, the checked destination and branch, and the observed topic
 > and target tips to the exact stopped operation and its operator request.
 >
-> Operator Act, Attention, the action list, estate status and the fetched request guide show the hold and its applicable next step.
-> On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing
-> device. Paired Workbench and Remote point to that desktop route. Open pages show a snapshot of the recorded preparation.
+> The command line, runtime API and Workbench show available held-change actions. Operator Act, Remote and hosts without
+> the Software Domain Pack show the held operation, its reason and where to open it on the command line of a host with the pack.
+> CODE-211 covers held-change commands on those three surfaces. Attention, the action list, estate status and the fetched guide
+> keep the operation and its reason visible even while its request is missing or unusable.
+> On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing device.
 > When the held item offers signed export, save the complete canonical rendering by running
 > `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json` against the local daemon.
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
@@ -19,11 +21,12 @@
 > rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
 > original preparation to finish recording the request for the same operation and destination.
 > Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request keeps the recorded
-> stopping reason and the applicable repair step. When the operator changes, the current operator can ask the original author
-> to prepare a replacement. Contested lineages show the authentic operation and guidance to reconcile its records before
+> stopping reason and the applicable repair step. The current operator can cancel an eligible operation even after the producer's
+> repository-write authority ends. The former operator's request and its review material stay with their original audience.
+> Contested lineages show the authentic operation and guidance to reconcile its records before
 > any preview or write. Individually verified holds stay visible during unrelated record errors.
 >
-> Standalone approval and resume are unavailable in 0.9.7. The addressed operator can cancel an undispatched stop using
+> Standalone approval and resume are unavailable in 0.9.7. A current operator can cancel an undispatched stop using
 > the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
 > earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. Possible dispatch
 > requires reconciliation against authoritative evidence from the original receiver, even when a later failure omits its
@@ -47,7 +50,8 @@
 
 ### In "Operator answers, acts and possible todos (0.9.4)", after the description of GET /v1/operator/act
 
-> From 0.9.7 (CODE-177), the addressed operator sees the disposition of a standalone push under held items. A signed
+> From 0.9.7 (CODE-177), held items show the disposition of a standalone push. A caller using the held-change API can
+> request available commands with `heldCommands=true`. A signed
 > request on the local socket with `reviewRequest=<request-id>` can open available material. Add `completeReview=true`
 > to `GET /v1/operator/act?by=<operator-id>&reviewRequest=<request-id>` to read the complete canonical rendering. `exactReview` contains
 > the exact request and operation pins, canonical rendering and its hash. The runtime verifies the retained bytes before

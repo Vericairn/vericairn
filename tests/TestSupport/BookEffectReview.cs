@@ -28,6 +28,7 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
     public string Action => "publish-book-edition";
     public bool HoldPublication { get; init; }
     public EffectReviewStop? Disposition { get; set; }
+    public string? CancellationRefusal { get; init; }
     public EffectReviewPreparation? Preparation { get; init; }
     public bool ReadEmptyMaterial { get; init; }
     public bool ReadDifferentMaterial { get; set; }
@@ -36,6 +37,8 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
     public int Reads => Volatile.Read(ref reads);
 
     public EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => Disposition;
+
+    public string? CancellationProblem(EstateModel model, RecordEnvelope operation) => CancellationRefusal;
 
     public bool RequiresHold(JsonElement intent) => HoldPublication;
 
