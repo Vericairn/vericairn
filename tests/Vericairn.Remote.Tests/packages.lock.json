@@ -350,12 +350,6 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "vericairn.bookfixture": {
-        "type": "Project",
-        "dependencies": {
-          "Vericairn.Runtime": "[0.9.7-dev, )"
-        }
-      },
       "vericairn.presentation": {
         "type": "Project",
         "dependencies": {

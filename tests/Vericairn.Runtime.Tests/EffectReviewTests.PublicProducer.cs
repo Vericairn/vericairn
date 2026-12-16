@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Text.Json;
-using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -14,19 +16,38 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed partial class EffectReviewTests
 {
+    private const string PaperbackText = "The lighthouse stood at the end of the road.";
+
+    private delegate (RecordEnvelope? Operation, Problem Problem) HoldPublicBook(EstateService service, string by,
+        IEffectReviewProvider pack, RecordReference charter, string manuscript, EffectReviewExposure? exposure);
+
+    private static (Func<bool, Action?, IEffectReviewProvider> Create, HoldPublicBook Hold) LoadPublicBookFixture()
+    {
+        const string name = "Vericairn.BookFixture";
+        Assembly fixture = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(AppContext.BaseDirectory, name + ".dll"));
+        Assert.Equal(name, fixture.GetName().Name);
+        foreach (Assembly contract in new[] { typeof(EstateService).Assembly, typeof(RecordEnvelope).Assembly, typeof(Problem).Assembly })
+            Assert.DoesNotContain(contract.GetCustomAttributes<InternalsVisibleToAttribute>(),
+                friend => string.Equals(new AssemblyName(friend.AssemblyName).Name, name, StringComparison.OrdinalIgnoreCase));
+        Type entry = fixture.GetType(name + ".BookFixtureEntry", throwOnError: true)!;
+        return (entry.GetMethod("Create")!.CreateDelegate<Func<bool, Action?, IEffectReviewProvider>>(),
+            entry.GetMethod("Hold")!.CreateDelegate<HoldPublicBook>());
+    }
+
     [Fact]
     public void ThePublicBookPackSelectsItsPolicyAndAuthorsItsOperatorRequest()
     {
         using var estate = new TestEstate(3);
         using var service = EstateService.Open(estate.Root);
         using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
-        var pack = new BookEffectReview { HoldPublication = true };
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = fixture.Create(true, null);
         var providers = new ProviderRegistry();
         providers.RegisterEffectHold(pack);
         service.Providers = providers;
 
-        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
-        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action, edition).Operation);
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(fixture.Hold(service, estate.OperatorId, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
 
         Assert.Same(pack, providers.EffectReview(operation));
         RecordEnvelope request = Assert.Single(service.Session.Load().Current("operator-request"), item => item.Subject == operation.Reference);
@@ -44,13 +65,13 @@ public sealed partial class EffectReviewTests
         using var service = EstateService.Open(estate.Root);
         using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
         var providers = new ProviderRegistry();
-        var first = new BookEffectReview { BeforePrepare = () => throw new InvalidOperationException("Ambiguous producer was selected.") };
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider first = fixture.Create(false, () => throw new InvalidOperationException("Ambiguous producer was selected."));
         Assert.True(providers.RegisterIfAbsent(first));
-        Assert.False(providers.RegisterIfAbsent(new BookEffectReview()));
+        Assert.False(providers.RegisterIfAbsent(fixture.Create(false, null)));
         service.Providers = providers;
 
-        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
-        (RecordEnvelope? operation, Problem problem) = BookEffectReview.Hold(service, estate.OperatorId, first.Action, edition);
+        (RecordEnvelope? operation, Problem problem) = fixture.Hold(service, estate.OperatorId, first, estate.Estate.Reference, PaperbackText, null);
 
         Assert.Null(operation);
         Assert.Equal("refused", problem.Code);
@@ -67,7 +88,8 @@ public sealed partial class EffectReviewTests
         using var service = EstateService.Open(estate.Root);
         using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
         var providers = new ProviderRegistry();
-        var pack = new BookEffectReview();
+        var fixture = LoadPublicBookFixture();
+        IEffectReviewProvider pack = fixture.Create(false, null);
         Assert.True(providers.RegisterIfAbsent(pack));
         service.Providers = providers;
 
@@ -76,9 +98,7 @@ public sealed partial class EffectReviewTests
         var evidence = new EffectReviewExposure([candidate],
             [new(EffectReviewExposureKind.Reads, "outside source quoted in manuscript", "Paperback edition",
                 EffectReviewExposureState.Present)]);
-        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.", evidence);
-
-        (RecordEnvelope? operation, Problem problem) = BookEffectReview.Hold(service, estate.OperatorId, pack.Action, edition);
+        (RecordEnvelope? operation, Problem problem) = fixture.Hold(service, estate.OperatorId, pack, estate.Estate.Reference, PaperbackText, evidence);
         Assert.StartsWith("operation.exposure", problem.Code, StringComparison.Ordinal);
         var facts = Assert.IsType<RecordEnvelope>(operation).Body.GetProperty("exposure").GetProperty("facts").EnumerateArray().ToArray();
         Assert.Contains(facts, fact => Matches(fact, "holds", "manuscript", "Paperback edition", "present"));

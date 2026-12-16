@@ -5,8 +5,6 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
-    <!-- The standalone book fixture inherits this configuration when built through the solution. -->
-    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- Exercise evaluator contracts against real cultures, independently of the product's invariant host. -->
     <InvariantGlobalization>false</InvariantGlobalization>
@@ -20,6 +18,8 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Vericairn.TestSupport" />
+    <Compile Include="../TestSupport/BookEffectReview.cs" Link="TestSupport/BookEffectReview.cs" />
+    <BookFixtureSource Include="../TestSupport/BookEffectReview.cs;../TestSupport/BookFixtureEntry.cs" />
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
     <Compile Include="../TestSupport/SecurityReportFixtures.cs" Link="TestSupport/SecurityReportFixtures.cs" />
@@ -35,7 +35,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../TestSupport/BookFixture/Vericairn.BookFixture.csproj" />
     <ProjectReference Include="../../src/Vericairn.Runtime/Vericairn.Runtime.csproj" />
     <ProjectReference Include="../../src/Vericairn.Sdk/Vericairn.Sdk.csproj" />
     <ProjectReference Include="../../src/Vericairn.Mcp/Vericairn.Mcp.csproj" />
@@ -47,5 +46,18 @@
     <ProjectReference Include="../../src/Vericairn.Sdk/Vericairn.Sdk.csproj" />
     <ProjectReference Include="../Vericairn.Records.Tests/Vericairn.Records.Tests.csproj" />
   </ItemGroup>
+
+  <!-- Compile the same fixture separately so the public contract is exercised without friend access. -->
+  <Target Name="CompilePublicBookFixture" AfterTargets="CopyFilesToOutputDirectory"
+          Inputs="$(MSBuildProjectFullPath);@(BookFixtureSource);@(ReferencePath)" Outputs="$(TargetDir)Vericairn.BookFixture.dll">
+    <Csc Sources="@(BookFixtureSource)" References="@(ReferencePath)" TargetType="Library"
+         OutputAssembly="$(TargetDir)Vericairn.BookFixture.dll" NoConfig="true" NoLogo="true" NoStandardLib="true"
+         LangVersion="$(LangVersion)" Nullable="$(Nullable)" TreatWarningsAsErrors="$(TreatWarningsAsErrors)"
+         Deterministic="$(Deterministic)" ToolExe="$(CscToolExe)" ToolPath="$(CscToolPath)"
+         UseSharedCompilation="$(UseSharedCompilation)" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)Vericairn.BookFixture.dll" />
+    </ItemGroup>
+  </Target>
 
 </Project>
