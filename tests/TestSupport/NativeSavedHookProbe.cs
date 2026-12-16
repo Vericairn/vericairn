@@ -239,11 +239,13 @@ internal static class NativeSavedHookProbe
             if (marker == NULL || marker[0] != 255 || marker[1] != 'q' || marker[2] != 0)
                 return environment_failure("VERICAIRN_TEST_OPAQUE_MARKER");
             puts("opaque-marker-present");
-            const char *const owned[] = { "IFS", "OPTIND", "PPID" };
+            const struct { const char *name; const char *seed; } owned[] = {
+                { "IFS", "shell-owned fixture" }, { "OPTIND", "57" }, { "PPID", "90000000" }
+            };
             for (size_t i = 0; i < sizeof(owned) / sizeof(owned[0]); ++i) {
-                const char *value = getenv(owned[i]);
-                printf("fixture-unix-entry-%s-%s\n", owned[i], value == NULL ? "absent"
-                    : strcmp(value, "shell-owned fixture") == 0 ? "seed" : "initialized");
+                const char *value = getenv(owned[i].name);
+                printf("fixture-unix-entry-%s-%s\n", owned[i].name, value == NULL ? "absent"
+                    : strcmp(value, owned[i].seed) == 0 ? "seed" : "initialized");
             }
             return 0;
         }

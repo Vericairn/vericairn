@@ -39,7 +39,7 @@ public sealed partial class GitPushGuardHookTests
         VERICAIRN_TEST_OPAQUE_MARKER=$(printf '\377q')
         export VERICAIRN_TEST_OPAQUE_MARKER
         exec /usr/bin/env -u SHLVL 'fixture-invalid=invalid identifier fixture' \
-            'IFS=shell-owned fixture' 'OPTIND=shell-owned fixture' 'PPID=shell-owned fixture' "$@"
+            'IFS=shell-owned fixture' 'OPTIND=57' 'PPID=90000000' "$@"
         """;
     private static readonly string[] DashStartupEntries = ["IFS", "OPTIND", "PPID"];
     // Git for Windows ships an MSYS Perl. Query names and the fixture
