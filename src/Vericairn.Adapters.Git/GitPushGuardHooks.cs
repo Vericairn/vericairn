@@ -252,16 +252,29 @@ internal static partial class GitPushGuardHooks
 
     private static void Manage(Location location, Action action) => Manage(location, () => { action(); return true; });
 
-    private static T Manage<T>(Location location, Func<T> action) => WithAdministrationLock(location.AdministrationIdentity, action);
-
-    internal static T WithAdministrationLock<T>(string administrationIdentity, Func<T> action)
+    private static T Manage<T>(Location location, Func<T> action)
     {
-        string name = "vericairn-guard-" + administrationIdentity;
+        using OpenedDirectory administration = OpenAdministration(location);
+        return WithAdministrationLock(administration, action);
+    }
+
+    // The caller owns the verified directory handle for the duration of the action.
+    internal static T WithAdministrationLock<T>(OpenedDirectory administration, Func<T> action)
+    {
+        const string busy = "guard.unavailable: another operation is managing this clone's pre-push guard.";
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        if (OperatingSystem.IsMacOS())
+        {
+            // Serialize on the administration itself, independent of temporary roots and aliases.
+            if (!administration.TryLockMacExclusive(timeout)) throw new ProviderRefusedException(busy);
+            return action();
+        }
+
+        string name = "vericairn-guard-" + administration.Identity;
         using var held = new Mutex(false, OperatingSystem.IsWindows() ? @"Global\" + name : name);
         try
         {
-            if (!held.WaitOne(TimeSpan.FromSeconds(10)))
-                throw new ProviderRefusedException("guard.unavailable: another operation is managing this clone's pre-push guard.");
+            if (!held.WaitOne(timeout)) throw new ProviderRefusedException(busy);
         }
         catch (AbandonedMutexException) { /* The OS granted the lock after the preceding process exited. */ }
         try { return action(); }

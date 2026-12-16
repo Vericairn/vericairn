@@ -47,7 +47,7 @@ public sealed partial class GitWorktreeWorkspaces
     {
         using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
         using OpenedDirectory git = WorkspaceGitScope.OpenAdministration(root);
-        return GitPushGuardHooks.WithAdministrationLock(git.Identity, () =>
+        return GitPushGuardHooks.WithAdministrationLock(git, () =>
         {
             RecoverGuardLock(git);
             WorkspaceGuardState? installed = ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);

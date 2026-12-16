@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -108,6 +109,26 @@ internal static partial class RegularFileHandle
         private bool WindowsRelativeEntries => windowsRelativeEntries;
 
         internal string Identity => RegularFileHandle.Identity(handle);
+
+        // The lock follows the verified directory and is released when this handle closes.
+        [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+        internal bool TryLockMacExclusive(TimeSpan timeout)
+        {
+            const int exclusiveNonBlocking = 2 | 4; // LOCK_EX | LOCK_NB
+            const int wouldBlock = 35; // EWOULDBLOCK
+            long started = Stopwatch.GetTimestamp();
+            do
+            {
+                if (flock(Descriptor, exclusiveNonBlocking) == 0) return true;
+                int error = Marshal.GetLastPInvokeError();
+                if (error != Interrupted && error != wouldBlock)
+                    throw NativeFailure("the verified directory could not be locked.");
+                if (error == wouldBlock) Thread.Sleep(20);
+            }
+            while (Stopwatch.GetElapsedTime(started) < timeout);
+
+            return false;
+        }
 
         // Git tests X_OK using the process account. Git for Windows maps X_OK to an existence check.
         internal bool CanExecute(string leaf) => OperatingSystem.IsWindows() || faccessat(Descriptor, leaf, 1, 0) == 0;

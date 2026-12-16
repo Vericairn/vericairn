@@ -14,11 +14,13 @@ namespace Vericairn.Cli.Tests;
 public sealed partial class GuardManagementTests
 {
     [Theory]
-    [InlineData("apphost")]
-    [InlineData("dotnet")]
-    [InlineData("single-file")]
-    public void InstalledGuardUsesTheAbsoluteCliLauncher(string host)
+    [InlineData("apphost", false)]
+    [InlineData("dotnet", false)]
+    [InlineData("dotnet", true)]
+    [InlineData("single-file", false)]
+    public void InstalledGuardUsesTheAbsoluteCliLauncher(string host, bool aliasedTemporaryRoot)
     {
+        Assert.SkipWhen(aliasedTemporaryRoot && !OperatingSystem.IsMacOS(), "This fixture exercises the macOS temporary directory alias.");
         string[] command;
         if (host == "dotnet")
         {
@@ -38,8 +40,16 @@ public sealed partial class GuardManagementTests
 
         string estate = CliHarness.TempDirectory("guard-launcher");
         using var probe = GuardProbe();
+        string? temporaryAlias = null;
         try
         {
+            if (aliasedTemporaryRoot)
+            {
+                string temporary = Directory.CreateDirectory(Path.Combine(probe.Root, "temporary")).FullName;
+                temporaryAlias = Path.Combine(probe.Root, "temporary alias");
+                Directory.CreateSymbolicLink(temporaryAlias, temporary);
+            }
+
             string resource = Adopt(estate, probe.Repository);
             ProcessResult install = Run(command[0], [.. command.Skip(1), "--estate", estate, "sources", "clone",
                 probe.Repository, "--resource", resource]);
@@ -64,11 +74,17 @@ public sealed partial class GuardManagementTests
                 info.Environment[VericairnHome.EnvironmentVariable] =
                     Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable)!;
                 CliChildCustody.Isolate(info, startupHook: false);
+                if (temporaryAlias is not null) info.Environment["TMPDIR"] = temporaryAlias;
                 info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = Path.Combine(probe.Root, "bundle");
                 foreach (string arg in args) info.ArgumentList.Add(arg);
                 return BoundedProcess.Run(info, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
             }
         }
-        finally { CliHarness.Delete(estate); }
+        finally
+        {
+            if (temporaryAlias is not null && new DirectoryInfo(temporaryAlias).LinkTarget is not null)
+                Directory.Delete(temporaryAlias);
+            CliHarness.Delete(estate);
+        }
     }
 }
