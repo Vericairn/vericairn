@@ -8,6 +8,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -103,6 +104,16 @@ internal sealed class RunExposure
 
     private Fact[] Ordered => facts.OrderBy(fact => fact.Kind, StringComparer.Ordinal).ThenBy(fact => fact.FactName, StringComparer.Ordinal)
         .ThenBy(fact => fact.Source, StringComparer.Ordinal).ThenBy(fact => fact.State, StringComparer.Ordinal).ToArray();
+
+    internal IReadOnlyList<EffectReviewObservation> EffectObservations() =>
+        [.. Ordered.Where(fact => fact.Kind is "holds" or "reads").Select(fact => new EffectReviewObservation(
+            fact.Kind == "holds" ? EffectReviewExposureKind.Holds : EffectReviewExposureKind.Reads,
+            fact.FactName, fact.Source, fact.State switch
+            {
+                "absent" => EffectReviewExposureState.Absent,
+                "present" => EffectReviewExposureState.Present,
+                _ => EffectReviewExposureState.Unknown,
+            }))];
 
     internal MachineDeviceInventory? Custody { get; set; }
 

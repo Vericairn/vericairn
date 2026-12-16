@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -24,6 +25,8 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
 
     internal const string RequestDestinationField = "effectRequestDestination";
     internal const string PreparationHashField = "effectPreparationHash";
+    internal const string MaterialHashField = "effectReviewMaterialHash";
+    internal const string MaterialBytesField = "effectReviewMaterialBytes";
     internal const string PredecessorField = "effectPredecessor";
     internal const string PredecessorHashField = "effectPredecessorHash";
     internal const string UnavailableField = "effectReviewUnavailable";
@@ -68,6 +71,9 @@ public sealed record EffectReviewStop(string Title, string? Resume, string? Canc
     public string? CancellationProblem { get; init; }
 }
 
+/// <summary>The pack's wording for the request addressed to the operator of a held effect.</summary>
+public sealed record EffectReviewRequest(string Action, string Recommendation, string Consequence, string? Reason = null);
+
 /// <summary>A labeled exact byte sequence and the digest verified when it joins the canonical rendering.</summary>
 public sealed record EffectReviewFile(string Name, string Hash, byte[] Bytes)
 {
@@ -94,6 +100,16 @@ public sealed record EffectReviewMaterial(IReadOnlyList<RecordReference> Records
 {
     /// <summary>The pack has no material to add for this operation and judgment.</summary>
     public static EffectReviewMaterial Empty { get; } = new([], []);
+}
+
+/// <summary>The label, digest and byte length of a file prepared for exact effect review.</summary>
+public sealed record EffectReviewFilePin(string Name, string Hash, int Bytes);
+
+/// <summary>The exact records and custody files the pack prepared for the judgment.</summary>
+public sealed record EffectReviewInventory(IReadOnlyList<RecordReference> Records, IReadOnlyList<EffectReviewFilePin> Files)
+{
+    /// <summary>An effect that prepared no additional records or files.</summary>
+    public static EffectReviewInventory Empty { get; } = new([], []);
 }
 
 /// <summary>Supplies the verified review pins of a domain-specific preparation.</summary>
@@ -135,12 +151,31 @@ public enum EffectReviewExposureState
 /// its observations against its retained material before returning them.</remarks>
 public sealed record EffectReviewExposure(IReadOnlyList<RecordReference> Records, IReadOnlyList<EffectReviewObservation> Observations)
 {
-    internal OutwardEffectInputs? Carried { get; init; }
+    /// <summary>Additional observations derived against the estate snapshot that will record the held intent.</summary>
+    public Func<EffectReviewEvidenceContext, IReadOnlyList<EffectReviewObservation>>? Observe { get; init; }
+}
+
+/// <summary>The verified estate used to charge the prepared effect's carried material.</summary>
+public sealed class EffectReviewEvidenceContext
+{
+    internal EffectReviewEvidenceContext(EstateModel model, ExposureOrigins origins)
+    {
+        Model = model;
+        Origins = origins;
+    }
+
+    /// <summary>The estate snapshot at the time the hold is recorded.</summary>
+    public EstateModel Model { get; }
+
+    internal ExposureOrigins Origins { get; }
 }
 
 /// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
 public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null)
 {
+    /// <summary>The material a judgment must show, as established during preparation.</summary>
+    public EffectReviewInventory Material { get; init; } = EffectReviewInventory.Empty;
+
     /// <summary>Evidence learned during preparation and included in the stopping verdict.</summary>
     public EffectReviewExposure? Exposure { get; init; }
 }
@@ -154,6 +189,18 @@ public interface IEffectReviewProvider
     /// <summary>Whether the pack holds this intent before the runtime can call a dispatch adapter.</summary>
     bool RequiresHold(JsonElement intent) => false;
 
+    /// <summary>Validates exact target pins before the runtime prepares a new effect.</summary>
+    Problem? ValidateIntent(JsonElement intent) => null;
+
+    /// <summary>Authenticates the base identity of a hold written before explicit lineage was recorded.</summary>
+    string? HistoricalBase(EstateModel model, RecordEnvelope operation) => null;
+
+    /// <summary>Resolves a verified hold that followed an attempt written before explicit lineage was recorded.</summary>
+    RecordEnvelope? FindHistoricalStop(EstateModel model, RecordEnvelope attempt, string identity) => null;
+
+    /// <summary>Describes the operator request for this exact operation.</summary>
+    EffectReviewRequest? DescribeRequest(RecordEnvelope operation) => null;
+
     /// <summary>Returns the policy for an operation that requires a separate rendered judgment, when applicable.</summary>
     EffectReviewPolicy? Policy(RecordEnvelope operation);
 
@@ -162,14 +209,18 @@ public interface IEffectReviewProvider
     /// <param name="estate">The estate identity in machine-local custody.</param>
     /// <param name="operation">The exact operation addressed by the request.</param>
     /// <param name="judging">Whether the draft judges the effect, as opposed to recording a dismissal.</param>
-    EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging);
+    /// <param name="maximumBytes">The total byte budget of the custody files. Check the bound before allocating.</param>
+    /// <exception cref="Objects.ObjectReadLimitException">The material exceeds the supplied custody budget.</exception>
+    EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes);
 
     /// <summary>Describes the effect and its applicable operator routes when the pack exposes a held review.</summary>
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;
 }
 
 /// <summary>The installed effect review providers and the local custody for one estate.</summary>
-internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate);
+internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate,
+    int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes,
+    Func<RecordEnvelope, int, EffectReviewMaterial?>? LegacyMaterial = null);
 
 internal static class EffectReviewText
 {

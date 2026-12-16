@@ -24,10 +24,10 @@ internal static class PushReviewCustody
         return hash;
     }
 
-    internal static byte[]? Read(string home, string estate, string hash)
+    internal static byte[]? Read(string home, string estate, string hash, int maximumBytes)
     {
         using var custody = new FileObjectStore(DirectoryAt(home, estate));
-        return custody.Read(hash);
+        return custody.Read(hash, maximumBytes);
     }
 
     private static string DirectoryAt(string home, string estate) =>

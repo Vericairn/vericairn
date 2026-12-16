@@ -45,10 +45,11 @@ public sealed partial class EstateService
                 return new("The pinned operation is unavailable in this view.", null) { Availability = "operation-unavailable" };
             if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
                 return null;
-            if (DescribeHeldEffect(model, by, effect) is not { } route)
-                return new(InactiveEffectReview(model, effect.Operation), null)
+            EffectDisposition state = DispositionOf(model, effect.Operation);
+            if (DescribeHeldEffect(model, by, effect, state) is not { } route)
+                return new(state.Reason, null)
                 {
-                    State = LatestEffectStop(model, effect.Operation).Reference != effect.Operation.Reference ? "superseded" : "effect-settled",
+                    State = state.State == EffectState.Superseded ? "superseded" : "effect-settled",
                 };
 
             OperatorHeldItem held = InspectHeldEffect(model, by, effect, route).Item;
@@ -71,7 +72,7 @@ public sealed partial class EstateService
                 .Select(held => new OperatorRequests.PendingEffect(model.ById[held.Subject.Id],
                     to ?? OutwardRequestOperator(model), new(held.Reason, held.Clears)
                     {
-                        State = "request-pending",
+                        State = held.Hold == OperatorHeldItem.EffectReconcile ? "held" : "request-pending",
                         NextStepKind = held.NextStepKind,
                         Availability = held.Availability,
                     }))];
@@ -94,18 +95,22 @@ public sealed partial class EstateService
             // Inspection neither refreshes the live store nor signs records.
             EstateModel model = session.Read();
             string? by = principal ?? Routing.RootOperator(model);
-            if (ActorRefusal(model, by) is Problem refused) return new(by, [], refused);
-            bool mayReadEffectHolds = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null
-                && (requestDevice.Value is not { Closed: false } device ||
-                    RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == by);
+            bool localReader = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null;
+            if (ActorRefusal(model, by) is Problem refused)
+                return new(by, [], refused)
+                {
+                    Held = localReader && principal is null && reviewRequest is null && requestDevice.Value is not { Closed: false }
+                        && OutwardRequestOperator(model) is null ? [.. PendingHeldEffects(model, by: null)] : [],
+                };
+            bool mayReadEffectHolds = localReader && (requestDevice.Value is not { Closed: false } device ||
+                RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == by);
             if (reviewRequest is not null)
-                return mayReadEffectHolds && PresenceProfile == LocalSocketProfile && requestDevice.Value is { Closed: false }
-                    ? OpenHeldEffectReview(model, by!, reviewRequest, complete)
-                    : new(by, [], new("denied", "Open the exact effect rendering with the addressed operator's admitted device on the runtime's desktop.", []));
+                return HoldReviewAudienceProblem(model, by!) is { } denied ? new(by, [], denied)
+                    : OpenHeldEffectReview(model, by!, reviewRequest, complete);
 
             var held = new List<OperatorHeldItem>();
             List<OperatorActItem> ready = ReadyItems(model, by!, held);
-            if (mayReadEffectHolds && !model.Findings.HasErrors)
+            if (mayReadEffectHolds)
                 held.AddRange(HeldEffects(model, by!));
             return new(by, ready, CloseModelProblem(model)) { Held = held };
         }

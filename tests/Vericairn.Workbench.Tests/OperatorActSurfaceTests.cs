@@ -38,6 +38,34 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         Assert.False(row.CanOpen);
     }
 
+    [Fact]
+    public async Task ReadyItemErrorsLeaveVerifiedHeldEffectsVisibleWithRepairGuidance()
+    {
+        string by = Ulid.NewUlid().Value;
+        string request = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        const string guidance = "Resolve the estate's record errors and refresh the held items.";
+        var listing = new OperatorActListResponse(by, [], new("rejected", "The estate has record errors.", []))
+        {
+            Held = [new("request:" + request, OperatorHeldItem.EffectStop, null, "Held effect", "operator-request",
+                new(request, hash), OperatorHeldItem.EffectUnavailable, "The effect remains held.", guidance, []) { NextStepKind = "guidance" }],
+        };
+        using var handler = new PreviewReadHandler(listing);
+        using var client = new VericairnClient(new HttpClient(handler, disposeHandler: false) { BaseAddress = new("http://fixture.invalid/") });
+        var act = new OperatorActDocument(() => client, () => by, _ => null);
+
+        await act.RefreshAsync(TestContext.Current.CancellationToken);
+
+        Assert.Contains("The estate has record errors.", act.Note, StringComparison.Ordinal);
+        OperatorEffectStopRow held = Assert.Single(act.EffectStops);
+        Assert.Contains(request, held.Label, StringComparison.Ordinal);
+        Assert.Contains(guidance, held.Label, StringComparison.Ordinal);
+        Assert.False(held.CanOpen);
+        Assert.Empty(act.Rows);
+        Assert.False(act.CanSign);
+        Assert.Equal(0, handler.PreviewReads);
+    }
+
     [Theory]
     [InlineData(true, true, true)]
     [InlineData(true, true, false)]

@@ -1518,9 +1518,11 @@ public sealed class ChangesFlowTests
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
         internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
         internal int Inspections { get; private set; }
+        internal Action? BeforeInspect { get; set; }
         public (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target,
             string head, IReadOnlyList<string> recorded, string? worktree)
         {
+            BeforeInspect?.Invoke();
             Inspections++;
             return Outgoing is null ? null : (new PushPlan(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis,
                 PreparedRemoteHead, TargetHead), ReceiverIdentity, Outgoing);

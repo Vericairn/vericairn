@@ -15,14 +15,13 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     private IEffectReviewProvider? ReviewProviderFor(RecordEnvelope operation) =>
-        CheckedStopWithoutLegacyReviewRoute(operation) && EstateModel.BodyString(operation, "action") is { } action
-            ? Providers.EffectHold(action) : Providers.EffectReview(operation);
+        Providers.EffectReview(operation);
 
     private bool RequiresRegisteredEffectReview(RecordEnvelope operation) =>
-        Providers.RequiresEffectHold(operation) || CheckedStopWithoutLegacyReviewRoute(operation);
+        Providers.RequiresEffectHold(operation);
 
     private string? LegacyEffectBase(EstateModel model, RecordEnvelope operation) =>
-        (ReviewProviderFor(operation) as ICheckedEffectReview)?.LegacyBase(model, operation);
+        ReviewProviderFor(operation)?.HistoricalBase(model, operation);
 
     private string EffectBaseIdentity(EstateModel model, RecordEnvelope operation) =>
         EffectStopIdentity.Base(operation, candidate => LegacyEffectBase(model, candidate));
@@ -30,9 +29,6 @@ public sealed partial class EstateService
     private RecordEnvelope LatestEffectStop(EstateModel model, RecordEnvelope operation) =>
         EffectStopIdentity.Latest(model, EffectBaseIdentity(model, operation), operation,
             candidate => LegacyEffectBase(model, candidate));
-
-    private bool CurrentUndispatchedEffect(EstateModel model, RecordEnvelope operation) =>
-        EffectStopIdentity.IsCurrentUndispatched(model, operation, candidate => LegacyEffectBase(model, candidate));
 
     // Checked entry points using this policy have no dispatch callback.
     private ChangeResponse HoldCheckedChange<TRequest>(string product, string? repository, string by, string action,
@@ -58,23 +54,25 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 configuration = ChangeConfigurationFor(model, product, repository, currentDeclaration: true);
                 IEffectReviewProvider? policy = Providers.EffectHold(action);
-                if (policy is not IEffectReviewPreparer<TRequest> registered || policy is not ICheckedEffectReview checkedReview)
+                if (policy is not IEffectReviewPreparer<TRequest> registered)
                     return ChangeProblem(missingPolicy);
                 producer = registered;
-                if (checkedReview.TargetProblem(branch, head, configuration.Target) is { } invalid)
+                string identity = ChangeIdentity(model, configuration, action, branch, head);
+                intent = ChangeIntent(configuration, action, identity, head);
+                intent["target"]!["branch"] = branch;
+                if (policy.ValidateIntent(EstateServiceValues.Element(intent)) is { } invalid)
                     return ChangeProblem(invalid.Code, invalid.Message) with { Problem = invalid };
 
-                string identity = ChangeIdentity(model, configuration, action, branch, head);
                 RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
                 RecordEnvelope? first = prior is null ? null : model.ById[model.Chain(prior)[0]];
                 RecordEnvelope? held = first is null ? null : OutwardExposure.IsStop(first) ? first
-                    : checkedReview.HistoricalStop(model, first, identity);
+                    : policy.FindHistoricalStop(model, first, identity);
                 if (held is not null)
                 {
                     replacing = LatestEffectStop(model, held);
-                    if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !CurrentUndispatchedEffect(model, replacing)
+                    if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !DispositionOf(model, replacing).Replaceable
                         || !OperatorRequestType.StopRequestRoots(model, replacing).Any(model.Counts))
-                        return HeldChangeResponse(replacing, model.Latest(replacing));
+                        return HeldChangeResponse(model, replacing);
                 }
                 else
                 {
@@ -84,7 +82,7 @@ public sealed partial class EstateService
                     if (UnresolvedChange(model, configuration, action, branch, identity) is { } unresolved)
                     {
                         RecordEnvelope root = model.ById[model.Chain(unresolved)[0]];
-                        return OutwardExposure.IsStop(root) ? HeldChangeResponse(root, unresolved)
+                        return OutwardExposure.IsStop(root) ? HeldChangeResponse(model, root)
                             : ChangePriorRefusal(unresolved, "An earlier head of this change has an unresolved effect; reconcile that original identity first.");
                     }
                     if (prior is not null) configuration = ChangeConfigurationForOperation(model, prior);
@@ -120,8 +118,13 @@ public sealed partial class EstateService
                         throw new ProviderRefusedException("The deadline passed while rendering the held effect. Run the same command again.");
                     RequireChangeAuthority(by);
                     RequireCurrentChangeDeclaration(model, configuration);
-                    if (replacing is null && UnresolvedChange(model, configuration, action, branch, intent["identity"]!.GetValue<string>()) is not null)
+                    string ownIdentity = intent["identity"]!.GetValue<string>();
+                    string? replacingIdentity = replacing is null ? null : EstateModel.BodyString(replacing, "identity");
+                    if (UnresolvedChange(model, configuration, action, branch, ownIdentity, replacingIdentity) is not null)
                         throw new ProviderRefusedException("An earlier effect still holds this branch. Check its recorded operation before requesting a new head.");
+                    if (replacing is null && settledAttempt is null && model.Current("operation")
+                        .Any(operation => EstateModel.BodyString(operation, "identity") == ownIdentity))
+                        throw new ProviderRefusedException("The same effect was recorded during preparation. Refresh its held operation.");
                 }, settledAttempt);
             if (operation is null) return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
             ClientOperationActivity.Wrote(operation.Id, $"Operation {operation.Id} is held.");

@@ -14,6 +14,50 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed partial class EffectReviewTests
 {
+    [Fact]
+    public void ThePublicBookPackSelectsItsPolicyAndAuthorsItsOperatorRequest()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var pack = new BookEffectReview { HoldPublication = true };
+        var providers = new ProviderRegistry();
+        providers.RegisterEffectHold(pack);
+        service.Providers = providers;
+
+        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action, edition).Operation);
+
+        Assert.Same(pack, providers.EffectReview(operation));
+        RecordEnvelope request = Assert.Single(service.Session.Load().Current("operator-request"), item => item.Subject == operation.Reference);
+        Assert.Equal("Review the paperback manuscript", request.Body.GetProperty("action").GetString());
+        Assert.Equal("Examine the exact manuscript and charter before signing.", request.Body.GetProperty("recommendation").GetString());
+        Assert.Equal("Publication remains held.", request.Body.GetProperty("consequence").GetString());
+        Assert.Contains(operation.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray(),
+            fact => Matches(fact, "reads", "charter review evidence", "Paperback edition", "absent"));
+    }
+
+    [Fact]
+    public void ConflictingBookRegistrationsCannotSelectAProducer()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var providers = new ProviderRegistry();
+        var first = new BookEffectReview { BeforePrepare = () => throw new InvalidOperationException("Ambiguous producer was selected.") };
+        Assert.True(providers.RegisterIfAbsent(first));
+        Assert.False(providers.RegisterIfAbsent(new BookEffectReview()));
+        service.Providers = providers;
+
+        var edition = new PaperbackEdition(estate.Estate.Reference, "The lighthouse stood at the end of the road.");
+        (RecordEnvelope? operation, Problem problem) = BookEffectReview.Hold(service, estate.OperatorId, first.Action, edition);
+
+        Assert.Null(operation);
+        Assert.Equal("refused", problem.Code);
+        Assert.Empty(service.Session.Load().OfType("operation"));
+        Assert.Empty(service.Session.Load().OfType("operator-request"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -33,7 +33,8 @@ public sealed partial class EffectReviewTests
             ["charter"] = estate.Estate.Id,
             ["charterHash"] = estate.Estate.ComputedHash,
         };
-        (_, RecordEnvelope request) = WriteBookStop(estate, pins);
+        (RecordEnvelope operation, RecordEnvelope request) = WriteBookStop(estate, pins,
+            new([estate.Estate.Reference], [new(ManuscriptLabel, hash, manuscript.Length)]));
         var draft = new RecordDraft("operator-request-close", estate.OperatorId,
             JsonSerializer.SerializeToElement(new { outcome = "done" }), request.Reference);
         var model = estate.Load();
@@ -74,6 +75,10 @@ public sealed partial class EffectReviewTests
 
         const string reconcile = "Observe the original paperback distribution.";
         provider.Disposition = new("Paperback edition", null, null, Reconcile: reconcile);
+        JsonObject dispatched = JsonNode.Parse(operation.Body.GetRawText())!.AsObject();
+        dispatched["status"] = "dispatched";
+        dispatched["dispatchedAt"] = RecordParser.FormatTimestamp(estate.Clock);
+        estate.Add("operation", by, dispatched.ToJsonString(), operation.Subject, operation.Id);
         OperatorHeldItem unsettled = Assert.Single(service.OperatorActItems(by).Held, item => item.Subject.Id == request.Id);
         Assert.Equal(OperatorHeldItem.EffectReconcile, unsettled.Hold);
         Assert.Equal(reconcile, unsettled.Clears);
@@ -150,7 +155,7 @@ public sealed partial class EffectReviewTests
         restarted.Providers = providers;
         restarted.KeyStores = before.KeyStores;
         OperatorHeldItem blocked = Held(restarted, firstRequest);
-        Assert.Equal(OperatorHeldItem.EffectUnavailable, blocked.Hold);
+        Assert.Equal(blockReplacement ? OperatorHeldItem.EffectReconcile : OperatorHeldItem.EffectUnavailable, blocked.Hold);
         Assert.Contains("invalidated", blocked.Reason, StringComparison.Ordinal);
         Assert.False(blocked.LocalPreviewAvailable ?? false);
         Assert.Null((await Preview(restarted, firstRequest)).ExactReview);
@@ -282,15 +287,16 @@ public sealed partial class EffectReviewTests
         string by = estate.OperatorId;
         RecordEnvelope original = estate.Add("operation", by, BookIntent("publish-book-edition").ToJsonString());
         Assert.Equal(PaperbackIdentity, EffectStopIdentity.Base(original));
-        Assert.True(EffectStopIdentity.IsCurrentUndispatched(estate.Load(), original));
+        using var service = EstateService.Open(estate.Root);
+        Assert.True(service.CurrentUndispatchedEffect(service.Session.Load(), original));
     }
 
-    private static (RecordEnvelope Stop, RecordEnvelope Request) WriteBookStop(TestEstate estate, JsonObject pins)
+    private static (RecordEnvelope Stop, RecordEnvelope Request) WriteBookStop(TestEstate estate, JsonObject pins, EffectReviewInventory inventory)
     {
         string by = estate.OperatorId;
         const string action = "Review the exact paperback manuscript.";
         JsonObject intent = BookIntent("publish-book-edition");
-        EstateService.PinEffectReview(intent["target"]!.AsObject(), new(pins));
+        EstateService.PinEffectReview(intent["target"]!.AsObject(), new(pins) { Material = inventory });
         RecordEnvelope operation = estate.Add("operation", by, intent.ToJsonString());
         RecordEnvelope request = estate.Add("operator-request", by, JsonSerializer.Serialize(new
         {

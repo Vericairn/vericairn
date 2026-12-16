@@ -171,6 +171,12 @@
           "Vericairn.Runtime": "[0.9.3-dev, )"
         }
       },
+      "vericairn.bookfixture": {
+        "type": "Project",
+        "dependencies": {
+          "Vericairn.Runtime": "[0.9.7-dev, )"
+        }
+      },
       "vericairn.mcp": {
         "type": "Project",
         "dependencies": {

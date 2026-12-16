@@ -17,8 +17,10 @@ public sealed class StoppedChangeFixture : IDisposable
 {
     private readonly ChangesFlowTests.Fixture fixture = new(renderAndHold: true);
     private readonly StoreSigner? authority;
+    private readonly StoreSigner? builder;
 
-    public StoppedChangeFixture(bool localDestination = false, int extraPayloadBytes = 0, bool signedBuilder = false)
+    public StoppedChangeFixture(bool localDestination = false, int extraPayloadBytes = 0, bool signedBuilder = false,
+        bool requestPending = false, bool preparationUnavailable = false)
     {
         if (localDestination) fixture.Provider.Remote = Path.Combine(fixture.Estate.Root, "receiver.git");
         if (extraPayloadBytes > 0) fixture.Adapter.Outgoing += new string('x', extraPayloadBytes);
@@ -26,15 +28,24 @@ public sealed class StoppedChangeFixture : IDisposable
         if (signedBuilder)
         {
             authority = fixture.Estate.AdmitFileSigner();
-            fixture.Estate.AdmitFileSigner(fixture.Estate.BuilderId, authority);
+            builder = fixture.Estate.AdmitFileSigner(fixture.Estate.BuilderId, authority);
             Service.KeyStores = [new FileKeyStore(Service.Session.Home)];
         }
         Push = fixture.Push with { By = fixture.Estate.BuilderId };
-        ChangeResponse stopped = Service.ChangesPush(Push);
+        if (preparationUnavailable) fixture.Adapter.Outgoing = null;
+        if (requestPending)
+            Service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operator-request"))
+                    throw new IOException("The operator request could not be stored.");
+            };
+        ChangeResponse stopped;
+        try { stopped = Service.ChangesPush(Push); }
+        finally { Service.BeforeValidatingRecords = null; }
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
         var model = Service.Session.Load();
         Operation = model.ById[stopped.Operation!.Id];
-        Request = Assert.Single(model.Current("operator-request"), item => item.Subject == Operation.Reference);
+        Request = requestPending ? null! : Assert.Single(model.Current("operator-request"), item => item.Subject == Operation.Reference);
         Resume = new(Operation.Id, fixture.Estate.OperatorId) { Resume = true };
     }
 
@@ -57,11 +68,12 @@ public sealed class StoppedChangeFixture : IDisposable
         return Assert.Single(author.Session.Load().Current("operator-request"), item => item.Subject?.Id == operation.Id);
     }
 
-    internal void InterruptReplacement()
+    internal void InterruptReplacement(bool afterSignedInvalidation = true)
     {
         Service.BeforeValidatingRecords = records =>
         {
-            if (records.Any(record => record.Envelope is { Type: "operation", Supersedes: null }))
+            if (records.Any(record => record.Envelope.Type == "operation"
+                && (afterSignedInvalidation ? record.Envelope.Supersedes is null : record.Envelope.Supersedes == Operation.Id)))
                 throw new IOException("The signed replacement intent could not be stored.");
         };
         try
@@ -75,7 +87,7 @@ public sealed class StoppedChangeFixture : IDisposable
         }
 
         EstateModel model = Service.Session.Load();
-        Assert.Equal("known-failure", EstateModel.BodyString(model.Latest(Operation), "status"));
+        Assert.Equal(afterSignedInvalidation ? "known-failure" : "not-started", EstateModel.BodyString(model.Latest(Operation), "status"));
         Assert.Single(model.OfType("operation"), operation => operation.Supersedes is null);
     }
 
@@ -100,11 +112,56 @@ public sealed class StoppedChangeFixture : IDisposable
     internal RecordEnvelope ImportCancellationWithoutReceipt()
     {
         StoreSigner key = Assert.IsType<StoreSigner>(authority);
-        fixture.Estate.SetClock(Request.AtTime.AddSeconds(1));
+        fixture.Estate.SetClock(Operation.AtTime.AddSeconds(5));
         JsonObject body = JsonNode.Parse(Operation.Body.GetRawText())!.AsObject();
         body["status"] = "canceled";
         body["reconciliation"] = "The recorded cancellation claims nothing was sent.";
         return fixture.Estate.Add("operation", Resume.By, body.ToJsonString(), Operation.Subject, Operation.Id, signer: key);
+    }
+
+    internal RecordEnvelope ImportFailureAfterDispatch(string status)
+    {
+        StoreSigner key = Assert.IsType<StoreSigner>(builder);
+        fixture.Estate.SetClock(Request.AtTime.AddSeconds(1));
+        JsonObject body = JsonNode.Parse(Operation.Body.GetRawText())!.AsObject();
+        body["status"] = status;
+        body["dispatchedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock);
+        body["scan"] = new JsonObject
+        {
+            ["tool"] = "fixture", ["version"] = "1", ["verdict"] = "passed",
+            ["range"] = body["target"]!["base"]!.GetValue<string>() + ".." + Push.Head,
+            ["findingCount"] = 0,
+        };
+        RecordEnvelope dispatched = fixture.Estate.Add("operation", Push.By, body.ToJsonString(), Operation.Subject, Operation.Id,
+            signer: key);
+        body["status"] = "known-failure";
+        body.Remove("dispatchedAt");
+        body["observed"] = new JsonObject
+        {
+            ["summary"] = "The original provider reported a failure.",
+            ["at"] = RecordParser.FormatTimestamp(fixture.Estate.Clock),
+        };
+        return fixture.Estate.Add("operation", Push.By, body.ToJsonString(), Operation.Subject, dispatched.Id, signer: key);
+    }
+
+    internal void RemoveCurrentOperatorRole()
+    {
+        fixture.Estate.SetClock(Operation.AtTime.AddSeconds(5));
+        fixture.Estate.Add("principal", Resume.By, """{"kind":"human","name":"Test Operator","roles":["contributor"]}""",
+            supersedes: fixture.Estate.OperatorId, signer: Assert.IsType<StoreSigner>(authority));
+    }
+
+    internal void IntroduceCompetingHeadDuringReplacement()
+    {
+        fixture.Adapter.BeforeInspect = () =>
+        {
+            fixture.Adapter.BeforeInspect = null;
+            fixture.Estate.SetClock(Operation.AtTime.AddSeconds(5));
+            JsonObject body = JsonNode.Parse(Operation.Body.GetRawText())!.AsObject();
+            body["identity"] = body["identity"]!.GetValue<string>().Replace(Push.Head, ChangesFlowTests.Merged, StringComparison.Ordinal);
+            body["target"]!["head"] = ChangesFlowTests.Merged;
+            fixture.Estate.Add("operation", Push.By, body.ToJsonString(), Operation.Subject, signer: Assert.IsType<StoreSigner>(builder));
+        };
     }
 
     internal void EnterInventoryRecovery()

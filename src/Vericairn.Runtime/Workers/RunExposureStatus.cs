@@ -70,7 +70,6 @@ internal static class RunExposureStatus
 
             string? addressed = EstateModel.BodyString(opened, "to");
             RecordEnvelope currentOperation = model.Latest(operation);
-            if (model.VerifyStoppedChangeCancellation?.Invoke(currentOperation) == true) continue;
             // An invalid successor cannot remove the request or replace the exact revision a person is asked to review.
             RecordEnvelope current = model.Latest(opened);
             RecordEnvelope heldRequest = current.Subject == opened.Subject && EstateModel.BodyString(current, "to") == addressed
@@ -82,6 +81,7 @@ internal static class RunExposureStatus
                 continue;
             }
 
+            if (model.VerifyStoppedChangeCancellation?.Invoke(currentOperation) == true) continue;
             RecordEnvelope request = model.Chain(current).Reverse()
                 .Select(id => model.ById.GetValueOrDefault(id))
                 .FirstOrDefault(revision => revision is not null && revision.Id != opened.Id

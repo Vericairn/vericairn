@@ -3180,6 +3180,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             current = session.Load();
         if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
             return WriteOutcome.Fail(denied);
+        if (IsStoppedChangeCancellation(current, record.Envelope)
+            && StoppedChangeCancellationWriteProblem(current, record.Envelope) is { } cancellationProblem)
+            return WriteOutcome.Fail(new Problem("refused", cancellationProblem, []));
 
         if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
         {

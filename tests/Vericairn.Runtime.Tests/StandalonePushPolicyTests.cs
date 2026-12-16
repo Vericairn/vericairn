@@ -82,6 +82,6 @@ public sealed class StandalonePushPolicyTests
 
         public EffectReviewPolicy? Policy(RecordEnvelope operation) => null;
 
-        public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging) => EffectReviewMaterial.Empty;
+        public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) => EffectReviewMaterial.Empty;
     }
 }

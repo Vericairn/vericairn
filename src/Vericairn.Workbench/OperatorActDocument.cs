@@ -198,7 +198,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
         By = listing.By;
         current = listing.Ok;
         foreach (OperatorActItem item in listing.Ok ? listing.Items : []) Rows.Add(new OperatorActRow(item, Changed));
-        OperatorHeldItem[] stops = listing.Ok ? [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop)] : [];
+        OperatorHeldItem[] stops = [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop)];
         string? restriction = stops.Any(item => item.LocalPreviewAvailable == true) ? previewRestriction(By) : null;
         foreach (OperatorHeldItem item in stops)
         {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Packs.Software.Compatibility;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
@@ -10,6 +11,16 @@ namespace Vericairn.Packs.Software;
 internal sealed class ChangeExposure : ICheckedChangeExposure
 {
     internal static ChangeExposure Instance { get; } = new();
+
+    internal EffectReviewExposure Prepare(EstateService service, EstateService.ChangeConfiguration configuration,
+        string head, string branch, string? targetHead, string? remoteHead)
+    {
+        if (Read(service, configuration, head, branch, targetHead, remoteHead) is not { } inputs) return new([], []);
+        return new([.. inputs.Records.Concat(inputs.Notes.SelectMany(note => note.Records ?? [])).Distinct()], [])
+        {
+            Observe = inputs.ObserveCarriedMaterial,
+        };
+    }
 
     public OutwardEffectInputs? Read(EstateService service, EstateService.ChangeConfiguration configuration,
         string head, string branch, string? targetHead, string? remoteHead)

@@ -192,6 +192,12 @@
           "Vericairn.Runtime": "[0.9.4-dev, )"
         }
       },
+      "vericairn.bookfixture": {
+        "type": "Project",
+        "dependencies": {
+          "Vericairn.Runtime": "[0.9.7-dev, )"
+        }
+      },
       "vericairn.daemon": {
         "type": "Project",
         "dependencies": {
@@ -277,6 +283,7 @@
         "type": "Project",
         "dependencies": {
           "Vericairn.Adapters.Git": "[0.9.4-dev, )",
+          "Vericairn.BookFixture": "[0.9.7-dev, )",
           "Vericairn.Mcp": "[0.9.4-dev, )",
           "Vericairn.Packs.Software": "[0.9.4-dev, )",
           "Vericairn.Providers.GitHub": "[0.9.4-dev, )",

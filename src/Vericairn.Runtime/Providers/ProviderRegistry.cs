@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Packs.Software;
+using Vericairn.Packs.Software.Compatibility;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -71,20 +73,28 @@ public sealed class ProviderRegistry
         IEffectReviewProvider? provider;
         lock (gate)
             provider = effectReviewHolds.Contains(action) ? effectReviews.GetValueOrDefault(action) : null;
-        return provider?.RequiresHold(operation.Body) == true;
+        return provider?.RequiresHold(operation.Body) == true
+            || CheckedEffectCompatibility.ForAction(action)?.RequiresHold(operation.Body) == true;
     }
 
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
         if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
-        return EffectReview(action);
+        return RequiresEffectHold(operation) ? EffectHold(action) : EffectReview(action);
     }
+
+    internal EffectReviewRequest? DescribeEffectRequest(RecordEnvelope operation) =>
+        EffectReview(operation)?.DescribeRequest(operation)
+        ?? (EstateModel.BodyString(operation, "action") is { } action
+            ? CheckedEffectCompatibility.ForAction(action)?.DescribeRequest(operation) : null);
+
+    internal static EffectReviewMaterial? HistoricalEffectMaterial(string home, string estate, RecordEnvelope operation, int maximumBytes) =>
+        ChangePayload.ReadHistoricalEffect(home, estate, operation, maximumBytes);
 
     internal IEffectReviewProvider? EffectReview(string action)
     {
-        lock (gate) return effectReviewHolds.Contains(action) && conflictingEffectReviews.Contains(action)
-            ? null : effectReviews.GetValueOrDefault(action);
+        lock (gate) return conflictingEffectReviews.Contains(action) ? null : effectReviews.GetValueOrDefault(action);
     }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>

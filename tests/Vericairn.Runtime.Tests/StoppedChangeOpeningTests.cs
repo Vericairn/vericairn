@@ -6,22 +6,28 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
 public sealed class StoppedChangeOpeningTests
 {
-    [Fact]
-    public void TheOperatorCanRenderAndCloseAnOpeningWithItsExactRetainedTitleAndBody()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheOperatorCanRenderAndCloseAnOpeningWithItsExactRetainedTitleAndBody(bool embedded)
     {
         using var fixture = new ChangesFlowTests.Fixture();
         fixture.Grant();
+        if (embedded) InstallHostProviders(fixture);
         var opening = fixture.Open with { By = fixture.Estate.BuilderId, Title = "Title with \"quotes\"", Body = "First line.\r\nSecond line with π.\n" };
         ChangeResponse stopped = fixture.Service.ChangesOpen(opening);
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
 
         // Payload custody survives reopening the runtime and stays out of the repository's object store.
         fixture.Reopen();
+        if (embedded) InstallHostProviders(fixture);
         EstateModel model = fixture.Service.Session.Load();
         RecordEnvelope operation = model.ById[stopped.Operation!.Id];
         string hash = ContentHash.Sha256(JsonSerializer.SerializeToUtf8Bytes(new { opening.Title, opening.Body }));
@@ -35,6 +41,7 @@ public sealed class StoppedChangeOpeningTests
             Assert.Equal(signer.Device, device);
             using JsonDocument view = JsonDocument.Parse(rendering);
             JsonElement file = Assert.Single(view.RootElement.GetProperty("files").EnumerateArray());
+            Assert.Equal("Outward payload", file.GetProperty("name").GetString());
             Assert.Equal(hash, file.GetProperty("hash").GetString());
             using JsonDocument payload = JsonDocument.Parse(file.GetProperty("text").GetString()!);
             Assert.Equal(opening.Title, payload.RootElement.GetProperty("Title").GetString());
@@ -50,5 +57,39 @@ public sealed class StoppedChangeOpeningTests
         Assert.NotNull(EstateModel.BodyString(closure, "renderedHash"));
         Assert.Empty(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
         Assert.Equal(0, fixture.Provider.Calls);
+    }
+
+    [Fact]
+    public void AnEmbeddedRegistryRendersTheOriginalHashOfAnEarlierOpeningClosure()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        fixture.Grant();
+        ChangeResponse stopped = fixture.Service.ChangesOpen(fixture.Open with { By = fixture.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        RecordEnvelope request = Assert.Single(fixture.Service.Session.Load().Current("operator-request"));
+        RecordEnvelope closure;
+        using (var signer = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null))
+        {
+            fixture.Service.RenderedCutReview = (device, _) => device == signer.Device;
+            WriteOutcome closed = fixture.Service.OperatorRequestDone(request.Id, new(fixture.Estate.OperatorId, Expected: request.ComputedHash));
+            Assert.True(closed.Ok, closed.Problem?.Message);
+            closure = fixture.Service.Session.Load().ById[closed.Written!.Id];
+        }
+
+        fixture.Reopen();
+        InstallHostProviders(fixture);
+        CutRendering rendering = Assert.IsType<CutRendering>(
+            fixture.Service.RenderCut(fixture.Service.Session.Read(), CutRendering.DraftOf(closure)));
+        Assert.Equal(EstateModel.BodyString(closure, "renderedHash"), rendering.Hash);
+        JsonElement file = Assert.Single(rendering.Document.GetProperty("files").EnumerateArray());
+        Assert.Equal("Outward payload", file.GetProperty("name").GetString());
+    }
+
+    private static void InstallHostProviders(ChangesFlowTests.Fixture fixture)
+    {
+        var providers = new ProviderRegistry { PushAdapter = fixture.Adapter, SecretScanner = fixture.Scanner };
+        providers.Register(fixture.Provider);
+        providers.Register(new ChangesFlowTests.ChangeHistory());
+        fixture.Service.Providers = providers;
     }
 }

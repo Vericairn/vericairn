@@ -186,8 +186,7 @@ public sealed partial class RemoteViewModel
 
     private void SetActListing(OperatorActListResponse? listing, string reviewReset = "", bool retainChoices = false)
     {
-        listing = listing is { Ok: true } ? listing : null;
-        IReadOnlyList<OperatorActItem> items = listing?.Items ?? [];
+        IReadOnlyList<OperatorActItem> items = listing is { Ok: true } ? listing.Items : [];
         string[] stops = listing is null
             ? []
             : [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop).Select(EffectStopLabel)];
@@ -199,7 +198,7 @@ public sealed partial class RemoteViewModel
         bool stopsChanged = !actEffectStops.SequenceEqual(stops, StringComparer.Ordinal);
         actChoices = choices;
         actEffectStops = stops;
-        actCurrent = listing is not null;
+        actCurrent = listing is { Ok: true };
         ClearActReviewed();
         actReviewReset = choices.Length == 0 ? "" : reviewReset;
         Raise(nameof(ActReviewed));

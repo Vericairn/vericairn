@@ -18,8 +18,12 @@ internal sealed partial class PushEffectReview
     private static readonly string[] LegacyTargetPins =
         ["product", "productHash", "repository", "repositoryHash", "destination", "target", "branch", "head"];
 
-    public Problem? TargetProblem(string name, string revision, string declaredTarget)
+    public Problem? ValidateIntent(JsonElement intent)
     {
+        JsonElement target = CutRendering.Property(intent, "target");
+        string? name = Text(target, "branch");
+        string? revision = Text(target, "head");
+        string? declaredTarget = Text(target, "target");
         if (string.IsNullOrEmpty(revision) || !Patterns.Commit.IsMatch(revision)
             || string.IsNullOrWhiteSpace(name) || name.Length > 200 || name.StartsWith('-'))
             return new("refused", "An exact commit and an explicit branch are required.", []);
@@ -29,14 +33,14 @@ internal sealed partial class PushEffectReview
         return new(code, $"A checked push never goes to the declared target branch {declaredTarget} ({code}). Nothing was recorded or pushed.", []);
     }
 
-    public RecordEnvelope? HistoricalStop(EstateModel model, RecordEnvelope attempt, string identity) =>
+    public RecordEnvelope? FindHistoricalStop(EstateModel model, RecordEnvelope attempt, string identity) =>
         model.OfType("operation").FirstOrDefault(candidate => PushReviewPins.IsStandaloneStop(candidate)
-            && model.Counts(candidate) && EstateModel.BodyString(candidate, "identity") == EffectStopIdentity.Replacement(identity, attempt.Id)
-            && (LegacyBase(model, candidate) == identity
+            && EffectStopIdentity.Verified(model, candidate) && EstateModel.BodyString(candidate, "identity") == EffectStopIdentity.Replacement(identity, attempt.Id)
+            && (HistoricalBase(model, candidate) == identity
                 || Text(candidate.Body.GetProperty("target"), EffectStopIdentity.BaseIdentityField) == identity
                     && EffectStopIdentity.HasValidLineage(model, candidate)));
 
-    public string? LegacyBase(EstateModel model, RecordEnvelope operation)
+    public string? HistoricalBase(EstateModel model, RecordEnvelope operation)
     {
         if (!PushReviewPins.IsStandaloneStop(operation) || operation.Supersedes is not null || !model.Counts(operation)
             || EstateModel.BodyString(operation, "status") != "not-started"
@@ -55,9 +59,9 @@ internal sealed partial class PushEffectReview
             || !EffectStopIdentity.KeepsPredecessor(operation, attempt, checkedBaseIdentity: @base)) return null;
 
         RecordEnvelope settled = model.Latest(attempt);
-        if (!model.Counts(settled) || settled.By != operation.By
+        if (!EffectStopIdentity.Verified(model, settled) || settled.By != operation.By
             || EstateModel.BodyString(settled, "status") != "known-failure"
-            || model.Chain(settled).Any(revision => EstateModel.BodyString(model.ById[revision], "dispatchedAt") is not null)) return null;
+            || EffectStopIdentity.MayHaveDispatched(model, attempt)) return null;
 
         JsonElement earlier = attempt.Body.GetProperty("target");
         return LegacyTargetPins.All(pin => Text(target, pin) is { } value && value == Text(earlier, pin))

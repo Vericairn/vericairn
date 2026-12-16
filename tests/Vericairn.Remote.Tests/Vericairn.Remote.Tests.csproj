@@ -5,6 +5,8 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <!-- The standalone book fixture inherits this configuration when built through the solution. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CA1707;CA2007;CA1515</NoWarn>
   </PropertyGroup>
@@ -20,7 +22,6 @@
     <Using Include="Xunit" />
     <Using Include="Vericairn.TestSupport" />
     <Compile Include="../../src/Vericairn.Remote.iOS/IosNotifications.Permission.cs" Link="Platform/IosNotifications.Permission.cs" />
-    <Compile Include="../TestSupport/BookEffectReview.cs" Link="Fixtures/BookEffectReview.cs" />
     <Compile Include="../Vericairn.Records.Tests/TestEstate.cs" Link="Fixtures/TestEstate.cs" />
     <Compile Include="../Vericairn.Records.Tests/PolicyFixture.cs" Link="Fixtures/PolicyFixture.cs" />
     <Compile Include="../Vericairn.Records.Tests/HistoryFixture.cs" Link="Fixtures/HistoryFixture.cs" />
@@ -38,6 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../TestSupport/BookFixture/Vericairn.BookFixture.csproj" />
     <ProjectReference Include="../../src/Vericairn.Remote/Vericairn.Remote.csproj" />
     <ProjectReference Include="../../src/Vericairn.Runtime/Vericairn.Runtime.csproj" />
   </ItemGroup>

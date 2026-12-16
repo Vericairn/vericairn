@@ -18,16 +18,27 @@ public sealed record PaperbackEdition(RecordReference Charter, string Manuscript
 public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewProvider, IEffectReviewPreparer<PaperbackEdition>
 {
     public const string PaperbackIdentity = "evening-at-the-lighthouse:exposure:01D00000000000000000000000";
+    public const string ManuscriptLabel = "Paperback manuscript";
     private int reads;
 
     public string Action => "publish-book-edition";
+    public bool HoldPublication { get; init; }
     public EffectReviewStop? Disposition { get; set; }
     public EffectReviewPreparation? Preparation { get; init; }
     public bool ReadEmptyMaterial { get; init; }
+    public bool ReadDifferentMaterial { get; set; }
+    public System.Action? BeforeRead { get; set; }
     public System.Action? BeforePrepare { get; set; }
     public int Reads => Volatile.Read(ref reads);
 
     public EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => Disposition;
+
+    public bool RequiresHold(JsonElement intent) => HoldPublication;
+
+    public EffectReviewRequest? DescribeRequest(RecordEnvelope operation) => HoldPublication
+        ? new("Review the paperback manuscript", "Examine the exact manuscript and charter before signing.",
+            "Publication remains held.")
+        : null;
 
     public EffectReviewPolicy? Policy(RecordEnvelope operation) => new(null, "Review the edition with verified presence.");
 
@@ -36,26 +47,45 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
         BeforePrepare?.Invoke();
         if (Preparation is { } preparation) return preparation;
         using var custody = Custody(home, estate);
+        byte[] bytes = Encoding.UTF8.GetBytes(request.Manuscript);
+        string hash = custody.Put(bytes);
+        EffectReviewExposure? exposure = request.Exposure;
+        if (HoldPublication)
+            exposure = (exposure ?? new([request.Charter], [])) with
+            {
+                Observe = context => [new(EffectReviewExposureKind.Reads, "charter review evidence", "Paperback edition",
+                    context.Model.ById.TryGetValue(request.Charter.Id, out RecordEnvelope? charter)
+                    && charter.Reference == request.Charter && context.Model.Counts(charter)
+                        ? EffectReviewExposureState.Absent : EffectReviewExposureState.Unknown)],
+            };
         return new(new JsonObject
         {
             ["edition"] = "paperback",
-            ["manuscript"] = custody.Put(Encoding.UTF8.GetBytes(request.Manuscript)),
+            ["manuscript"] = hash,
             ["charter"] = request.Charter.Id,
             ["charterHash"] = request.Charter.Hash,
-        }) { Exposure = request.Exposure };
+        }) { Exposure = exposure, Material = new([request.Charter], [new(ManuscriptLabel, hash, bytes.Length)]) };
     }
 
-    public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging)
+    public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes)
     {
         Interlocked.Increment(ref reads);
+        BeforeRead?.Invoke();
         if (!judging || ReadEmptyMaterial) return EffectReviewMaterial.Empty;
         JsonElement pins = operation.Body.GetProperty("target");
         string hash = pins.GetProperty("manuscript").GetString()!;
         using var custody = Custody(home, estate);
-        byte[]? bytes = manuscript ?? custody.Read(hash);
+        byte[]? bytes = manuscript ?? custody.Read(hash, maximumBytes);
+        RecordReference[] records = [new("estate", pins.GetProperty("charter").GetString()!, pins.GetProperty("charterHash").GetString())];
+        if (ReadDifferentMaterial && bytes is not null)
+        {
+            // This alternate file still passes its own content check.
+            byte[] different = [.. bytes];
+            different[0] = (byte)'X';
+            return new(records, [new("Different manuscript", Vericairn.Records.Hashing.ContentHash.Sha256(different), different)]);
+        }
         return bytes is null ? new([], [], "The exact paperback manuscript is unavailable.")
-            : new([new("estate", pins.GetProperty("charter").GetString()!, pins.GetProperty("charterHash").GetString())],
-                [new("Paperback manuscript", hash, bytes)]);
+            : new(records, [new(ManuscriptLabel, hash, bytes)]);
     }
 
     public static FileObjectStore Custody(string home, string estate) =>

@@ -18,11 +18,15 @@
 > rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
 > rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
 > original preparation to finish recording the request for the same operation and destination.
-> Closing or dismissing the request preserves that closure and leaves the operation's hold visible until the operation changes.
+> Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request shows the recorded
+> preparation failure and calls for a current human operator when one is unavailable. Individually verified holds remain visible
+> during unrelated estate errors, with guidance to repair the records before opening an exact preview or signing.
 >
 > Standalone approval and resume are unavailable in 0.9.7. The addressed operator can cancel an undispatched stop using
-> the command on its held item when the checked inventory and signing session allow it. An operation carried over after possible dispatch stays reserved for reconciliation against
-> authoritative evidence from its original receiver. Separate repository range review supplies no standalone push route.
+> the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
+> earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. Possible dispatch
+> requires reconciliation against authoritative evidence from the original receiver, even when a later failure omits its
+> dispatch timestamp. Separate repository range review supplies no standalone push route.
 
 ## docs/limitations-and-platforms.md
 
@@ -30,7 +34,8 @@
 
 > From 0.9.7 (CODE-177), the Software Domain Pack keeps the exact material in protected local custody. If the runtime
 > cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. The Workbench
-> preview limit is 512 KiB for the complete rendering.
+> preview limit is 512 KiB for the complete rendering. The signed local export uses separate limits of 8 MiB for retained
+> material and 32 MiB for the final document. Material over those limits stays held with a bounded refusal.
 >
 > Local and hosted standalone pushes remain held. CODE-205 will qualify local receiver safeguards
 > in 0.9.8. CODE-185 will qualify hosted dispatch in 0.9.8. Standalone record-batch approval (CODE-178) follows

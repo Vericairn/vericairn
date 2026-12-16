@@ -3,6 +3,7 @@
 
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -20,16 +21,11 @@ internal sealed record OutwardEffectInputs
     internal string? RangeReviewSource { get; init; }
     internal string? RuntimeAuthoredCommit { get; init; }
     internal bool ExactOperatorCommitDelta { get; init; }
-    internal bool OperatorActionReview { get; init; }
+    internal IReadOnlyList<string>? Sends { get; init; }
 
     internal void Charge(EstateModel model, ExposureOrigins origins, RunExposure exposure, bool privateEstate, AgentRuns.Run? bound)
     {
-        foreach (ReleaseNoteExposure.Source note in Notes.DistinctBy(note => (note.Path, note.Hash)))
-        {
-            string source = note.Path + " at " + note.Hash;
-            if (note.Records is null) Unknown("unobserved release notes", source);
-            else exposure.Absent("reads", "unknown release note provenance", source);
-        }
+        ChargeNotes(exposure);
 
         foreach (RecordReference pin in Records.Concat(Notes.SelectMany(note => note.Records ?? [])).Distinct())
         {
@@ -83,6 +79,28 @@ internal sealed record OutwardEffectInputs
                 if (origin.Holds) exposure.Hold("writer held private material", source + " via " + origin.Source, origin.Unknown);
                 if (origin.Reads) exposure.Read("outside-derived carried record", source + " via " + origin.Source, origin.Unknown);
             }
+        }
+    }
+
+    internal IReadOnlyList<EffectReviewObservation> ObserveCarriedMaterial(EffectReviewEvidenceContext context)
+    {
+        var exposure = new RunExposure();
+        ChargeNotes(exposure);
+        ChargeCommits(context.Model, context.Origins, exposure);
+        return exposure.EffectObservations();
+    }
+
+    private void ChargeNotes(RunExposure exposure)
+    {
+        foreach (ReleaseNoteExposure.Source note in Notes.DistinctBy(note => (note.Path, note.Hash)))
+        {
+            string source = note.Path + " at " + note.Hash;
+            if (note.Records is null)
+            {
+                exposure.Hold("unobserved release notes", source, unknown: true);
+                exposure.Read("unobserved release notes", source, unknown: true);
+            }
+            else exposure.Absent("reads", "unknown release note provenance", source);
         }
     }
 

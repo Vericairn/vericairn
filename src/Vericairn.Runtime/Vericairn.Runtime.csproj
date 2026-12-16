@@ -23,6 +23,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <!-- Existing embedded checked-change hosts need Software custody compatibility without loading a pack. -->
+    <Compile Include="../Vericairn.Packs.Software/Compatibility/*.cs" Link="SoftwareCompatibility/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

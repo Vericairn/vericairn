@@ -28,7 +28,7 @@ public sealed partial class EstateService
         if (prior is not null && prior.Body.TryGetProperty("exposure", out JsonElement recorded))
         {
             body["exposure"] = JsonNode.Parse(recorded.GetRawText());
-            if (StopCode(recorded) is { } code) return OutwardStopProblem(recorded, code);
+            if (StopCode(recorded) is { } code) return OutwardStopProblem(recorded, code, reason: Providers.DescribeEffectRequest(prior)?.Reason);
         }
 
         var draft = new RecordDraft("operation", by, Element(body), subject, prior?.Id);
@@ -43,13 +43,8 @@ public sealed partial class EstateService
         }
 
         var exposure = new RunExposure();
-        if (inputs?.OperatorActionReview == true)
-        {
-            exposure.Send("outward effect", "change-push");
-            exposure.Send("outward effect", "change-open");
-            exposure.Send("outward effect", "change-merge");
-        }
-        else exposure.Send("outward effect", body["action"]!.GetValue<string>());
+        foreach (string send in inputs?.Sends ?? [body["action"]!.GetValue<string>()])
+            exposure.Send("outward effect", send);
         var bound = runMcpTicket.Value is string ticket ? RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) : null;
         ExposureOrigins origins = runAdmission.Origins(model);
         foreach (ExposureOrigins.Origin origin in origins.OfNote(by, device is null ? [] : [device], null, bound?.Binding.Run, writing: true))
@@ -59,7 +54,8 @@ public sealed partial class EstateService
         if (preparation is not null)
         {
             new OutwardEffectInputs { Records = preparation.Records }.Charge(model, origins, exposure, !runAdmission.PublicEstate(model), bound: null);
-            foreach (EffectReviewObservation observation in preparation.Observations)
+            IReadOnlyList<EffectReviewObservation> current = preparation.Observe?.Invoke(new(model, origins)) ?? [];
+            foreach (EffectReviewObservation observation in preparation.Observations.Concat(current))
             {
                 string name = EffectReviewText.Bounded(observation.Name);
                 string source = EffectReviewText.Bounded(observation.Source);
@@ -108,40 +104,41 @@ public sealed partial class EstateService
         JsonElement exposure = intent.Body.GetProperty("exposure");
         string code = StopCode(exposure)!;
         bool packHeld = RunExposure.Text(RunExposure.Child(intent.Body, "target"), "effectReviewHold") == "true";
-        Problem stopped = OutwardStopProblem(exposure, code, packHeld);
+        EffectReviewRequest? description = Providers.DescribeEffectRequest(intent);
+        Problem stopped = OutwardStopProblem(exposure, code, packHeld, description?.Reason);
         if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
             return stopped;
 
         destination = EffectRequestDestination(intent) ?? destination;
         if (OutwardRequestOperator(model) is not { } addressed)
-            return new(code, stopped.Message + " A current human operator is needed to record its request.", []);
+            return new(code, WithPreparationReason("A current human operator is needed to record its request."), []);
 
-        string action = EstateModel.BodyString(intent, "action")!;
-        bool operatorAction = OperatorReviewStop(intent);
-        string review = operatorAction ? "the operator action's push, opening and merge" : $"the stopped {action} effect";
-        string text = $"Review {review} at {intent.Reference}.";
+        string wording = EffectReviewText.Bounded(description?.Action ?? $"Review the stopped {EstateModel.BodyString(intent, "action")} effect");
+        string text = $"{wording} at {intent.Reference}.";
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
             to = addressed,
             askedBy = intent.By,
-            action = $"Review {review}",
+            action = wording,
             why = stopped.Message,
-            recommendation = code == "operation.range-review"
-                ? "Render and review the incoming commits by exact range before retrying the held merge."
-                : "Inspect the exact operation and its exposure facts before deciding how to proceed.",
-            consequence = packHeld ? "This outward effect stays held."
-                : operatorAction ? "This operator action waits for a person to approve its exact head and effects." : "The outward effect waits for a person.",
+            recommendation = EffectReviewText.Bounded(description?.Recommendation
+                ?? "Inspect the exact operation and its exposure facts before deciding how to proceed."),
+            consequence = EffectReviewText.Bounded(description?.Consequence
+                ?? (packHeld ? "This outward effect stays held." : "The outward effect waits for a person.")),
             kind = "action",
             destination,
             content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
         }, ProtocolJson.Options);
-        ExpectPresence(intent.By, [new PresenceSignature("operator-request", intent.Id, "review the stopped " + action)],
+        ExpectPresence(intent.By, [new PresenceSignature("operator-request", intent.Id, wording)],
             "the outward effect stopped and needs an operator request");
         WriteOutcome written = WriteLocked(new("operator-request", intent.By, body, intent.Reference), model);
         if (written.Ok) return stopped;
         string? explanation = written.Written is null && EffectRequestDestination(intent) is not null
             ? PendingEffectRequestMessage : written.Problem?.Message;
-        return new(code, stopped.Message + " " + explanation, written.Problem?.Findings ?? []);
+        return new(code, WithPreparationReason(explanation), written.Problem?.Findings ?? []);
+
+        string WithPreparationReason(string? guidance) => string.Join(' ', new[]
+            { stopped.Message, EffectReviewPolicy.PreparationRefusal(intent), guidance }.OfType<string>());
     }
 
     private static string? OutwardRequestOperator(EstateModel model) =>
@@ -161,14 +158,12 @@ public sealed partial class EstateService
         current["code"] ??= StopCode(earlier);
     }
 
-    private static string OutwardStopMessage(string code) => code switch
-    {
-        "operation.range-review" => "The incoming commits need a range review before merging. Review the exact range and retry the merge.",
-        _ => "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
-    };
+    private const string OutwardStopMessage =
+        "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.";
 
-    private static Problem OutwardStopProblem(JsonElement exposure, string code, bool packHeld = false) => new(code,
-        packHeld ? "The Domain Pack holds this outward effect." : OutwardStopMessage(code),
+    private static Problem OutwardStopProblem(JsonElement exposure, string code, bool packHeld = false, string? reason = null) => new(code,
+        reason is not null ? EffectReviewText.Bounded(reason)
+            : packHeld ? "The Domain Pack holds this outward effect." : OutwardStopMessage,
         [.. RunExposure.Items(RunExposure.Child(exposure, "facts")).Select(fact => new FindingDto("info", code,
             RunExposure.Text(fact, "source")!, $"{RunExposure.Text(fact, "kind")} {RunExposure.Text(fact, "name")}: {RunExposure.Text(fact, "state")}."))]);
 

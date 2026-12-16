@@ -8,6 +8,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -218,13 +219,123 @@ public sealed class HeldOperatorRequestProjectionTests
         JsonElement stop = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
         Assert.Equal(fixture.Request.Id, stop.GetProperty("request").GetProperty("id").GetString());
         Assert.Equal(held.Reason, stop.GetProperty("reason").GetString());
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false });
+        ChangeResponse retry = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse canceled = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false, Cancel = "The effect is no longer needed." });
+        foreach (ChangeResponse response in new[] { observed, retry, canceled })
+        {
+            Assert.False(response.Ok);
+            Assert.Equal("uncertain", response.Status);
+            Assert.Contains("cancellation could not be verified", response.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("was canceled", response.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("unsigned-invalidation")]
+    [InlineData("signed-invalidation")]
+    [InlineData("unverified-cancellation")]
+    public void AnotherRuntimeCannotReserveADifferentHeadWhileTheHoldNeedsRecovery(string stage)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        if (stage == "unverified-cancellation") fixture.ImportCancellationWithoutReceipt();
+        else fixture.InterruptReplacement(afterSignedInvalidation: stage == "signed-invalidation");
+        using var competitor = EstateService.Open(fixture.Service.Root);
+        competitor.Providers = fixture.Service.Providers;
+        competitor.KeyStores = [new FileKeyStore(competitor.Session.Home)];
+
+        ChangeResponse racing = competitor.ChangesPush(fixture.Push with { Head = ChangesFlowTests.Merged });
+
+        Assert.False(racing.Ok);
+        Assert.Equal("uncertain", racing.Status);
+        Assert.Equal(fixture.Push.Head, racing.Head);
+        Assert.Single(competitor.Session.Load().OfType("operation"), operation => operation.Supersedes is null);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Theory]
+    [InlineData("dispatched")]
+    [InlineData("uncertain")]
+    public void AFailureWithoutATimestampRetainsPriorPossibleDispatch(string earlierStatus)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        RecordEnvelope failure = fixture.ImportFailureAfterDispatch(earlierStatus);
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Equal(failure.Reference, model.Latest(fixture.Operation).Reference);
+        Assert.False(failure.Body.TryGetProperty("dispatchedAt", out _));
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false });
+        ChangeResponse retry = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse canceled = fixture.Service.ChangesObserve(fixture.Resume with { Resume = false, Cancel = "The effect is no longer needed." });
+        foreach (ChangeResponse response in new[] { observed, retry, canceled })
+        {
+            Assert.False(response.Ok);
+            Assert.Equal("uncertain", response.Status);
+            Assert.Contains("original provider", response.Message, StringComparison.Ordinal);
+        }
+        OperatorHeldItem item = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, item.Hold);
+        Assert.Empty(item.Clears);
+        Assert.Equal(failure.Reference, fixture.Service.Session.Load().Latest(fixture.Operation).Reference);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestlessHoldRetainsItsPreparationAndReconciliationReasons(bool unverifiedCancellation)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true, preparationUnavailable: true);
+        if (unverifiedCancellation) fixture.ImportCancellationWithoutReceipt();
+
+        OperatorHeldItem item = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By).Held);
+        Assert.Equal(fixture.Operation.Id, item.Subject.Id);
+        Assert.Equal(unverifiedCancellation ? OperatorHeldItem.EffectReconcile : OperatorHeldItem.EffectUnavailable, item.Hold);
+        Assert.Contains("exact outgoing", item.Reason, StringComparison.OrdinalIgnoreCase);
+        if (unverifiedCancellation) Assert.Contains("cancellation could not be verified", item.Reason, StringComparison.Ordinal);
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(item.Reason, row.GetProperty("reason").GetString());
+        Assert.Contains(item.Clears, fixture.Service.OperatorActions().Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheLockedReplacementCheckRejectsACompetingHeadRecordedDuringPreparation()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.IntroduceCompetingHeadDuringReplacement();
+
+        ChangeResponse replacing = fixture.Service.ChangesPush(fixture.Push);
+
+        Assert.False(replacing.Ok);
+        Assert.Contains("earlier effect still holds this branch", replacing.Message, StringComparison.Ordinal);
+        EstateModel records = fixture.Service.Session.Load();
+        Assert.Equal(fixture.Operation.Reference, records.Latest(fixture.Operation).Reference);
+        Assert.Equal(2, records.OfType("operation").Count(operation => operation.Supersedes is null));
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void APendingHoldRemainsVisibleWhenTheEstateHasNoCurrentOperator()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        fixture.RemoveCurrentOperatorRole();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.False(model.HasRole(fixture.Resume.By, Roles.Operator), string.Join('\n', model.Findings));
+
+        OperatorHeldItem item = Assert.Single(fixture.Service.OperatorActItems().Held);
+        Assert.Equal(fixture.Operation.Id, item.Subject.Id);
+        Assert.Contains("current human operator", item.Clears, StringComparison.Ordinal);
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(item.Clears, row.GetProperty("nextStep").GetString());
     }
 
     [Fact]
     public void CancellationCannotStoreAfterAnotherRuntimeCompletesTheReplacement()
     {
         using var fixture = new StoppedChangeFixture(signedBuilder: true);
-        fixture.InterruptReplacement();
+        fixture.InterruptReplacement(afterSignedInvalidation: false);
         using var replacementRuntime = EstateService.Open(fixture.Service.Root);
         replacementRuntime.Providers = fixture.Service.Providers;
         replacementRuntime.KeyStores = [new FileKeyStore(replacementRuntime.Session.Home)];

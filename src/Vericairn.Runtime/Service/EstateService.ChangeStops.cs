@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -31,11 +32,6 @@ public sealed partial class EstateService
             _ => null,
         };
 
-    // A pre-pin checked stop cannot fall through to generic approval without an explicitly implemented exit.
-    private static bool CheckedStopWithoutLegacyReviewRoute(RecordEnvelope operation) =>
-        ChangeOperationRulesForRuntime(operation) && OutwardExposure.IsStop(operation)
-        && CheckedResumeFor(operation) is null && !OperatorReviewStop(operation);
-
     private ChangeResponse ResumeStoppedChange(ChangesObserveRequest request)
     {
         if (request.Cancel is not null) return ChangeProblem("Choose either cancellation or resumption.");
@@ -58,9 +54,9 @@ public sealed partial class EstateService
                     || DescribeHeldEffect(model, request.By, exact) is not { Resume.Length: > 0, PreviewWhileHeld: false, Reconcile: null }))
                 {
                     RecordEnvelope currentStop = LatestEffectStop(model, stopped);
-                    return HeldChangeResponse(currentStop, model.Latest(currentStop));
+                    return HeldChangeResponse(model, currentStop);
                 }
-                RequireResumableChange(model.Latest(stopped));
+                RequireResumableChange(model, stopped);
                 RequireChangeStopApproval(model, stopped, request.By);
             }
 
@@ -89,10 +85,10 @@ public sealed partial class EstateService
         }
     }
 
-    private ChangeResponse CancelStoppedChange(RecordEnvelope current, string by, string reason)
+    private ChangeResponse CancelStoppedChange(EffectDisposition disposition, string by, string reason)
     {
-        if (EstateModel.BodyString(current, "status") == "canceled")
-            return ChangePriorRefusal(current, "The stopped intent was already canceled.");
+        if (!disposition.Cancellable) return ChangeDispositionResponse(disposition);
+        RecordEnvelope current = disposition.Current;
         JsonObject body = JsonNode.Parse(current.Body.GetRawText())!.AsObject();
         body["status"] = "canceled";
         body["reconciliation"] = reason;
@@ -100,6 +96,8 @@ public sealed partial class EstateService
         WriteOutcome canceled = Write(new("operation", by, EstateServiceValues.Element(body), current.Subject, current.Id));
         if (canceled.Written is not { } written) return ChangeProblem(canceled.Problem!.Code, canceled.Problem.Message);
 
+        EffectDisposition stored = DispositionOf(session.Load(), disposition.Stop);
+        if (stored.State != EffectState.Canceled) return ChangeDispositionResponse(stored);
         JsonElement target = current.Body.GetProperty("target");
         return new(EstateModel.BodyString(current, "identity")!, "canceled", "The operator canceled the stopped intent before dispatch.", true,
             written, Head: ChangeText(target, "head"), PullRequest: ChangeText(target, "pullRequest"));
@@ -153,7 +151,7 @@ public sealed partial class EstateService
         {
             if (EffectApprovalProblem(model, reviewer, exact) is { } refused)
                 throw new ProviderRefusedException(refused.Message);
-            if (ReadHeldEffect(model, reviewer, request).Problem is { } unavailable)
+            if (ReadHeldEffect(model, reviewer, request, complete: true).Problem is { } unavailable)
                 throw new ProviderRefusedException(unavailable);
         }
 
@@ -179,11 +177,10 @@ public sealed partial class EstateService
         throw new ProviderRefusedException("Name the exact stopped push, opening or merge intent.");
     }
 
-    private static void RequireResumableChange(RecordEnvelope current)
+    private void RequireResumableChange(EstateModel model, RecordEnvelope stopped)
     {
-        if (EstateModel.BodyString(current, "status") is not ("not-started" or "known-failure")
-            || EstateModel.BodyString(current, "dispatchedAt") is not null)
-            throw new ProviderRefusedException("This stopped intent was canceled or has already entered dispatch. Observe the recorded operation for its outcome.");
+        EffectDisposition disposition = DispositionOf(model, stopped);
+        if (disposition.State != EffectState.Active) throw new ProviderRefusedException(disposition.Reason);
     }
 
     private ChangeClaim ClaimStoppedChange(EstateModel model, ChangeConfiguration configuration, string by, string identity,
@@ -193,7 +190,7 @@ public sealed partial class EstateService
         RecordEnvelope current = model.Latest(stopped);
         bool retry = OperatorReviewStop(stopped) && EstateModel.BodyString(current, "status") == "known-failure"
             && EstateModel.BodyString(current, "dispatchedAt") is not null && !string.IsNullOrWhiteSpace(reconciliation);
-        if (!retry) RequireResumableChange(current);
+        if (!retry) RequireResumableChange(model, stopped);
         string stoppedIdentity = EstateModel.BodyString(stopped, "identity")!;
         if (changeEffects.Contains(stoppedIdentity) || changeEffects.Contains(identity))
             throw new ProviderRefusedException("This effect is already in progress.");
@@ -258,7 +255,7 @@ public sealed partial class EstateService
         RecordEnvelope previous = model.ById[cancellation.Supersedes!];
         RecordEnvelope stop = model.ById[model.Chain(previous)[0]];
         return model.Latest(previous).Reference != previous.Reference
-            || WantsExactEffectReview(stop) && !CurrentUndispatchedEffect(model, stop)
+            || !DispositionOf(model, stop).Cancellable
             ? "The stopped effect changed before its cancellation could be stored. Refresh the held items."
             : null;
     }
@@ -275,27 +272,40 @@ public sealed partial class EstateService
         && model.HasRoleAt(cancellation.By, Roles.Operator, cancellation) && GoalRules.IsPerson(model, cancellation.By)
         && model.Counts(cancellation) && !model.Findings.Any(finding => finding.Severity == Severity.Error
             && (finding.Location == cancellation.ExpectedPath || finding.Location.StartsWith(cancellation.ExpectedPath + "#", StringComparison.Ordinal)))
+        && !EffectStopIdentity.MayHaveDispatched(model, cancellation)
         && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
     private static bool KeepsStoppedTarget(RecordEnvelope stopped, JsonElement target) =>
         stopped.Body.GetProperty("target").EnumerateObject().All(pin =>
             target.TryGetProperty(pin.Name, out JsonElement value) && JsonElement.DeepEquals(pin.Value, value));
 
-    private bool ReviewedEffectMayHaveDispatched(EstateModel model, RecordEnvelope operation) =>
-        (EstateModel.BodyString(operation, "dispatchedAt") is not null
-            || EstateModel.BodyString(operation, "status") is "dispatched" or "uncertain")
-        && (EffectReviewPolicy.IsRequired(operation) || WantsExactEffectReview(model.ById[model.Chain(operation)[0]]));
+    private bool ReviewedEffectMayHaveDispatched(EstateModel model, RecordEnvelope operation)
+    {
+        RecordEnvelope root = model.ById[model.Chain(operation)[0]];
+        return OutwardExposure.IsStop(root) && WantsExactEffectReview(root)
+            && DispositionOf(model, root).State == EffectState.PossibleDispatch;
+    }
+
+    private bool ReservesChange(EstateModel model, RecordEnvelope revision)
+    {
+        RecordEnvelope root = model.ById[model.Chain(revision)[0]];
+        if (OutwardExposure.IsStop(root)) return DispositionOf(model, root).Holds;
+        string? status = EstateModel.BodyString(revision, "status");
+        return status is "not-started" or "dispatched" or "uncertain"
+            || status != "observed-success" && EstateModel.BodyString(root, "action") is { } action
+            && Providers.EffectHold(action)?.RequiresHold(root.Body) == true
+            && EffectStopIdentity.MayHaveDispatched(model, revision);
+    }
 
     private RecordEnvelope? UnresolvedChange(EstateModel model, ChangeConfiguration configuration, string action,
         string name, string identity, string? stoppedIdentity = null) =>
         model.Current("operation").FirstOrDefault(candidate => EstateModel.BodyString(candidate, "action") == action
             && !MergeRangeStop(candidate) && EstateModel.BodyString(candidate, "identity") is { } candidateIdentity
             && candidateIdentity != identity && candidateIdentity != stoppedIdentity
-            && (EstateModel.BodyString(candidate, "status") is "not-started" or "dispatched" or "uncertain"
-                || EstateModel.BodyString(candidate, "status") != "observed-success" && ReviewedEffectMayHaveDispatched(model, candidate))
             && candidate.Body.TryGetProperty("target", out JsonElement target)
             && (ChangeText(target, "repository") == configuration.Repository.Id
                 || EstateModel.BodyString(candidate, "provider") == configuration.Provider.Provider
                     && string.Equals(ChangeText(target, "destination"), configuration.Destination, StringComparison.OrdinalIgnoreCase))
-            && ChangeText(target, action == "change-merge" ? "pullRequest" : "branch") == name);
+            && ChangeText(target, action == "change-merge" ? "pullRequest" : "branch") == name
+            && ReservesChange(model, candidate));
 }

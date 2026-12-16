@@ -15,7 +15,7 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
-internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, Unavailable }
+internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, CustodyTooLarge, Unavailable }
 
 internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availability, string? Problem = null)
 {
@@ -24,6 +24,7 @@ internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availabi
         CutAvailability.Verified => "verified",
         CutAvailability.PreparationUnavailable => "preparation-unavailable",
         CutAvailability.CustodyUnavailable => "custody-unavailable",
+        CutAvailability.CustodyTooLarge => "custody-too-large",
         _ => "unavailable",
     };
 }
@@ -215,34 +216,61 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                     }
                     if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
-                    if (provider is not null)
-                    {
-                        const string unreadable = "The exact effect custody material could not be verified.";
-                        try
-                        {
-                            EffectReviewMaterial material = provider.Read(effectReviews!.Home, effectReviews.Estate, requested, judging);
-                            if (material.Problem is not null
-                                || material.Records.Any(pin => !ContentHash.IsValid(pin.Hash) || Add(pin.Id, pin.Hash, pin.Type) is null)
-                                || !material.Files.All(AddFile))
-                            {
-                                unavailable(new(null, CutAvailability.CustodyUnavailable,
-                                    material.Problem is { } problem ? EffectReviewText.Bounded(problem) : unreadable));
-                                return false;
-                            }
-                        }
-                        catch (Exception error) when (ReadFailure(error))
-                        {
-                            unavailable(new(null, CutAvailability.CustodyUnavailable, unreadable));
-                            return false;
-                        }
-                    }
-                    else if (Text(pins, "contentHash") is string payload && !AddObject("Outward payload", payload)) return false;
+                    bool? verified = effectReviews is { } context ? AddEffectMaterial(context, provider, requested, pins, judging) : null;
+                    if (verified == false || verified is null && Text(pins, "contentHash") is string payload
+                        && !AddObject("Outward payload", payload)) return false;
                     if (Text(pins, "operatorRecord") is string actionRecord
                         && (Text(pins, "operatorRecordHash") is not { } hash || Add(actionRecord, hash) is null)) return false;
                 }
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;
             return Items(request.Body, "content").All(item => Text(item, "kind") != "file" || AddObject(Text(item, "name"), Text(item, "hash")));
+        }
+
+        bool? AddEffectMaterial(EffectReviewContext context, IEffectReviewProvider? provider, RecordEnvelope operation,
+            JsonElement pins, bool judging)
+        {
+            const string unreadable = "The exact effect custody material could not be verified.";
+            const string tooLarge = "The exact effect custody material exceeds this reader's size limit.";
+            if (!EffectReviewMaterialPins.TryRead(pins, out string? inventory, out long? bytes))
+                return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+            if (judging && bytes > context.MaximumBytes)
+                return Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
+
+            int maximumBytes = judging && bytes is { } count ? (int)count : context.MaximumBytes;
+            try
+            {
+                EffectReviewMaterial? material = provider is not null
+                    ? provider.Read(context.Home, context.Estate, operation, judging, maximumBytes)
+                    : context.LegacyMaterial?.Invoke(operation, maximumBytes);
+                if (material is null) return null;
+                if (material.Problem is { } problem)
+                    return Unavailable(CutAvailability.CustodyUnavailable, EffectReviewText.Bounded(problem));
+                long actualBytes = material.Files.Sum(file => (long)file.Bytes.Length);
+                if (judging && inventory is not null && !EffectReviewMaterialPins.Matches(inventory, material)
+                    || judging && bytes is { } declared && actualBytes != declared
+                    || actualBytes > maximumBytes
+                    || material.Records.Any(pin => !ContentHash.IsValid(pin.Hash) || Add(pin.Id, pin.Hash, pin.Type) is null)
+                    || !material.Files.All(AddFile))
+                    return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+                return true;
+            }
+            catch (ObjectReadLimitException)
+            {
+                return judging && bytes is not null
+                    ? Unavailable(CutAvailability.CustodyUnavailable, unreadable)
+                    : Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
+            }
+            catch (Exception error) when (ReadFailure(error))
+            {
+                return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+            }
+
+            bool Unavailable(CutAvailability availability, string reason)
+            {
+                unavailable(new(null, availability, reason));
+                return false;
+            }
         }
 
         WorkspaceHistory? History(RecordEnvelope resource, string head)

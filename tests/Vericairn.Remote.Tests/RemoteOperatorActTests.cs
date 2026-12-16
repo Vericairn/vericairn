@@ -75,6 +75,41 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ReadyItemErrorsLeaveVerifiedHeldEffectsVisibleAfterClearingTheReviewedAct()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        Ask(estate, "Read the draft?", "Read it.");
+        const string guidance = "Resolve the estate's record errors and refresh the held items.";
+        OperatorHeldItem held = Reconciliation("The original effect needs reconciliation.", guidance) with { NextStepKind = "guidance" };
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+            Assert.Single(model.ActChoices);
+            model.ActReviewed = true;
+            connections.RewriteActListing = list => list with
+            {
+                Problem = new("rejected", "The estate has record errors.", []), Held = [held],
+            };
+
+            await model.ReadActCommand.ExecuteAsync();
+
+            Assert.Contains("The estate has record errors.", model.ReadActMessage, StringComparison.Ordinal);
+            string status = Assert.Single(model.ActEffectStops);
+            Assert.Contains(held.Reason, status, StringComparison.Ordinal);
+            Assert.Contains(guidance, status, StringComparison.Ordinal);
+            Assert.DoesNotContain("On the runtime's Mac, run", status, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            Assert.False(model.ActReviewed);
+            Assert.False(model.SignActCommand.CanExecute(null));
+            Assert.Equal(0, connections.PreparedCalls);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task ARenderedHoldOffersTheDesktopPreviewWithoutAnApprovalCommand()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

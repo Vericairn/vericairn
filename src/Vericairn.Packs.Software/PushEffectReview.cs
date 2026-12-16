@@ -15,12 +15,13 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Packs.Software;
 
-internal sealed partial class PushEffectReview : IEffectReviewProvider, ICheckedEffectReview,
+internal sealed partial class PushEffectReview : IEffectReviewProvider,
     IEffectReviewPreparer<(EstateService Service, EstateService.ChangeConfiguration Configuration, ChangesPushRequest Request)>
 {
     private static readonly EffectReviewPolicy Presence = new(
         "Review the held push's exact outgoing commits and payload on the runtime's Mac.",
         "Open the held push rendering from the runtime's Mac.");
+    private const string MaterialName = "Outgoing commit range and payload";
 
     public string Action => PushReviewPins.Action;
 
@@ -29,7 +30,12 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
     public EffectReviewPolicy? Policy(RecordEnvelope operation) =>
         PushReviewPins.IsStandaloneStop(operation) ? Presence : null;
 
-    public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging)
+    public EffectReviewRequest? DescribeRequest(RecordEnvelope operation) => PushReviewPins.IsStandaloneStop(operation)
+        ? new("Review the stopped push's exact outgoing commits and payload",
+            "Inspect the retained range, destination and exposure facts.", "The standalone push stays held.")
+        : null;
+
+    public EffectReviewMaterial Read(string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes)
     {
         if (!judging || !PushReviewPins.IsStandaloneStop(operation)) return EffectReviewMaterial.Empty;
 
@@ -43,9 +49,9 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
 
         try
         {
-            if (PushReviewCustody.Read(home, estate, hash) is not { } bytes)
+            if (PushReviewCustody.Read(home, estate, hash, maximumBytes) is not { } bytes)
                 return Unavailable("The exact outgoing material could not be rendered because the retained payload is missing from custody.");
-            var file = new EffectReviewFile("Outgoing commit range and payload", hash, bytes);
+            var file = new EffectReviewFile(MaterialName, hash, bytes);
             return file.VerifiedText() is null
                 ? Unavailable("The retained outgoing material cannot be rendered as review text.")
                 : new([], [file]);
@@ -54,7 +60,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
         {
             return Unavailable("The retained outgoing material is corrupt.");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException and not ObjectReadLimitException or UnauthorizedAccessException)
         {
             return Unavailable("The retained outgoing material could not be read from custody.");
         }
@@ -75,14 +81,8 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
             EffectReviewPreparation prepared = PrepareOutgoing(home, estate, adapter, directory, destination, configuration.Target, request, bases);
             if (prepared.Pins?["targetHead"]?.GetValue<string>() is not { } targetHead) return prepared;
             string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
-            return prepared with
-            {
-                Exposure = new([], [])
-                {
-                    Carried = ChangeExposure.Instance.Read(service, configuration, request.Head, request.Branch, targetHead,
-                        string.IsNullOrEmpty(remoteHead) ? null : remoteHead),
-                },
-            };
+            return prepared with { Exposure = ChangeExposure.Instance.Prepare(service, configuration, request.Head,
+                request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
         }
         catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
         catch (Exception error) when (error is ProviderUncertainException or IOException or UnauthorizedAccessException)
@@ -120,6 +120,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
             string evidence = receiver is null ? "" : $"Receiver identity digest: {receiver}\n";
             byte[] bytes = new UTF8Encoding(false, true).GetBytes($"Receiving repository: {destination}\n{evidence}\n{text}");
             string basis = bases.FirstOrDefault(item => item.Head == plan.Base)?.Operation ?? PushCoverage.MergeBase;
+            string payload = PushReviewCustody.Put(home, estate, bytes);
             var pins = new JsonObject
             {
                 ["base"] = plan.Base,
@@ -129,10 +130,10 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider, IChecked
                 [PushReviewPins.EffectiveDestination] = local ? receiver : destination,
                 [PushReviewPins.ReceiverIdentityVersion] = local ? PushReviewPins.LocalIdentityVersion
                     : receiver is null ? PushReviewPins.HostedAddressVersion : PushReviewPins.HostedIdentityVersion,
-                [PushReviewPins.PayloadHash] = PushReviewCustody.Put(home, estate, bytes),
+                [PushReviewPins.PayloadHash] = payload,
             };
             if (!local && receiver is not null) pins[PushReviewPins.ProviderRepository] = receiver;
-            return new(pins);
+            return new(pins) { Material = new([], [new(MaterialName, payload, bytes.Length)]) };
         }
         catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? unavailable); }
         catch (Exception error) when (error is ProviderUncertainException or IOException

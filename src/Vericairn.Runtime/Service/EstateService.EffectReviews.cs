@@ -28,9 +28,11 @@ public sealed partial class EstateService
         if (session.Manifest.RecordFormat < 3)
             return (null, new("refused", "Upgrade the estate to record the held intent and its request.", []));
         JsonObject draft = intent.DeepClone().AsObject();
-        string? action = RunExposure.Text(EstateServiceValues.Element(draft), "action");
-        if (action is null || Providers.EffectReview(action) is not IEffectReviewPreparer<TRequest> producer)
+        JsonElement body = EstateServiceValues.Element(draft);
+        string? action = RunExposure.Text(body, "action");
+        if (action is null || Providers.EffectReview(action) is not { } policy || policy is not IEffectReviewPreparer<TRequest> producer)
             return (null, new("refused", "Install the Domain Pack producer for this effect before recording the hold.", []));
+        if (policy.ValidateIntent(body) is { } invalid) return (null, invalid);
         return RecordHeldEffectCore(by, subject, draft, destination,
             () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing);
     }
@@ -42,7 +44,7 @@ public sealed partial class EstateService
         RunExposure.Text(RunExposure.Child(operation.Body, "target"), EffectReviewPolicy.RequestDestinationField);
 
     private static bool HasEffectRequest(EstateModel model, RecordEnvelope operation) =>
-        OperatorRequestType.StopRequestRoots(model, operation).Any(model.Counts);
+        OperatorRequestType.StopRequestRoots(model, operation).Any(request => EffectStopIdentity.Verified(model, request));
 
     private (RecordEnvelope? Operation, Problem Problem)? RepairPendingEffectRequest(EstateModel model, string by,
         RecordReference? subject, JsonObject intent, RecordEnvelope? replacing, RecordEnvelope? settledAttempt)
@@ -83,7 +85,7 @@ public sealed partial class EstateService
                 if (target.ContainsKey(pin.Key) || ReservedEffectPin(pin.Key)) continue;
                 accepted.Add(pin.Key, pin.Value?.DeepClone());
             }
-        if (preparation.Problem is not null || accepted.Count == 0)
+        if (preparation.Problem is not null || accepted.Count == 0 || !EffectReviewMaterialPins.Pin(target, preparation.Material))
         {
             target[EffectReviewPolicy.UnavailableField] = "true";
             if (preparation.Problem is { } reason) target[EffectReviewPolicy.PreparationProblemField] = EffectReviewText.Bounded(reason);
@@ -160,7 +162,7 @@ public sealed partial class EstateService
                 if (preparation.Exposure is { } verified)
                 {
                     Problem? exposure = SetPreparedOutwardExposure(model, by, intent, subject, prior: null,
-                        verified.Carried, verified);
+                        inputs: null, verified);
                     if (exposure is not null && exposure.Code is not ("operation.exposure" or "operation.exposure-unknown" or "operation.range-review"))
                         return (null, exposure);
                     RetainOutwardExposure(earlier, intent["exposure"]!.AsObject());
@@ -202,7 +204,7 @@ public sealed partial class EstateService
         RecordReference? subject, JsonObject intent)
     {
         if (!model.ById.TryGetValue(replacing.Id, out RecordEnvelope? original) || original.Reference != replacing.Reference
-            || !model.Counts(original) || !OutwardExposure.IsStop(original) || !CurrentUndispatchedEffect(model, original)
+            || !OutwardExposure.IsStop(original) || !DispositionOf(model, original).Replaceable
             || replacing.Subject?.Type != subject?.Type || replacing.Subject?.Id != subject?.Id
             || EffectBaseIdentity(model, replacing) != intent["identity"]!.GetValue<string>()
             || EstateModel.BodyString(replacing, "provider") != intent["provider"]!.GetValue<string>()
@@ -250,11 +252,8 @@ public sealed partial class EstateService
         }
     }
 
-    private bool EffectRenderingInvalidated(EstateModel model, RecordEnvelope stopped)
-    {
-        if (EffectReviewPolicy.ApprovalInvalidated(model.Latest(stopped))) return true;
-        return HasMarker(EffectInvalidationPath(stopped)) || HasMarker(PreviousEffectInvalidationPath(stopped));
-    }
+    private bool HasEffectInvalidationMarker(RecordEnvelope stopped) =>
+        HasMarker(EffectInvalidationPath(stopped)) || HasMarker(PreviousEffectInvalidationPath(stopped));
 
     private static bool HasMarker(string path)
     {

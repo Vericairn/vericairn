@@ -57,7 +57,7 @@ internal static class EffectStopIdentity
 
     internal static bool CanFollowSettlement(EstateModel model, RecordEnvelope settlement, RecordReference? subject, JsonObject intent)
     {
-        if (!IsCurrentSettlement(model, settlement)) return false;
+        if (!IsCurrentSettlement(model, settlement) || MayHaveDispatched(model, settlement)) return false;
         RecordEnvelope root = model.ById[model.Chain(settlement)[0]];
         return model.Counts(root) && !OutwardExposure.IsStop(root) && SameSubject(root.Subject, subject)
             && EstateModel.BodyString(root, "identity") == intent["identity"]!.GetValue<string>()
@@ -100,13 +100,37 @@ internal static class EffectStopIdentity
             && CutRendering.Property(item, "location") is { ValueKind: JsonValueKind.String } path && path.ValueEquals(earlier.ExpectedPath));
     }
 
-    internal static bool IsCurrentUndispatched(EstateModel model, RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
+    internal static bool Verified(EstateModel model, RecordEnvelope revision) =>
+        model.ById.TryGetValue(revision.Id, out RecordEnvelope? recorded)
+        && recorded.Reference == revision.Reference && model.Counts(recorded)
+        && !model.Findings.Any(finding => finding.Severity == Severity.Error
+            && (finding.Location == revision.ExpectedPath
+                || finding.Location.StartsWith(revision.ExpectedPath + "#", StringComparison.Ordinal)));
+
+    internal static bool HasDispatchEvidence(RecordEnvelope revision) =>
+        EstateModel.BodyString(revision, "dispatchedAt") is not null
+        || EstateModel.BodyString(revision, "status") is "dispatched" or "uncertain";
+
+    internal static bool MayHaveDispatched(EstateModel model, RecordEnvelope operation) =>
+        Revisions(model, operation).Any(revision => model.Counts(revision) && HasDispatchEvidence(revision));
+
+    internal static IEnumerable<RecordEnvelope> Revisions(EstateModel model, RecordEnvelope operation)
     {
-        RecordEnvelope current = model.Latest(stopped);
-        return model.Counts(stopped) && model.Counts(current) && HasValidLineage(model, stopped, legacyBase)
-            && EstateModel.BodyString(current, "status") is "not-started" or "known-failure"
-            && EstateModel.BodyString(current, "dispatchedAt") is null
-            && Latest(model, Base(stopped, legacyBase), stopped, legacyBase).Reference == stopped.Reference;
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        RecordEnvelope root = model.ById[model.Chain(operation)[0]];
+        while (visited.Add(root.Id))
+        {
+            foreach (string id in model.Chain(model.Latest(root))) yield return model.ById[id];
+
+            string identity = EstateModel.BodyString(root, "identity")!;
+            int separator = LegacySeparatorIndex(root, identity);
+            string? predecessor = HasLineage(root) ? Pin(root, EffectReviewPolicy.PredecessorField)
+                : separator < 0 ? null : identity[(separator + LegacySeparator.Length)..];
+            if (predecessor is null || !model.ById.TryGetValue(predecessor, out RecordEnvelope? earlier)
+                || !(HasLineage(root) ? MatchesPin(root, earlier) : KeepsPredecessor(root, earlier)))
+                yield break;
+            root = model.ById[model.Chain(earlier)[0]];
+        }
     }
 
     internal static bool HasValidLineage(EstateModel model, RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
@@ -149,9 +173,9 @@ internal static class EffectStopIdentity
     private static bool WasReplaced(EstateModel model, RecordEnvelope predecessor, bool explicitLink)
     {
         RecordEnvelope current = model.Latest(predecessor);
-        return model.Counts(current) && EstateModel.BodyString(current, "status") == "known-failure"
-            && (!explicitLink || OutwardExposure.IsStop(predecessor) && EffectReviewPolicy.ApprovalInvalidated(current)
-                && EstateModel.BodyString(current, "dispatchedAt") is null);
+        return Verified(model, current) && EstateModel.BodyString(current, "status") == "known-failure"
+            && !MayHaveDispatched(model, predecessor)
+            && (!explicitLink || OutwardExposure.IsStop(predecessor) && EffectReviewPolicy.ApprovalInvalidated(current));
     }
 
     internal static RecordEnvelope Latest(EstateModel model, string identity, RecordEnvelope stopped,
@@ -161,7 +185,7 @@ internal static class EffectStopIdentity
             && EstateModel.BodyString(candidate, "identity")?.StartsWith(Replacement(identity, ""), StringComparison.Ordinal) == true)
             .ToLookup(candidate => EstateModel.BodyString(candidate, "identity"));
         var visited = new HashSet<string>(StringComparer.Ordinal) { stopped.Id };
-        while (stops[Replacement(identity, stopped.Id)].FirstOrDefault(next => model.Counts(next)
+        while (stops[Replacement(identity, stopped.Id)].FirstOrDefault(next => Verified(model, next)
             && KeepsPredecessor(next, stopped, legacyBase: legacyBase)
             && WasReplaced(model, stopped, HasLineage(next)) && visited.Add(next.Id)) is { } next)
             stopped = next;
