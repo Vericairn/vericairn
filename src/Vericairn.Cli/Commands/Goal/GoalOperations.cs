@@ -624,17 +624,21 @@ internal sealed class GoalOperations(CommandContext context)
             if (!step.Ok)
             {
                 // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
-                if (step.Problem is { Findings.Count: > 0 } batch)
+                if (step.Problem is { Code: "rejected", Findings.Count: > 0 } batch)
                 {
                     return context.ReportOutcome(WriteOutcome.Fail(batch with { Message = step.Message }), json, runtimeProblem: true);
                 }
                 if (step.Run?.Problem is { Findings.Count: > 0 } rejected && step.ChangedDependencies is null)
                     return context.ReportOutcome(WriteOutcome.Fail(rejected), json, runtimeProblem: true);
-                if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null
+                if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null || stepProblem.Findings.Count > 0
                     || stepProblem.Code is FlowPermissions.Code or "operation.exposure" or "operation.exposure-unknown"))
                 {
                     if (json) context.Output.WriteLine(JsonSerializer.Serialize(new { step }, ProtocolJson.Options));
-                    else if (options.Check) PrintGoalStepCheck(step);
+                    else
+                    {
+                        if (options.Check) PrintGoalStepCheck(step);
+                        context.ReportRuntimeFindings(stepProblem);
+                    }
                     CommandContext.WriteRuntime(context.Error, $"{stepProblem.Code} {step.Message}");
                     return Failed;
                 }
