@@ -205,6 +205,10 @@ internal static class NativeSavedHookProbe
             puts(marker_matches("BASH_EXECUTION_STRING", "shell command fixture")
                 ? "shell-command-marker" : "shell-command-startup");
             puts(marker_matches("PS1", "shell prompt fixture") ? "shell-prompt-marker" : "shell-prompt-startup");
+            puts(marker_matches("_", "observer fixture") ? "fixture-underscore-seed"
+                : marker_matches("_", "/usr/bin/env") ? "fixture-underscore-env"
+                : marker_matches("_", "") ? "fixture-underscore-empty"
+                : getenv("_") == NULL ? "fixture-underscore-absent" : "fixture-underscore-other");
         #else
             const char *conversion = getenv("MSYS2_ARG_CONV_EXCL");
             conversion_present = conversion != NULL;
@@ -235,6 +239,12 @@ internal static class NativeSavedHookProbe
             if (marker == NULL || marker[0] != 255 || marker[1] != 'q' || marker[2] != 0)
                 return environment_failure("VERICAIRN_TEST_OPAQUE_MARKER");
             puts("opaque-marker-present");
+            const char *const owned[] = { "IFS", "OPTIND", "PPID" };
+            for (size_t i = 0; i < sizeof(owned) / sizeof(owned[0]); ++i) {
+                const char *value = getenv(owned[i]);
+                printf("fixture-unix-entry-%s-%s\n", owned[i], value == NULL ? "absent"
+                    : strcmp(value, "shell-owned fixture") == 0 ? "seed" : "initialized");
+            }
             return 0;
         }
         #endif

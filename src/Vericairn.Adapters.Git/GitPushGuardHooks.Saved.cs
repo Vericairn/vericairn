@@ -80,7 +80,8 @@ internal static partial class GitPushGuardHooks
         {
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(WindowsSavedScriptDispatch);
-            header = WindowsSavedScriptHeader(path.Replace('\\', '/'), windows.RemoteName, input.RemoteAddress);
+            header = WindowsSavedScriptHeader(windows.UnderscoreEntry, path.Replace('\\', '/'),
+                windows.RemoteName, input.RemoteAddress);
         }
         afterVerification?.Invoke();
         return RunSavedHookWithPipe(start, input.Refs,
@@ -91,16 +92,22 @@ internal static partial class GitPushGuardHooks
     // Git for Windows' sh is Bash. On an unseekable pipe, read with a NUL delimiter
     // consumes only the field, so the verified script then inherits the remaining ref bytes.
     // Preserve a captured REPLY, since it may have been exported by the caller.
+    // Bash uses _ for its own command tracking. A temporary assignment on exec
+    // supplies the captured entry to the next interpreter without exporting dispatch state.
     private const string WindowsSavedScript = """
         set -- "${REPLY+x}" "${REPLY-}"
         unset REPLY
-        while [ "$#" -lt 5 ]; do
+        while [ "$#" -lt 6 ]; do
             IFS= read -r -d '' REPLY || exit 1
             set -- "$@" "$REPLY"
         done
         if [ "$1" = x ]; then export REPLY="$2"; else unset REPLY; fi
         shift 2
-        exec -- "$@"
+        if [ -n "$1" ]; then
+            _="${1#_=}" exec -- "${@:2}"
+        else
+            exec -- "${@:2}"
+        fi
         """;
 
     // Only fixed program text crosses MSYS command-line parsing. Encode its inner quotes
@@ -111,8 +118,8 @@ internal static partial class GitPushGuardHooks
         .Replace("\"", "\\042", StringComparison.Ordinal)
         .ReplaceLineEndings("\\012") + "'";
 
-    internal static byte[] WindowsSavedScriptHeader(string path, string remoteName, string remoteAddress) =>
-        Encoding.UTF8.GetBytes(path + '\0' + remoteName + '\0' + remoteAddress + '\0');
+    internal static byte[] WindowsSavedScriptHeader(string? underscoreEntry, string path, string remoteName, string remoteAddress) =>
+        Encoding.UTF8.GetBytes(underscoreEntry + '\0' + path + '\0' + remoteName + '\0' + remoteAddress + '\0');
 
     [UnsupportedOSPlatform("windows")]
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory, Location location, OpenedDirectory hooks,
@@ -135,9 +142,10 @@ internal static partial class GitPushGuardHooks
             using var verified = new FileStream(snapshot.Directory.OpenPinnedRead(Previous), FileAccess.Read);
             ProcessStartInfo start = SavedHookStart(Path.Combine(snapshot.Path, Previous), directory);
             afterVerification?.Invoke();
-            // posix_spawn takes a path. The owner-only directory protects its entry after this byte and identity check.
-            if (!SameDirectory(snapshot.Parent, snapshot.ParentPath) || !SameDirectory(snapshot.Directory, snapshot.Path)
-                || !snapshot.Directory.IsPrivateUnixDirectory()
+            // posix_spawn opens a path. Check the name of the verified directory along its entire ancestry.
+            if (!HasProtectedUnixSnapshotPath(snapshot.Directory, snapshot.Path))
+                throw new ProviderRefusedException(SnapshotUnavailable + " The selected snapshot path " + SnapshotAncestryProblem + ".");
+            if (!snapshot.Directory.IsPrivateUnixDirectory()
                 || Identity(verified.SafeFileHandle) != snapshot.SavedIdentity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
                 throw new ProviderRefusedException(RecoverOriginal);
             RequireEntry(snapshot.Directory, Previous, snapshot.SavedIdentity!);

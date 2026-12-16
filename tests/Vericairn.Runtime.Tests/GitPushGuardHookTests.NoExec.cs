@@ -17,6 +17,7 @@ public sealed partial class GitPushGuardHookTests
 {
     private const string ExecutableFixtureRoot = "VERICAIRN_TEST_EXECUTABLE_FIXTURE_ROOT";
     private const string ExecutableFixtureKind = "VERICAIRN_TEST_EXECUTABLE_FIXTURE_KIND";
+    private const string HostedNoExecRoot = "VERICAIRN_TEST_NOEXEC_EXECUTABLE_ROOT";
     private const UnixFileMode OwnerSearch = UnixFileMode.UserRead | UnixFileMode.UserExecute;
 
     [Theory]
@@ -69,7 +70,19 @@ public sealed partial class GitPushGuardHookTests
     [InlineData("sh")]
     public void LinuxKeptHooksRunWithANoExecTemporaryRoot(string interpreter)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "This test needs a Linux mount namespace.");
+        if (!OperatingSystem.IsLinux())
+        {
+            Assert.Skip("This fixture mounts a Linux noexec filesystem.");
+            return;
+        }
+        if (Environment.GetEnvironmentVariable(HostedNoExecRoot) is { } executableRoot)
+        {
+            using RegularFileHandle.OpenedDirectory temporary = RegularFileHandle.OpenUnredirectedRoot(Path.GetTempPath());
+            Assert.Equal("is mounted noexec", temporary.UnixExecutableStagingProblem());
+            CheckUnixSnapshot(interpreter, executableRoot, hooksWritable: true, noExec: true);
+            CheckUnixSnapshot(interpreter, executableRoot, hooksWritable: false, noExec: true);
+            return;
+        }
         const string unshare = "/usr/bin/unshare";
         const string setpriv = "/usr/bin/setpriv";
         Assert.SkipUnless(File.Exists(unshare) && File.Exists(setpriv) && File.Exists("/usr/bin/mount"),
@@ -92,6 +105,8 @@ public sealed partial class GitPushGuardHookTests
             "$1/execute-control" >/dev/null 2>&1
             [ "$?" -eq 126 ] || exit 79
             printf '%s\n' fixture-noexec-confirmed
+            root_owner=$(/usr/bin/stat -c '%u' /) || exit 79
+            [ "$root_owner" = 0 ] || exit 78
             export TMPDIR="$1"
             shift
             exec "$@"
@@ -111,6 +126,9 @@ public sealed partial class GitPushGuardHookTests
             "The runner refused an unprivileged user/mount namespace (unshare exit 1).");
         Assert.SkipWhen(result is { Outcome: ProcessOutcome.Exited, ExitCode: 77 },
             "The unprivileged mount namespace could not mount the noexec tmpfs.");
+        Assert.SkipWhen(result is { Outcome: ProcessOutcome.Exited, ExitCode: 78 }
+            && result.StandardOutput.Contains("fixture-noexec-confirmed", StringComparison.Ordinal),
+            "The user namespace maps the host root owner outside its trusted UID range.");
         Assert.Contains("fixture-noexec-confirmed", result.StandardOutput, StringComparison.Ordinal);
         Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 },
             $"The noexec test child reported {result.Outcome}/{result.ExitCode}.");
@@ -148,7 +166,7 @@ public sealed partial class GitPushGuardHookTests
             if (!hooksWritable)
             {
                 bool enforced = !CanWriteFixtureDirectory(probe, clone.Hooks);
-                if (noExec) Assert.True(enforced, "The namespace did not enforce owner read/search mode.");
+                if (noExec) Assert.True(enforced, "The test account did not obey owner read/search mode.");
                 else Assert.SkipUnless(enforced, "The test account can write to an owner read/search directory.");
             }
 

@@ -560,19 +560,24 @@ to `pre-push.exe`. The installer can retain an executable regular hook when
 saved copy of the script or native hook with the arguments received by the
 shim and supplies its standard input through a pipe. On Windows, Git starts
 the shim through its bundled shell, whose argument parsing takes place before
-the guard can capture the arguments.
+the guard can capture the arguments. A native kept hook receives the shim's
+arguments. Compared with Git's direct native launch, the shell can cut off a
+quoted argument after about 8,186 bytes with `MSYS=glob` or with `MSYS` unset,
+expand a bracket pattern matching a file with `MSYS=glob`, or change embedded
+double quotes with doubled trailing backslashes with `MSYS=noglob`.
 
-On Unix the guard first looks for an executable snapshot location under the
-temporary directory. If that location is unwritable or mounted with
-`noexec`, the guard tries the hooks directory. The push stops and doctor
-reports the condition if neither location can hold an executable snapshot.
-The guard creates and verifies an owner-only directory and verifies the
-snapshot inside it before execution. Replacing that private snapshot after
-verification requires the same account, outside the guard's protection just
-like editing the shim or launcher. The guard attempts cleanup when the hook
-finishes. If cleanup fails, the hook's exit status stands and the guard
-reports the cleanup failure. The next guard run or doctor removes leftover
-snapshot directories it can verify as its own.
+On Unix the guard first looks for a protected executable snapshot location
+under the temporary directory, then tries the hooks directory. Each resolved
+ancestor must belong to root or the invoking account, with write access
+limited to those accounts. A sticky world-writable directory is permitted
+when the invoking account owns the next component. The guard creates an
+owner-only directory and verifies the snapshot inside it before execution.
+If neither location qualifies, the push stops and doctor reports the same
+snapshot condition. The guard attempts cleanup when the hook finishes. If
+cleanup fails, the hook's exit status stands and the guard reports the cleanup
+failure. Guard runs and doctor sweep verified leftovers in the clone's hooks
+directory and the current temporary root. They find leftovers in another
+temporary root when that root is used again. [CERT secure directory rule](https://cmu-sei.github.io/secure-coding-standards/sei-cert-c-coding-standard/recommendations/input-output-fio/fio15-c/)
 
 The hook sees the saved copy's path as its own name. Adapt hooks that depend
 on their own name or location. Removing the guard restores the original hook
@@ -608,13 +613,24 @@ exports shell-owned entries, dash also initializes `IFS`, `OPTIND` and
 `OPTERR`, `OPTIND`, `POSIXLY_CORRECT`, `PPID`, `PS1`, `PS2`, `RANDOM`
 and `SHELLOPTS`.
 
-On Unix, installation refuses checkouts with group or wider Git sharing or
-group-writable or world-writable Git administration or hooks directories.
-Doctor reports the same condition for known clones. The clone's own hooks
+On Unix the guard supports single-account checkouts. Installation and doctor
+require the invoking account to own the Git administration and hooks
+directories. They refuse configured group or wider Git sharing, shared
+directory write permissions, and Git administration or hooks directories
+that another account can reach and access. The access check includes Linux
+POSIX ACLs and macOS extended ACLs. On macOS, a grant is treated as possible
+sharing when access depends on unverified group membership or overlapping
+principals. Restrict access at the checkout root or make the Git administration
+and hooks directories private before installing.
+The clone's own hooks
 directory must be effective. Remove an overriding
-`core.hooksPath` before installing. A verified linked worktree shares its
-registered clone's guard when that clone's hooks directory is also effective
-for the worktree. If doctor reports a registration without a verified checkout
+`core.hooksPath` before installing. From Git 2.98, an effective
+`hook.pre-push.enabled=false` also disables the traditional hook. Install
+and doctor report disabled coverage, checked pushes refuse it, and
+workspace preparation and settlement check the event. Git versions before
+2.98 continue to run traditional hooks under that setting. A verified linked
+worktree shares its registered clone's guard when the event and the clone's
+hooks directory are effective for the worktree. If doctor reports a registration without a verified checkout
 identity, rerun `sources clone <recorded-path> --resource <resource-id>`. If
 another clone has replaced the original registration, use
 `changes guard --install <recorded-path> --repository <resource-id>` as

@@ -21,7 +21,8 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
 
     internal abstract record NativeInput;
     internal sealed record UnixInput(byte[] Environment, byte[][] Arguments) : NativeInput;
-    internal sealed record WindowsInput(string Shell, string EnvironmentBlock, string RemoteName) : NativeInput;
+    internal sealed record WindowsInput(string Shell, string EnvironmentBlock, string RemoteName,
+        string? UnderscoreEntry) : NativeInput;
 
     internal static GitPushGuardInput Read(Stream source, CancellationToken token)
     {
@@ -76,7 +77,7 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
             // the names or the values through ProcessStartInfo.Environment's dictionary.
             string nativeBlock = string.Join('\0', windowsEntries.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(e => e.Value)) + "\0\0";
-            native = new WindowsInput(shell, nativeBlock, name);
+            native = new WindowsInput(shell, nativeBlock, name, windowsEntries.GetValueOrDefault("_"));
         }
 
         snapshot.Clear();

@@ -7,6 +7,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -25,6 +26,7 @@ public sealed partial class LocalPushTests : IDisposable
         configuration = Path.Combine(directory, "gitconfig");
         hooks = Path.Combine(directory, "hooks");
         Directory.CreateDirectory(repository);
+        RepositoryProgramProbe.MakePrivateCheckout(repository);
         Directory.CreateDirectory(hooks);
         File.WriteAllText(configuration, string.Empty);
     }

@@ -11,20 +11,33 @@
 > hook when the backup name is free. After the guard passes, it runs the
 > verified saved copy with the arguments received by the shim and supplies
 > its standard input through a pipe. Git for Windows' shell parses those
-> arguments before the guard captures them.
+> arguments before the guard captures them. A native kept hook receives the
+> shim's arguments. Compared with Git's direct native launch, the shell can
+> cut off a quoted argument after about 8,186 bytes with `MSYS=glob` or with
+> `MSYS` unset, expand a bracket pattern matching a file with `MSYS=glob`,
+> or change embedded double quotes with doubled trailing backslashes with
+> `MSYS=noglob`.
 >
-> On Unix the guard stages the verified snapshot in the temporary directory
-> when it allows writing and execution, or in the hooks directory when the
-> temporary location is unusable. The push stops and doctor reports the
-> condition if neither location can hold an executable snapshot. The guard
-> creates and verifies an owner-only snapshot directory. Replacing the
-> snapshot after verification requires the same account, outside the guard's
-> protection just like editing the shim or launcher. Cleanup failure leaves
-> a diagnostic and preserves the hook's exit status. A later guard run or
-> doctor removes leftover directories it verifies as its own. Unix
-> installation refuses checkouts with group or wider Git sharing or
-> group-writable or world-writable Git administration or hooks directories.
-> Doctor reports that condition for known clones.
+> On Unix the guard tries the temporary directory first, then the hooks
+> directory, for a protected executable snapshot. Each resolved ancestor
+> must belong to root or the invoking account, with write access limited to
+> those accounts. A sticky world-writable directory is permitted when the
+> invoking account owns the next component. The guard verifies the snapshot
+> in an owner-only directory before execution. If neither location qualifies,
+> the push stops and doctor reports the same snapshot condition. Cleanup
+> failure preserves the hook's exit status. Guard runs and doctor sweep
+> verified leftovers in the clone's hooks directory and the current temporary
+> root. They find leftovers in another temporary root when that root is used
+> again.
+>
+> The Unix guard supports single-account checkouts. Installation and doctor
+> require the invoking account to own the Git administration and hooks
+> directories. They refuse configured group or wider Git sharing, shared
+> directory write permissions, and Git administration or hooks directories
+> that another account can reach and access, including through Linux POSIX
+> ACLs and macOS extended ACLs. On macOS, a grant is treated as possible
+> sharing when access depends on unverified group membership or overlapping
+> principals.
 >
 > The hook sees the saved copy's path as its own name. Adapt hooks that depend
 > on their own name or location. Removing the guard restores the original
@@ -86,6 +99,11 @@
 > restoration, removal verifies the checkout and Git administration again
 > before clearing the inventory. Return a moved checkout to its recorded root
 > to retry.
+>
+> From Git 2.98, an effective `hook.pre-push.enabled=false` disables the
+> traditional hook. Installation, doctor, the checked-push handoff, and
+> workspace preparation and settlement check the event. Earlier Git versions
+> continue to run traditional hooks under that setting.
 >
 > Reusing an older worker workspace refuses a foreign active hook, including
 > `pre-push.exe` on Windows. Retrying an interrupted preparation recovers the

@@ -138,6 +138,7 @@ internal static partial class GitPushGuardHooks
                 using OpenedDirectory? hooks = OpenHooks(location);
                 if (IsSharedClone(location, hooks)) return new("missing", SharedUnixCheckout);
                 if (!EffectiveHooks(location.Root, location, hooks)) return new("missing", Shadowed);
+                RequirePrePushEnabled(location.Root);
                 if (hooks is not null) RecoverReplacement(hooks, location, estate, repository, installing: false, commandLine: commandLine);
                 HookFile? current = hooks is null ? null : ReadHook(hooks, Hook);
                 if (hooks is null || current is null)
@@ -172,7 +173,8 @@ internal static partial class GitPushGuardHooks
             return new("missing", "source enrollment was interrupted. If the original reservation is unavailable, have the operator "
                 + "verify the checkout and Git administration, the hook journal, the resource provenance, and the original consent before recovery.");
         }
-        catch (ProviderRefusedException exception) when (exception.Message.StartsWith(SnapshotUnavailable, StringComparison.Ordinal))
+        catch (ProviderRefusedException exception) when (exception.Message.StartsWith(SnapshotUnavailable, StringComparison.Ordinal)
+            || IsPrePushEventRefusal(exception))
         {
             return new("missing", exception.Message);
         }
@@ -193,6 +195,7 @@ internal static partial class GitPushGuardHooks
             using OpenedDirectory? hooks = OpenHooks(parent);
             RequirePrivateClone(parent, hooks);
             if (!EffectiveHooks(directory, parent, hooks)) throw new ProviderRefusedException(Shadowed);
+            RequirePrePushEnabled(directory);
             if (hooks is not null && ReadHook(hooks, Hook) is { Binding: { } binding } current
                 && Matches(binding, parent, estate, repository))
             {
@@ -232,6 +235,7 @@ internal static partial class GitPushGuardHooks
     {
         if (location.Shadowed || !EffectiveHooks(location.Root, location, hooks))
             throw new ProviderRefusedException("guard.unavailable: " + Shadowed + ".");
+        RequirePrePushEnabled(location.Root);
     }
 
     private static void RequirePublished(Location location, string identity, byte[] expected)

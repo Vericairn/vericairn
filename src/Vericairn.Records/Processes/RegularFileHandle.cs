@@ -20,7 +20,8 @@ internal static partial class RegularFileHandle
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
         && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
 
-    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false)
+    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false,
+        bool protectUnixAncestry = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
@@ -37,6 +38,16 @@ internal static partial class RegularFileHandle
             foreach (string component in full[filesystem.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
             {
                 OpenedDirectory child = current.OpenDirectory(component, retainParent: windows);
+                try
+                {
+                    if (!windows && protectUnixAncestry)
+                        current.RequireProtectedUnixName(child.UnixPermissions().Owner);
+                }
+                catch
+                {
+                    child.Dispose();
+                    throw;
+                }
                 if (!windows) current.Dispose();
                 current = child;
             }

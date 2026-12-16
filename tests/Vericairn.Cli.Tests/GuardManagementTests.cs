@@ -124,6 +124,19 @@ public sealed partial class GuardManagementTests
         Assert.Matches(@"The\s+hook\s+sees\s+the\s+saved\s+copy's\s+path\s+as\s+its\s+name\.", help);
     }
 
+    [Theory]
+    [InlineData("sources", "clone")]
+    [InlineData("changes", "guard")]
+    public void KeepExistingHelpNamesTheWindowsArgumentCasesAndUnixRecoveryRoots(string family, string command)
+    {
+        string help = System.Text.RegularExpressions.Regex.Replace(CliHarness.Ok(family, command, "--help").Out, @"\s+", " ");
+        Assert.Contains("quoted argument after about 8,186 bytes with MSYS=glob or MSYS unset", help, StringComparison.Ordinal);
+        Assert.Contains("bracket pattern matching a file with MSYS=glob", help, StringComparison.Ordinal);
+        Assert.Contains("embedded double quotes with doubled trailing backslashes with MSYS=noglob", help, StringComparison.Ordinal);
+        Assert.Contains("the clone's hooks directory and the current temporary root", help, StringComparison.Ordinal);
+        Assert.Contains("a different temporary root when that root is used again", help, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheInstalledCommandJudgesAndRunsTheSavedHookInAMovedClone()
     {

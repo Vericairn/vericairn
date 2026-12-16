@@ -20,13 +20,9 @@ public sealed partial class GitPushGuardHookTests
     {
         TheoryData<string, string, string> cases = new();
         foreach (string interpreter in new[] { "native", "bash", "sh" })
-        {
-            foreach (string glob in new[] { "glob", "noglob" })
-            foreach (string marker in new[] { "quotes-and-globs", "bracket-glob", "long-quoted", "long-unquoted" })
-                cases.Add(interpreter, glob, marker);
-            cases.Add(interpreter, "default", "long-quoted");
-            cases.Add(interpreter, "default", "long-unquoted");
-        }
+        foreach (string glob in new[] { "glob", "noglob", "default" })
+        foreach (string marker in new[] { "quotes-and-globs", "bracket-glob", "long-quoted", "long-unquoted" })
+            cases.Add(interpreter, glob, marker);
         return cases;
     }
 
@@ -91,7 +87,26 @@ public sealed partial class GitPushGuardHookTests
         Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, report);
         Assert.True(SameArguments(launcherBytes, entryBytes), launcherReport);
         Assert.True(SameArguments(keptBytes, launcherBytes), keptReport);
-        Assert.True(SameArguments(keptBytes, directBytes), report);
+        byte[]? documentedFirstArgument = (interpreter, glob, marker) switch
+        {
+            ("native", "glob" or "default", "long-quoted") => expected[0][..8186],
+            ("native", "glob", "bracket-glob") => "fixture-matcha"u8.ToArray(),
+            ("native", "noglob", "quotes-and-globs") =>
+                Encoding.UTF8.GetBytes("""'two \double\ quotes' and backslashes \\\\"""),
+            _ => null,
+        };
+        if (documentedFirstArgument is null)
+        {
+            Assert.True(SameArguments(keptBytes, directBytes), report);
+        }
+        else
+        {
+            Assert.True(SameArguments(directBytes, expected), directReport);
+            byte[][] documented = [documentedFirstArgument, expected[1]];
+            string documentedReport = DescribeArguments("Git to shim shell against documented bytes", entryBytes, documented);
+            Assert.True(SameArguments(entryBytes, documented) && !SameArguments(keptBytes, directBytes),
+                report + "\n" + documentedReport);
+        }
 
         ProcessResult Invoke()
         {

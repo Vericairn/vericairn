@@ -13,14 +13,38 @@ public sealed partial class GitPushGuardHookTests
     private const string FirstCommandObserved = "first-command-observed";
     private const string ExtraExport = "VERICAIRN_TEST_EXTRA_EXPORT";
     private const string OpaqueMarker = "VERICAIRN_TEST_OPAQUE_MARKER";
+    private const string ObserveCapture = "VERICAIRN_TEST_OBSERVE_CAPTURE";
+    private const string CaptureObservation = "capture-observation";
+    private const string StartupSeed = "shell-owned fixture";
+    private static readonly string[] BashStartupEntries =
+    [
+        "BASH", "BASHOPTS", "BASH_VERSION", "BASH_VERSINFO", "BASH_SUBSHELL", "BASH_COMMAND", "BASH_EXECUTION_STRING",
+        "COMP_WORDBREAKS", "HISTCMD", "IFS", "LINENO", "OLDPWD", "OPTERR", "OPTIND",
+        "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
+    ];
+    private static readonly string[] MsysStartupEntries = ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR"];
+    private static readonly string[] MsysConvertedPaths =
+        ["PATH", "ORIGINAL_PATH", "HOME", "SHELL", "LD_LIBRARY_PATH", "TMPDIR", "TMP", "TEMP"];
+    private static readonly string[] NativeNamesNormalizedByMsys =
+        ["COMMONPROGRAMFILES", "COMSPEC", "MSYSTEM", "PATH", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"];
+    private const string FirstInterpreterUnderscore = """
+        case "${_-}" in
+            'observer fixture') printf '%s\n' fixture-underscore-seed ;;
+            /usr/bin/env) printf '%s\n' fixture-underscore-env ;;
+            '') printf '%s\n' fixture-underscore-empty ;;
+            *) printf '%s\n' fixture-underscore-other ;;
+        esac
+        """;
     private const string SetOpaqueMarker = """
         VERICAIRN_TEST_OPAQUE_MARKER=$(printf '\377q')
         export VERICAIRN_TEST_OPAQUE_MARKER
-        exec /usr/bin/env -u SHLVL 'fixture-invalid=invalid identifier fixture' "$@"
+        exec /usr/bin/env -u SHLVL 'fixture-invalid=invalid identifier fixture' \
+            'IFS=shell-owned fixture' 'OPTIND=shell-owned fixture' 'PPID=shell-owned fixture' "$@"
         """;
+    private static readonly string[] DashStartupEntries = ["IFS", "OPTIND", "PPID"];
     // Git for Windows ships an MSYS Perl. Query names and the fixture
     // markers there so testing a shell's entry does not cross into Win32.
-    private const string InspectMsysEntry = """
+    private static readonly string InspectMsysEntry = """
         exec /usr/bin/perl -e '
             sub fail { print STDERR "$_[0]\n"; exit 51 }
             fail("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT") unless
@@ -43,9 +67,34 @@ public sealed partial class GitPushGuardHookTests
                 && !exists($ENV{"VERICAIRN_TEST_EXACT_CASE"}) ? "fixture-case-exact\n" : "fixture-case-other\n");
             print (($ENV{"fixture-invalid"} // "") eq "invalid identifier fixture"
                 ? "fixture-invalid-present\n" : "fixture-invalid-absent\n");
+            print !exists($ENV{"_"}) ? "fixture-underscore-absent\n"
+                : $ENV{"_"} eq "observer fixture" ? "fixture-underscore-seed\n"
+                : $ENV{"_"} eq "/usr/bin/env" ? "fixture-underscore-env\n"
+                : $ENV{"_"} eq "" ? "fixture-underscore-empty\n" : "fixture-underscore-other\n";
+            for my $name (qw(__BASH_ENTRIES__)) {
+                my $value = $ENV{$name};
+                my $expected = $name eq "BASHOPTS" || $name eq "SHELLOPTS" ? ""
+                    : $name eq "PS1" ? "shell prompt fixture"
+                    : $name eq "BASH_EXECUTION_STRING" ? "shell command fixture" : "__STARTUP_SEED__";
+                my $comparison = !defined($value) ? "absent" : $value eq $expected ? "seed" : "initialized";
+                print "fixture-shell-entry-$name-$comparison\n";
+            }
+            for my $name (qw(__MSYS_PATHS__)) {
+                my $value = $ENV{$name} // "";
+                my $marker = $name eq "SHELL" ? "vericairn-fixture-shell.exe"
+                    : $name eq "PATH" || $name eq "ORIGINAL_PATH" || $name eq "LD_LIBRARY_PATH" ? "vericairn-fixture-a"
+                    : "vericairn-startup";
+                my $matched = $value =~ m{(?:^|:)/[a-z]/[^:]*\Q$marker\E(?:$|:)}i;
+                print "fixture-msys-path-$name-", $matched ? "posix\n" : "other\n";
+            }
+            print (($ENV{"!X:"} // "") eq "X:\\fixture-drive"
+                ? "fixture-drive-entry-matches\n" : "fixture-drive-entry-other\n");
             print "$_\n" for keys %ENV;
         ' -- "$2"
-        """;
+        """
+        .Replace("__BASH_ENTRIES__", string.Join(' ', BashStartupEntries), StringComparison.Ordinal)
+        .Replace("__STARTUP_SEED__", StartupSeed, StringComparison.Ordinal)
+        .Replace("__MSYS_PATHS__", string.Join(' ', MsysConvertedPaths), StringComparison.Ordinal);
 
     [Theory]
     [InlineData("native", false)]
@@ -88,7 +137,12 @@ public sealed partial class GitPushGuardHookTests
 
         File.Delete(hook);
         if (native) File.Move(observer, nativePath);
-        else Executable(hook, "#!/bin/" + interpreter + " -e\n" + command + "\n");
+        else Executable(hook, "#!/bin/" + interpreter + " -e\n"
+            + (windows ? FirstInterpreterUnderscore + "\n" : "") + command + "\n");
+
+        ProcessResult direct = native ? baseline : Invoke();
+        if (windows) ReportStartupMarkers("Git to direct " + interpreter, direct, direct.StandardError);
+        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
 
         InstallPipeProbe(probe, clone);
         ProcessResult chained = Invoke();
@@ -96,9 +150,38 @@ public sealed partial class GitPushGuardHookTests
         string output = File.Exists(path) ? File.ReadAllText(path) : "";
         if (windows) ReportStartupMarkers("launcher to kept " + interpreter, chained, output);
         Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(chained));
-        AssertEnvironmentNames(entry.StandardError, output, allowStartup: !native);
+        if (!windows) AssertEnvironmentNames(entry.StandardError, output, allowStartup: !native);
         if (windows)
         {
+            string captured = File.ReadAllText(Path.Combine(probe.Root, CaptureObservation));
+            ReportStartupMarkers("production shim capture", chained, captured);
+            AssertEnvironmentNames(entry.StandardError, captured);
+            AssertWindowsStartupEntries(baseline.StandardError, entry.StandardError, captured,
+                direct.StandardError, output, native);
+            string capturedUnderscore = Assert.Single(EnvironmentNames(captured), IsUnderscoreObservation);
+            Assert.True(capturedUnderscore is "fixture-underscore-seed" or "fixture-underscore-env",
+                "The production capture did not contain an expected underscore marker.");
+            Assert.Contains(capturedUnderscore, EnvironmentNames(entry.StandardError));
+            if (native)
+            {
+                AssertEnvironmentNames(captured, output);
+                Assert.Contains(capturedUnderscore, EnvironmentNames(output));
+            }
+            else
+            {
+                // The shell's first expansion sees its imported _, while its own exec of
+                // Perl can omit that entry. Compare the Perl boundary against direct Git.
+                string[] directUnderscore = EnvironmentNames(direct.StandardError).Where(IsUnderscoreObservation).ToArray();
+                string[] keptUnderscore = EnvironmentNames(output).Where(IsUnderscoreObservation).ToArray();
+                Assert.Equal(2, directUnderscore.Length);
+                Assert.Equal(2, keptUnderscore.Length);
+                Assert.Equal("fixture-underscore-seed", directUnderscore[0]);
+                Assert.Equal(capturedUnderscore, keptUnderscore[0]);
+                Assert.Equal(directUnderscore[1], keptUnderscore[1]);
+                AssertEnvironmentNames(direct.StandardError, output, allowStartup: true);
+                AssertEnvironmentNames(captured, output, allowStartup: true, omitInterpreterUnderscore: true);
+            }
+
             AssertStartupMarkers(baseline.StandardError, "fixture-original-path-native", "fixture-shell-native",
                 "fixture-command-original", "fixture-case-exact", "fixture-invalid-present");
             AssertStartupMarkers(entry.StandardError, "fixture-original-path-posix", "fixture-shell-posix",
@@ -169,7 +252,10 @@ public sealed partial class GitPushGuardHookTests
             start.ArgumentList.Add(setting);
             ProcessResult control = BoundedProcess.Run(start, TestTiming.HangTimeout,
                 cancellationToken: TestContext.Current.CancellationToken);
-            TestContext.Current.TestOutputHelper?.WriteLine(CaseReport("independent CreateProcessW", control, control.StandardOutput));
+            string controlReport = CaseReport("independent CreateProcessW", control, control.StandardOutput);
+            TestContext.Current.TestOutputHelper?.WriteLine(controlReport);
+            Assert.True(control is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }
+                && markers.All(marker => control.StandardOutput.Contains(marker, StringComparison.Ordinal)), controlReport);
         }
         else Executable(hook, "#!/bin/" + interpreter + "\n" + observe + "\n");
         InstallPipeProbe(probe, clone);
@@ -197,14 +283,25 @@ public sealed partial class GitPushGuardHookTests
             + $" lower matched={observation.Contains("fixture-case-lower-matches=1", StringComparison.Ordinal)}.";
     }
 
-    [Fact]
-    public void KeptUnixHookReceivesOpaqueEnvironmentBytes()
+    [Theory]
+    [InlineData("native")]
+    [InlineData("bash")]
+    [InlineData("sh")]
+    public void KeptUnixHookReceivesOpaqueEnvironmentBytes(string interpreter)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows supplies a native Unicode environment block.");
         using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
         GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
-        NativeSavedHookProbe.Write(hook);
+        if (interpreter == "native") NativeSavedHookProbe.Write(hook);
+        else
+        {
+            string observer = Path.Combine(probe.Root, "observe opaque bytes");
+            NativeSavedHookProbe.Write(observer);
+            Executable(hook, "#!/bin/" + interpreter + "\n"
+                + "[ \"${VERICAIRN_TEST_OPAQUE_MARKER-}\" = \"$(printf '\\377q')\" ] || exit 53\n"
+                + $"exec {QuotePipePath(observer)} \"$@\"\n");
+        }
         string input = Path.Combine(probe.Root, "input");
         File.WriteAllText(input, "");
 
@@ -240,9 +337,15 @@ public sealed partial class GitPushGuardHookTests
             ProcessResult direct = Invoke();
             Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(direct));
             Assert.Contains("opaque-marker-present", EnvironmentNames(direct.StandardOutput));
+            Assert.Contains("PWD", ExportNames(direct.StandardOutput));
             Assert.Equal(exportsShellLevel, EnvironmentNames(direct.StandardOutput).Contains("SHLVL"));
             Assert.Contains(exportsShellLevel ? "fixture-invalid-present" : "fixture-invalid-absent",
                 EnvironmentNames(direct.StandardOutput));
+            if (!exportsShellLevel)
+            {
+                foreach (string name in DashStartupEntries)
+                    AssertStartupMarkers(direct.StandardOutput, $"fixture-unix-entry-{name}-initialized");
+            }
 
             File.Move(observer, hook, overwrite: true);
             InstallPipeProbe(probe, clone);
@@ -251,6 +354,13 @@ public sealed partial class GitPushGuardHookTests
             string output = File.ReadAllText(Path.Combine(probe.Root, "output"));
             AssertEnvironmentNames(direct.StandardOutput, output);
             Assert.Contains(exportsShellLevel ? "fixture-invalid-present" : "fixture-invalid-absent", EnvironmentNames(output));
+            foreach (string name in DashStartupEntries)
+            {
+                string prefix = $"fixture-unix-entry-{name}-";
+                Assert.Equal(
+                    Assert.Single(EnvironmentNames(direct.StandardOutput), marker => marker.StartsWith(prefix, StringComparison.Ordinal)),
+                    Assert.Single(EnvironmentNames(output), marker => marker.StartsWith(prefix, StringComparison.Ordinal)));
+            }
         }
         finally { File.Delete(posixShell); }
 
@@ -284,38 +394,138 @@ public sealed partial class GitPushGuardHookTests
         "fixture-original-path-native" or "fixture-original-path-posix" or "fixture-original-path-other"
         or "fixture-shell-native" or "fixture-shell-posix" or "fixture-shell-other"
         or "fixture-command-original" or "fixture-command-normalized" or "fixture-command-other"
-        or "fixture-invalid-present" or "fixture-invalid-absent" or "fixture-case-exact" or "fixture-case-other";
+        or "fixture-invalid-present" or "fixture-invalid-absent" or "fixture-case-exact" or "fixture-case-other"
+        or "fixture-drive-entry-matches" or "fixture-drive-entry-other"
+        || IsUnderscoreObservation(name)
+        || BashStartupEntries.Any(entry => name == $"fixture-shell-entry-{entry}-absent"
+            || name == $"fixture-shell-entry-{entry}-seed" || name == $"fixture-shell-entry-{entry}-initialized")
+        || MsysConvertedPaths.Any(entry => name == $"fixture-msys-path-{entry}-posix"
+            || name == $"fixture-msys-path-{entry}-other")
+        || DashStartupEntries.Any(entry => name == $"fixture-unix-entry-{entry}-absent"
+            || name == $"fixture-unix-entry-{entry}-seed" || name == $"fixture-unix-entry-{entry}-initialized");
 
-    private static void AssertEnvironmentNames(string reference, string chained, bool allowStartup = false)
+    private static bool IsUnderscoreObservation(string name) => name is
+        "fixture-underscore-seed" or "fixture-underscore-env" or "fixture-underscore-absent"
+        or "fixture-underscore-empty" or "fixture-underscore-other";
+
+    private static void ObserveWindowsCapture(string root, GitPushGuardInput.WindowsInput input)
+    {
+        // Record the name set and inert fixture comparisons, leaving values in memory.
+        string[] entries = input.EnvironmentBlock.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        string[] names = entries.Select(entry => entry[..entry.IndexOf('=', entry[0] == '=' ? 1 : 0)]).ToArray();
+        string underscore = input.UnderscoreEntry switch
+        {
+            "_=observer fixture" => "fixture-underscore-seed",
+            "_=/usr/bin/env" => "fixture-underscore-env",
+            "_=" => "fixture-underscore-empty",
+            null => "fixture-underscore-absent",
+            _ => "fixture-underscore-other",
+        };
+        File.WriteAllLines(Path.Combine(root, CaptureObservation), names.Append(underscore));
+    }
+
+    private static void AssertWindowsStartupEntries(string native, string shim, string captured, string direct,
+        string kept, bool nativeHook)
+    {
+        string[] nativeNames = ExportNames(native);
+        string[] shimNames = ExportNames(shim);
+        string[] captureNames = ExportNames(captured);
+        string[] directNames = ExportNames(direct);
+        string[] keptNames = ExportNames(kept);
+        foreach (string name in MsysStartupEntries)
+        {
+            Assert.Contains(name, shimNames);
+            Assert.Contains(name, captureNames);
+            Assert.Contains(name, keptNames);
+            if (!nativeHook) Assert.Contains(name, directNames);
+        }
+        foreach (string name in NativeNamesNormalizedByMsys)
+        {
+            Assert.Contains(nativeNames, observed => observed.Equals(name, StringComparison.OrdinalIgnoreCase));
+            foreach (string[] names in new[] { shimNames, captureNames, keptNames })
+                Assert.Equal(name, Assert.Single(names, observed => observed.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        }
+        Assert.Contains("=X:", nativeNames);
+        Assert.Contains("!X:", captureNames);
+        Assert.Contains("!X:", keptNames);
+        AssertStartupMarkers(shim, "fixture-drive-entry-matches");
+        foreach (string name in MsysConvertedPaths)
+        {
+            AssertStartupMarkers(shim, $"fixture-msys-path-{name}-posix");
+            if (nativeHook) continue;
+            AssertStartupMarkers(direct, $"fixture-msys-path-{name}-posix");
+            AssertStartupMarkers(kept, $"fixture-msys-path-{name}-posix");
+        }
+        foreach (string name in BashStartupEntries)
+        {
+            if (name != "POSIXLY_CORRECT") Assert.Contains(name, nativeNames);
+            string prefix = $"fixture-shell-entry-{name}-";
+            Assert.Single(EnvironmentNames(shim), marker => marker.StartsWith(prefix, StringComparison.Ordinal));
+            if (nativeHook) continue;
+            string directMarker = Assert.Single(EnvironmentNames(direct), marker => marker.StartsWith(prefix, StringComparison.Ordinal));
+            string keptMarker = Assert.Single(EnvironmentNames(kept), marker => marker.StartsWith(prefix, StringComparison.Ordinal));
+            if (name != "BASH_EXECUTION_STRING") Assert.Equal(directMarker, keptMarker);
+        }
+    }
+
+    private static void SeedWindowsStartupEntries(RepositoryProgramProbe probe, ProcessStartInfo start)
+    {
+        string fixture = Directory.CreateDirectory(Path.Combine(probe.Root, "vericairn-startup")).FullName;
+        foreach (string name in BashStartupEntries.Where(name => name != "POSIXLY_CORRECT"))
+            start.Environment[name] = StartupSeed;
+        start.Environment["BASHOPTS"] = "";
+        start.Environment["SHELLOPTS"] = "";
+        start.Environment["BASH_EXECUTION_STRING"] = "shell command fixture";
+        start.Environment["PS1"] = "shell prompt fixture";
+        start.Environment["ORIGINAL_PATH"] = @"C:\vericairn-fixture-a;C:\vericairn-fixture-b";
+        start.Environment["LD_LIBRARY_PATH"] = start.Environment["ORIGINAL_PATH"];
+        start.Environment["SHELL"] = @"C:\vericairn-fixture-shell.exe";
+        start.Environment["PATH"] += @";C:\vericairn-fixture-a";
+        start.Environment["HOME"] = fixture;
+        start.Environment["TMPDIR"] = fixture;
+        start.Environment["=X:"] = @"X:\fixture-drive";
+        // Git supplies PATH and MSYSTEM when starting outside its shell. Preserve
+        // those lookup semantics while exercising the casing of the other names.
+        foreach (string name in NativeNamesNormalizedByMsys.Where(name => name is not ("PATH" or "MSYSTEM")))
+        {
+            string? value = name switch
+            {
+                "COMSPEC" => "command fixture",
+                "TEMP" or "TMP" or "COMMONPROGRAMFILES" or "PROGRAMFILES" => fixture,
+                "SYSTEMDRIVE" => Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\'),
+                _ => start.Environment.TryGetValue(name, out string? inherited) ? inherited
+                    : Path.GetDirectoryName(Environment.SystemDirectory),
+            };
+            start.Environment.Remove(name);
+            if (value is not null) start.Environment[name.ToLowerInvariant()] = value;
+        }
+    }
+
+    private static void AssertEnvironmentNames(string reference, string chained, bool allowStartup = false,
+        bool omitInterpreterUnderscore = false)
     {
         StringComparer comparison = StringComparer.Ordinal;
         string[] referenceNames = ExportNames(reference);
         if (allowStartup && OperatingSystem.IsWindows())
-            referenceNames = referenceNames.Select(name => NativeNamesNormalizedByMsys.Contains(name, StringComparer.OrdinalIgnoreCase)
-                ? name.ToUpperInvariant() : name).ToArray();
+            referenceNames = referenceNames.Select(name =>
+                name.Length == 3 && name[0] == '=' && name[2] == ':' ? "!" + name[1..]
+                : NativeNamesNormalizedByMsys.Contains(name, StringComparer.OrdinalIgnoreCase) ? name.ToUpperInvariant() : name)
+                .ToArray();
         string[] chainedNames = ExportNames(chained);
         Assert.Contains(PipeMarker, referenceNames, comparison);
         Assert.DoesNotContain(LauncherOnly, chainedNames, comparison);
 
         string[] addedAtStartup = OperatingSystem.IsWindows()
-            ? ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR", "BASH_EXECUTION_STRING"]
+            ? [.. MsysStartupEntries, "BASH_EXECUTION_STRING"]
             : ["PWD", "SHLVL"];
-        string[] clearedAtStartup =
-        [
-            "BASH", "BASHOPTS", "BASH_VERSION", "BASH_VERSINFO", "BASH_SUBSHELL", "BASH_COMMAND", "BASH_EXECUTION_STRING",
-            "COMP_WORDBREAKS", "HISTCMD", "IFS", "LINENO", "OLDPWD", "OPTERR", "OPTIND",
-            "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
-        ];
         string[] missing = referenceNames.Except(chainedNames, comparison)
-            .Except(allowStartup ? clearedAtStartup : [], comparison).Order(comparison).ToArray();
+            .Where(name => !omitInterpreterUnderscore || name != "_")
+            .Except(allowStartup ? BashStartupEntries : [], comparison).Order(comparison).ToArray();
         string[] added = chainedNames.Except(referenceNames, comparison)
             .Except(allowStartup ? addedAtStartup : [], comparison).Order(comparison).ToArray();
         Assert.True(missing.Length == 0 && added.Length == 0,
             $"Missing names: {string.Join(", ", missing)}. Added names: {string.Join(", ", added)}.");
     }
-
-    private static readonly string[] NativeNamesNormalizedByMsys =
-        ["COMMONPROGRAMFILES", "COMSPEC", "MSYSTEM", "PATH", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"];
 
     private static string[] ExportNames(string output) => EnvironmentNames(output)
         .Where(name => name != FirstCommandObserved && name != "opaque-marker-present"
@@ -340,6 +550,6 @@ public sealed partial class GitPushGuardHookTests
             || IsShellCommandObservation(name) || IsShellPromptObservation(name) || IsStartupObservation(name)
             || name is "fixture-invalid"
             || name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
-            || name.Length == 3 && name[0] == '=' && char.IsAsciiLetter(name[1]) && name[2] == ':';
+            || name.Length == 3 && (name[0] is '=' or '!') && char.IsAsciiLetter(name[1]) && name[2] == ':';
     }
 }

@@ -38,6 +38,7 @@ internal sealed class RepositoryProgramProbe : IDisposable
         Repository = Path.Combine(Root, "repository");
         Marker = Path.Combine(Root, "marker");
         Directory.CreateDirectory(Repository);
+        MakePrivateCheckout(Repository);
         Directory.CreateDirectory(Path.Combine(Root, "programs"));
         Git("init", "-q", "-b", "main");
         Git("config", "core.autocrlf", "false");
@@ -162,7 +163,14 @@ internal sealed class RepositoryProgramProbe : IDisposable
     internal string Git(params string[] arguments)
     {
         Assert.True(Run(arguments, out string output, out string error) == 0, "git " + string.Join(' ', arguments) + " failed: " + error);
+        if (arguments[0] == "clone") MakePrivateCheckout(Path.GetFullPath(arguments[^1], Repository));
         return output.Trim();
+    }
+
+    internal static void MakePrivateCheckout(string checkout)
+    {
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(checkout, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     private int Run(string[] arguments, out string output, out string error)

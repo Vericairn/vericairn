@@ -15,8 +15,9 @@ internal static partial class GitPushGuardHooks
 {
     private const string SnapshotName = "vericairn-saved-hook-";
     private const string SnapshotUnavailable = "guard.unavailable: the saved pre-push hook needs a private executable snapshot.";
+    private const string SnapshotAncestryProblem = "has unsafe snapshot ancestry";
     private const string SnapshotMarker = ".vericairn-snapshot";
-    private const string CleanupWarning = "guard.cleanup: a private saved-hook snapshot could not be removed. The next guard run or doctor will retry.";
+    private const string CleanupWarning = "guard.cleanup: a private saved-hook snapshot could not be removed. Guard and doctor retry in the clone's hooks directory and current temporary root. A leftover in a different temporary root is retried when that root is used again.";
 
     [UnsupportedOSPlatform("windows")]
     private static string UnixSnapshotPrefix(Location location)
@@ -75,6 +76,11 @@ internal static partial class GitPushGuardHooks
                 problem = reason;
                 return null;
             }
+            if (!HasProtectedUnixSnapshotPath(parent, parentPath, stagingParent: true))
+            {
+                problem = SnapshotAncestryProblem;
+                return null;
+            }
             directory = parent.CreatePrivateUnixDirectory(leaf);
             if (!directory.IsPrivateUnixDirectory() || !directory.TryLockUnixExclusive(TimeSpan.Zero))
                 throw new IOException("the saved-hook directory is not private and exclusively held.");
@@ -97,6 +103,18 @@ internal static partial class GitPushGuardHooks
             problem = "could not create and verify a private snapshot directory";
             return null;
         }
+    }
+
+    [UnsupportedOSPlatform("windows")]
+    private static bool HasProtectedUnixSnapshotPath(OpenedDirectory directory, string path, bool stagingParent = false)
+    {
+        try
+        {
+            using OpenedDirectory current = OpenUnredirectedRoot(path, protectUnixAncestry: true);
+            if (stagingParent) current.RequireProtectedUnixName(UnixEffectiveUser());
+            return current.Identity == directory.Identity;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
     [UnsupportedOSPlatform("windows")]

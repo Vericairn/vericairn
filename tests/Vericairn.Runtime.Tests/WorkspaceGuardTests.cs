@@ -45,6 +45,32 @@ public class WorkspaceGuardTests
         Assert.Equal(0, WorkspaceGitCommand.Run(workspace.Path, out _, "hook", "run", "--ignore-missing", "pre-push", "--", "origin", address));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisabledPrePushEventInvalidatesWorkspaceCoverage(bool settlement)
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        TraditionalPrePushEvent.RequireSupport(probe);
+        using var run = new RunEstate();
+        var provider = new GitWorktreeWorkspaces(FakeHarness.ScopeCommand());
+        PreparedWorkspace workspace = provider.Prepare(run.Clone, "work/event-guard", null, Path.Combine(run.Scratch, "workspace"));
+        WorkspaceSnapshot beforeDisablement = provider.Capture(workspace);
+        WorkspaceGitCommand.Require(workspace.Path, "config", "--local", TraditionalPrePushEvent.Setting, "no");
+
+        if (settlement)
+        {
+            _ = provider.CheckScope(workspace, beforeDisablement, []);
+            Assert.Single(provider.SettlementSignals(workspace, DateTimeOffset.UtcNow), signal => signal.Code == "workspace.guard-changed");
+        }
+        else
+        {
+            var refusal = Assert.Throws<ProviderRefusedException>(() =>
+                provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path));
+            Assert.Contains(TraditionalPrePushEvent.Setting, refusal.Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void PrepareOnlyGuardsAnOlderWorkspaceWithoutReplacingItsFiles()
     {

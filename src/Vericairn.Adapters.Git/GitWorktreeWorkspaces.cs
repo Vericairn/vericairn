@@ -92,6 +92,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             string preparing = Path.Combine(parent, ".vericairn-preparing-" + Guid.NewGuid().ToString("N"));
             try
             {
+                if (!OperatingSystem.IsWindows())
+                    Directory.CreateDirectory(preparing, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                 WorkspaceGitCommand.Require(parent, "init", "--quiet", "--template=", "--object-format=" + (checkout.Head.Length == 64 ? "sha256" : "sha1"), preparing);
                 WorkspaceGitCommand.Require(preparing, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
                     "--no-auto-maintenance", "--", checkout.View, checkout.Head);
@@ -125,7 +127,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             WorkspaceGitCommand.Require(view.Directory, "cat-file", "-e", head + "^{commit}");
             WorkspaceGuardState? installedGuard = reused && !clean
                 ? GuardReusedWorkspace(directory, view, settings, guard, guardHash)
-                : ObserveWorkspaceGuard(directory, WorkspaceScopeAudit.Deadline);
+                : ObserveWorkspaceGuard(directory, WorkspaceScopeAudit.Deadline, preparing: true);
             if (installedGuard is null || installedGuard.Content != guardHash) throw StaleWorkspaceGuard();
             string preparation = Guid.NewGuid().ToString("N");
             workspace = new PreparedWorkspace(directory, branch, head, reused);

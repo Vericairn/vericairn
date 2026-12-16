@@ -689,6 +689,22 @@ public class ContinuousIntegrationTests
         Assert.DoesNotContain("dotnet test --no-build", docs, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void HostedLinuxQualifiesTheKeptHookNoExecRows()
+    {
+        string root = RepositoryRoot();
+        string workflow = Read(Path.Combine(root, ".github", "workflows", "ci.yml"));
+        string step = Assert.Single(Steps(Block(workflow, "build-test:", 2)),
+            candidate => candidate.StartsWith("      - name: Test kept hooks with a noexec temporary root\n", StringComparison.Ordinal));
+        Assert.Contains("runner.os == 'Linux' && matrix.share == 1", step, StringComparison.Ordinal);
+        Assert.Contains("sudo -n mount -t tmpfs", step, StringComparison.Ordinal);
+        Assert.Contains("sudo -n umount --", step, StringComparison.Ordinal);
+        Assert.Contains("env -i PATH=", step, StringComparison.Ordinal);
+        Assert.Contains("python3 .github/scripts/run-tests.py --linux-noexec", step, StringComparison.Ordinal);
+        string runner = Read(Path.Combine(root, ".github", "scripts", "run-tests.py"));
+        Assert.Contains("LinuxKeptHooksRunWithANoExecTemporaryRoot", runner, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("ci.yml", "build-test:")]
     [InlineData("release.yml", "verify:")]

@@ -276,7 +276,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools dbus-daemon
+          sudo apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools dbus-daemon acl
       - name: Install gitleaks for the scanner's tests
         timeout-minutes: 10
         # The release secret-scan.yml installs, pinned by version and by the SHA-256 that its checksums file gives for the Linux
@@ -316,6 +316,34 @@ jobs:
             printf probe | secret-tool store --label "Vericairn CI probe" application vericairn-ci probe 1
             test "$(secret-tool lookup application vericairn-ci probe 1)" = probe
             python3 .github/scripts/run-tests.py --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports'
+      - name: Test kept hooks with a noexec temporary root
+        if: runner.os == 'Linux' && matrix.share == 1
+        timeout-minutes: 5
+        shell: bash
+        # Only the mount and unmount need sudo. The three test rows run as the runner account.
+        run: |
+          set -eu
+          fixture=$(mktemp -d /tmp/vericairn-noexec.XXXXXX)
+          cleanup() {
+            if mountpoint -q "$fixture/noexec"; then
+              sudo -n umount -- "$fixture/noexec"
+            fi
+            rm -rf -- "$fixture"
+          }
+          trap cleanup EXIT
+          mkdir "$fixture/noexec" "$fixture/home"
+          sudo -n mount -t tmpfs -o "noexec,nosuid,nodev,uid=$(id -u),gid=$(id -g),mode=0700" tmpfs "$fixture/noexec"
+          printf '#!/bin/sh\nexit 0\n' > "$fixture/noexec/execute-control"
+          chmod 700 "$fixture/noexec/execute-control"
+          if env -i "$fixture/noexec/execute-control" >/dev/null 2>&1; then
+            echo "The noexec mount allowed the execution control."
+            exit 1
+          else
+            test "$?" -eq 126
+          fi
+          env -i PATH="$PATH" HOME="$fixture/home" DOTNET_ROOT="${DOTNET_ROOT:-}" TMPDIR="$fixture/noexec" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" VERICAIRN_TEST_NOEXEC_EXECUTABLE_ROOT="$fixture" \
+            python3 .github/scripts/run-tests.py --linux-noexec --reports artifacts/test-reports/noexec
       - name: Keep the test reports
         # Each test's time in its share, for shard-durations.py to rebalance the shares from (README.md beside this file).
         if: ${{ !cancelled() }}

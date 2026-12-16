@@ -140,6 +140,9 @@ public sealed partial class GitPushGuardHookTests
         string repository = Path.Combine(root, "repository");
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         using GitPushGuardInput kept = GitPushGuardInput.Read(Console.OpenStandardInput(), cancellation);
+        if (Environment.GetEnvironmentVariable(ObserveCapture) == "fixture"
+            && kept.Native is GitPushGuardInput.WindowsInput captured)
+            ObserveWindowsCapture(root, captured);
         if (Environment.GetEnvironmentVariable(ObserveArguments) == "fixture"
             && kept.Native is GitPushGuardInput.WindowsInput arguments)
             File.WriteAllBytes(Path.Combine(repository, LauncherArgumentObservation),
@@ -174,12 +177,8 @@ public sealed partial class GitPushGuardHookTests
             start.Environment[ExtraExport] = "extra export fixture";
             if (OperatingSystem.IsWindows())
             {
-                start.Environment["BASH_EXECUTION_STRING"] = "shell command fixture";
-                start.Environment["PS1"] = "shell prompt fixture";
-                start.Environment["ORIGINAL_PATH"] = @"C:\vericairn-fixture-a;C:\vericairn-fixture-b";
-                start.Environment["SHELL"] = @"C:\vericairn-fixture-shell.exe";
-                start.Environment.Remove("COMSPEC");
-                start.Environment["comspec"] = "command fixture";
+                start.Environment[ObserveCapture] = "fixture";
+                SeedWindowsStartupEntries(probe, start);
                 start.Environment["fixture-invalid"] = "invalid identifier fixture";
                 start.Environment["vericairn_test_exact_case"] = "exact case fixture";
             }

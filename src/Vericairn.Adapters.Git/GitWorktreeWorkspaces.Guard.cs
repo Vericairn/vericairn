@@ -30,6 +30,7 @@ public sealed partial class GitWorktreeWorkspaces
 
     private static void InstallWorkspaceGuard(string directory, byte[] guard)
     {
+        GitPushGuardHooks.RequirePrePushEnabled(directory, workspace: true);
         Directory.CreateDirectory(Path.Combine(directory, WorkspaceHooksPath));
         if (!OperatingSystem.IsWindows())
         {
@@ -62,12 +63,13 @@ public sealed partial class GitWorktreeWorkspaces
                 GitPushGuardHooks.RequirePrivateWorkspace(workspace, git, existingHooks);
             }
             RecoverGuardLock(git);
-            WorkspaceGuardState? installed = ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);
+            WorkspaceGuardState? installed = ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline, preparing: true);
             if (installed?.Content == guardHash && installed.Administration == git.Identity) return installed;
 
             // Preserve the legacy workspace and its history. Configuration redirects or a foreign hook require a clean preparation.
             if (settings.HooksPaths.Count > 0 || settings.NonWorkingLayout || view.WorktreeConfig is not null || settings.Findings.Any(IsRedirect))
                 throw StaleWorkspaceGuard();
+            GitPushGuardHooks.RequirePrePushEnabled(workspace, workspace: true);
             using OpenedDirectory hooks = git.OpenOrCreateDirectory("hooks", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             _ = NeedsWorkspaceHook(hooks, guard);
             if (git.HasEntry(WorkspaceConfigLock))
@@ -99,7 +101,7 @@ public sealed partial class GitWorktreeWorkspaces
                 guardCheckpoint?.Invoke("config-published");
             }
             finally { git.Remove(WorkspaceConfigLock, lockIdentity); }
-            return ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline);
+            return ObserveWorkspaceGuard(workspace, WorkspaceScopeAudit.Deadline, preparing: true);
         });
 
         static bool IsRedirect(string key) => key is "core.worktree" or "extensions.worktreeconfig"
@@ -170,7 +172,7 @@ public sealed partial class GitWorktreeWorkspaces
     public IReadOnlyList<RunSignal> SettlementSignals(PreparedWorkspace workspace, DateTimeOffset observedAt) =>
         reviews.TryGetValue(workspace, out Review? review) && review.GuardChanged
             ? [new("workspace.guard-changed", "warning", RecordParser.FormatTimestamp(observedAt),
-                "The workspace push guard or its hooks path changed or could not be verified at settlement.")]
+                "The workspace push guard, its hooks path, or its pre-push event could not be verified at settlement.")]
             : [];
 
     private static ProviderRefusedException StaleWorkspaceGuard() =>
@@ -184,7 +186,7 @@ public sealed partial class GitWorktreeWorkspaces
     internal static string? WorkspaceGuardFingerprint(string workspace, TimeSpan deadline) =>
         ObserveWorkspaceGuard(workspace, deadline)?.Fingerprint;
 
-    private static WorkspaceGuardState? ObserveWorkspaceGuard(string workspace, TimeSpan deadline)
+    private static WorkspaceGuardState? ObserveWorkspaceGuard(string workspace, TimeSpan deadline, bool preparing = false)
     {
         try
         {
@@ -212,6 +214,7 @@ public sealed partial class GitWorktreeWorkspaces
                 if (worktree.Any(entry => HooksPath(entry) || CheckoutOverride(entry))) return null;
             }
 
+            GitPushGuardHooks.RequirePrePushEnabled(workspace, deadline - watch.Elapsed, workspace: true);
             using OpenedDirectory currentRoot = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
             using OpenedDirectory currentAdministration = WorkspaceGitScope.OpenAdministration(currentRoot);
             if (root.Identity != currentRoot.Identity || administration.Identity != currentAdministration.Identity)
@@ -238,7 +241,8 @@ public sealed partial class GitWorktreeWorkspaces
                 || entry.StartsWith("include.", StringComparison.Ordinal) || entry.StartsWith("includeif.", StringComparison.Ordinal);
             static bool HasKey(string entry, string key) => entry == key || entry.StartsWith(key + "\n", StringComparison.Ordinal);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            || exception is ProviderRefusedException refusal && !(preparing && GitPushGuardHooks.IsPrePushEventRefusal(refusal)))
         {
             return null;
         }

@@ -185,8 +185,10 @@ public sealed partial class GitPushGuardHookTests
         const string address = """/fixture address/[match]?$literal""";
         byte[] refs = [0, 255, 10, 13, 1, 128, 0];
         byte[] arguments = Encoding.UTF8.GetBytes(remote + '\0' + address + '\0');
-        File.WriteAllBytes(header, [.. GitPushGuardHooks.WindowsSavedScriptHeader(hook, remote, address), .. refs]);
+        File.WriteAllBytes(header,
+            [.. GitPushGuardHooks.WindowsSavedScriptHeader("_=captured underscore fixture", hook, remote, address), .. refs]);
         Executable(hook, "#!/bin/" + interpreter + "\n"
+            + "[ \"${_-}\" = 'captured underscore fixture' ] || exit 53\n"
             + "[ \"${REPLY-}\" = 'original reply fixture' ] || exit 51\n" + ObserveShellArguments
             + "/bin/cat > observed-refs\n");
         var start = new ProcessStartInfo("/bin/bash")
@@ -196,6 +198,7 @@ public sealed partial class GitPushGuardHookTests
         };
         RepositoryProgramProbe.Allowlist(start);
         start.Environment["REPLY"] = "original reply fixture";
+        start.Environment["_"] = "dispatch input fixture";
         foreach (string argument in new[] { "-c", "/bin/cat \"$1\" | /bin/bash -c \"$2\"", "dispatch fixture",
             header, GitPushGuardHooks.WindowsSavedScriptDispatch })
             start.ArgumentList.Add(argument);

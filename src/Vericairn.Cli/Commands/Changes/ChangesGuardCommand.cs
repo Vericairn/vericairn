@@ -89,9 +89,15 @@ internal sealed class ChangesGuardCommand : Command
 
     internal const string KeepExistingDescription =
         "Run the verified saved copy after the guard passes. The hook sees the saved copy's path as its name. "
+        + "On Windows a native kept hook receives the arguments delivered by Git's shell launch of the shim. "
+        + "Compared with Git's direct native launch, the shell can cut off a quoted argument after about 8,186 bytes "
+        + "with MSYS=glob or MSYS unset, expand a bracket pattern matching a file with MSYS=glob, "
+        + "or change embedded double quotes with doubled trailing backslashes with MSYS=noglob. "
         + "On Unix the guard uses a private snapshot in the temporary directory or, if unusable, in the hooks directory. "
-        + "If neither location allows writing and execution the push stops. Cleanup diagnostics preserve the hook's exit status. "
-        + "The next guard run or doctor can remove verified leftover snapshots. "
+        + "If neither location has protected ancestry and allows writing and execution, the push stops. "
+        + "Cleanup diagnostics preserve the hook's exit status. "
+        + "The guard and doctor sweep verified leftovers in the clone's hooks directory and the current temporary root. "
+        + "They find leftovers in a different temporary root when that root is used again. "
         + "Adapt hooks that depend on their own name or location. The hook receives Git's environment at the shim's first command. "
         + "Shell start-up can set PWD and SHLVL on macOS, PWD on Linux (SHLVL also with Bash), "
         + "and PWD, SHLVL, TERM, MSYSTEM, SYSTEMROOT and WINDIR in Git for Windows. "

@@ -104,6 +104,8 @@ public sealed class ChangesApiTests
         {
             TestPrerequisites.RequireGit();
             clone = Directory.CreateDirectory(Path.Combine(estate.Root, "code")).FullName;
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(clone, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             EstateGit.Run(clone, "init", "-q", "--initial-branch=main");
             EstateGit.Run(clone, "config", "core.autocrlf", "false");
             head = EstateGit.Commit(clone, "Initial fixture");

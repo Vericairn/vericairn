@@ -67,8 +67,23 @@ internal static partial class GitPushGuardHooks
     [UnsupportedOSPlatform("windows")]
     private static bool IsSharedUnixCheckout(string root, OpenedDirectory administration, OpenedDirectory? hooks, GitHardening isolated)
     {
-        const UnixFileMode shared = UnixFileMode.GroupWrite | UnixFileMode.OtherWrite;
-        if ((administration.UnixPermissions().Mode & shared) != 0 || (hooks is not null && (hooks.UnixPermissions().Mode & shared) != 0))
+        const UnixFileMode otherAccess = UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        uint account = UnixEffectiveUser();
+        using OpenedDirectory checkout = OpenUnredirectedRoot(root);
+        using OpenedDirectory currentAdministration = checkout.OpenDirectory(".git");
+        if (currentAdministration.Identity != administration.Identity
+            || administration.UnixPermissions().Owner != account
+            || (hooks is not null && hooks.UnixPermissions().Owner != account))
+            return true;
+        // Another account must be able to search the checkout to reach its Git directories.
+        // Keep refusing explicitly shared or writable administration even in a private checkout.
+        if (administration.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherWrite)
+            || (hooks is not null && hooks.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherWrite)))
+            return true;
+        // A searchable administration already grants access, and a private administration
+        // prevents access to the hooks beneath it.
+        if ((checkout.UnixPermissions().Owner != account || checkout.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherExecute))
+            && administration.UnixGrantsOtherAccountsAccess(otherAccess))
             return true;
 
         ProcessStartInfo start = GitPushAdapter.Local(root, isolated,
