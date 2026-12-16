@@ -170,13 +170,16 @@ internal sealed class MachineDiagnostics(CommandContext context)
             string path = clone.Key.Path;
             string[] identities = clone.Select(row => row.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
             bool registered = clone.Any(row => row.Registered);
-            string resource = currentResources?[repository].SingleOrDefault()?.Id ?? repository;
+            RecordEnvelope? currentResource = currentResources?[repository].SingleOrDefault();
+            string resource = currentResource?.Id ?? repository;
+            RepositoryClones.KnownClone[] pending = clone.Where(row => row.EnrollmentPending).ToArray();
             GitPushGuardHooks.Finding finding = GuardManagement.RecordedCloneIsAbsent(path)
-                ? new("unavailable", "the recorded clone is absent")
+                ? new("unavailable", pending.Length == 0 ? "the recorded clone is absent"
+                    : "the recorded clone is absent. Restore the original checkout and Git administration at this path before resuming enrollment.")
                 : clone.Any(row => row.RemovalPending)
                     ? new("missing", "guard removal is pending. Retry vericairn changes guard --remove at the recorded path.")
-                : clone.Any(row => row.EnrollmentPending)
-                    ? new("missing", "guard enrollment is pending. Rerun the same verified enrollment at the recorded path.")
+                : pending.Length > 1 ? new("unavailable", "the clone inventory has conflicting pending enrollments")
+                : pending.Length == 1 ? PendingGuard(root, repository, pending[0], model, currentResource)
                 : command is null ? new("unavailable", "the current command line's launch path is unknown")
                 : identities.Length != 1 ? UnboundGuard(path, resource, registered, identities.Length)
                 : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
@@ -188,6 +191,42 @@ internal sealed class MachineDiagnostics(CommandContext context)
             guards.Add(new(repository, path, registered, off is null ? finding.State : "off", detail));
         }
         return guards;
+    }
+
+    private static GitPushGuardHooks.Finding PendingGuard(string root, string repository,
+        RepositoryClones.KnownClone clone, EstateModel? model, RecordEnvelope? current)
+    {
+        if (clone.PendingEnrollment is not { Registration: { } registration } pending)
+            return new("missing", "guard enrollment is pending. Rerun the same verified enrollment at the recorded path.");
+        if (current is null || model is null || !model.Chain(current).Contains(registration, StringComparer.Ordinal)
+            || !model.ById.TryGetValue(registration, out RecordEnvelope? original) || original.Type != "resource")
+            return new("missing", GuardManagement.PendingSourceProvenanceRecovery);
+
+        try
+        {
+            GitPushGuardHooks.Location location = GitPushGuardHooks.LocateExact(clone.Path);
+            using var pinned = GitPushGuardHooks.PinCheckout(location);
+            if (location.Identity != clone.Identity || CommandProviders.SourceAdapter is not { } adapter)
+                return new("unavailable", GuardManagement.PendingSourceProvenanceRecovery);
+            RepositoryObservation observation = adapter.Inspect(location.Root);
+            var registry = ProviderRegistry.Current;
+            if (!GuardManagement.MatchesProvenance(registry, original.Body, observation)
+                || !GuardManagement.MatchesProvenance(registry, current.Body, observation))
+                return new("missing", GuardManagement.PendingSourceProvenanceRecovery);
+            _ = GuardManagement.CommandLine();
+            GitPushGuardHooks.CheckInstall(location, root, repository, pending.KeepExisting, registration);
+            return new("missing", "Guard enrollment is pending. Resume with "
+                + GuardManagement.SourceEnrollmentCommand(current.Id, pending.KeepExisting) + ".");
+        }
+        catch (ProviderRefusedException exception)
+        {
+            return new("missing", "Guard enrollment is pending. Resolve the checkout or hook verification failure before resuming. "
+                + SecretShapes.RedactOutput(exception.Message));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            return new("unavailable", GuardManagement.PendingSourceProvenanceRecovery);
+        }
     }
 
     private static RepositoryClones.Inventory? TryOpenInventory(string estate)

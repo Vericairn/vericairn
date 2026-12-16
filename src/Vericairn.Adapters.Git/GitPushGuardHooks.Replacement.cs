@@ -19,9 +19,15 @@ internal static partial class GitPushGuardHooks
 
     private sealed record Replacement(string Checkout, string Stage, string? Next, string Digest, string? Prior,
         string? Parked, string? Estate = null, string? Repository = null, string? Registration = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PriorWasSuffixed = false)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PriorWasSuffixed = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReplacementLauncher? OriginalLauncher = null)
     {
         internal string PriorLeaf => PriorWasSuffixed ? HookWithExecutableSuffix : Hook;
+    }
+
+    private sealed record ReplacementLauncher(string Executable, string? Assembly)
+    {
+        internal IReadOnlyList<string> CommandLine() => Assembly is null ? [Executable] : [Executable, Assembly];
     }
 
     private static void Replace(OpenedDirectory hooks, Location location, HookFile? current, byte[] shim,
@@ -30,7 +36,8 @@ internal static partial class GitPushGuardHooks
         Binding binding = ReadBinding(shim) ?? throw new ProviderRefusedException(RecoverOriginal);
         string? parked = current is null ? null : current.Binding is null ? Previous : ParkedName;
         var plan = new Replacement(location.Identity, TemporaryName(), null, Digest(shim), current?.Identity,
-            parked, binding.Estate, binding.Repository, registration, priorWasSuffixed);
+            parked, binding.Estate, binding.Repository, registration, priorWasSuffixed,
+            new ReplacementLauncher(binding.Command[0], binding.Command.ElementAtOrDefault(1)));
         string staging = Publish(hooks, StagingName, JsonSerializer.SerializeToUtf8Bytes(plan), overwrite: false);
         checkpoint?.Invoke("staging");
 
@@ -228,7 +235,10 @@ internal static partial class GitPushGuardHooks
                 throw new ProviderRefusedException(EnrollmentPending);
             string? previous = intent.Parked == Previous ? intent.Prior : active?.Binding?.SavedHookIdentity;
             bool previousWasSuffixed = intent.PriorWasSuffixed || active?.Binding?.SavedHookWasSuffixed == true;
-            bytes = CreateClone(commandLine, estate, repository, location.Identity, previous, previousWasSuffixed);
+            // Rebuild the original payload when the install stopped before writing all of it.
+            // Older journals can only be resumed if the current command reproduces their digest.
+            IReadOnlyList<string> original = intent.OriginalLauncher?.CommandLine() ?? commandLine;
+            bytes = CreateClone(original, intent.Estate ?? estate, repository, location.Identity, previous, previousWasSuffixed);
             if (Digest(bytes) != intent.Digest || stage is not null && !bytes.AsSpan().StartsWith(stage.Bytes))
                 throw new ProviderRefusedException(RecoverOriginal);
             if (stage is not null) hooks.Remove(intent.Stage, intent.Next);

@@ -24,7 +24,7 @@ public sealed partial class GuardManagementTests
         const string remote = "https://example.invalid/owner/widget.git";
         const string nativeOutput = "remote=<origin> address=<" + remote + ">";
         string estate = CliHarness.TempDirectory("guard-suffixed-hook");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             probe.Git("remote", "add", "origin", remote);

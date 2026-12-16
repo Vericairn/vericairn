@@ -49,7 +49,7 @@ internal static class NativeSavedHookProbe
             return 51;
         }
 
-        static int inspect_environment(const char *expected, int script_child) {
+        static int inspect_environment(const char *expected) {
             const char *marker = getenv("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
             if (marker == NULL || strcmp(marker, "pipe fixture") != 0)
                 return environment_failure("VERICAIRN_TEST_SAVED_HOOK_ENVIRONMENT");
@@ -62,7 +62,7 @@ internal static class NativeSavedHookProbe
             if (block == NULL) return 49;
             conversion_present = conversion_empty = launcher_present = 0;
             for (const wchar_t *entry = block; *entry != L'\0'; entry += wcslen(entry) + 1) {
-                const wchar_t *equals = wcschr(entry, L'=');
+                const wchar_t *equals = wcschr(entry + (*entry == L'=' ? 1 : 0), L'=');
                 if (equals == NULL || equals == entry) continue;
                 int length = (int)(equals - entry);
                 if (CompareStringOrdinal(entry, length, L"MSYS2_ARG_CONV_EXCL", -1, TRUE) == CSTR_EQUAL) {
@@ -95,25 +95,37 @@ internal static class NativeSavedHookProbe
             }
         #endif
             int expect_empty = strcmp(expected, "empty") == 0;
-        #ifdef _WIN32
-            // The shell already checked the setting before MSYS converted its native child's environment.
-            int verify_conversion = !script_child;
-        #else
-            (void)script_child;
-            int verify_conversion = 1;
-        #endif
-            if (verify_conversion && (conversion_present != expect_empty || (expect_empty && !conversion_empty)))
+            if (conversion_present != expect_empty || (expect_empty && !conversion_empty))
                 return environment_failure("MSYS2_ARG_CONV_EXCL");
             if (launcher_present) return environment_failure("VERICAIRN_TEST_LAUNCHER_ONLY");
+            const char *level = getenv("SHLVL");
+            if (level != NULL && strcmp(level, "17") == 0) puts("shell-level-fixture");
+            else if (level != NULL && strcmp(level, "18") == 0) puts("shell-level-next");
+            else puts("shell-level-other");
             return ferror(stdout) ? 50 : 0;
         }
+
+        #ifndef _WIN32
+        static int inspect_opaque(void) {
+            const unsigned char *marker = (const unsigned char *)getenv("VERICAIRN_TEST_OPAQUE_MARKER");
+            if (marker == NULL || marker[0] != 255 || marker[1] != 'q' || marker[2] != 0)
+                return environment_failure("VERICAIRN_TEST_OPAQUE_MARKER");
+            puts("opaque-marker-present");
+            return 0;
+        }
+        #endif
 
         int main(int argc, char **argv) {
             if (argc != 3) return 40;
             if (strcmp(argv[1], "inspect-pipe") == 0) return inspect_input(argv[2], 1);
             if (strcmp(argv[1], "inspect-control") == 0) return inspect_input(argv[2], 0);
-            if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2], 0);
-            if (strcmp(argv[1], "inspect-environment-script") == 0) return inspect_environment(argv[2], 1);
+            if (strcmp(argv[1], "inspect-environment") == 0) return inspect_environment(argv[2]);
+        #ifndef _WIN32
+            if (strcmp(argv[1], "inspect-opaque") == 0) {
+                int opaque = inspect_opaque();
+                return opaque != 0 ? opaque : inspect_environment(argv[2]);
+            }
+        #endif
 
             if (strcmp(argv[1], "print") == 0) {
                 puts(argv[2]);

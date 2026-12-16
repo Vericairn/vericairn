@@ -40,7 +40,15 @@ internal static partial class GitPushGuardHooks
         using OpenedDirectory hooks = OpenHooks(location, create: true)!;
         RequireUnshadowed(location, hooks);
         if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
-            commandLine, keepExisting, publish, checkpoint)) return;
+            commandLine, keepExisting, publish, checkpoint))
+        {
+            // Recovery published this registration with its verified shim. The installer may
+            // have moved since then, so still verify or replace the shim for this command.
+            publish = null;
+            registration = null;
+        }
+        if (!RunnableCommand(commandLine))
+            throw new ProviderRefusedException("guard.unavailable: the current command line cannot install or run the guard.");
         HookFile? current = InstallationIncumbent(hooks, out bool suffixed);
         (string? previous, bool previousWasSuffixed) = InstallationPrevious(hooks, location, estate, repository, keepExisting,
             current, suffixed);
@@ -148,7 +156,8 @@ internal static partial class GitPushGuardHooks
         }
         catch (ProviderRefusedException exception) when (exception.Message == EnrollmentPending)
         {
-            return new("missing", exception.Message);
+            return new("missing", "source enrollment was interrupted. If the original reservation is unavailable, have the operator "
+                + "verify the checkout and Git administration, the hook journal, the resource provenance, and the original consent before recovery.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ProviderRefusedException or ArgumentException)
         {

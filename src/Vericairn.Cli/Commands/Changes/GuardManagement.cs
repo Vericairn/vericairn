@@ -36,10 +36,18 @@ internal sealed class GuardManagement(CommandContext context)
             RepositoryClones.KnownClone[] registered = VerifiedRegistrations(api, recorded, repository);
             string? registration = registered.FirstOrDefault(row => row.Repository == current)?.Repository
                 ?? registered.FirstOrDefault()?.Repository;
+            if (registration is not null && registration != current)
+            {
+                // Only source enrollment can reconcile a superseded reservation and its provenance.
+                if (recorded.Any(row => row.PendingEnrollment?.Registration == registration))
+                    return Failure(json, "guard.unavailable", "A source enrollment is pending for an earlier resource revision. "
+                        + "Run vericairn doctor for the verified recovery command.");
+                GitPushGuardHooks.CheckInstall(location, root, repository, keepExisting, registration: current);
+            }
             InstallGuard(inventory, root, repository, location, keepExisting, registration, () =>
             {
                 if (registration is not null)
-                    inventory.Register(registration, location.Root, repository, location.Identity, registered);
+                    inventory.Register(registration, location.Root, repository, location.Identity, registered, retainPendingEnrollment: true);
             });
             return Report(json, "installed", repository, location.Root);
         }, readOnly: true);
@@ -77,11 +85,7 @@ internal sealed class GuardManagement(CommandContext context)
     {
         IReadOnlyList<string> command = CommandLine();
         using var pinned = GitPushGuardHooks.PinCheckout(location);
-        try { inventory.RequireNoRemoval(location.Root, location.Identity, registration); }
-        catch (InvalidOperationException exception)
-        {
-            throw new ProviderRefusedException("guard.unavailable: finish the pending guard removal before enrolling this checkout.", exception);
-        }
+        RequireNoRemoval(inventory, location, registration);
         if (!inventory.MatchesPendingGuardEnrollment(repository, location.Root, location.Identity, registration, keepExisting))
             throw new ProviderRefusedException("guard.unavailable: a different guard enrollment is pending at the recorded checkout. "
                 + "Retry the original enrollment with the same resource and options.");
@@ -92,8 +96,18 @@ internal sealed class GuardManagement(CommandContext context)
         {
             using var current = GitPushGuardHooks.PinCheckout(location);
             publish();
-            if (registration is null) inventory.CompleteGuardEnrollment(repository, location.Root, location.Identity);
         }, checkpoint, registration);
+        // Preserve the original resource and consent until the hook journal has settled.
+        inventory.CompleteGuardEnrollment(repository, location.Root, location.Identity, registered: registration is not null);
+    }
+
+    internal static void RequireNoRemoval(RepositoryClones.Inventory inventory, GitPushGuardHooks.Location location, string? registration)
+    {
+        try { inventory.RequireNoRemoval(location.Root, location.Identity, registration); }
+        catch (InvalidOperationException exception)
+        {
+            throw new ProviderRefusedException("guard.unavailable: finish the pending guard removal before enrolling this checkout.", exception);
+        }
     }
 
     internal int Remove(string root, string? resourceId, string path, bool json) => Run(json, () => context.WithApi(root, api =>
@@ -252,11 +266,22 @@ internal sealed class GuardManagement(CommandContext context)
             ? char.ToUpperInvariant(full[0]) + full[1..] : full;
     }
 
+    internal const string PendingSourceProvenanceRecovery = "Guard enrollment is pending. Verify the original checkout and Git administration, "
+        + "and have the resource owner reconcile the current resource in the original lineage with the checkout's recorded provenance before resuming.";
+
+    internal static string SourceEnrollmentCommand(string resource, bool keepExisting)
+        => $"vericairn sources clone <recorded-path> --resource {resource}" + (keepExisting ? " --keep-existing" : string.Empty);
+
     internal static bool Matches(ProviderRegistry registry, RecordResponse resource, RepositoryObservation observation)
+        => resource.Current && MatchesProvenance(registry, resource, observation);
+
+    internal static bool MatchesProvenance(ProviderRegistry registry, RecordResponse resource, RepositoryObservation observation)
+        => resource.Type == "resource" && resource.Envelope.ValueKind == JsonValueKind.Object
+            && resource.Envelope.TryGetProperty("body", out JsonElement body) && MatchesProvenance(registry, body, observation);
+
+    internal static bool MatchesProvenance(ProviderRegistry registry, JsonElement body, RepositoryObservation observation)
     {
-        if (resource.Type != "resource" || !resource.Current) return false;
-        if (resource.Envelope.ValueKind != JsonValueKind.Object || !resource.Envelope.TryGetProperty("body", out JsonElement body)
-            || body.ValueKind != JsonValueKind.Object || Text(body, "kind") != "repository"
+        if (body.ValueKind != JsonValueKind.Object || Text(body, "kind") != "repository"
             || !body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object) return false;
         return registry.GuardDestinationProviders.Any(provider => provider.MatchesSource(location, observation.RootCommit, observation.Remote));
     }
@@ -277,8 +302,10 @@ internal sealed class GuardManagement(CommandContext context)
     }
 
     private static RecordResponse? NamedResource(IEstateApi api, string resourceId)
+        => api.Record(resourceId) is { Type: "resource" } record ? CurrentResource(api, record) : null;
+
+    internal static RecordResponse? CurrentResource(IEstateApi api, RecordResponse record)
     {
-        if (api.Record(resourceId) is not { Type: "resource" } record) return null;
         if (record.Current) return record;
         string original = Original(api, record);
         return api.Records("resource").SingleOrDefault(candidate => Original(api, candidate) == original);

@@ -61,8 +61,7 @@ public sealed partial class GitPushGuardHookTests
         string repository = Path.Combine(root, "repository");
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         using GitPushGuardInput kept = GitPushGuardInput.Read(Console.OpenStandardInput(), cancellation);
-        ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, kept.Shim, kept.Refs, root,
-            "repository", kept.RemoteName, kept.RemoteAddress, kept.Environment, windowsShell: kept.WindowsShell,
+        ProcessResult result = GitPushGuardHooks.RunSavedHook(repository, kept, root, "repository",
             cancellationToken: cancellation);
         Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
         File.WriteAllText(Path.Combine(root, "output"), result.StandardOutput.ReplaceLineEndings("\n"));
@@ -80,17 +79,11 @@ public sealed partial class GitPushGuardHookTests
     }
 
     private static ProcessResult RunGitPipeProbe(RepositoryProgramProbe probe, string mode, string address,
-        string input, bool emptyConversion = false)
+        string input, bool emptyConversion = false, bool seedShellLevel = false, bool opaqueMarker = false)
     {
-        var start = new ProcessStartInfo("git")
-        {
-            WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-        };
-        RepositoryProgramProbe.Allowlist(start);
-        start.Environment[PipeChildRoot] = probe.Root;
-        start.Environment[PipeMarker] = "pipe fixture";
-        if (OperatingSystem.IsWindows()) start.Environment["MSYS"] = "noglob";
+        ProcessStartInfo start = PipeProbeStart(probe, "git", opaqueMarker);
         if (emptyConversion) start.Environment[Conversion] = "";
+        if (seedShellLevel) start.Environment["SHLVL"] = "17";
         start.ArgumentList.Add("hook");
         start.ArgumentList.Add("run");
         start.ArgumentList.Add("--to-stdin=" + input);
@@ -99,9 +92,27 @@ public sealed partial class GitPushGuardHookTests
         return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
     }
 
+    private static ProcessStartInfo PipeProbeStart(RepositoryProgramProbe probe, string program, bool opaqueMarker)
+    {
+        var start = new ProcessStartInfo(opaqueMarker ? "/bin/sh" : program)
+        {
+            WorkingDirectory = probe.Repository, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment[PipeChildRoot] = probe.Root;
+        start.Environment[PipeMarker] = "pipe fixture";
+        if (OperatingSystem.IsWindows()) start.Environment["MSYS"] = "noglob";
+        if (opaqueMarker)
+        {
+            foreach (string argument in new[] { "-c", SetOpaqueMarker, "marker fixture", program })
+                start.ArgumentList.Add(argument);
+        }
+        return start;
+    }
+
     private static string PipeProbeFailure(ProcessResult result)
     {
-        string variables = string.Join(", ", new[] { PipeMarker, Conversion, LauncherOnly }
+        string variables = string.Join(", ", new[] { PipeMarker, Conversion, LauncherOnly, OpaqueMarker }
             .Where(name => result.StandardError.Contains(name, StringComparison.Ordinal)));
         return $"Kept hook returned {result.Outcome}/{result.ExitCode}. Reported variables: {variables}";
     }

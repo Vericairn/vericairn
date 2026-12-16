@@ -148,7 +148,7 @@ public static class RepositoryClones
         internal IReadOnlyList<KnownClone> RemovalRows() => Registered(state).Concat(Guarded(state)).ToArray();
 
         internal void Register(string resourceId, string clone, string guardRepository, string? identity,
-            IReadOnlyList<KnownClone>? verifiedRegistrations = null)
+            IReadOnlyList<KnownClone>? verifiedRegistrations = null, bool retainPendingEnrollment = false)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
             ArgumentException.ThrowIfNullOrWhiteSpace(clone);
@@ -168,7 +168,7 @@ public static class RepositoryClones
                     SetRegisteredIdentity(next, row.Repository, row.Path, identity);
                 next[resourceId] = full;
                 SetRegisteredIdentity(next, resourceId, full, identity);
-                RemoveGuard(next, guardRepository, full);
+                if (!retainPendingEnrollment) RemoveGuard(next, guardRepository, full);
             });
         }
 
@@ -186,14 +186,18 @@ public static class RepositoryClones
                 && (!Paths.Equals(guard.Path, path) || guard.Identity != identity || guard.Repository != resourceId || pending != proposed));
         }
 
-        internal void CompleteGuardEnrollment(string resourceId, string clone, string identity)
+        internal void CompleteGuardEnrollment(string resourceId, string clone, string identity, bool registered)
             => Update(next =>
             {
                 if (next[GuardedKey] is not JsonArray guards) return;
-                foreach (JsonObject row in guards.OfType<JsonObject>())
-                    if (GuardedClone(row) is { EnrollmentPending: true } guard && guard.Repository == resourceId
-                        && Paths.Equals(guard.Path, clone) && guard.Identity == identity)
-                        row.Remove(EnrollmentKey);
+                for (int index = guards.Count - 1; index >= 0; index--)
+                {
+                    if (guards[index] is not JsonObject row || GuardedClone(row) is not { EnrollmentPending: true } guard
+                        || guard.Repository != resourceId || !Paths.Equals(guard.Path, clone) || guard.Identity != identity)
+                        continue;
+                    if (registered) guards.RemoveAt(index);
+                    else row.Remove(EnrollmentKey);
+                }
             });
 
         internal void RequireNoRemoval(string path, string? identity, string? registration = null)
@@ -294,7 +298,8 @@ public static class RepositoryClones
     private static void AddGuard(JsonObject state, string resource, string path, string? identity, GuardEnrollment? enrollment = null)
     {
         KnownClone? existing = Guarded(state).FirstOrDefault(clone => clone.Repository == resource && Paths.Equals(clone.Path, path));
-        if (existing is not null && (identity is null || existing.Identity == identity)) return;
+        if (existing is not null && (identity is null || existing.Identity == identity)
+            && (enrollment is null || existing.PendingEnrollment == enrollment)) return;
         RemoveGuard(state, resource, path);
         if (state[GuardedKey] is not JsonArray entries) state[GuardedKey] = entries = [];
         var row = new JsonObject { ["repository"] = resource, ["path"] = path, ["identity"] = identity };

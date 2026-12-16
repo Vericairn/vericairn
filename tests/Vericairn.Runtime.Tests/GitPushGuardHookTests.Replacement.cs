@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -184,6 +185,124 @@ public sealed partial class GitPushGuardHookTests
     }
 
     [Theory]
+    [InlineData("staging")]
+    [InlineData("stage-created")]
+    [InlineData("stage-opened")]
+    [InlineData("staged")]
+    [InlineData("preserved")]
+    [InlineData("published")]
+    [InlineData("registered")]
+    public void KilledEnrollmentRefreshesTheShimWhenTheLauncherMoves(string step)
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        string originalLauncher = Path.Combine(probe.Root, "new launcher");
+        string currentLauncher = Path.Combine(probe.Root, "relocated launcher");
+        (string remote, string address) = RetainedHook(hook, "exit 0", "prior hook");
+        byte[] originalHook = File.ReadAllBytes(hook);
+        Executable(originalLauncher, "#!/bin/sh\nexit 0\n");
+
+        InterruptReplacement(probe, repair: false, step, () => { }, keepExisting: true, register: true);
+        File.Move(originalLauncher, currentLauncher);
+
+        using var inventory = new RepositoryClones.Inventory(Path.Combine(probe.Root, "clones.json"));
+        int publications = 0;
+        RegisterGuard(inventory, clone, probe.Root, currentLauncher, publish: () =>
+        {
+            publications++;
+            inventory.Register(SourceResource, clone.Root, GuardRepository, clone.Identity);
+        });
+        Assert.Equal(1, publications);
+        Assert.Equal(clone.Root, Assert.Single(inventory.Known(), row => row.Registered).Path);
+        Assert.Equal("present", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [currentLauncher], repair: false).State);
+        Assert.Equal(0, Hook(clone.Root, Path.Combine(clone.Root, "README.md"), remote, address).ExitCode);
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Staging)));
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
+
+        GitPushGuardHooks.Remove(clone, probe.Root, GuardRepository);
+        Assert.Equal(originalHook, File.ReadAllBytes(hook));
+    }
+
+    [Theory]
+    [InlineData("staging")]
+    [InlineData("published")]
+    public void InterruptedLauncherRefreshCanResumeAfterTheLauncherMovesAgain(string step)
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string originalLauncher = Path.Combine(probe.Root, "new launcher");
+        string refreshLauncher = Path.Combine(probe.Root, "relocated launcher");
+        string finalLauncher = Path.Combine(probe.Root, "final launcher");
+        Executable(originalLauncher, "#!/bin/sh\nexit 0\n");
+        InterruptReplacement(probe, repair: false, "published", () => { }, keepExisting: true, register: true);
+        File.Move(originalLauncher, refreshLauncher);
+
+        string inventoryPath = Path.Combine(probe.Root, "clones.json");
+        using (var interrupted = new RepositoryClones.Inventory(inventoryPath))
+        {
+            Assert.Throws<IOException>(() => RegisterGuard(interrupted, clone, probe.Root, refreshLauncher, checkpoint: reached =>
+            {
+                if (reached == step) throw new IOException("The launcher refresh was interrupted.");
+            }));
+            Assert.Equal(clone.Root, Assert.Single(interrupted.Known(), row => row.Registered).Path);
+            Assert.True(File.Exists(Path.Combine(clone.Hooks, Staging)));
+            Assert.Equal(step == "published", File.Exists(Path.Combine(clone.Hooks, Intent)));
+        }
+        File.Move(refreshLauncher, finalLauncher);
+
+        using var retry = new RepositoryClones.Inventory(inventoryPath);
+        RegisterGuard(retry, clone, probe.Root, finalLauncher);
+        Assert.Equal(clone.Root, Assert.Single(retry.Known(), row => row.Registered).Path);
+        Assert.Equal("present", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [finalLauncher], repair: false).State);
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Staging)));
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
+    }
+
+    [Fact]
+    public void ResumedRegistrationRefusesAnUnavailableCurrentLauncher()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string launcher = Path.Combine(probe.Root, "new launcher");
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        InterruptReplacement(probe, repair: false, "published", () => { }, keepExisting: true, register: true);
+
+        using var inventory = new RepositoryClones.Inventory(Path.Combine(probe.Root, "clones.json"));
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        byte[] published = File.ReadAllBytes(hook);
+        var refused = Assert.Throws<ProviderRefusedException>(() =>
+            RegisterGuard(inventory, clone, probe.Root, Path.Combine(probe.Root, "missing launcher")));
+        Assert.Contains("the current command line cannot install or run the guard", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(published, File.ReadAllBytes(hook));
+        RegisterGuard(inventory, clone, probe.Root, launcher);
+        Assert.Equal("present", GitPushGuardHooks.Probe(clone.Root, probe.Root, GuardRepository, [launcher], repair: false).State);
+    }
+
+    [Fact]
+    public void StagingRefusesARecordedLauncherThatDoesNotReproduceTheShim()
+    {
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        string launcher = Path.Combine(probe.Root, "new launcher");
+        string staged = Path.Combine(clone.Hooks, Staging);
+        Executable(launcher, "#!/bin/sh\nexit 0\n");
+        InterruptReplacement(probe, repair: false, "staging", () => { }, keepExisting: true, register: true);
+        JsonObject journal = JsonNode.Parse(File.ReadAllText(staged))!.AsObject();
+        journal["OriginalLauncher"] = new JsonObject { ["Executable"] = Path.Combine(probe.Root, "a different launcher") };
+        File.WriteAllText(staged, journal.ToJsonString());
+
+        using var inventory = new RepositoryClones.Inventory(Path.Combine(probe.Root, "clones.json"));
+        Assert.Throws<ProviderRefusedException>(() => RegisterGuard(inventory, clone, probe.Root, launcher,
+            publish: () => Assert.Fail("A mismatched journal reached publication.")));
+        Assert.DoesNotContain(inventory.Known(), row => row.Registered);
+        Assert.False(File.Exists(hook));
+        Assert.False(File.Exists(Path.Combine(clone.Hooks, Intent)));
+        Assert.True(File.Exists(staged));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void FailedRegistrationLeavesThePublishedHookAndCanOnlyResumeTheSameEnrollment(bool existing)
@@ -336,19 +455,20 @@ public sealed partial class GitPushGuardHookTests
         info.Environment[ReplacementChildKeep] = keepExisting ? "1" : "0";
         info.Environment[ReplacementChildRegister] = register ? "1" : "0";
         using Process child = Process.Start(info)!;
-        Task<string> output = child.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-        Task<string> errors = child.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        Task output = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        Task errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
         string ready = Path.Combine(probe.Root, "replacement-checkpoint");
         try
         {
             Assert.True(SpinWait.SpinUntil(() => File.Exists(ready) || child.HasExited, TimeSpan.FromSeconds(30)));
-            if (child.HasExited) Assert.Fail(output.GetAwaiter().GetResult() + errors.GetAwaiter().GetResult());
+            Assert.False(child.HasExited, "The replacement child exited before its checkpoint.");
             whileStopped();
         }
         finally
         {
             if (!child.HasExited) child.Kill(entireProcessTree: true);
             Assert.True(child.WaitForExit(10_000));
+            Task.WhenAll(output, errors).GetAwaiter().GetResult();
         }
     }
 }

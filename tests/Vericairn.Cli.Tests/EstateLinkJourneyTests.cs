@@ -283,6 +283,7 @@ public sealed class EstateLinkJourneyTests
             RedirectStandardError = true,
             Arguments = "/d /v:off /c mklink /J \"%VERICAIRN_TEST_JUNCTION%\" \"%VERICAIRN_TEST_TARGET%\"",
         };
+        RepositoryProgramProbe.Allowlist(start);
         start.Environment["VERICAIRN_TEST_JUNCTION"] = path;
         start.Environment["VERICAIRN_TEST_TARGET"] = target;
         // cmd.exe consumes the raw command line. The contained runner takes an ordinary argument list.
@@ -294,6 +295,6 @@ public sealed class EstateLinkJourneyTests
             Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The junction fixture could not be stopped.");
         }
         Assert.True(exited, "The junction fixture did not finish.");
-        Assert.True(process.ExitCode == 0, process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd());
+        Assert.True(process.ExitCode == 0, "The junction fixture could not create its directory link.");
     }
 }

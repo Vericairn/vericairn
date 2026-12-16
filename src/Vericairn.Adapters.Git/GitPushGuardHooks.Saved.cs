@@ -3,7 +3,9 @@
 
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -14,14 +16,12 @@ namespace Vericairn.Adapters.Git;
 
 internal static partial class GitPushGuardHooks
 {
-    internal static ProcessResult RunSavedHook(string directory, string shim, Stream input, string estate, string repository,
-        string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment,
-        Action? afterVerification = null, string? windowsShell = null,
-        CancellationToken cancellationToken = default)
+    internal static ProcessResult RunSavedHook(string directory, GitPushGuardInput input, string estate, string repository,
+        Action? afterVerification = null, CancellationToken cancellationToken = default)
     {
         try
         {
-            string path = Path.GetFullPath(shim, directory);
+            string path = Path.GetFullPath(input.Shim, directory);
             string administration = Path.GetDirectoryName(Path.GetDirectoryName(path))!;
             if (Path.GetDirectoryName(administration) is not string root) throw ChangedCheckout();
             Location parent = Locate(root);
@@ -45,13 +45,14 @@ internal static partial class GitPushGuardHooks
                 {
                     // The anchored directory handles and the saved file's share-read handle deny renames,
                     // deletion, and writes to the verified entry while Git for Windows opens it.
-                    if (windowsShell is null || !Path.IsPathFullyQualified(windowsShell))
+                    if (input.Native is not GitPushGuardInput.WindowsInput windows || !Path.IsPathFullyQualified(windows.Shell))
                         throw new ProviderRefusedException("guard.unavailable: the saved hook needs Git for Windows' shell. Run vericairn doctor --repair-guard.");
                     return RunWindowsSavedHook(saved, directory, Path.Combine(parent.Hooks, Previous), input,
-                        remoteName, remoteAddress, environment, windowsShell, afterVerification, cancellationToken);
+                        windows, afterVerification, cancellationToken);
                 }
 
-                return RunUnixSavedHook(saved, directory, input, remoteName, remoteAddress, environment, afterVerification, cancellationToken);
+                return RunUnixSavedHook(saved, directory, input.Refs, (GitPushGuardInput.UnixInput)input.Native,
+                    afterVerification, cancellationToken);
             });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
@@ -61,24 +62,25 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunWindowsSavedHook(FileStream saved, string directory, string path,
-        Stream input, string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment, string windowsShell,
+        GitPushGuardInput input, GitPushGuardInput.WindowsInput windows,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // Keep native arguments away from the MSYS shell's path conversion. For scripts, let Git's shell
         // dispatch the saved interpreter and retain its normal conversion when the script calls native tools.
         bool native = saved.ReadByte() == 'M' && saved.ReadByte() == 'Z';
-        ProcessStartInfo start = SavedHookStart(native ? path : windowsShell, directory, environment);
+        ProcessStartInfo start = SavedHookStart(native ? path : windows.Shell, directory);
         if (!native)
         {
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add("exec \"$0\" \"$@\"");
             start.ArgumentList.Add(path.Replace('\\', '/'));
         }
-        start.ArgumentList.Add(remoteName);
-        start.ArgumentList.Add(remoteAddress);
+        start.ArgumentList.Add(windows.RemoteName);
+        start.ArgumentList.Add(input.RemoteAddress);
         afterVerification?.Invoke();
-        return RunSavedHookWithPipe(start, input,
-            (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, native ? null : QuoteMsysArgument), cancellationToken);
+        return RunSavedHookWithPipe(start, input.Refs,
+            (info, stdin) => ContainedProcess.StartVerifiedWindows(info, stdin, windows.EnvironmentBlock,
+                native ? null : QuoteMsysArgument), cancellationToken);
     }
 
     // Git for Windows quotes MSYS arguments so the shell preserves interior backslashes as well as quotes.
@@ -89,15 +91,15 @@ internal static partial class GitPushGuardHooks
     }
 
     private static ProcessResult RunUnixSavedHook(FileStream saved, string directory,
-        Stream input, string remoteName, string remoteAddress, IReadOnlyDictionary<string, string?> environment,
+        Stream input, GitPushGuardInput.UnixInput unix,
         Action? afterVerification, CancellationToken cancellationToken)
     {
         // The private directory is outside the checkout. A replacement at the saved hook path cannot
         // redirect either the verified read or the execution pathname.
-        DirectoryInfo scratch = Directory.CreateTempSubdirectory("vericairn-saved-hook-");
+        string scratchPath = CreateSavedHookDirectory();
         try
         {
-            using OpenedDirectory temporary = OpenUnredirectedRoot(scratch.FullName);
+            using OpenedDirectory temporary = OpenUnredirectedRoot(scratchPath);
             byte[] expected = SHA256.HashData(saved);
             saved.Position = 0;
             string identity;
@@ -111,17 +113,32 @@ internal static partial class GitPushGuardHooks
             using var verified = new FileStream(temporary.OpenPinnedRead(Previous), FileAccess.Read);
             if (Identity(verified.SafeFileHandle) != identity || !SHA256.HashData(verified).AsSpan().SequenceEqual(expected))
                 throw new ProviderRefusedException(RecoverOriginal);
-            ProcessStartInfo start = SavedHookStart(Path.Combine(scratch.FullName, Previous), directory, environment);
-            start.ArgumentList.Add(remoteName);
-            start.ArgumentList.Add(remoteAddress);
+            ProcessStartInfo start = SavedHookStart(Path.Combine(scratchPath, Previous), directory);
             afterVerification?.Invoke();
-            return RunSavedHookWithPipe(start, input, ContainedProcess.StartVerifiedUnix, cancellationToken);
+            return RunSavedHookWithPipe(start, input,
+                (info, stdin) => ContainedProcess.StartVerifiedUnix(info, stdin, unix.Environment, unix.Arguments), cancellationToken);
         }
         finally
         {
-            scratch.Delete(recursive: true);
+            Directory.Delete(scratchPath, recursive: true);
         }
     }
+
+    private static string CreateSavedHookDirectory()
+    {
+        // Select the physical temporary root before creating the private directory so an
+        // alias cannot send creation and cleanup to different locations.
+        string root = WorkspacePaths.Canonical(Path.GetTempPath());
+        byte[] template = Encoding.UTF8.GetBytes(Path.Combine(root, "vericairn-saved-hook-XXXXXX") + "\0");
+        if (mkdtemp(template) == 0)
+            throw new IOException("The saved hook's private directory could not be created.");
+        return Encoding.UTF8.GetString(template.AsSpan(0, template.Length - 1));
+    }
+
+#pragma warning disable SYSLIB1054
+    [DllImport("libc", SetLastError = true)]
+    private static extern nint mkdtemp([In, Out] byte[] pathTemplate);
+#pragma warning restore SYSLIB1054
 
     private static ProcessResult RunSavedHookWithPipe(ProcessStartInfo start, Stream input,
         Func<ProcessStartInfo, SafeFileHandle, ContainedProcess> launch, CancellationToken cancellationToken)
@@ -159,17 +176,11 @@ internal static partial class GitPushGuardHooks
         }
     }
 
-    private static ProcessStartInfo SavedHookStart(string executable, string directory, IReadOnlyDictionary<string, string?> environment)
+    private static ProcessStartInfo SavedHookStart(string executable, string directory) => new(executable)
     {
-        var start = new ProcessStartInfo(executable)
-        {
-            WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true,
-            RedirectStandardError = true, CreateNoWindow = true,
-        };
-        start.Environment.Clear();
-        foreach (var variable in environment) start.Environment.Add(variable.Key, variable.Value);
-        return start;
-    }
+        WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true,
+        RedirectStandardError = true, CreateNoWindow = true,
+    };
 
     private static void RequireChainable(OpenedDirectory hooks, string leaf, string expectedIdentity)
     {

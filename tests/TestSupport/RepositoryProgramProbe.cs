@@ -27,10 +27,10 @@ internal sealed class RepositoryProgramProbe : IDisposable
     /// A committed repository with a tag, a commit carrying a signature header, a file its attributes send through a filter driver,
     /// one modified file and one untracked file. Nothing is configured yet: <see cref="Arm"/> adds the program.
     /// </summary>
-    internal RepositoryProgramProbe(string kind)
+    internal RepositoryProgramProbe(string kind, string? temporaryDirectory = null)
     {
         Kind = kind;
-        Root = Path.Combine(Path.GetTempPath(), "vericairn-probe-" + Guid.NewGuid().ToString("N"));
+        Root = Path.Combine(temporaryDirectory ?? Path.GetTempPath(), "vericairn-probe-" + Guid.NewGuid().ToString("N"));
         Repository = Path.Combine(Root, "repository");
         Marker = Path.Combine(Root, "marker");
         Directory.CreateDirectory(Repository);

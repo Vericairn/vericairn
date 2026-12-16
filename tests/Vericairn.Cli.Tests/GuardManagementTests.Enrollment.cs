@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli.Tests;
 
@@ -17,34 +18,42 @@ public sealed partial class GuardManagementTests
     private const string GuardChildCheckout = "VERICAIRN_TEST_GUARD_CHECKOUT";
     private const string GuardChildStep = "VERICAIRN_TEST_GUARD_STEP";
 
+    public static TheoryData<string, bool, bool> EnrollmentInterruptions()
+    {
+        var rows = new TheoryData<string, bool, bool>();
+        foreach (string step in new[] { "inventory-pending", "staging", "stage-created", "stage-opened", "published" })
+        foreach (bool source in new[] { false, true })
+        foreach (bool aliased in new[] { false, true })
+            rows.Add(step, source, aliased);
+        return rows;
+    }
+
     [Theory]
-    [InlineData("inventory-pending", false)]
-    [InlineData("staging", false)]
-    [InlineData("stage-created", false)]
-    [InlineData("stage-opened", false)]
-    [InlineData("published", false)]
-    [InlineData("inventory-pending", true)]
-    [InlineData("staging", true)]
-    [InlineData("stage-created", true)]
-    [InlineData("stage-opened", true)]
-    [InlineData("published", true)]
-    public void KilledFirstEnrollmentIsDiscoverableAsPendingAndCanBeRetried(string step, bool source)
+    [MemberData(nameof(EnrollmentInterruptions))]
+    public void KilledFirstEnrollmentIsDiscoverableAsPendingAndCanBeRetried(string step, bool source, bool aliased)
     {
         string estate = CliHarness.TempDirectory("guard-enroll");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
+        string rootAlias = Path.Combine(estate, "checkout alias");
         try
         {
-            string resource = Adopt(estate, probe.Repository);
-            CliHarness.Ok("--estate", estate, "sources", "clone", probe.Repository, "--resource", resource);
-            string checkout = Path.Combine(probe.Root, "candidate");
-            probe.Git("clone", "--no-hardlinks", "--", probe.Repository, checkout);
+            string physicalRoot = WorkspacePaths.Canonical(probe.Root);
+            if (aliased) EstateLinkJourneyTests.CreateDirectoryLink(rootAlias, physicalRoot);
+            string expectedRoot = aliased ? rootAlias : physicalRoot;
+            string fixtureRoot = aliased ? probe.Root : physicalRoot;
+            string previous = Path.Combine(fixtureRoot, Path.GetFileName(probe.Repository));
+            string resource = Adopt(estate, previous);
+            CliHarness.Ok("--estate", estate, "sources", "clone", previous, "--resource", resource);
+            string checkout = Path.Combine(fixtureRoot, "candidate");
+            probe.Git("clone", "--no-hardlinks", "--", previous, checkout);
             string estateId = EstateId(estate);
             string hooks = Path.GetDirectoryName(Hook(checkout))!;
             string inventory = EstateLocations.ClonesPath(estateId);
             InterruptGuardChild(probe.Root, inventory, estate, resource, checkout, step,
                 source ? nameof(FirstSourceEnrollmentChild) : nameof(FirstAdditionalEnrollmentChild));
 
-            Assert.Equal(probe.Repository, RepositoryClones.Find(estateId, resource));
+            string original = WorkspacePaths.Canonical(Path.Combine(expectedRoot, Path.GetFileName(probe.Repository)));
+            Assert.Equal(original, RepositoryClones.Find(estateId, resource));
             if (step == "inventory-pending")
             {
                 byte[] originalInventory = File.ReadAllBytes(inventory);
@@ -72,16 +81,30 @@ public sealed partial class GuardManagementTests
             Assert.Contains("enrollment is pending", pending.GetProperty("detail").GetString(), StringComparison.Ordinal);
             Assert.Equal(step == "published", File.Exists(Hook(checkout)));
 
-            if (source) CliHarness.Ok("--estate", estate, "sources", "clone", checkout, "--resource", resource);
-            else CliHarness.Ok("--estate", estate, "changes", "guard", "--install", checkout, "--repository", resource);
+            string expectedCheckout = Path.Combine(expectedRoot, Path.GetFileName(checkout));
+            string[] RetryArgs(string path) => source
+                ? ["--estate", estate, "sources", "clone", path, "--resource", resource]
+                : ["--estate", estate, "changes", "guard", "--install", path, "--repository", resource];
+            if (aliased)
+            {
+                byte[] pendingInventory = File.ReadAllBytes(inventory);
+                Assert.Equal(2, CliHarness.Run(RetryArgs(expectedCheckout)).Code);
+                Assert.Equal(pendingInventory, File.ReadAllBytes(inventory));
+            }
+            string verifiedCheckout = WorkspacePaths.Canonical(expectedCheckout);
+            CliHarness.Ok(RetryArgs(checkout));
 
-            Assert.Equal(source ? checkout : probe.Repository, RepositoryClones.Find(estateId, resource));
+            Assert.Equal(source ? verifiedCheckout : original, RepositoryClones.Find(estateId, resource));
             Assert.All(RepositoryClones.Known(estateId), row => Assert.False(row.EnrollmentPending));
             Assert.All(Doctor(estate), row => Assert.Equal("present", row.GetProperty("state").GetString()));
             Assert.False(File.Exists(Path.Combine(hooks, "pre-push.vericairn-staging")));
             Assert.False(File.Exists(Path.Combine(hooks, "pre-push.vericairn-intent")));
         }
-        finally { CliHarness.Delete(estate); }
+        finally
+        {
+            if (new DirectoryInfo(rootAlias).LinkTarget is not null) Directory.Delete(rootAlias);
+            CliHarness.Delete(estate);
+        }
     }
 
     [Fact]

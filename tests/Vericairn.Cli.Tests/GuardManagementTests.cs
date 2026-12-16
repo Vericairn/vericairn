@@ -6,9 +6,11 @@ using System.Text.Json;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
@@ -22,7 +24,7 @@ public sealed partial class GuardManagementTests
     public void DoctorReportsTheRegisteredAndDisplacedClonesAndNamesEveryCoverageGap()
     {
         string estate = CliHarness.TempDirectory("guard-inventory");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -65,7 +67,7 @@ public sealed partial class GuardManagementTests
     public void AdditionalCloneMatchesTheRepositoryAndKeepExistingRestoresTheOriginalHook()
     {
         string estate = CliHarness.TempDirectory("guard-additional");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -127,7 +129,7 @@ public sealed partial class GuardManagementTests
     {
         const string remote = "https://example.invalid/owner/widget.git";
         string estate = CliHarness.TempDirectory("guard-chain");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             probe.Git("remote", "add", "origin", remote);
@@ -170,7 +172,7 @@ public sealed partial class GuardManagementTests
     public void RemovalKeepsAnExistingCheckoutThatGitCannotReadInTheInventory()
     {
         string estate = CliHarness.TempDirectory("guard-unreadable");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -197,7 +199,7 @@ public sealed partial class GuardManagementTests
     public void APathOnlyRegistrationCanEnrollAtTheRecordedRoot(bool sources)
     {
         string estate = CliHarness.TempDirectory("guard-path-upgrade");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -231,7 +233,7 @@ public sealed partial class GuardManagementTests
     public void APathOnlyRegistrationWithDifferentProvenanceStaysUnbound()
     {
         string estate = CliHarness.TempDirectory("guard-path-provenance");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -256,7 +258,7 @@ public sealed partial class GuardManagementTests
     public void AParentComponentCannotNormalizeARedirectedPathToAKnownClone()
     {
         string estate = CliHarness.TempDirectory("guard-parent-path");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         string displaced = Path.Combine(probe.Root, "displaced");
         string alias = Path.Combine(probe.Root, "redirect");
         try
@@ -289,7 +291,7 @@ public sealed partial class GuardManagementTests
     {
         if (!OperatingSystem.IsWindows()) Assert.Skip("This exercises a Windows case-sensitive directory.");
         string estate = CliHarness.TempDirectory("guard-sensitive-path");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string caseSensitive = Directory.CreateDirectory(Path.Combine(probe.Root, "sensitive")).FullName;
@@ -326,7 +328,7 @@ public sealed partial class GuardManagementTests
     public void AFailedInventoryWriteAfterRestorationCanRetryOnlyForTheVerifiedHook()
     {
         string estate = CliHarness.TempDirectory("guard-remove-retry");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -386,7 +388,7 @@ public sealed partial class GuardManagementTests
     public void RemovalOfAStaleRecordedPathLeavesTheReplacementAndBothInventoriesAlone(bool tracked, bool redirect)
     {
         string estate = CliHarness.TempDirectory("guard-path");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         string recorded = probe.Repository;
         string moved = Path.Combine(probe.Root, "moved");
         string replacement = Path.Combine(probe.Root, "replacement");
@@ -439,7 +441,7 @@ public sealed partial class GuardManagementTests
     public void AnUnrecordedDirectoryAliasCannotSelectAKnownCheckout(string action)
     {
         string estate = CliHarness.TempDirectory("guard-unknown-alias");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         string alias = Path.Combine(probe.Root, "unrecorded alias");
         try
         {
@@ -473,7 +475,7 @@ public sealed partial class GuardManagementTests
     public void DoctorAndRemovalRefuseAdministrationRedirectedIndependentlyOfTheCheckout()
     {
         string estate = CliHarness.TempDirectory("guard-admin-path");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string recorded = probe.Repository;
@@ -502,7 +504,7 @@ public sealed partial class GuardManagementTests
     public void RemovalPreservesTrackingAndTheSavedHookWhenTheShimIsMissing()
     {
         string estate = CliHarness.TempDirectory("guard-orphan");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -523,7 +525,7 @@ public sealed partial class GuardManagementTests
     public void AdditionalInstallLeavesTheOriginalHookAloneWhenTheInventoryCannotBeWritten()
     {
         string estate = CliHarness.TempDirectory("guard-inventory-unwritable");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -547,7 +549,7 @@ public sealed partial class GuardManagementTests
     public void FailedAutomaticInstallKeepsThePreviousSourceRegistrationAndGuard()
     {
         string estate = CliHarness.TempDirectory("guard-install-unwritable");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string resource = Adopt(estate, probe.Repository);
@@ -588,7 +590,7 @@ public sealed partial class GuardManagementTests
     public void MachineGlobalHooksPathShadowsTheGuardAndPreventsAnInstall()
     {
         string estate = CliHarness.TempDirectory("guard-global");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         const string variable = "GIT_CONFIG_GLOBAL";
         string? previous = Environment.GetEnvironmentVariable(variable);
         try
@@ -619,7 +621,7 @@ public sealed partial class GuardManagementTests
     public void DoctorNamesTheDeclaredOffStateAndItsReason()
     {
         CliHarness.EnsureHome();
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         using var estate = new TestEstate(3);
         string repository = estate.Add("resource", estate.OperatorId, """
             {"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}
@@ -710,6 +712,16 @@ public sealed partial class GuardManagementTests
     private static JsonElement Finding(JsonElement[] findings, string path)
         => Assert.Single(findings, f => string.Equals(Path.GetFileName(f.GetProperty("path").GetString()),
             Path.GetFileName(path), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+
+    private static RepositoryProgramProbe GuardProbe()
+    {
+        // Keep macOS system aliases in the test inputs. Other redirected roots are intentionally refused.
+        string temporary = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        string physical = WorkspacePaths.Canonical(temporary);
+        if (OperatingSystem.IsMacOS() && RegularFileHandle.ResolveMacSystemAlias(temporary) == physical)
+            physical = temporary;
+        return new RepositoryProgramProbe(RepositoryProgramProbe.Hooks, physical);
+    }
 
     private static string Hook(string path) => Path.Combine(path, ".git", "hooks", "pre-push");
 

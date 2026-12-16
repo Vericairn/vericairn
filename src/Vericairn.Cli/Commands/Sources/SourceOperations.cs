@@ -108,31 +108,54 @@ internal sealed class SourceOperations(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            RecordResponse? resource = api.Record(resourceId);
-            if (resource is null || resource.Type != "resource" || !resource.Current)
-            {
+            if (api.Record(resourceId) is not { Type: "resource" } requested)
                 return context.Fail($"No current resource has id {resourceId}.");
-            }
 
             string estate = api.Health().Estate;
-            string original = GuardManagement.Original(api, resource);
+            RecordResponse? resource;
             RepositoryObservation observation;
             try
             {
                 using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
                 var (location, recorded) = GuardManagement.LocateEnrollment(inventory, path,
                     () => _ = InspectClone(adapter, path, boundary));
+                if (!requested.Current && !recorded.Any(row => row.PendingEnrollment?.Registration == resourceId))
+                    return context.Fail($"No current resource has id {resourceId}.");
+                resource = GuardManagement.CurrentResource(api, requested);
+                if (resource is null) return context.Fail(GuardManagement.PendingSourceProvenanceRecovery);
+
+                string original = GuardManagement.Original(api, resource);
                 using var pinned = GitPushGuardHooks.PinCheckout(location);
                 observation = InspectClone(adapter, location.Root, boundary);
+                RepositoryClones.KnownClone? pending = recorded.SingleOrDefault(row => row.Repository == original
+                    && row.PendingEnrollment?.Registration is not null);
                 if (!GuardManagement.Matches(ProviderRegistry.Current, resource, observation))
-                    return context.Fail($"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs.");
+                    return context.Fail(pending is null
+                        ? $"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs."
+                        : GuardManagement.PendingSourceProvenanceRecovery);
+
+                string registration = resource.Id;
+                if (pending?.PendingEnrollment is { Registration: { } previous } enrollment && previous != resource.Id)
+                {
+                    if (pending.Identity != location.Identity || api.Record(previous) is not { Type: "resource" } prior
+                        || GuardManagement.Original(api, prior) != original
+                        || !GuardManagement.MatchesProvenance(ProviderRegistry.Current, prior, observation))
+                        return context.Fail(GuardManagement.PendingSourceProvenanceRecovery);
+                    if (keepExisting != enrollment.KeepExisting)
+                        return context.Fail("A different guard enrollment is pending. Resume with the original consent using "
+                            + GuardManagement.SourceEnrollmentCommand(resource.Id, enrollment.KeepExisting) + ".");
+                    // The existing journal and reservation keep their original registration ID.
+                    // Publish the current revision only after they have verified the same checkout.
+                    GuardManagement.RequireNoRemoval(inventory, location, resource.Id);
+                    registration = previous;
+                }
 
                 RepositoryClones.KnownClone[] registered = GuardManagement.VerifiedRegistrations(api, recorded, original);
-                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, resource.Id, () =>
+                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, registration, () =>
                 {
                     if (RepositoryClones.Find(estate, resource.Id) is null)
                         RepositoryBaselines.Remember(estate, observation);
-                    inventory.Register(resource.Id, location.Root, original, location.Identity, registered);
+                    inventory.Register(resource.Id, location.Root, original, location.Identity, registered, retainPendingEnrollment: true);
                 });
             }
             catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }

@@ -11,13 +11,17 @@
 > hook when the backup name is free. After the guard passes, it runs the
 > verified saved copy with Git's arguments and replays the exact bytes of
 > Git's standard input through a pipe. The hook sees the saved copy's path as
-> its own name. Removing the guard restores the original hook name and bytes.
+> its own name. Adapt hooks that depend on their own name or location. Removing
+> the guard restores the original hook name and bytes.
 >
-> The kept hook receives the exported environment from the shim's first command,
-> carried in an anonymous pipe and process memory for that invocation. It keeps
-> the original presence and value of the Windows argument conversion setting,
-> including an empty value. The override applies only to the guard launcher.
-> Launcher and transport variables are excluded from the kept hook's environment.
+> The kept hook receives the exported environment captured at the shim's first
+> command. The snapshot stays in an anonymous pipe and process memory for that
+> invocation. On Unix, the guard passes the captured entries byte for byte at
+> process start.
+> Windows starts the hook with a native Unicode environment block. The hook
+> receives the original presence and value of the Windows argument conversion
+> setting, including an empty value. The override applies only to the guard
+> launcher. Launcher and transport variables are excluded.
 >
 > Shell startup can set `PWD` and `SHLVL` on macOS, and `PWD` on Linux with
 > `SHLVL` also set when `/bin/sh` is Bash. In Git for Windows, shell startup
@@ -37,11 +41,14 @@
 > enrollment stays pending until the shim is published and verified. For a
 > path-only registration, rerun `sources clone <recorded-path> --resource
 > <resource-id>` at the recorded root to verify and enroll it. Rerun an interrupted
-> enrollment with the same checkout, resource, and options. If a staging file's
-> identity was never saved, the retry uses a fresh name and leaves the unverified
-> entry for manual recovery. `doctor --repair-guard` updates a verified shim with
-> a stale launcher or a recognized prior contract. Unrecognized older formats
-> require manual recovery.
+> enrollment at the recorded checkout with the original options. After a
+> source-resource revision, doctor gives the current-resource retry once it
+> verifies the checkout and the original and current provenance. Resolve any
+> verification failures before retrying. If a staging file's identity was never
+> saved, the retry uses a fresh name and leaves the unverified entry for manual
+> recovery. A retry also refreshes the verified shim if the launcher moved.
+> `doctor --repair-guard` updates a verified shim with a stale launcher or a
+> recognized prior contract. Unrecognized older formats require manual recovery.
 >
 > Use `changes guard --remove <path>` with the recorded clone root or a verified
 > system alias. Removal refuses ambiguous parent components and verifies the

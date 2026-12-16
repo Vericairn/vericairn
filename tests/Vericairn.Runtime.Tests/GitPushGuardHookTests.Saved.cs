@@ -244,10 +244,19 @@ public sealed partial class GitPushGuardHookTests
         var start = new ProcessStartInfo();
         RepositoryProgramProbe.Allowlist(start);
         if (environment is { } marker) start.Environment[marker.Name] = marker.Value;
-        using FileStream refs = File.OpenRead(input);
-        return GitPushGuardHooks.RunSavedHook(directory, shim, refs, probe.Root, "repository", remoteName, remoteAddress,
-            new Dictionary<string, string?>(start.Environment), afterVerification, windowsShell: SavedHookShell(probe),
-            cancellationToken: cancellationToken ?? TestContext.Current.CancellationToken);
+        CancellationToken token = cancellationToken ?? TestContext.Current.CancellationToken;
+        using var transport = new MemoryStream();
+        using (var writer = new StreamWriter(transport, new System.Text.UTF8Encoding(false), leaveOpen: true))
+        {
+            foreach (var entry in start.Environment) writer.Write(entry.Key + "=" + entry.Value + '\0');
+            writer.Write('\0');
+            writer.Write(shim + '\0' + SavedHookShell(probe) + '\0' + remoteName + '\0' + remoteAddress + '\0');
+        }
+        using (FileStream refs = File.OpenRead(input)) refs.CopyTo(transport);
+        transport.WriteByte(0);
+        transport.Position = 0;
+        using GitPushGuardInput kept = GitPushGuardInput.Read(transport, token);
+        return GitPushGuardHooks.RunSavedHook(directory, kept, probe.Root, "repository", afterVerification, token);
     }
 
     private static string? SavedHookShell(RepositoryProgramProbe probe)

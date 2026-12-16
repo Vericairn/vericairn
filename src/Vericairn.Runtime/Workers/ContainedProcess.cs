@@ -74,25 +74,26 @@ internal sealed class ContainedProcess
     }
 
     // The caller verifies the absolute executable path and owns the input handle until launch completes.
-    // Forward the inherited environment unchanged for a program picked by the caller, outside harness discovery.
-    internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, SafeFileHandle input)
+    // Unix snapshots carry argument and environment bytes directly to the native vectors.
+    internal static ContainedProcess StartVerifiedUnix(ProcessStartInfo info, SafeFileHandle input,
+        byte[] environment, byte[][] arguments)
     {
         if (OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Unix program needs an absolute path.", nameof(info));
-        try { return StartUnix(info, info.FileName, input); }
+        try { return StartUnix(info, info.FileName, input, environment: environment, arguments: arguments); }
         catch (Win32Exception error) when (error.NativeErrorCode == 8) // ENOEXEC: Git retries a script without a shebang using sh.
         {
-            return StartUnix(info, "/bin/sh", input, script: info.FileName);
+            return StartUnix(info, "/bin/sh", input, info.FileName, environment, arguments);
         }
     }
 
     internal static ContainedProcess StartVerifiedWindows(ProcessStartInfo info, SafeFileHandle input,
-        Func<string, string>? encodeArgument = null)
+        string environmentBlock, Func<string, string>? encodeArgument = null)
     {
         if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(info.FileName))
             throw new ArgumentException("A verified Windows program needs an absolute path.", nameof(info));
         string command = string.Join(' ', new[] { Quote(info.FileName) }.Concat(info.ArgumentList.Select(encodeArgument ?? Quote)));
-        return StartWindows(info, info.FileName, command, input);
+        return StartWindows(info, info.FileName, command, input, environmentBlock);
     }
 
     /// <summary>
@@ -473,7 +474,8 @@ internal sealed class ContainedProcess
     // posix_spawn installs the group and redirections atomically, before the executable runs. addchdir_np is supplied by both
     // macOS and Linux's libc; there is no shell, fork of the managed runtime, or dependency on a setsid utility. The program is an
     // absolute path, so posix_spawnp searches no directory; it stays posix_spawnp so nothing else about the start changes.
-    private static ContainedProcess StartUnix(ProcessStartInfo info, string program, SafeFileHandle? input = null, string? script = null)
+    private static ContainedProcess StartUnix(ProcessStartInfo info, string program, SafeFileHandle? input = null, string? script = null,
+        byte[]? environment = null, byte[][]? arguments = null)
     {
         VerifyUnixHost(Environment.ProcessId);
         byte[] signalAction = new byte[256];
@@ -512,8 +514,13 @@ internal sealed class ContainedProcess
             Redirect(output, 1);
             Redirect(error, 2);
             string[] command = script is null ? [program] : [program, script];
-            nint argv = Vector(command.Concat(info.ArgumentList));
-            nint env = Vector(info.Environment.Select(e => e.Key + "=" + e.Value));
+            IEnumerable<nint> suppliedArguments = arguments is null
+                ? info.ArgumentList.Select(Utf8)
+                : arguments.Select(Bytes);
+            nint argv = Vector(command.Select(Utf8).Concat(suppliedArguments));
+            nint env = Vector(environment is null
+                ? info.Environment.Select(e => Utf8(e.Key + "=" + e.Value))
+                : Entries(environment));
             Check(posix_spawnp(out pid, program, actions, attributes, argv, env));
             created = true;
             _ = close(output[1]);
@@ -573,14 +580,38 @@ internal sealed class ContainedProcess
                 Check(posix_spawn_file_actions_addclose(actions, pair[1]));
             }
 
-            nint Vector(IEnumerable<string> values)
+            nint Utf8(string value)
             {
-                nint[] items = values.Select(value =>
+                nint pointer = Marshal.StringToCoTaskMemUTF8(value);
+                strings.Add(pointer);
+                return pointer;
+            }
+
+            nint Bytes(byte[] value)
+            {
+                nint pointer = Marshal.AllocCoTaskMem(value.Length + 1);
+                strings.Add(pointer);
+                Marshal.Copy(value, 0, pointer, value.Length);
+                Marshal.WriteByte(pointer, value.Length, 0);
+                return pointer;
+            }
+
+            IEnumerable<nint> Entries(byte[] block)
+            {
+                if (block.Length == 0) yield break;
+                nint pointer = Bytes(block);
+                for (int start = 0; start < block.Length;)
                 {
-                    nint pointer = Marshal.StringToCoTaskMemUTF8(value);
-                    strings.Add(pointer);
-                    return pointer;
-                }).Append(nint.Zero).ToArray();
+                    yield return pointer + start;
+                    int end = Array.IndexOf(block, (byte)0, start);
+                    if (end < 0) yield break;
+                    start = end + 1;
+                }
+            }
+
+            nint Vector(IEnumerable<nint> pointers)
+            {
+                nint[] items = pointers.Append(nint.Zero).ToArray();
                 nint vector = Marshal.AllocCoTaskMem(items.Length * nint.Size);
                 strings.Add(vector);
                 Marshal.Copy(items, 0, vector, items.Length);
@@ -635,7 +666,8 @@ internal sealed class ContainedProcess
         }
     }
 
-    private static ContainedProcess StartWindows(ProcessStartInfo info, string application, string command, SafeFileHandle? replay = null)
+    private static ContainedProcess StartWindows(ProcessStartInfo info, string application, string command, SafeFileHandle? replay = null,
+        string? environmentBlock = null)
     {
         SafeFileHandle job = CreateJobObjectW(0, null);
         if (job.IsInvalid)
@@ -704,7 +736,7 @@ internal sealed class ContainedProcess
             var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = 0x100, Input = stdin.DangerousGetHandle(), Output = output.DangerousGetHandle(), Error = error.DangerousGetHandle() };
             // The application name is an absolute path, the program's or for a batch program cmd.exe's, so CreateProcess searches no
             // directory; the command line starts with the same path, quoted, as the program's own first argument (WindowsCommandLine).
-            string environment = string.Join('\0', info.Environment.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase).Select(e => e.Key + "=" + e.Value)) + "\0\0";
+            string environment = environmentBlock ?? string.Join('\0', info.Environment.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase).Select(e => e.Key + "=" + e.Value)) + "\0\0";
             if (!CreateProcessW(application, (command + "\0").ToCharArray(), 0, 0, true, 0x4 | 0x400 | 0x08000000, environment, info.WorkingDirectory, ref startup, out ProcessInformation process))
             {
                 throw new Win32Exception(Marshal.GetLastPInvokeError());

@@ -24,7 +24,7 @@ public sealed partial class GuardManagementTests
         const string remoteName = @"quoted ' remote & name with \\ inside";
         const string argument = "/vericairn-fixture/a space/$literal";
         string estate = CliHarness.TempDirectory("guard-native-child");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             probe.Git("remote", "add", "origin", remote);

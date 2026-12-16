@@ -564,7 +564,9 @@ location. Removing the guard restores the original hook name and bytes.
 
 The kept hook receives the exported environment from the shim's first
 command. The snapshot stays in an anonymous pipe and process memory for
-the hook invocation. The kept hook receives the original presence and value
+the hook invocation. On Unix, the guard passes the captured entries byte for byte at process start.
+Windows starts the hook with a native Unicode environment block.
+The kept hook receives the original presence and value
 of the Windows argument conversion setting, including an empty value.
 The override applies only to the guard launcher. Launcher and transport
 variables are excluded from the kept hook's environment.
@@ -603,10 +605,15 @@ no operation record. Use `changes push` for an exact, recorded checked push.
 including registrations that a newer checkout replaced. A first enrollment
 stays pending until the shim is published and verified. Doctor can finish an
 interrupted replacement of a verified managed hook. If enrollment was
-interrupted, rerun the original enrollment command at the same checkout with
-the same resource and options. If the interruption happened before the staging
-file's identity was saved, enrollment
+interrupted, rerun the enrollment at the recorded checkout with the original
+options. If a source resource was superseded, doctor gives the command for
+the current revision after checking that the checkout and both resource
+revisions agree on provenance. If that check fails, restore the verified
+checkout or reconcile the resource declaration before resuming. If the
+interruption happened before the staging file's identity was saved, enrollment
 retries at a fresh staging name and leaves the unverified entry for manual recovery.
+If the installed command moved during enrollment, retrying settles the journal
+and refreshes the shim for the current command before reporting success.
 `doctor --repair-guard` updates a verified shim with a stale launcher or a
 recognized prior contract. It preserves foreign hooks. An unrecognized older
 shim format requires manual recovery.

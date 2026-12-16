@@ -11,7 +11,7 @@ public sealed partial class GuardManagementTests
     public void KilledRemovalRequiresTheRecordedCloneBeforeCompleting()
     {
         string estate = CliHarness.TempDirectory("guard-killed-removal");
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        using var probe = GuardProbe();
         try
         {
             string repository = Adopt(estate, probe.Repository);

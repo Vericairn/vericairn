@@ -7,8 +7,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>The kept-hook environment, arguments, and ref bytes on the shim's private input pipe.</summary>
-internal sealed class GitPushGuardInput(string shim, string? windowsShell, string remoteName, string remoteAddress,
-    Dictionary<string, string?> environment, MemoryStream refs) : IDisposable
+internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPushGuardInput.NativeInput native, MemoryStream refs) : IDisposable
 {
     private const int MaxFieldBytes = 128 * 1024;
     private const int MaxEnvironmentBytes = 4 * 1024 * 1024;
@@ -16,11 +15,13 @@ internal sealed class GitPushGuardInput(string shim, string? windowsShell, strin
     private const int MaxBytes = (4096 + 1) * 4096 * 4 + 4 * MaxFieldBytes + MaxEnvironmentBytes + 1;
 
     internal string Shim { get; } = shim;
-    internal string? WindowsShell { get; } = windowsShell;
-    internal string RemoteName { get; } = remoteName;
     internal string RemoteAddress { get; } = remoteAddress;
     internal Stream Refs { get; } = refs;
-    internal IReadOnlyDictionary<string, string?> Environment => environment;
+    internal NativeInput Native { get; } = native;
+
+    internal abstract record NativeInput;
+    internal sealed record UnixInput(byte[] Environment, byte[][] Arguments) : NativeInput;
+    internal sealed record WindowsInput(string Shell, string EnvironmentBlock, string RemoteName) : NativeInput;
 
     internal static GitPushGuardInput Read(Stream source, CancellationToken token)
     {
@@ -38,34 +39,61 @@ internal sealed class GitPushGuardInput(string shim, string? windowsShell, strin
         data = data[..^1];
         var utf8 = new UTF8Encoding(false, true);
         int snapshotStart = data.Length;
-        var environment = new Dictionary<string, string?>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        for (string entry = Field(ref data, utf8); entry.Length != 0; entry = Field(ref data, utf8))
+        Dictionary<string, string>? windowsEntries = OperatingSystem.IsWindows()
+            ? new(StringComparer.OrdinalIgnoreCase) : null;
+        ReadOnlySpan<byte> entry;
+        while (!(entry = Field(ref data, MaxEnvironmentBytes)).IsEmpty)
         {
             if (snapshotStart - data.Length > MaxEnvironmentBytes) throw InvalidInput();
-            int equals = entry.IndexOf('=');
-            if (equals <= 0 || !environment.TryAdd(entry[..equals], entry[(equals + 1)..])) throw InvalidInput();
+            if (windowsEntries is null) continue;
+            string text = Decode(entry, utf8);
+            int equals = text.IndexOf('=', text[0] == '=' ? 1 : 0);
+            if (equals <= 0 || !windowsEntries.TryAdd(text[..equals], text)) throw InvalidInput();
         }
-        buffer.GetBuffer().AsSpan(0, snapshotStart - data.Length).Clear();
-        string shim = Field(ref data, utf8);
-        string shell = Field(ref data, utf8);
-        string remote = Field(ref data, utf8);
-        string address = Field(ref data, utf8);
-        if (shim.Length == 0 || OperatingSystem.IsWindows() != (shell.Length != 0)
-            || string.IsNullOrWhiteSpace(remote) || address.Length == 0) throw InvalidInput();
+
+        Span<byte> snapshot = buffer.GetBuffer().AsSpan(0, snapshotStart - data.Length);
+        string shim = Decode(Field(ref data, MaxFieldBytes), utf8);
+        string shell = Decode(Field(ref data, MaxFieldBytes), utf8);
+        ReadOnlySpan<byte> remote = Field(ref data, MaxFieldBytes);
+        ReadOnlySpan<byte> addressBytes = Field(ref data, MaxFieldBytes);
+        string address = Decode(addressBytes, utf8);
+        if (shim.Length == 0 || OperatingSystem.IsWindows() != (shell.Length != 0) || address.Length == 0)
+            throw InvalidInput();
+
+        // The destination must be understood by the guard. The Unix hook receives the original
+        // argument bytes, including remote names that have no Unicode representation.
+        string name = Decode(remote, windowsEntries is null ? Encoding.UTF8 : utf8);
+        if (string.IsNullOrWhiteSpace(name)) throw InvalidInput();
+
+        NativeInput native;
+        if (windowsEntries is null)
+            native = new UnixInput(snapshot[..^1].ToArray(), [remote.ToArray(), addressBytes.ToArray()]);
+        else
+        {
+            string nativeBlock = string.Join('\0', windowsEntries.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(e => e.Value)) + "\0\0";
+            native = new WindowsInput(shell, nativeBlock, name);
+        }
+
+        snapshot.Clear();
         int offset = (int)buffer.Length - 1 - data.Length;
         var refs = new MemoryStream(buffer.GetBuffer(), offset, data.Length, writable: false);
-        return new(shim, shell.Length == 0 ? null : shell, remote, address, environment, refs);
+        return new(shim, address, native, refs);
     }
 
-    private static string Field(ref ReadOnlySpan<byte> data, Encoding encoding)
+    private static ReadOnlySpan<byte> Field(scoped ref ReadOnlySpan<byte> data, int limit)
     {
         int end = data.IndexOf((byte)0);
-        if (end < 0 || end > MaxFieldBytes) throw InvalidInput();
-        string result;
-        try { result = encoding.GetString(data[..end]); }
-        catch (DecoderFallbackException) { throw InvalidInput(); }
+        if (end < 0 || end > limit) throw InvalidInput();
+        ReadOnlySpan<byte> field = data[..end];
         data = data[(end + 1)..];
-        return result;
+        return field;
+    }
+
+    private static string Decode(ReadOnlySpan<byte> bytes, Encoding encoding)
+    {
+        try { return encoding.GetString(bytes); }
+        catch (DecoderFallbackException) { throw InvalidInput(); }
     }
 
     private static ProviderRefusedException InvalidInput() =>
@@ -75,7 +103,7 @@ internal sealed class GitPushGuardInput(string shim, string? windowsShell, strin
 
     public void Dispose()
     {
-        environment.Clear();
+        if (Native is UnixInput unix) unix.Environment.AsSpan().Clear();
         Refs.Dispose();
     }
 }
