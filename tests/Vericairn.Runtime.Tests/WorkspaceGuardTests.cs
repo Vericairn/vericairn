@@ -65,8 +65,13 @@ public class WorkspaceGuardTests
         }
         else
         {
-            var refusal = Assert.Throws<ProviderRefusedException>(() =>
+            var unreviewed = Assert.Throws<ProviderRefusedException>(() =>
                 provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path));
+            Assert.Contains("signed review of Git configuration", unreviewed.Message, StringComparison.Ordinal);
+            RepositoryObservation observed = new GitCommandAdapter().Inspect(workspace.Path);
+            var refusal = Assert.Throws<ProviderRefusedException>(() =>
+                provider.Prepare(run.Clone, workspace.Branch, null, workspace.Path, run.Scratch,
+                    [new RepositoryConfigurationReview(observed.ConfigurationHash!, observed.WorktreeConfigurationHash)]));
             Assert.Contains(TraditionalPrePushEvent.Setting, refusal.Message, StringComparison.Ordinal);
         }
     }
