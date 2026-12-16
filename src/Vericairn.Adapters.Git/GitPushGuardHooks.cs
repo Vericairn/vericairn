@@ -39,6 +39,7 @@ internal static partial class GitPushGuardHooks
         using (OpenedDirectory? existing = OpenHooks(location)) RequireUnshadowed(location, existing);
         using OpenedDirectory hooks = OpenHooks(location, create: true)!;
         RequireUnshadowed(location, hooks);
+        bool retrying = hooks.HasEntry(StagingName) || hooks.HasEntry(IntentName);
         if (RecoverReplacement(hooks, location, estate, repository, installing: true, registration,
             commandLine, keepExisting, publish, checkpoint))
         {
@@ -47,7 +48,7 @@ internal static partial class GitPushGuardHooks
             publish = null;
             registration = null;
         }
-        if (!RunnableCommand(commandLine))
+        if (retrying && !RunnableCommand(commandLine))
             throw new ProviderRefusedException("guard.unavailable: the current command line cannot install or run the guard.");
         HookFile? current = InstallationIncumbent(hooks, out bool suffixed);
         (string? previous, bool previousWasSuffixed) = InstallationPrevious(hooks, location, estate, repository, keepExisting,
