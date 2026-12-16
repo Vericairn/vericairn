@@ -279,7 +279,8 @@ public sealed class LocalPushTests : IDisposable
         Git(repository, "commit", "--allow-empty", "-m", "Common history");
         Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
         Git(repository, "checkout", "-b", "work/change");
-        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), new string('é', EffectReviewPolicy.MaximumCustodyBytes / 2));
+        // The UTF-8 bytes exceed the custody budget while the fixture's process character limit still fits.
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), new string('€', EffectReviewPolicy.MaximumCustodyBytes / 3 + 1));
         Git(repository, "add", "outgoing.txt");
         Git(repository, "commit", "-m", "Add the carried material");
         string head = Git(repository, "rev-parse", "HEAD");
