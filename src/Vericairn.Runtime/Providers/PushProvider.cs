@@ -85,23 +85,6 @@ public interface IPushAdapter
         Push(directory, remote, plan, scan, recorded);
     }
 
-    /// <summary>
-    /// Rechecks preparation, then calls <paramref name="dispatch"/> once immediately before handing off the exact effect.
-    /// When <paramref name="requireTargetFence"/> is set, both ref expectations must hold through the update.
-    /// Refuse before calling <paramref name="dispatch"/> when transport cannot enforce both expectations.
-    /// </summary>
-    void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        bool requireTargetFence, Action dispatch)
-    {
-        if (requireTargetFence)
-            throw new ProviderRefusedException("The push adapter cannot enforce both reviewed ref expectations through transport.");
-        dispatch();
-        Push(directory, remote, plan, scan, recorded, worktree);
-    }
-
-    /// <summary>Resolves the actual repository endpoint the adapter will observe and send to.</summary>
-    string ResolveDestination(string remote) => remote;
-
     /// <summary>The remote branch's current head, or null when it does not exist.</summary>
     string? Observe(string directory, string remote, string branch);
 
@@ -138,6 +121,3 @@ public interface IPushAdapter
     /// </summary>
     IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => null;
 }
-
-/// <summary>The final preparation found that the approved material moved and sent no effect.</summary>
-public sealed class PushPreparationChangedException(string message, Exception? cause = null) : Exception(message, cause);

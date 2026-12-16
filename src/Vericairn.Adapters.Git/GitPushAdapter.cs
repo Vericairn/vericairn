@@ -18,7 +18,7 @@ namespace Vericairn.Adapters.Git;
 /// hooks cannot change where or how a checked push goes. Only the declared remote's protocol is allowed, and the user's own
 /// configuration contributes only its credential helpers and the installation's TLS trust settings.
 /// </remarks>
-public sealed class GitPushAdapter : IPushAdapter
+public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushAdapter>
 {
     // Canonical names, as git config --get-regexp matches them: section and variable names in lower case.
     private const string Carried = @"^credential\.|^http\.(sslbackend|sslcainfo|sslcapath|schannelcheckrevoke|schannelusesslcainfo)$";
@@ -42,6 +42,7 @@ public sealed class GitPushAdapter : IPushAdapter
     private readonly Func<ProcessStartInfo, ProcessResult> textRun;
     private readonly Func<ProcessStartInfo, ProcessResult> reviewRun;
     private readonly int textLimit;
+    private readonly Action? handoff;
 
     /// <summary>Each git process has bounded output and a two-minute deadline.</summary>
     public GitPushAdapter() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)),
@@ -51,12 +52,13 @@ public sealed class GitPushAdapter : IPushAdapter
     internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run) : this(run, run, DefaultTextLimit) { }
 
     internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run, Func<ProcessStartInfo, ProcessResult> textRun, int textLimit,
-        Func<ProcessStartInfo, ProcessResult>? reviewRun = null)
+        Func<ProcessStartInfo, ProcessResult>? reviewRun = null, Action? handoff = null)
     {
         this.run = run;
         this.textRun = textRun;
         this.reviewRun = reviewRun ?? textRun;
         this.textLimit = textLimit;
+        this.handoff = handoff;
     }
 
     // How many of the records' heads a preparation tries, newest first, before it takes the merge base (FIX-154).
@@ -197,18 +199,10 @@ public sealed class GitPushAdapter : IPushAdapter
 
     /// <inheritdoc />
     public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
-        => Push(directory, remote, plan, scan, recorded, worktree, requireTargetFence: false, static () => { });
-
-    /// <inheritdoc />
-    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree,
-        bool requireTargetFence, Action dispatch)
     {
-        if (requireTargetFence)
-            throw new ProviderRefusedException("Reviewed standalone push dispatch is held in 0.9.7. Nothing was pushed.");
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(recorded);
-        ArgumentNullException.ThrowIfNull(dispatch);
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
         if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
             throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
@@ -218,7 +212,7 @@ public sealed class GitPushAdapter : IPushAdapter
                 "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--",
                 remote, plan.Head + ":refs/heads/" + plan.Branch], info =>
             {
-                dispatch();
+                handoff?.Invoke();
                 return run(info);
             });
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
@@ -226,8 +220,13 @@ public sealed class GitPushAdapter : IPushAdapter
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
     }
 
-    /// <inheritdoc />
-    public string ResolveDestination(string remote)
+    IPushAdapter IEffectHandoffProvider<IPushAdapter>.WithHandoff(Action beforeSend) =>
+        new GitPushAdapter(run, textRun, textLimit, reviewRun, beforeSend);
+
+    string IEffectHandoffProvider<IPushAdapter>.ResolveEndpoint(string endpoint) => ResolveDestination(endpoint);
+
+    /// <summary>Resolves the repository endpoint before reading or sending the exact Git material.</summary>
+    public static string ResolveDestination(string remote)
     {
         if (Protocol(remote) == "file")
         {
@@ -247,10 +246,20 @@ public sealed class GitPushAdapter : IPushAdapter
         bool local = Protocol(destination) == "file";
         string? identity = local ? ReadLocalReceiverIdentity(destination) : null;
         PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree, reviewing: true);
-        if (RenderOutgoing(directory, plan, reportSize: true) is not { } rendering
-            || Observe(directory, destination, branch) != plan.RemoteHead || Observe(directory, destination, target) != plan.TargetHead
-            || local && ReadLocalReceiverIdentity(destination) != identity)
-            return null;
+        if (RenderOutgoing(directory, plan, reportSize: true) is not { } rendering) return null;
+        bool matches;
+        try
+        {
+            matches = Observe(directory, destination, branch) == plan.RemoteHead && Observe(directory, destination, target) == plan.TargetHead
+                && (!local || ReadLocalReceiverIdentity(destination) == identity);
+        }
+        catch (Exception error) when (error is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
+        {
+            matches = false;
+        }
+        if (!matches)
+            throw ProviderRefusedException.WithSharedReason("The receiving repository or its observed refs changed or became unavailable during the final read. "
+                + "Re-observe the changed material before preparing the held push again.");
         return (plan, identity, rendering);
     }
 

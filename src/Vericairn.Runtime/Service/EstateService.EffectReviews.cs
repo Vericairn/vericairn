@@ -164,7 +164,12 @@ public sealed partial class EstateService
             if (!preliminary.Proceed) return (preliminary.Operation, preliminary.Problem!);
         }
 
-        EffectReviewPreparation preparation = prepare();
+        EffectReviewPreparation preparation;
+        try { preparation = prepare(); }
+        catch (Exception)
+        {
+            preparation = new(null, "The Domain Pack could not prepare the exact effect material.");
+        }
         JsonObject target = intent["target"]!.AsObject();
         PinEffectReview(target, preparation, renderOnly || replacing is not null && RenderOnlyEffect(replacing));
         target[EffectReviewPolicy.RequestDestinationField] = destination;
@@ -204,7 +209,8 @@ public sealed partial class EstateService
                 }
                 else if (settledAttempt is not null)
                 {
-                    if (!EffectStopIdentity.CanFollowSettlement(model, settledAttempt, subject, intent))
+                    if (!EffectStopIdentity.CanFollowSettlement(model, settledAttempt, subject, intent,
+                        first => PredecessorSettlementProblem(model, first, settledAttempt) is null))
                         return (null, new("conflict", "The earlier attempt changed before recording the new hold. Reconcile the original operation.", []));
                     EffectStopIdentity.PinAfterSettlement(intent, model, settledAttempt);
                 }
@@ -223,17 +229,27 @@ public sealed partial class EstateService
         RecordReference? subject, JsonObject intent)
     {
         if (!model.ById.TryGetValue(replacing.Id, out RecordEnvelope? original) || original.Reference != replacing.Reference
-            || !OutwardExposure.IsStop(original) || !DispositionOf(model, original).Replaceable
+            || !OutwardExposure.IsStop(original)
             || replacing.Subject?.Type != subject?.Type || replacing.Subject?.Id != subject?.Id
             || EffectBaseIdentity(model, replacing) != intent["identity"]!.GetValue<string>()
             || EstateModel.BodyString(replacing, "provider") != intent["provider"]!.GetValue<string>()
             || EstateModel.BodyString(replacing, "action") != intent["action"]!.GetValue<string>())
             return new("conflict", "The exact held effect changed before replacement. Refresh the held items.", []);
+        EffectDisposition disposition = DispositionOf(model, original);
+        if (!disposition.Replaceable) return new("conflict", disposition.Reason, []);
+        if (CanRecoverInterruptedEffect(model, by, disposition)) return null;
+        if (disposition.State == EffectState.ReplacementInterrupted && replacing.By != by)
+            return new("refused", "Recover the exact interrupted replacement as its producer or a current human operator outside an agent session.", []);
         if (EffectRequestDestination(original) is not null && !HasEffectRequest(model, original))
             return new("refused", PendingEffectRequestMessage, []);
         return replacing.By == by || model.HasRole(by, Roles.Operator) && GoalRules.IsPerson(model, by)
             ? null : new("refused", "Only the effect's author or an operator can replace the held intent.", []);
     }
+
+    private bool CanRecoverInterruptedEffect(EstateModel model, string by, EffectDisposition disposition) =>
+        disposition.State == EffectState.ReplacementInterrupted && SignatureChecks.IsAuthentic(model, disposition.Current)
+        && model.HasRole(by, Roles.Operator) && GoalRules.IsPerson(model, by)
+        && !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null;
 
     private WriteOutcome WriteEffectInvalidation(EstateModel model, RecordEnvelope current, string by)
     {

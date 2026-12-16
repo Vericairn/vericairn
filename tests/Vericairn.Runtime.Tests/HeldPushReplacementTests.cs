@@ -70,23 +70,67 @@ public sealed class HeldPushReplacementTests
         Assert.False(refused.Ok);
         Assert.Contains("repository-write authority", refused.Message, StringComparison.Ordinal);
 
-        using var signer = fixture.DesktopSigner();
-        using var local = fixture.Service.ForLocalSocketRequest();
-        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
         string command = $"vericairn changes observe --operation {fixture.Operation.Id} --by {by} --cancel <reason>";
-        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        OperatorHeldItem held = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
         Assert.Equal(fixture.Operation.Id, held.Subject.Id);
         Assert.Equal("command", held.NextStepKind);
         Assert.Equal(command, held.Clears);
-        Assert.DoesNotContain(fixture.Request.Id, fixture.Service.Status().Json.GetRawText(), StringComparison.Ordinal);
-        OperatorActListResponse preview = await fixture.Service.OperatorHeldReviewAsync(by, fixture.Request.Id, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(fixture.Request.Id, runtime.Status().Json.GetRawText(), StringComparison.Ordinal);
+        OperatorActListResponse preview = await runtime.OperatorHeldReviewAsync(by, fixture.Request.Id, TestContext.Current.CancellationToken);
         Assert.NotNull(preview.Problem);
         Assert.Null(preview.ExactReview);
 
-        ChangeResponse canceled = fixture.Service.ChangesObserve(new(fixture.Operation.Id, by, "The request's author no longer has authority."));
+        ChangeResponse canceled = runtime.ChangesObserve(new(fixture.Operation.Id, by, "The request's author no longer has authority."));
         Assert.True(canceled.Ok, canceled.Message);
         Assert.Equal("canceled", canceled.Status);
-        Assert.Empty(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Empty(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public async Task TheCurrentOperatorCanFinishTheExactInterruptedReplacementAfterProducerAuthorityEnds()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        string by = fixture.RotateOperator();
+        fixture.InterruptReplacement();
+        fixture.EndRepositoryWriteAuthority();
+        fixture.LoseReviewMaterial(corrupt: false);
+        EstateModel before = fixture.Service.Session.Load();
+        RecordEnvelope invalidated = before.Latest(fixture.Operation);
+        Assert.True(EffectReviewPolicy.ApprovalInvalidated(invalidated));
+        Assert.True(SignatureChecks.IsAuthentic(before, invalidated));
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(fixture.Push).Message, StringComparison.Ordinal);
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Assert.Null((await runtime.OperatorHeldReviewAsync(by, fixture.Request.Id, token)).ExactReview);
+
+        ChangeResponse resumed = runtime.ChangesPush(fixture.Push with { By = by });
+        RecordWritten written = Assert.IsType<RecordWritten>(resumed.Operation);
+        Assert.NotEqual(invalidated.Id, written.Id);
+        Assert.Equal("not-started", resumed.Status);
+        EstateModel stored = runtime.Session.Load();
+        RecordEnvelope replacement = stored.ById[written.Id];
+        Assert.Equal(by, replacement.By);
+        Assert.Equal(signer.Device, Assert.Single(replacement.Signatures).Device);
+        Assert.Equal(invalidated.Reference, stored.Latest(fixture.Operation).Reference);
+        Assert.Equal(fixture.Operation.Id, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorField));
+        Assert.Equal(fixture.Operation.ComputedHash, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorHashField));
+        RecordEnvelope request = Assert.Single(stored.Current("operator-request"), item => item.Subject == replacement.Reference);
+        Assert.Equal(by, request.By);
+        Assert.Equal(by, EstateModel.BodyString(request, "to"));
+        Assert.Equal(fixture.Request.Reference, stored.Latest(fixture.Request).Reference);
+        OperatorHeldReview preview = Assert.IsType<OperatorHeldReview>((await runtime.OperatorHeldReviewAsync(by, request.Id, token)).ExactReview);
+        Assert.Contains("The replacement rendering has a new patch.", preview.Rendering.GetRawText(), StringComparison.Ordinal);
         Assert.Equal(0, fixture.Pushes);
     }
 
@@ -274,35 +318,9 @@ public sealed class HeldPushReplacementTests
         var service = fixture.Service;
         string by = fixture.Estate.OperatorId;
         ChangesPushRequest push = fixture.Push;
-        RecordEnvelope product = service.Session.Load().ById[fixture.Product];
-        ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(product.Body)!);
-        RecordEnvelope repository = service.Session.Load().ById[declaration.Repository];
-        string identity = $"{declaration.Provider}:{repository.Id}:change-push:{push.Branch}:{push.Head}:{declaration.Hash[7..]}";
-        var prior = new JsonObject
-        {
-            ["provider"] = declaration.Provider,
-            ["action"] = "change-push",
-            ["identity"] = identity,
-            ["intent"] = "Push the pinned topic after checking it.",
-            ["status"] = "not-started",
-            ["target"] = new JsonObject
-            {
-                ["product"] = product.Id, ["productHash"] = product.ComputedHash,
-                ["repository"] = repository.Id, ["repositoryHash"] = repository.ComputedHash,
-                ["destination"] = "Example/widget", ["target"] = declaration.Target,
-                ["head"] = push.Head, ["branch"] = push.Branch,
-                ["declaration"] = declaration.Key, ["declarationHash"] = declaration.Hash,
-            },
-            ["requiredChecks"] = new JsonArray(declaration.RequiredChecks.Select(check => (JsonNode)check).ToArray()),
-            ["evidence"] = new JsonArray(),
-        };
-        RecordEnvelope ordinary = fixture.Estate.Add("operation", by, prior.ToJsonString(), product.Reference);
-        const string reconciliation = "The earlier attempt ended without sending anything.";
-        prior["status"] = "canceled";
-        prior["reconciliation"] = reconciliation;
-        RecordEnvelope canceled = fixture.Estate.Add("operation", by, prior.ToJsonString(), product.Reference, supersedes: ordinary.Id);
+        (RecordEnvelope ordinary, RecordEnvelope canceled) = CancelOrdinaryAttempt(fixture);
 
-        ChangeResponse held = service.ChangesPush(push with { Reconciliation = reconciliation });
+        ChangeResponse held = service.ChangesPush(push with { Reconciliation = ReconciledNonDispatch });
         RecordWritten first = Assert.IsType<RecordWritten>(held.Operation);
         Assert.NotEqual(canceled.Id, first.Id);
         RecordEnvelope firstRequest = RequestFor(first);
@@ -333,6 +351,25 @@ public sealed class HeldPushReplacementTests
         Assert.Equal(0, fixture.Adapter.Preparations);
         Assert.Equal(0, fixture.Adapter.Pushes);
 
+        // A restored history may retain the signed records while missing the original runtime's receipt.
+        // Even a second-generation successor then stays visible for reconciliation, without preview or cancellation.
+        LoseCancellationReceipt(service, canceled);
+        using var restored = EstateService.Open(service.Root);
+        restored.Providers = service.Providers;
+        using var restoredLocal = restored.ForLocalSocketRequest();
+        using var restoredDevice = restored.ForDeviceRequest(signer.Device, signer.PublicKey);
+        OperatorHeldItem unverified = Assert.Single(restored.OperatorActItems(by, heldCommands: true).Held,
+            item => item.Subject.Id == secondRequest.Id);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, unverified.Hold);
+        Assert.Contains("cancellation could not be verified", unverified.Reason, StringComparison.Ordinal);
+        Assert.Null((await restored.OperatorHeldReviewAsync(by, secondRequest.Id, TestContext.Current.CancellationToken)).ExactReview);
+        ChangeResponse blocked = restored.ChangesObserve(new(second.Id, by, "The earlier cancellation is missing its receipt."));
+        Assert.Equal("uncertain", blocked.Status);
+        Assert.False(blocked.Ok);
+        Assert.Contains("cancellation could not be verified", blocked.Message, StringComparison.Ordinal);
+        Assert.Equal(second.Id, restored.ChangesPush(push).Operation?.Id);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+
         RecordEnvelope RequestFor(RecordWritten operation) => Assert.Single(service.Session.Load().Current("operator-request"),
             request => request.Subject?.Id == operation.Id);
 
@@ -342,6 +379,57 @@ public sealed class HeldPushReplacementTests
             using var device = service.ForDeviceRequest(signer.Device, signer.PublicKey);
             return Assert.IsType<OperatorHeldReview>((await service.OperatorHeldReviewAsync(by, request.Id, TestContext.Current.CancellationToken)).ExactReview);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewHoldDoesNotFollowAnUnverifiedCancellation(bool changedHead)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        EstateService service = fixture.Service;
+        (RecordEnvelope ordinary, RecordEnvelope canceled) = CancelOrdinaryAttempt(fixture);
+        LoseCancellationReceipt(service, canceled);
+        ChangeResponse refused = service.ChangesPush(fixture.Push with
+        {
+            Head = changedHead ? Merged : fixture.Push.Head,
+            Reconciliation = ReconciledNonDispatch,
+        });
+        Assert.Equal("uncertain", refused.Status);
+        Assert.Equal(canceled.Id, refused.Operation?.Id);
+        Assert.Contains("cancellation could not be verified", refused.Message, StringComparison.Ordinal);
+        Assert.Single(service.Session.Load().OfType("operation"), operation => operation.Supersedes is null);
+        Assert.Equal(ordinary.Reference, service.Session.Load().ById[ordinary.Id].Reference);
+        Assert.Equal(0, fixture.Adapter.Inspections);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    private const string ReconciledNonDispatch = "The earlier attempt ended without sending anything.";
+
+    private static (RecordEnvelope Ordinary, RecordEnvelope Canceled) CancelOrdinaryAttempt(Fixture fixture)
+    {
+        EstateService service = fixture.Service;
+        string by = fixture.Estate.OperatorId;
+        fixture.Estate.AdmitFileSigner();
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        fixture.Adapter.BeforePrepare = () => throw new ProviderRefusedException("The fixture stopped before the provider handoff.");
+        ChangeResponse failed;
+        try { failed = service.ExerciseCheckedPush(fixture.Push); }
+        finally { fixture.Adapter.BeforePrepare = null; }
+        Assert.Equal("known-failure", failed.Status);
+        RecordEnvelope ordinary = Assert.Single(service.Session.Load().OfType("operation"), operation => operation.Supersedes is null);
+        ChangeResponse canceled = service.ChangesObserve(new(ordinary.Id, by, ReconciledNonDispatch));
+        Assert.True(canceled.Ok, canceled.Message);
+        RecordEnvelope cancellation = service.Session.Load().ById[Assert.IsType<RecordWritten>(canceled.Operation).Id];
+        Assert.NotNull(ExposureWriteReceipts.Read(service.Session.Home, service.Session.Manifest.Estate, cancellation));
+        return (ordinary, cancellation);
+    }
+
+    private static void LoseCancellationReceipt(EstateService runtime, RecordEnvelope cancellation)
+    {
+        string path = Assert.IsType<string>(ExposureReceiptFiles.PathFor(runtime.Session.Home, runtime.Session.Manifest.Estate, cancellation));
+        Assert.True(File.Exists(path));
+        File.Delete(path);
     }
 
     [Fact]

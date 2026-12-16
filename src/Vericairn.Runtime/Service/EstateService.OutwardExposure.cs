@@ -54,7 +54,13 @@ public sealed partial class EstateService
         if (preparation is not null)
         {
             new OutwardEffectInputs { Records = preparation.Records }.Charge(model, origins, exposure, !runAdmission.PublicEstate(model), bound: null);
-            IReadOnlyList<EffectReviewObservation> current = preparation.Observe?.Invoke(new(model, origins)) ?? [];
+            IReadOnlyList<EffectReviewObservation> current;
+            try { current = preparation.Observe?.Invoke(new(model, origins)).ToArray() ?? []; }
+            catch (Exception)
+            {
+                // A failed pack read, including a deferred enumeration, leaves a bounded fact in the signed hold.
+                current = EffectReviewExposure.UnavailableObservations();
+            }
             foreach (EffectReviewObservation observation in preparation.Observations.Concat(current))
             {
                 string name = EffectReviewText.Bounded(observation.Name);

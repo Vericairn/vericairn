@@ -10,6 +10,7 @@ using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -146,7 +147,7 @@ public sealed partial class EffectReviewTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ACompetingRuntimeInvalidatesTheJudgmentBeforeItCanBeStored(bool interruptPreparation)
+    public void ACompetingRuntimeInvalidatesTheJudgmentBeforeItCanBeStored(bool interruptReplacement)
     {
         using var estate = new TestEstate(3);
         using var author = EstateService.Open(estate.Root);
@@ -164,10 +165,17 @@ public sealed partial class EffectReviewTests
             replacement.KeyStores = author.KeyStores;
             author.RenderedCutReview = (_, _) =>
             {
-                if (interruptPreparation)
+                if (interruptReplacement)
                 {
-                    pack.BeforePrepare = () => throw new IOException("Preparation was interrupted after invalidation.");
-                    Assert.Throws<IOException>(() => HoldBook(replacement, by, pack.Action, edition, stop));
+                    replacement.BeforeValidatingRecords = records =>
+                    {
+                        if (records.Any(record => record.Envelope.Type == "operation" && record.Envelope.Supersedes is null))
+                            throw new IOException("The replacement write was interrupted after invalidation.");
+                    };
+                    var interrupted = HoldBook(replacement, by, pack.Action, edition, stop);
+                    Assert.Null(interrupted.Operation);
+                    Assert.Equal("refused", interrupted.Problem.Code);
+                    Assert.True(EffectReviewPolicy.ApprovalInvalidated(replacement.Session.Load().Latest(stop)));
                 }
                 else
                 {
@@ -180,7 +188,7 @@ public sealed partial class EffectReviewTests
 
             WriteOutcome judgment = author.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash));
             Assert.Null(judgment.Written);
-            Assert.Contains(interruptPreparation ? "invalidated" : "replaced", judgment.Problem?.Message, StringComparison.Ordinal);
+            Assert.Contains(interruptReplacement ? "invalidated" : "replaced", judgment.Problem?.Message, StringComparison.Ordinal);
             Assert.DoesNotContain(author.Session.Load().OfType("operator-request-close"), close => close.Subject == request.Reference);
         }
         finally

@@ -32,9 +32,17 @@ internal sealed class OperatorFetchCommand : Command
         SetAction(parse => context.WithApi(parse.GetValue(context.EstateOption)!, api =>
         {
             bool json = parse.GetValue(context.JsonOption);
-            RecordResponse? response = api.Record(parse.GetValue(id)!);
-            if (response?.Type == "operation")
-                return WriteHeldGuide(response.Id, response.Hash, ExposureItem(api.Status().Json, response.Id, response.Hash));
+            string requestedId = parse.GetValue(id)!;
+            RecordResponse? response = api.Record(requestedId);
+            if (response is null || response.Type == "operation")
+            {
+                JsonElement hold = ExposureItem(api.Status().Json, requestedId, response?.Hash);
+                if (hold.ValueKind == JsonValueKind.Object && hold.TryGetProperty("operation", out JsonElement operationPin)
+                    && Text(operationPin, "hash") is { } hash)
+                    return WriteHeldGuide(requestedId, hash, hold);
+                if (response is not null)
+                    return Refuse("The exact operation has no current held guide. Nothing was written.");
+            }
             if (response is null || response.Type != "operator-request")
                 return Refuse("No operator request or held operation has that ID. Nothing was written.");
             var findings = new FindingList();
@@ -159,11 +167,21 @@ internal sealed class OperatorFetchCommand : Command
                 && Text(item, "revision") == id && Text(item, "hash") == hash)
             : default;
 
-    private static JsonElement ExposureItem(JsonElement status, string id, string hash) =>
-        status.ValueKind == JsonValueKind.Object && status.TryGetProperty("exposureStops", out JsonElement stops) && stops.ValueKind == JsonValueKind.Array
-            ? stops.EnumerateArray().FirstOrDefault(stop => stop.ValueKind == JsonValueKind.Object
-                && stop.TryGetProperty("operation", out JsonElement operation) && Text(operation, "id") == id && Text(operation, "hash") == hash)
-            : default;
+    private static JsonElement ExposureItem(JsonElement status, string id, string? hash)
+    {
+        if (status.ValueKind != JsonValueKind.Object || !status.TryGetProperty("exposureStops", out JsonElement stops)
+            || stops.ValueKind != JsonValueKind.Array)
+            return default;
+
+        IEnumerable<JsonElement> held = stops.EnumerateArray().Where(stop => stop.ValueKind == JsonValueKind.Object
+            && stop.TryGetProperty("operation", out JsonElement operation) && Text(operation, "id") == id);
+        if (hash is not null)
+            return held.FirstOrDefault(stop => Text(stop.GetProperty("operation"), "hash") == hash);
+
+        // A conflicted identifier can name more than one authentic operation. An ID alone cannot choose its guide.
+        JsonElement[] possible = [.. held.Take(2)];
+        return possible is [{ } exact] ? exact : default;
+    }
 
     private static string? Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out JsonElement value)

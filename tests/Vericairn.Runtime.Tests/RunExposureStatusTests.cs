@@ -224,7 +224,7 @@ public sealed class RunExposureStatusTests
         EstateModel model = run.Estate.Load();
         Assert.True(model.IsUnreadable(original.Id));
         Assert.Equal(2, model.Findings.Count(finding => finding.Code == "record.duplicate-id"));
-        AssertUnreadableStop(run, operation, request);
+        AssertUnreadableStop(run, operation);
 
         if (revision is not null) File.Delete(Path.Combine(run.Estate.Root, revision.ExpectedPath));
         File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
@@ -249,7 +249,7 @@ public sealed class RunExposureStatusTests
         AssertStop(run, null, operation.Id);
 
         RecordEnvelope copy = WriteDuplicate(run, operation, PolicyFixture.Body(operation));
-        AssertUnreadableStop(run, operation, request);
+        AssertUnreadableStop(run, operation);
 
         File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
         AssertValid(run);
@@ -262,7 +262,7 @@ public sealed class RunExposureStatusTests
         return run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Supersedes, id: original.Id);
     }
 
-    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation, RecordEnvelope request)
+    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation)
     {
         StatusResponse response = run.Service.Status();
         JsonElement row = Assert.Single(response.Json.GetProperty("exposureStops").EnumerateArray());
@@ -272,7 +272,7 @@ public sealed class RunExposureStatusTests
         foreach (ExposureStopRow stop in new[] { status, listed })
         {
             Assert.Equal(new AttentionReference(operation.Type, operation.Id, operation.ComputedHash), stop.Operation);
-            Assert.Equal(new AttentionReference(request.Type, request.Id, request.ComputedHash), stop.Request);
+            Assert.Null(stop.Request);
             Assert.Contains("duplicate identifiers", stop.Reason, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("Outward effect", stop.Action);
             Assert.Equal(JsonValueKind.Null, stop.Exposure.ValueKind);

@@ -101,6 +101,33 @@ public sealed class OperatorFetchCommandTests
         Assert.Equal(0, fixture.Pushes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnreadableHeldOperationCanBeFetchedWithoutRequestCustody(bool requestPending)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: requestPending, preparationUnavailable: true);
+        fixture.DuplicateOperation();
+        string[] ids = requestPending ? [fixture.Operation.Id] : [fixture.Operation.Id, fixture.Request.Id];
+
+        foreach (string id in ids)
+        {
+            string folder = Path.Combine(fixture.Service.Root, "contested-guide-" + id);
+            CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+                ["--estate", fixture.Service.Root, "operator", "fetch", id, "--to", folder, "--json"]);
+
+            Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+            Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+            string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+            Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+            Assert.Contains("exact outgoing", guide, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Reconcile", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("--cancel", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("--review-request", guide, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, fixture.Pushes);
+    }
+
     [Fact]
     public void FetchShowsTheActiveHoldAfterDismissalAndReportsItsCorruptCustody()
     {

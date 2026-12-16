@@ -1476,7 +1476,6 @@ public sealed class ChangesFlowTests
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
-        internal Action? BeforeHandoff { get; set; }
         internal bool Uncertain { get; set; }
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
@@ -1496,16 +1495,6 @@ public sealed class ChangesFlowTests
         {
             Assert.Equal(Worktree, worktree);
             Push(directory, remote, plan, scan, recorded);
-        }
-
-        public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
-            string? worktree, bool requireTargetFence, Action dispatch)
-        {
-            BeforeHandoff?.Invoke();
-            if (requireTargetFence && (plan.TargetHead != TargetHead || plan.RemoteHead != PreparedRemoteHead))
-                throw new PushPreparationChangedException("The remote expectation changed at the last preparation.");
-            dispatch();
-            Push(directory, remote, plan, scan, recorded, worktree);
         }
 
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
@@ -1576,10 +1565,23 @@ public sealed class ChangesFlowTests
         internal string? MergedHead { get; private set; }
         internal string? ObservedTarget { get; private set; }
         public string Provider => Memory.Provider;
-        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        internal Action? BeforeDescriptor { get; set; }
+        public ProviderDescriptor Descriptor
+        {
+            get
+            {
+                BeforeDescriptor?.Invoke();
+                return Memory.Descriptor;
+            }
+        }
         // A remote, when set, takes the place of the memory provider's address, such as a bare repository on this machine.
         internal string? Remote { get; set; }
-        public string PushRemote(string destination) => Remote ?? Memory.PushRemote(destination);
+        internal Action? BeforeEndpoint { get; set; }
+        public string PushRemote(string destination)
+        {
+            BeforeEndpoint?.Invoke();
+            return Remote ?? Memory.PushRemote(destination);
+        }
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

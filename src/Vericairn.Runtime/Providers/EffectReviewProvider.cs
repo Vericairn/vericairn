@@ -169,6 +169,12 @@ public sealed record EffectReviewExposure(IReadOnlyList<RecordReference> Records
 {
     /// <summary>Additional observations derived against the estate snapshot that will record the held intent.</summary>
     public Func<EffectReviewEvidenceContext, IReadOnlyList<EffectReviewObservation>>? Observe { get; init; }
+
+    internal static IReadOnlyList<EffectReviewObservation> UnavailableObservations() =>
+    [
+        new(EffectReviewExposureKind.Holds, "unavailable carried exposure evidence", "effect preparation", EffectReviewExposureState.Unknown),
+        new(EffectReviewExposureKind.Reads, "unavailable carried exposure evidence", "effect preparation", EffectReviewExposureState.Unknown),
+    ];
 }
 
 /// <summary>The verified estate used to charge the prepared effect's carried material.</summary>

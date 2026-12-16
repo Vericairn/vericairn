@@ -31,6 +31,7 @@ public sealed partial class EffectReviewTests
     [InlineData("RenderOutgoing")]
     [InlineData("StoreOpening")]
     [InlineData("ReadOpening")]
+    [InlineData("ResolveDestination")]
     public void RuntimeDoesNotOwnSoftwareReviewAndCompatibilityContracts(string member)
     {
         var interfaces = typeof(ProviderRegistry).Assembly.GetTypes().Where(type => type.IsInterface);
@@ -44,6 +45,25 @@ public sealed partial class EffectReviewTests
         Assert.DoesNotContain(interfaces.SelectMany(type => type.GetMethods()), method =>
             method.GetParameters().Select(parameter => parameter.Name).TakeLast(3)
                 .SequenceEqual(["branch", "targetHead", "remoteHead"]));
+    }
+
+    [Fact]
+    public void TheExistingCheckedAdapterFacadeAddsNoSoftwareTransportShape()
+    {
+        var runtime = typeof(ProviderRegistry).Assembly;
+        string[] softwareTerms = ["push", "git", "targetRef", "refFence", "refspec", "refName", "pullRequest", "worktree", "branch"];
+        Assert.DoesNotContain(runtime.GetTypes(), type => type.IsSubclassOf(typeof(Exception)) && SoftwareShape(type.Name));
+        var checkedAdapter = runtime.GetType("Vericairn.Runtime.Providers.IPushAdapter", throwOnError: true)!;
+        Assert.Equal([4, 5, 6], checkedAdapter.GetMethods().Where(method => method.Name == "Push")
+            .Select(method => method.GetParameters().Length).Order().ToArray());
+        var contracts = runtime.GetExportedTypes().Where(type => type.Namespace == typeof(ProviderRegistry).Namespace
+            && type.Name.Contains("Effect", StringComparison.Ordinal));
+        Assert.DoesNotContain(contracts.SelectMany(type => type.GetMethods()), method =>
+            SoftwareShape(method.Name) || SoftwareShape(method.ReturnType.ToString())
+            || method.GetParameters().Any(parameter => SoftwareShape(parameter.Name) || SoftwareShape(parameter.ParameterType.ToString())));
+
+        bool SoftwareShape(string? name) =>
+            name is not null && softwareTerms.Any(word => name.Contains(word, StringComparison.OrdinalIgnoreCase));
     }
 
     [Theory]

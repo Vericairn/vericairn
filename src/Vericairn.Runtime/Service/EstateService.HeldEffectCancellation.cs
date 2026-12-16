@@ -4,8 +4,8 @@
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
-using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -31,18 +31,39 @@ public sealed partial class EstateService
             return (null, "Resolve the estate's record errors before canceling the held effect.");
 
         const string wait = "Use the addressed operator's admitted signing session to cancel the held effect, or leave it waiting.";
-        if (session.IsReadOnly || McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
-            || !model.HasRole(by, Roles.Operator) || !GoalRules.IsPerson(model, by)
-            || requestDevice.Value is not { Closed: false } request
-            || Standing(model, request.Device) is not { Admission: "admitted" } standing || standing.Principal != by
-            || standing.Profiles.Contains("token", StringComparer.Ordinal) || RequestDeviceRefusal(model) is not null)
+        RequestDeviceScope? request = requestDevice.Value is { Closed: false } device ? device : null;
+        if (McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null || ActorRefusal(model, by) is not null
+            || session.IsReadOnly && PresenceProfile != EmbeddedProfile
+            || (request is null ? PresenceProfile is not (EmbeddedProfile or LocalSocketProfile)
+                : Standing(model, request.Device) is not { Admission: "admitted" } standing || standing.Principal != by
+                    || standing.Profiles.Contains("token", StringComparer.Ordinal) || RequestDeviceRefusal(model) is not null))
             return (null, wait);
 
         // Authentication and local authoring can use different devices. Verify the prospective signer without asking it to sign.
-        string? signer = request.Signing is not null ? request.Device : HeldSigner(new RecordDraft("operation", by, default), model).Device;
+        string? signer = request?.Signing is not null ? request.Device : LocalHeldEffectSigner(model, by);
         if (signer is null) return (null, wait);
-        return runAdmission.Origins(model).AtWrite(by, [request.Device, signer]).Count == 0
+        string[] devices = request is null ? [signer] : [request.Device, signer];
+        return runAdmission.Origins(model).AtWrite(by, devices).Count == 0
             ? (command, null)
             : (null, "Reconcile the open reading run before canceling the held effect from this signing session.");
+    }
+
+    private string? LocalHeldEffectSigner(EstateModel model, string by)
+    {
+        // Match the normal local writer's device selection and check its current key without prompting or signing.
+        try
+        {
+            if (ResolveSigner(model, new RecordDraft("operation", by, default), out IRecordSigner? candidate) is not null
+                || candidate is not StoreSigner signer || Standing(model, signer.DeviceId) is not { Admission: "admitted" } standing
+                || standing.Principal != by || signer.Store.PublicKey(signer.KeyId) is not { } key
+                || RecordSigning.EncodePublicKey(key) != standing.PublicKey)
+                return null;
+            return signer.DeviceId;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Security.Cryptography.CryptographicException)
+        {
+            return null;
+        }
     }
 }

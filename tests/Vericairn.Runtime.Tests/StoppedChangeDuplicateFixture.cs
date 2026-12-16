@@ -11,6 +11,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -60,7 +61,8 @@ public sealed class StoppedChangeFixture : IDisposable
     public ChangesObserveRequest Resume { get; }
     public int Pushes => fixture.Adapter.Pushes;
 
-    public WritePresenceSigner DesktopSigner() => new(fixture.Estate, Service, "desktop", charterPresence: null);
+    public WritePresenceSigner DesktopSigner(EstateService? service = null) =>
+        new(fixture.Estate, service ?? Service, "desktop", charterPresence: null);
 
     internal RecordEnvelope Replace(EstateService? author = null)
     {
@@ -113,6 +115,8 @@ public sealed class StoppedChangeFixture : IDisposable
             Service.RenderedCutReview = previous;
         }
     }
+
+    public RecordEnvelope DuplicateOperation() => ExposureStopFixture.ImportDuplicate(fixture.Estate, Operation);
 
     internal RecordEnvelope ImportCancellationWithoutReceipt()
     {

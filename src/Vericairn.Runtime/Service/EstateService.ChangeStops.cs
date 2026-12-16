@@ -258,7 +258,7 @@ public sealed partial class EstateService
         return status is "not-started" or "dispatched" or "uncertain"
             || status != "observed-success" && EstateModel.BodyString(root, "action") is { } action
             && Providers.EffectHold(action)?.RequiresHold(root.Body) == true
-            && EffectStopIdentity.MayHaveDispatched(model, revision);
+            && AttemptSettlementProblem(model, root, revision) is not null;
     }
 
     private RecordEnvelope? UnresolvedChange(EstateModel model, ChangeConfiguration configuration, string action,

@@ -50,6 +50,13 @@ public static class ExposureStopFixture
         };
     }
 
+    public static RecordEnvelope ImportDuplicate(TestEstate estate, RecordEnvelope operation)
+    {
+        estate.SetClock(operation.AtTime.AddMonths(1));
+        return estate.Add(operation.Type, operation.By, operation.Body.GetRawText(),
+            operation.Subject, operation.Supersedes, id: operation.Id);
+    }
+
     public static RecordEnvelope ImportCancellation(TestEstate estate, RecordEnvelope operation, IRecordSigner signer)
     {
         JsonObject body = JsonNode.Parse(operation.Body.GetRawText())!.AsObject();

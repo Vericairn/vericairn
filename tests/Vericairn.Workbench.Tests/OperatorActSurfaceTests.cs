@@ -119,6 +119,51 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableSignedHoldRemainsVisibleWithReconciliationGuidance(bool requestPending)
+    {
+        using var estate = new TestEstate(3);
+        estate.AdmitFileSigner();
+        using var runtime = new ServiceConnection(estate.Root);
+        EstateService service = runtime.Service!;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview();
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        if (requestPending)
+            service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operator-request"))
+                    throw new IOException("The request write was interrupted.");
+            };
+
+        RecordEnvelope operation;
+        try
+        {
+            operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+                new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        }
+        finally { service.BeforeValidatingRecords = null; }
+        Assert.Equal(requestPending ? 0 : 1, service.Session.Load().OfType("operator-request").Count());
+        ExposureStopFixture.ImportDuplicate(estate, operation);
+
+        var act = new OperatorActDocument(() => runtime.Api, () => estate.OperatorId, _ => null);
+
+        await act.RefreshAsync(TestContext.Current.CancellationToken);
+
+        OperatorEffectStopRow held = Assert.Single(act.EffectStops);
+        Assert.Equal(new OperatorClosePin(operation.Id, operation.ComputedHash), held.Item.Subject);
+        Assert.Contains("holds manuscript is present", held.Label, StringComparison.Ordinal);
+        Assert.Contains("Reconcile", held.Label, StringComparison.Ordinal);
+        Assert.Null(held.Item.CompleteReviewCommand);
+        Assert.False(held.CanOpen);
+        Assert.Empty(act.Rows);
+        Assert.False(act.CanSign);
+        Assert.Equal(0, pack.Reads);
+    }
+
     [Fact]
     public async Task ContestedRuntimeSuccessorsRemainVisibleWithoutAnExactReviewOrReadyItems()
     {

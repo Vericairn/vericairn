@@ -71,14 +71,13 @@ public sealed partial class EstateService
     private IReadOnlyList<OperatorRequests.PendingEffect> PendingEffectDispositions(EstateModel model, string? to) =>
         McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
             ? []
-            : [.. PendingHeldEffects(model, to)
-                .Where(held => model.ById.TryGetValue(held.Subject.Id, out RecordEnvelope? operation) && operation.ComputedHash == held.Subject.Hash)
-                .Select(held => new OperatorRequests.PendingEffect(model.ById[held.Subject.Id],
-                    to ?? OutwardRequestOperator(model), new(held.Reason, held.Clears)
+            : [.. PendingHeldEffectRows(model, to)
+                .Select(row => new OperatorRequests.PendingEffect(row.Operation,
+                    to ?? OutwardRequestOperator(model), new(row.Item.Reason, row.Item.Clears)
                     {
-                        State = held.Availability == "request-pending" ? "request-pending" : "held",
-                        NextStepKind = held.NextStepKind,
-                        Availability = held.Availability,
+                        State = row.Item.Availability == "request-pending" ? "request-pending" : "held",
+                        NextStepKind = row.Item.NextStepKind,
+                        Availability = row.Item.Availability,
                     }))];
 
     /// <inheritdoc />

@@ -52,6 +52,53 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableSignedHoldRemainsVisibleWithReconciliationGuidance(bool requestPending)
+    {
+        using var estate = new TestEstate(3);
+        estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview();
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        if (requestPending)
+            service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operator-request"))
+                    throw new IOException("The request write was interrupted.");
+            };
+
+        RecordEnvelope operation;
+        try
+        {
+            operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+                new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        }
+        finally { service.BeforeValidatingRecords = null; }
+        Assert.Equal(requestPending ? 0 : 1, service.Session.Load().OfType("operator-request").Count());
+        ExposureStopFixture.ImportDuplicate(estate, operation);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+
+            var card = Assert.Single(model.ExposureStops);
+            Assert.Contains(operation.ComputedHash, card.Detail, StringComparison.Ordinal);
+            Assert.Contains("holds manuscript is present", card.Detail, StringComparison.Ordinal);
+            Assert.Contains("Reconcile", card.Detail, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.Detail, StringComparison.Ordinal);
+            Assert.Equal("guidance", card.NextStepKind);
+            Assert.Empty(model.ActChoices);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
     [Fact]
     public async Task ContestedRuntimeSuccessorsKeepTheirOperationCardWithoutReadyChoices()
     {

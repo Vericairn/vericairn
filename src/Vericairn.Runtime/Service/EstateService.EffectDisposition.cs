@@ -52,21 +52,35 @@ public sealed partial class EstateService
         if (revisions.Any(revision => !EffectStopIdentity.Verified(model, revision)))
             return disposition with { State = EffectState.UnverifiedLineage };
 
+        // A successor can be structurally linked to a predecessor without proof of its outcome.
+        // Keep that successor visible but reserved until the runtime can verify the original provider identity.
+        IReadOnlyList<string> ownChain = model.Chain(current);
+        if (revisions.Any(revision => !ownChain.Contains(revision.Id) && EffectStopIdentity.HasDispatchEvidence(revision)))
+            return disposition with { State = EffectState.PossibleDispatch };
+        foreach (RecordEnvelope predecessor in revisions.Where(revision => revision.Supersedes is null && revision.Id != operation.Id))
+        {
+            if (PredecessorSettlementProblem(model, predecessor, model.Latest(predecessor)) is { } problem)
+                return disposition with { State = problem };
+        }
+
         string? status = EstateModel.BodyString(current, "status");
         // The exact review requirement governs approval. The render-only policy governs dispatch and settlement.
         if (status == "observed-success" && !RenderOnlyEffect(operation))
             return disposition with
             {
-                State = !ReviewedEffectLifecycle(operation) || VerifiedEffectSettlement(model, operation, current)
+                State = HasExactEffectWriteReceipt(operation, current)
+                    && (!ReviewedEffectLifecycle(operation) || VerifiedEffectSettlement(model, operation, current))
                     ? EffectState.Settled : EffectState.UnverifiedSettlement,
             };
         if (revisions.Any(EffectStopIdentity.HasDispatchEvidence)) return disposition with { State = EffectState.PossibleDispatch };
         if (status == "canceled")
             return disposition with
             {
-                State = model.VerifyStoppedChangeCancellation?.Invoke(current) == true
+                State = ObservedEffectCancellation(model, current)
                     ? EffectState.Canceled : EffectState.UnverifiedCancellation,
             };
+        if (status == "known-failure" && !VerifiedEffectFailure(model, operation, current))
+            return disposition with { State = EffectState.UnverifiedSettlement };
 
         RecordEnvelope latest = LatestEffectStop(model, operation);
         if (latest.Reference != operation.Reference) return disposition with { State = EffectState.Superseded, Stop = latest };
@@ -74,6 +88,19 @@ public sealed partial class EstateService
         if (HasEffectInvalidationMarker(operation)) return disposition with { State = EffectState.PreparationInterrupted };
         return status is "not-started" or "known-failure" ? disposition : disposition with { State = EffectState.UnverifiedLineage };
     }
+
+    private EffectState? PredecessorSettlementProblem(EstateModel model, RecordEnvelope predecessor, RecordEnvelope settlement) =>
+        EstateModel.BodyString(settlement, "status") switch
+        {
+            "known-failure" when VerifiedEffectFailure(model, predecessor, settlement) => null,
+            "canceled" when ObservedPredecessorCancellation(model, predecessor, settlement) => null,
+            "canceled" => EffectState.UnverifiedCancellation,
+            _ => EffectState.UnverifiedSettlement,
+        };
+
+    private EffectState? AttemptSettlementProblem(EstateModel model, RecordEnvelope root, RecordEnvelope settlement) =>
+        EffectStopIdentity.MayHaveDispatched(model, settlement) ? EffectState.PossibleDispatch
+            : PredecessorSettlementProblem(model, root, settlement);
 
     internal bool CurrentUndispatchedEffect(EstateModel model, RecordEnvelope operation) =>
         DispositionOf(model, operation).State == EffectState.Active;

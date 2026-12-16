@@ -55,14 +55,16 @@ internal static class EffectStopIdentity
         target[EffectReviewPolicy.PredecessorHashField] = predecessor.ComputedHash;
     }
 
-    internal static bool CanFollowSettlement(EstateModel model, RecordEnvelope settlement, RecordReference? subject, JsonObject intent)
+    internal static bool CanFollowSettlement(EstateModel model, RecordEnvelope settlement, RecordReference? subject,
+        JsonObject intent, Func<RecordEnvelope, bool> verifySettlement)
     {
         if (!IsCurrentSettlement(model, settlement) || MayHaveDispatched(model, settlement)) return false;
         RecordEnvelope root = model.ById[model.Chain(settlement)[0]];
-        return model.Counts(root) && !OutwardExposure.IsStop(root) && SameSubject(root.Subject, subject)
+        return Verified(model, settlement) && Verified(model, root) && !OutwardExposure.IsStop(root) && SameSubject(root.Subject, subject)
             && EstateModel.BodyString(root, "identity") == intent["identity"]!.GetValue<string>()
             && EstateModel.BodyString(root, "action") == intent["action"]!.GetValue<string>()
-            && EstateModel.BodyString(root, "provider") == intent["provider"]!.GetValue<string>();
+            && EstateModel.BodyString(root, "provider") == intent["provider"]!.GetValue<string>()
+            && verifySettlement(root);
     }
 
     private static bool IsCurrentSettlement(EstateModel model, RecordEnvelope settlement) =>
@@ -72,7 +74,7 @@ internal static class EffectStopIdentity
         && EstateModel.BodyString(recorded, "status") is "known-failure" or "canceled";
 
     // Historical operation subjects can omit the hash. The settlement itself is always pinned by its signed hash.
-    private static bool SameSubject(RecordReference? left, RecordReference? right) =>
+    internal static bool SameSubject(RecordReference? left, RecordReference? right) =>
         left?.Type == right?.Type && left?.Id == right?.Id
         && (left?.Hash is null || right?.Hash is null || left.Hash == right.Hash);
 
@@ -165,6 +167,8 @@ internal static class EffectStopIdentity
         }
     }
 
+    // A valid link describes the recorded predecessor. Disposition verifies its outcome separately
+    // so a successor over an unproved settlement can still be located and shown for reconciliation.
     internal static bool HasValidLineage(EstateModel model, RecordEnvelope stopped, Func<RecordEnvelope, string?>? legacyBase = null)
     {
         var visited = new HashSet<string>(StringComparer.Ordinal);

@@ -27,6 +27,8 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
     private const string PreparationUnavailable = "The exact outgoing material could not be rendered during preparation.";
     private const string InspectionUnavailable = "The push adapter could not inspect the exact outgoing material. "
         + "Check the adapter and registered checkout before preparing the held push again.";
+    private const string EndpointUnavailable = "The host could not resolve the declared receiving repository. "
+        + "Check the repository declaration and provider availability, then prepare the held push again.";
 
     private sealed record Inspection(IPushAdapter Adapter, PushReviewInspector Read);
     private volatile Inspection? inspection;
@@ -91,7 +93,13 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         try
         {
             string directory = service.ChangeClone(configuration);
-            string destination = configuration.Provider.PushRemote(configuration.Destination);
+            string destination;
+            try { destination = configuration.Provider.PushRemote(configuration.Destination); }
+            catch (Exception)
+            {
+                // Endpoint lookup belongs to the read-only preparation, including failures in a third-party host.
+                return new(null, EndpointUnavailable);
+            }
             var bases = PushCoverage.Covering(service.Session.Load(), configuration.Repository.Id,
                 configuration.Destination, request.Branch, configuration.Target);
             EffectReviewPreparation prepared = PrepareOutgoing(home, estate, installed.Adapter, installed.Read, directory, destination,
@@ -105,12 +113,12 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             }
             catch (Exception)
             {
-                // The pack supplements the exact payload with read-only provider observations during preparation.
-                return new(null, InspectionUnavailable);
+                // The exact outgoing material remains available. Its supplemental exposure is unknown.
+                return prepared with { Exposure = new([], EffectReviewExposure.UnavailableObservations()) };
             }
         }
         catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? PreparationUnavailable); }
-        catch (Exception error) when (error is ProviderUncertainException or IOException or UnauthorizedAccessException)
+        catch (Exception)
         {
             return new(null, PreparationUnavailable);
         }
@@ -125,7 +133,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         string[] recorded = [.. bases.Select(item => item.Head)];
         try
         {
-            destination = adapter.ResolveDestination(endpoint);
+            destination = adapter is IEffectHandoffProvider<IPushAdapter> boundary ? boundary.ResolveEndpoint(endpoint) : endpoint;
             local = Path.IsPathFullyQualified(destination);
             if (destination.Any(c => char.IsControl(c) || char.IsSurrogate(c))
                 || !local && !HttpsDestination(destination))

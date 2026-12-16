@@ -86,6 +86,26 @@ public sealed partial class EffectReviewTests
         Assert.Empty(service.Session.Load().OfType("operator-request"));
     }
 
+    [Fact]
+    public void AThrowingPublicBookProducerStillRecordsItsHoldAndRequest()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var fixture = LoadPublicBookFixture();
+        const string localDiagnostic = "Publisher adapter diagnostic that stays local.";
+        IEffectReviewProvider pack = fixture.Create(true, () => throw new InvalidOperationException(localDiagnostic));
+        service.Providers.RegisterEffectHold(pack);
+
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(fixture.Hold(service, estate.OperatorId, pack,
+            estate.Estate.Reference, PaperbackText, null).Operation);
+
+        Assert.Equal("The Domain Pack could not prepare the exact effect material.", EffectReviewPolicy.PreparationRefusal(operation));
+        RecordEnvelope request = Assert.Single(service.Session.Load().Current("operator-request"), item => item.Subject == operation.Reference);
+        Assert.DoesNotContain(localDiagnostic, operation.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(localDiagnostic, request.Body.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -226,10 +246,15 @@ public sealed partial class EffectReviewTests
         using var replacing = EstateService.Open(estate.Root);
         var fixture = LoadPublicBookFixture();
         bool interrupted = false;
-        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, () =>
+        IEffectReviewProvider pack = InstallPublicBook(service, fixture.Create(false, null));
+        replacing.BeforeValidatingRecords = records =>
         {
-            if (interrupted) throw new IOException("The book preparation was interrupted.");
-        }));
+            if (records.Any(record => record.Envelope.Type == "operation" && record.Envelope.Supersedes is null))
+            {
+                interrupted = true;
+                throw new IOException("The book replacement write was interrupted after invalidation.");
+            }
+        };
         replacing.Providers = service.Providers;
         replacing.KeyStores = service.KeyStores;
         string by = estate.OperatorId;
@@ -238,17 +263,18 @@ public sealed partial class EffectReviewTests
         RecordEnvelope judgment = ApprovePublicBook(service, signer, by, stop);
         service.BeforeSigningRecord = () =>
         {
-            interrupted = true;
-            Assert.Throws<IOException>(() => fixture.Hold(replacing, by, pack, estate.Estate.Reference,
-                "The lighthouse stood at the edge of the cliff.", null, stop));
+            var replacement = fixture.Hold(replacing, by, pack, estate.Estate.Reference,
+                "The lighthouse stood at the edge of the cliff.", null, stop);
+            Assert.Null(replacement.Operation);
+            Assert.Equal("refused", replacement.Problem.Code);
         };
 
         WriteOutcome stale = fixture.Revise(service, by, stop, "dispatched", judgment);
 
         Assert.True(interrupted);
         Assert.Null(stale.Written);
-        Assert.Contains("verified exact approval", stale.Problem?.Message, StringComparison.Ordinal);
-        Assert.Equal(stop.Reference, service.Session.Load().Latest(stop).Reference);
+        Assert.Contains("changed before its outcome could be stored", stale.Problem?.Message, StringComparison.Ordinal);
+        Assert.True(EffectReviewPolicy.ApprovalInvalidated(service.Session.Load().Latest(stop)));
         Assert.Contains("invalidated", Assert.Single(service.OperatorActItems(by, heldCommands: true).Held).Reason, StringComparison.Ordinal);
     }
 

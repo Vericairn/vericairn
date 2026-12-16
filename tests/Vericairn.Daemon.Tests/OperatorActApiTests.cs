@@ -84,8 +84,8 @@ public sealed class OperatorActApiTests
             Assert.True(held.LocalPreviewAvailable);
             Assert.Contains(stop.Operation.Id, held.Reason, StringComparison.Ordinal);
             Assert.DoesNotContain("operator done", held.Clears, StringComparison.Ordinal);
-            Assert.Contains("admitted signing session", held.Clears, StringComparison.Ordinal);
-            Assert.DoesNotContain("--cancel", held.Clears, StringComparison.Ordinal);
+            Assert.Equal($"vericairn changes observe --operation {stop.Operation.Id} --by {by} --cancel <reason>", held.Clears);
+            Assert.Equal(0, signer.Signatures);
             Assert.Null(listed.ExactReview);
 
             OperatorActListResponse unsigned = await client.OperatorHeldReviewAsync(by, stop.Request.Id, token);
@@ -259,6 +259,7 @@ public sealed class OperatorActApiTests
             ClientRefusedException denied = await Assert.ThrowsAsync<ClientRefusedException>(
                 () => unsigned.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token));
             Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+            OperatorHeldItem unsignedItem = Assert.Single((await unsigned.OperatorActItemsAsync(by, heldCommands: true, token)).Held);
             OperatorActListResponse actionable = await signed.OperatorActItemsAsync(by, heldCommands: true, token);
             OperatorActListResponse displayed = await signed.OperatorActItemsAsync(by, token);
             OperatorHeldItem commandItem = Assert.Single(actionable.Held);
@@ -266,8 +267,10 @@ public sealed class OperatorActApiTests
             Assert.Equal(commandItem.Reason, displayItem.Reason);
             Assert.Null(displayItem.CompleteReviewCommand);
             Assert.Null(displayItem.LocalPreviewAvailable);
-            Assert.Equal(tooLarge ? $"vericairn operator act --review-request {stop.Request.Id} --device <device-id> --by {by}" : null,
-                commandItem.CompleteReviewCommand);
+            string export = $"vericairn operator act --review-request {stop.Request.Id} --device {signer.Device} --by {by}";
+            Assert.Equal(tooLarge ? export : null, commandItem.CompleteReviewCommand);
+            Assert.Equal(tooLarge ? export : null, unsignedItem.CompleteReviewCommand);
+            Assert.Equal(commandItem.Clears, unsignedItem.Clears);
             int listingSignatures = signer.Signatures;
             Assert.Equal(2, listingSignatures);
 
@@ -276,8 +279,7 @@ public sealed class OperatorActApiTests
             if (tooLarge)
             {
                 Assert.Contains("exceeds Workbench's preview limit", preview.Problem?.Message, StringComparison.Ordinal);
-                Assert.Contains($"vericairn operator act --review-request {stop.Request.Id} --device <device-id> --by {by}",
-                    preview.Problem?.Message, StringComparison.Ordinal);
+                Assert.Contains(export, preview.Problem?.Message, StringComparison.Ordinal);
             }
 
             OperatorActListResponse complete = await signed.OperatorHeldReviewAsync(by, stop.Request.Id, complete: true, token);

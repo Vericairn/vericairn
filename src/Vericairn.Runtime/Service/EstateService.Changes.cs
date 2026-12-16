@@ -25,7 +25,7 @@ public sealed partial class EstateService
     internal Action<string>? ChangeLog { get; set; }
 
     internal sealed record ChangeConfiguration(RecordEnvelope Product, RecordEnvelope Repository, IPullRequestProvider Provider,
-        string Destination, ProductChangeDeclaration Declaration)
+        string Destination, ProductChangeDeclaration Declaration, IReadOnlyList<string> ProviderLocations)
     {
         internal string Target => Declaration.Target;
         internal IReadOnlyList<string> Required => Declaration.RequiredChecks;
@@ -119,7 +119,7 @@ public sealed partial class EstateService
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
             }
 
-            string remote = ResolvePushRemote(adapter, claim.Configuration);
+            string remote = ResolveEffectEndpoint(adapter, claim.Configuration.Provider.PushRemote(claim.Configuration.Destination));
             // A regular retry keeps the scan basis FIX-154 requires.
             JsonObject target = claim.Body["target"]!.AsObject();
             string? kept = target["basis"]?.GetValue<string>();
@@ -141,8 +141,10 @@ public sealed partial class EstateService
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
             VerifyCheckout();
-            try { adapter.Push(directory, remote, plan, scan, recorded, request.Worktree, requireTargetFence: false, Dispatch); }
-            catch (PushPreparationChangedException error) { throw new ProviderRefusedException(error.Message, error); }
+            IPushAdapter transport = adapter;
+            if (adapter is IEffectHandoffProvider<IPushAdapter> boundary) transport = boundary.WithHandoff(Dispatch);
+            else Dispatch();
+            transport.Push(directory, remote, plan, scan, recorded, request.Worktree);
             if (!claim.EffectMayHaveStarted)
                 throw new ProviderRefusedException("The push adapter returned before the checked handoff.");
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
@@ -736,8 +738,8 @@ public sealed partial class EstateService
         return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
     }
 
-    private static string ResolvePushRemote(IPushAdapter adapter, ChangeConfiguration configuration) =>
-        adapter.ResolveDestination(configuration.Provider.PushRemote(configuration.Destination));
+    private static string ResolveEffectEndpoint<TAdapter>(TAdapter adapter, string endpoint) =>
+        adapter is IEffectHandoffProvider<TAdapter> boundary ? boundary.ResolveEndpoint(endpoint) : endpoint;
 
     private OutwardEffectInputs? ChangeCommitInputs(ChangeClaim claim, string branch, string? targetHead, string? remoteHead = null,
         OperatorCommit? operatorCommit = null)
@@ -881,7 +883,7 @@ public sealed partial class EstateService
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
                 string directory = ChangeClone(claim.Configuration);
                 string branch = claim.Body["target"]!["branch"]!.GetValue<string>();
-                string remote = ResolvePushRemote(adapter, claim.Configuration);
+                string remote = ResolveEffectEndpoint(adapter, claim.Configuration.Provider.PushRemote(claim.Configuration.Destination));
                 string? head = ObserveChange(claim, "push-head", observed =>
                 {
                     JsonObject facts = observed.Body["target"]!.AsObject();
@@ -1170,7 +1172,8 @@ public sealed partial class EstateService
     // The command that observes a recorded change, named to the client in case it stops waiting (FIX-204).
     private static string ObserveStep(ChangeClaim claim) => $"vericairn changes observe --operation {claim.Written.Id} --by {claim.By}";
 
-    private ChangeConfiguration ChangeConfigurationFor(EstateModel model, string product, string? key, bool currentDeclaration)
+    private ChangeConfiguration ChangeConfigurationFor(EstateModel model, string product, string? key, bool currentDeclaration,
+        ChangeConfiguration? admitted = null)
     {
         if (!Ulid.IsValid(product) || !model.ById.TryGetValue(product, out RecordEnvelope? record) || record.Type != "product"
             || currentDeclaration && !model.IsCurrent(record))
@@ -1185,17 +1188,21 @@ public sealed partial class EstateService
             || EstateModel.BodyString(resource, "kind") != "repository" || currentDeclaration && !model.IsCurrent(resource))
             throw new ProviderRefusedException("The declared repository resource is unavailable or superseded.");
         IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException("The declared pull-request provider is unavailable.");
+        if (admitted is not null && !ReferenceEquals(provider, admitted.Provider))
+            throw new ProviderRefusedException("The declared provider changed before the effect.");
+        IReadOnlyList<string> locations = admitted?.ProviderLocations ?? provider.Descriptor.ServedLocations.ToArray();
         JsonElement location = resource.Body.GetProperty("location");
-        string[] destinations = provider.Descriptor.ServedLocations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        string[] destinations = locations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         if (destinations.Length != 1) throw new ProviderRefusedException("The declared provider cannot identify exactly one destination from this repository resource.");
-        return new(record, resource, provider, destinations[0], declaration);
+        return new(record, resource, provider, destinations[0], declaration, locations);
     }
 
-    private ChangeConfiguration ChangeConfigurationForOperation(EstateModel model, RecordEnvelope operation)
+    private ChangeConfiguration ChangeConfigurationForOperation(EstateModel model, RecordEnvelope operation, ChangeConfiguration? admitted = null)
     {
         JsonElement target = operation.Body.GetProperty("target");
         string? key = ChangeText(target, "declaration");
-        ChangeConfiguration configuration = ChangeConfigurationFor(model, ChangeText(target, "product")!, key ?? ProductChanges.DefaultKey, currentDeclaration: false);
+        ChangeConfiguration configuration = ChangeConfigurationFor(model, ChangeText(target, "product")!, key ?? ProductChanges.DefaultKey,
+            currentDeclaration: false, admitted);
         if (configuration.Product.ComputedHash != ChangeText(target, "productHash")
             || configuration.Repository.ComputedHash != ChangeText(target, "repositoryHash")
             || configuration.Destination != ChangeText(target, "destination")
@@ -1204,10 +1211,11 @@ public sealed partial class EstateService
         return configuration;
     }
 
-    private void RequireCurrentChangeDeclaration(EstateModel model, ChangeConfiguration original)
+    private void RequireCurrentChangeDeclaration(EstateModel model, ChangeConfiguration original, bool keepAdmittedProvider = false)
     {
         RecordEnvelope currentProduct = model.Latest(original.Product);
-        ChangeConfiguration current = ChangeConfigurationFor(model, currentProduct.Id, original.Declaration.Key, currentDeclaration: true);
+        ChangeConfiguration current = ChangeConfigurationFor(model, currentProduct.Id, original.Declaration.Key, currentDeclaration: true,
+            keepAdmittedProvider ? original : null);
         if (current.Declaration.Hash != original.Declaration.Hash || current.Repository.Reference != original.Repository.Reference
             || current.Destination != original.Destination)
             throw new ProviderRefusedException("The repository declaration changed before the effect.");
@@ -1232,7 +1240,8 @@ public sealed partial class EstateService
 
     internal string ChangeClone(ChangeConfiguration configuration) =>
         RepositoryClones.Find(session.Manifest.Estate, configuration.Repository.Id)
-        ?? throw new ProviderRefusedException("No local clone is registered for the declared repository.");
+        ?? throw ProviderRefusedException.WithSharedReason("No local clone is registered for the declared repository. "
+            + "Register the clone, then prepare this held change again.");
 
     private static JsonObject ChangeIntent(ChangeConfiguration configuration, string action, string identity, string head) => new()
     {

@@ -33,13 +33,18 @@ public sealed partial class EstateService
     }
 
     private static bool KeepsHeldEffectPins(RecordEnvelope earlier, RecordEnvelope revision) =>
-        earlier.Subject == revision.Subject
-        && EstateModel.BodyString(earlier, "identity") == EstateModel.BodyString(revision, "identity")
-        && EstateModel.BodyString(earlier, "provider") == EstateModel.BodyString(revision, "provider")
-        && EstateModel.BodyString(earlier, "action") == EstateModel.BodyString(revision, "action")
+        KeepsEffectIdentity(earlier, revision) && earlier.Subject == revision.Subject
         && RunExposure.Child(revision.Body, "exposure") is { ValueKind: JsonValueKind.Object } exposure
         && JsonElement.DeepEquals(RunExposure.Child(earlier.Body, "exposure"), exposure)
-        && RunExposure.Child(revision.Body, "target") is { ValueKind: JsonValueKind.Object } target
+        && KeepsEffectTarget(earlier, revision);
+
+    private static bool KeepsEffectIdentity(RecordEnvelope earlier, RecordEnvelope revision) =>
+        EstateModel.BodyString(earlier, "identity") == EstateModel.BodyString(revision, "identity")
+        && EstateModel.BodyString(earlier, "provider") == EstateModel.BodyString(revision, "provider")
+        && EstateModel.BodyString(earlier, "action") == EstateModel.BodyString(revision, "action");
+
+    private static bool KeepsEffectTarget(RecordEnvelope earlier, RecordEnvelope revision) =>
+        RunExposure.Child(revision.Body, "target") is { ValueKind: JsonValueKind.Object } target
         && earlier.Body.GetProperty("target").EnumerateObject().All(pin =>
             target.TryGetProperty(pin.Name, out JsonElement value) && JsonElement.DeepEquals(pin.Value, value));
 
@@ -74,6 +79,33 @@ public sealed partial class EstateService
             ? origins.ObservedWithoutExposure(cancellation)
             : origins.CanEstablishHumanOrigin(cancellation);
     }
+
+    private bool CountsEffectCancellation(EstateModel model, RecordEnvelope cancellation) =>
+        CancelsBeforeDispatch(cancellation) && EffectStopIdentity.Verified(model, cancellation)
+        && model.Latest(cancellation).Reference == cancellation.Reference
+        && DispositionOf(model, model.ById[model.Chain(cancellation)[0]]).State == EffectState.Canceled;
+
+    private bool HasExactEffectWriteReceipt(RecordEnvelope root, RecordEnvelope revision) =>
+        EffectStopIdentity.SameSubject(root.Subject, revision.Subject)
+        && KeepsEffectIdentity(root, revision) && KeepsEffectTarget(root, revision)
+        && ExposureWriteReceipts.Read(session.Home, session.Manifest.Estate, revision) is not null;
+
+    private bool VerifiedEffectFailure(EstateModel model, RecordEnvelope root, RecordEnvelope revision)
+    {
+        if (!OutwardExposure.IsStop(root) || !EffectReviewPolicy.ApprovalInvalidated(revision))
+            return HasExactEffectWriteReceipt(root, revision);
+
+        // A checked invalidation retires a rendering. The signed revision can be verified by another
+        // runtime on this tree. The disposition independently checks all the lines for dispatch evidence.
+        return revision.Supersedes is not null && KeepsHeldEffectPins(root, revision)
+            && RunExposure.Text(RunExposure.Child(revision.Body, "observed"), "summary") == EffectReviewPolicy.InvalidatedMessage
+            && (revision.Signatures.Count > 0 ? SignatureChecks.IsAuthentic(model, revision)
+                : root.Signatures.Count == 0 && HasExactEffectWriteReceipt(root, revision));
+    }
+
+    private bool ObservedPredecessorCancellation(EstateModel model, RecordEnvelope root, RecordEnvelope cancellation) =>
+        HasExactEffectWriteReceipt(root, cancellation) && EffectOperatorAt(model, cancellation)
+        && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
     // The proposal is checked against the same tree that stores its write receipt and revision.
     private string? HeldEffectWriteProblem(EstateModel model, RecordEnvelope stop, RecordEnvelope record,

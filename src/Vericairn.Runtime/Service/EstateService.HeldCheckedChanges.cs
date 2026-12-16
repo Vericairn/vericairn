@@ -59,10 +59,10 @@ public sealed partial class EstateService
 
             lock (gate)
             {
-                RequireChangeAuthority(by);
+                EstateModel model = session.Load();
+                RequireChangeAuthority(model, by);
                 if (session.Manifest.RecordFormat < 3)
                     return ChangeProblem("Upgrade the estate to record the held intent and its request.");
-                EstateModel model = session.Load();
                 configuration = ChangeConfigurationFor(model, product, repository, currentDeclaration: true);
                 IEffectReviewProvider? policy = Providers.EffectHold(action);
                 if (policy is not IEffectReviewPreparer<TRequest> registered)
@@ -81,11 +81,13 @@ public sealed partial class EstateService
                 if (held is not null)
                 {
                     replacing = LatestEffectStop(model, held);
+                    EffectDisposition state = DispositionOf(model, replacing);
+                    bool recovers = CanRecoverInterruptedEffect(model, by, state);
                     if (replacing.By == by && EffectRequestDestination(replacing) is null && !HasEffectRequest(model, replacing)
-                        && CurrentUndispatchedEffect(model, replacing))
+                        && state.State == EffectState.Active)
                         return ChangeExposureStop(replacing);
-                    if (!policy.RequiresHold(replacing.Body) || replacing.By != by || !DispositionOf(model, replacing).Replaceable
-                        || !OperatorRequestType.StopRequestRoots(model, replacing).Any(model.Counts))
+                    if (!policy.RequiresHold(replacing.Body) || !state.Replaceable
+                        || !recovers && (replacing.By != by || !HasEffectRequest(model, replacing)))
                         return RepairAndDescribeHeldEffect(replacing, by);
                 }
                 else
@@ -96,10 +98,18 @@ public sealed partial class EstateService
                     if (UnresolvedChange(model, configuration, action, branch, identity) is { } unresolved)
                     {
                         RecordEnvelope root = model.ById[model.Chain(unresolved)[0]];
-                        return OutwardExposure.IsStop(root) ? RepairAndDescribeHeldEffect(root, by)
-                            : ChangePriorRefusal(unresolved, "An earlier head of this change has an unresolved effect; reconcile that original identity first.");
+                        if (OutwardExposure.IsStop(root)) return RepairAndDescribeHeldEffect(root, by);
+                        if (EstateModel.BodyString(unresolved, "status") is "known-failure" or "canceled"
+                            && AttemptSettlementProblem(model, root, unresolved) is { } unsettled)
+                            return ChangeDispositionResponse(new(unsettled, unresolved, root));
+                        return ChangePriorRefusal(unresolved, "An earlier head of this change has an unresolved effect; reconcile that original identity first.");
                     }
-                    if (prior is not null) configuration = ChangeConfigurationForOperation(model, prior);
+                    if (prior is not null && first is not null)
+                    {
+                        if (AttemptSettlementProblem(model, first, prior) is { } unsettled)
+                            return ChangeDispositionResponse(new(unsettled, prior, first));
+                        configuration = ChangeConfigurationForOperation(model, prior, configuration);
+                    }
                     settledAttempt = prior;
                 }
 
@@ -130,8 +140,11 @@ public sealed partial class EstateService
                 {
                     if (ClientOperationActivity.StopRequested)
                         throw new ProviderRefusedException("The deadline passed while rendering the held effect. Run the same command again.");
-                    RequireChangeAuthority(by);
-                    RequireCurrentChangeDeclaration(model, configuration);
+                    RequireChangeAuthority(model, by);
+                    if (replacing is not null && replacing.By != by
+                        && !CanRecoverInterruptedEffect(model, by, DispositionOf(model, replacing)))
+                        throw new ProviderRefusedException("Only the author or a current human operator recovering the exact interrupted replacement can prepare this hold.");
+                    RequireCurrentChangeDeclaration(model, configuration, keepAdmittedProvider: true);
                     string ownIdentity = intent["identity"]!.GetValue<string>();
                     string? replacingIdentity = replacing is null ? null : EstateModel.BodyString(replacing, "identity");
                     if (UnresolvedChange(model, configuration, action, branch, ownIdentity, replacingIdentity) is not null)

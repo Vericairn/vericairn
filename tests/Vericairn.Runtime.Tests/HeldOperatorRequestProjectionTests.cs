@@ -394,6 +394,70 @@ public sealed class HeldOperatorRequestProjectionTests
         Assert.Equal(0, fixture.Pushes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableOperationRetainsItsSignedReasonInEveryRuntimeProjection(bool requestPending)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: requestPending, preparationUnavailable: true);
+        using var signer = fixture.DesktopSigner();
+        RecordEnvelope copy = fixture.DuplicateOperation();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.True(model.IsUnreadable(fixture.Operation.Id));
+        Assert.True(SignatureChecks.IsAuthentic(model, fixture.Operation));
+        Assert.NotEqual(fixture.Operation.ComputedHash, copy.ComputedHash);
+        Assert.Equal(EffectReviewPolicy.PreparationRefusal(fixture.Operation), EffectReviewPolicy.PreparationRefusal(copy));
+        string reason = Assert.IsType<string>(EffectReviewPolicy.PreparationRefusal(fixture.Operation));
+        string by = fixture.Resume.By;
+        using var local = fixture.Service.ForLocalSocketRequest();
+        using var device = fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey);
+
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal(new OperatorClosePin(fixture.Operation.Id, fixture.Operation.ComputedHash), held.Subject);
+        Assert.Equal(OperatorHeldItem.EffectReconcile, held.Hold);
+        Assert.Contains(reason, held.Reason, StringComparison.Ordinal);
+        Assert.Contains("duplicate identifiers", held.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Reconcile", held.Clears, StringComparison.Ordinal);
+        Assert.Equal("guidance", held.NextStepKind);
+        Assert.Null(held.LocalPreviewAvailable);
+        Assert.Null(held.CompleteReviewCommand);
+
+        OperatorHeldItem display = Assert.Single(fixture.Service.OperatorActItems(by).Held);
+        Assert.Equal(held.Reason, display.Reason);
+        Assert.Contains(OperatorHeldItem.CommandLineGuidance, display.Clears, StringComparison.Ordinal);
+        Assert.Null(display.LocalPreviewAvailable);
+        Assert.Null(display.CompleteReviewCommand);
+
+        StatusResponse status = fixture.Service.Status();
+        JsonElement stop = Assert.Single(status.Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(held.Reason, stop.GetProperty("reason").GetString());
+        Assert.Equal(held.Clears, stop.GetProperty("nextStep").GetString());
+        JsonElement attention = Assert.Single(status.Json.GetProperty("attention").EnumerateArray(),
+            item => item.TryGetProperty("record", out JsonElement record) && record.GetString() == fixture.Operation.Id);
+        Assert.Equal(held.Clears, attention.GetProperty("guidance").GetString());
+        Assert.Contains(reason, fixture.Service.OperatorActions().Text, StringComparison.Ordinal);
+        ExposureStopRow runStop = Assert.Single(fixture.Service.Runs().ExposureStops!);
+        Assert.Equal(held.Reason, runStop.Reason);
+        Assert.Equal(held.Clears, runStop.NextStep);
+        AttentionNotice notice = Assert.Single(fixture.Service.AttentionGet(by).Items, item => item.SubjectId == fixture.Operation.Id);
+        Assert.Contains(reason, notice.Why, StringComparison.Ordinal);
+
+        string reviewId = requestPending ? fixture.Operation.Id : fixture.Request.Id;
+        OperatorActListResponse preview = await fixture.Service.OperatorHeldReviewAsync(by, reviewId, TestContext.Current.CancellationToken);
+        Assert.NotNull(preview.Problem);
+        Assert.Null(preview.ExactReview);
+        Assert.False(fixture.Service.ChangesObserve(fixture.Resume with { Resume = false, Cancel = "Close the intent." }).Ok);
+        Assert.Equal(0, fixture.Pushes);
+
+        fixture.Service.Providers = new();
+        OperatorHeldItem bare = Assert.Single(fixture.Service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Contains(reason, bare.Reason, StringComparison.Ordinal);
+        Assert.Contains("Reconcile", bare.Clears, StringComparison.Ordinal);
+        Assert.Contains(OperatorHeldItem.CommandLineWithPackGuidance, bare.Clears, StringComparison.Ordinal);
+        Assert.Null(bare.LocalPreviewAvailable);
+        Assert.Null(bare.CompleteReviewCommand);
+    }
+
     [Fact]
     public async Task ActDisplaysTheAuthenticOperationWhenTheCurrentRequestContentCannotVerify()
     {

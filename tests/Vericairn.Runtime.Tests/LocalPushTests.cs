@@ -58,21 +58,78 @@ public sealed class LocalPushTests : IDisposable
         Assert.Empty(Git(remote, "tag", "--list"));
     }
 
-    [Fact]
-    public void TheGitAdapterRefusesReviewedLocalHandoffBeforePublication()
+    [Theory]
+    [InlineData("ref")]
+    [InlineData("receiver")]
+    [InlineData("unavailable-receiver")]
+    public void AFinalRefOrReceiverChangeKeepsSpecificReadOnlyGuidance(string changed)
     {
         (string worktree, string basis, string head) = StartWorktree();
-        var adapter = Adapter();
-        string destination = adapter.ResolveDestination(remote);
-        PushPlan plan = adapter.Prepare(repository, destination, "work/change", "main", head, [], worktree);
         int handoffs = 0;
+        int changes = 0;
+        var adapter = new GitPushAdapter(info =>
+        {
+            if (info.ArgumentList.Contains("push")) handoffs++;
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+            if (info.ArgumentList.Contains("--patch") && changes++ == 0)
+            {
+                if (changed == "ref") Git(remote, "update-ref", "refs/heads/work/change", basis);
+                else
+                {
+                    string config = Path.Combine(remote, "config");
+                    string replacement = Path.Combine(remote, "new-config");
+                    if (changed == "receiver")
+                    {
+                        File.Copy(config, replacement);
+                        File.Move(replacement, config, overwrite: true);
+                    }
+                    else File.Move(config, replacement);
+                }
+            }
+            return result;
+        });
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true,
+            pushReview: (adapter, adapter.InspectOutgoing));
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
 
-        Assert.Throws<ProviderRefusedException>(() => adapter.Push(repository, destination, plan,
-            new("test-scanner", "1.0.0", plan.Range, "passed", 0), [], worktree, requireTargetFence: true, () => handoffs++));
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
 
         Assert.Equal(0, handoffs);
-        Assert.Null(adapter.Observe(repository, destination, "work/change"));
-        Assert.Equal(basis, adapter.Observe(repository, destination, "main"));
+        Assert.Equal(1, changes);
+        AssertPreparationGuidance(fixture, stopped, "receiving repository or its observed refs changed", "Re-observe the changed material");
+        if (changed == "unavailable-receiver") File.Move(Path.Combine(remote, "new-config"), Path.Combine(remote, "config"));
+        Assert.Equal(changed == "ref" ? basis : null, adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void ARegisteredRepositoryWithoutACloneTellsTheOperatorHowToPrepareTheHold()
+    {
+        using var fixture = new ChangesFlowTests.Fixture(renderAndHold: true);
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        File.Delete(EstateLocations.ClonesPath(fixture.Estate.Estate.Id));
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push);
+
+        AssertPreparationGuidance(fixture, stopped, "No local clone is registered", "Register the clone");
+        Assert.Equal(0, fixture.Adapter.Inspections);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    private static void AssertPreparationGuidance(ChangesFlowTests.Fixture fixture, ChangeResponse stopped, string reason, string guidance)
+    {
+        RecordWritten written = Assert.IsType<RecordWritten>(stopped.Operation);
+        var model = fixture.Service.Session.Load();
+        var operation = model.ById[written.Id];
+        Assert.Contains(reason, EffectReviewPolicy.PreparationRefusal(operation), StringComparison.Ordinal);
+        Assert.Contains(guidance, stopped.Message, StringComparison.Ordinal);
+        Assert.Single(model.Current("operator-request"), item => item.Subject == operation.Reference);
+        ExposureStopRow status = Assert.Single(fixture.Service.Runs().ExposureStops!, item => item.Operation.Id == operation.Id);
+        Assert.Contains(guidance, status.Reason, StringComparison.Ordinal);
+        Assert.Equal("preparation-unavailable", status.Availability);
     }
 
     [Theory]
@@ -168,7 +225,7 @@ public sealed class LocalPushTests : IDisposable
             JsonElement file = Assert.Single(rendering.GetProperty("files").EnumerateArray());
             Assert.Equal("Outgoing commit range and payload", file.GetProperty("name").GetString());
             string text = file.GetProperty("text").GetString()!;
-            Assert.Contains("Receiving repository: " + adapter.ResolveDestination(remote), text, StringComparison.Ordinal);
+            Assert.Contains("Receiving repository: " + WorkspacePaths.Canonical(remote), text, StringComparison.Ordinal);
             Assert.Contains("commit " + head, text, StringComparison.Ordinal);
             Assert.Contains(estateRecord ? grant.ComputedHash : "+Exact reviewed product material.", text, StringComparison.Ordinal);
         }

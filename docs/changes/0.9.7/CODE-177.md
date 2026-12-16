@@ -12,14 +12,18 @@
 > The command line, runtime API and Workbench show available held-change actions. Operator Act, Remote and hosts without
 > the Software Domain Pack show the held operation, its reason and where to open it on the command line of a host with the pack.
 > CODE-211 covers held-change commands on those three surfaces. Attention, the action list, estate status and the fetched guide
-> keep the operation and its reason visible even while its request is missing or unusable.
+> keep the operation and its signed stopping reason visible while its request is missing or unusable.
+> Duplicate identifiers can leave a verified operation visible with record reconciliation guidance. Its commands and
+> preview return after the record line is readable and the runtime verifies current eligibility.
 > On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing device.
 > When the held item offers signed export, save the complete canonical rendering by running
 > `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json` against the local daemon.
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
 > rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
 > rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
-> original preparation to finish recording the request for the same operation and destination.
+> original preparation to finish recording the request for the same operation and destination. If the signed invalidation
+> was stored and its replacement is missing, a current eligible operator can retry the exact intent after the producer's
+> authority ends. The runtime records fresh review pins for the replacement and protects the earlier request's custody.
 > Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request keeps the recorded
 > stopping reason and the applicable repair step. The current operator can cancel an eligible operation even after the producer's
 > repository-write authority ends. The former operator's request and its review material stay with their original audience.
@@ -28,7 +32,8 @@
 >
 > Standalone approval and resume are unavailable in 0.9.7. A current operator can cancel an undispatched stop using
 > the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
-> earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. Possible dispatch
+> earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. A prior cancellation
+> counts toward settlement only with verification of the runtime's receipt for the original provider identity. Possible dispatch
 > requires reconciliation against authoritative evidence from the original receiver, even when a later failure omits its
 > dispatch timestamp. Separate repository range review supplies no standalone push route.
 
