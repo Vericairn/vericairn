@@ -220,7 +220,7 @@ public static class FlowStops
         string root = model.Chain(goal)[0];
         foreach (RecordEnvelope request in Requests(model, goal, step).Where(r => CommandOf(r) == command && Unproven(model, goal, r) is null))
         {
-            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request).Where(Counts))
+            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request, Counts))
             {
                 yield return (request, close);
             }
@@ -235,7 +235,7 @@ public static class FlowStops
                 return false;
             }
 
-            if (close.By != EstateModel.BodyString(revision, "to") || !SignatureChecks.IsAuthentic(model, close) || close.AtTime < since || close.AtTime > until)
+            if (close.By != EstateModel.BodyString(revision, "to") || close.AtTime < since || close.AtTime > until)
             {
                 return false;
             }

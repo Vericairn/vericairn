@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -163,6 +164,66 @@ public sealed class OperatorRequestTests
         if (change == "duplicate") f.Add("operator-request-close", close, subject: request.Reference);
         if (change == "revision-after-close") f.Add("operator-request", draft, builder: true, subject: work.Reference, supersedes: request.Id);
         Assert.Contains(f.Estate.Load().Findings, finding => finding.Code == code);
+    }
+
+    [Theory]
+    [InlineData("operator-request-close", "operator-request.author")]
+    [InlineData("observation", "operator-request.observation")]
+    public void ACloseOrObservationThatFailsItsRecordRulesLeavesTheRequestOpen(string type, string code)
+    {
+        using var fixture = new PolicyFixture();
+        RecordEnvelope work = Work(fixture.Estate);
+        RecordEnvelope request = fixture.Add("operator-request", Body(fixture.Estate), builder: true, subject: work.Reference);
+
+        RecordEnvelope retained;
+        if (type == "operator-request-close")
+        {
+            RecordEnvelope other = fixture.Add("principal", new JsonObject
+            {
+                ["kind"] = "human", ["name"] = "Another operator", ["roles"] = new JsonArray("operator"),
+            });
+            var signer = fixture.AdmitSigner(other.Id);
+            retained = fixture.Estate.Add(type, other.Id, """{"outcome":"done"}""", request.Reference, signer: signer);
+        }
+        else
+        {
+            JsonObject observation = Observation(fixture.Estate);
+            observation["facts"]!["destination"] = "Another destination";
+            retained = fixture.Add(type, observation, subject: request.Reference);
+        }
+
+        EstateModel before = Judge();
+        Assert.True(SignatureChecks.IsAuthentic(before, retained));
+        Assert.Equal(request.Reference, retained.Subject);
+        Assert.Contains(before.Findings, finding => finding.Severity == Severity.Error && finding.Code == code && finding.Location == retained.ExpectedPath);
+        Assert.Empty(OperatorRequests.Closures(before, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+
+        var draft = new RecordDraft("operator-request-close", fixture.Estate.OperatorId,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "done" }), request.Reference,
+            At: fixture.Estate.Clock.AddSeconds(1), Format: 3);
+        AuthoredRecord close = RecordAuthor.Create(draft, fixture.OperatorSigner);
+        EstateModel proposed = Judge(close);
+        Assert.False(proposed.Findings.HasErrors, string.Join('\n', proposed.Findings));
+        Assert.Contains(proposed.Findings, finding => finding.Code == code && finding.Location == retained.ExpectedPath);
+
+        RecordAuthor.Write(fixture.Estate.Root, close);
+        EstateModel after = Judge();
+        Assert.Empty(OperatorRequests.Open(after));
+        Assert.Equal(close.Envelope.Reference, Assert.Single(OperatorRequests.Closures(after, request)).Reference);
+        Assert.Contains(after.Findings, finding => finding.Severity == Severity.Error && finding.Code == code && finding.Location == retained.ExpectedPath);
+
+        AuthoredRecord second = RecordAuthor.Create(draft with { At = close.Envelope.AtTime.AddSeconds(1) }, fixture.OperatorSigner);
+        Assert.Contains(Judge(second).Findings, finding => finding.Code == "operator-request.closed" && finding.Location == second.RelativePath);
+
+        EstateModel Judge(AuthoredRecord? proposal = null)
+        {
+            IReadOnlyList<RecordFile> files = EstateLoader.EnumerateRecordFiles(fixture.Estate.Root);
+            return EstateLoader.Load(fixture.Estate.Root,
+                proposal is null ? files : [.. files, new RecordFile(proposal.RelativePath, proposal.Bytes)],
+                cache: null, verifyRecordedCut: (_, _, _) => true,
+                proposedRecords: proposal is null ? null : new HashSet<RecordReference> { proposal.Envelope.Reference });
+        }
     }
 
     [Fact]

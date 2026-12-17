@@ -181,7 +181,9 @@ public sealed class OperationType : IRecordType
             }
 
             string? assignment = target.TryGetProperty("assignment", out JsonElement a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
-            foreach ((string code, string message) in AgentRuns.StartRefusals(context.Model, goal, assignment, cap.Element, context.Record))
+            bool historicalDispatch = context.Find(context.Record.Id)?.Reference == context.Record.Reference
+                && context.ProposedRecords?.Contains(context.Record.Reference) != true;
+            foreach ((string code, string message) in AgentRuns.StartRefusals(context.Model, goal, assignment, cap.Element, context.Record, historicalDispatch))
             {
                 context.Error(code, message);
             }

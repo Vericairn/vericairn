@@ -149,10 +149,10 @@ internal static partial class StandingOutputs
     /// asks still waiting and its publication requests not closed, each read at its revision as it stood then. From FIX-155 no record of
     /// the agent, or of an agent tied to its goal, closes one, whatever its date: a possibility reads as <see cref="Disposition"/> says, an
     /// ask waits until a decision <see cref="Counting"/> keeps answers it (no revision withdraws a standing agent's ask), and a publication
-    /// request stays open until an operator who is a person closes it (<see cref="OperatorRequests.Closures"/>). From FIX-156 an output whose
+    /// request stays open until an operator who is a person closes it (<see cref="OperatorRequests.Closures(EstateModel, RecordEnvelope)"/>). From FIX-156 an output whose
     /// line the loader left out as unreadable (<see cref="EstateModel.UnreadableLines"/>) stays open, so no reused identifier frees one.
     /// </summary>
-    public static int OpenCount(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
+    public static int OpenCount(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null, bool historicalDispatch = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -174,7 +174,8 @@ internal static partial class StandingOutputs
             {
                 "possibility" => Disposition(model, standing, before) == "open",
                 "ask" => !Counting(model, standing, model.DecisionsAnswering(model.Chain(standing)), before).Any(d => before is null || GoalRules.Before(d, before)),
-                "operator-request" => !OperatorRequests.Closures(model, standing).Any(c => before is null || GoalRules.Before(c, before)),
+                "operator-request" => !OperatorRequests.Closures(model, standing,
+                    close => before is null || GoalRules.Before(close, before), historicalDispatch).Any(),
                 _ => false,
             };
             open += counts ? 1 : 0;

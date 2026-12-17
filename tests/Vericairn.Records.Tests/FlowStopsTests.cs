@@ -171,6 +171,38 @@ public class FlowStopsTests
     }
 
     [Fact]
+    public void ReplayingAReservedStepFindsTheCloseInItsOwnWindowAfterAnEarlierCutRecovers()
+    {
+        using var run = new FlowFixture(options: new JsonObject { ["step.review-lyrics"] = "off", ["step.shorts"] = "off" });
+        ToAcceptance(run);
+        FlowPosition.StepInstance step = run.Step("accept");
+        string command = Assert.IsType<string>(step.Command);
+        DateTimeOffset since = step.AskedSince ?? run.Goal.AtTime;
+        RecordEnvelope request = run.Add("operator-request", RequestBody(run, command), subject: run.Work.Reference);
+        JsonObject dismissed = new() { ["outcome"] = "dismissed", ["reason"] = "Use the alternative take." };
+        RecordEnvelope first = run.Add("operator-request-close", dismissed, subject: request.Reference);
+        DateTimeOffset replayAt = first.AtTime;
+        bool firstCutAvailable = true;
+        Assert.Equal(first.Reference, DismissalAt(Load(), replayAt));
+
+        firstCutAvailable = false;
+        Assert.Null(DismissalAt(Load(), replayAt));
+        RecordEnvelope replacement = run.Add("operator-request-close", dismissed, subject: request.Reference);
+        Assert.Equal(replacement.Reference, DismissalAt(Load(), replacement.AtTime));
+
+        firstCutAvailable = true;
+        EstateModel recovered = Load();
+        Assert.Equal(replacement.Reference, Assert.Single(OperatorRequests.Closures(recovered, request)).Reference);
+        Assert.Equal(first.Reference, DismissalAt(recovered, replayAt));
+
+        RecordReference? DismissalAt(EstateModel model, DateTimeOffset at) =>
+            FlowStops.Dismissal(model, run.Goal, step.Ref, command, since, at)?.Reference;
+
+        EstateModel Load() => EstateLoader.Load(run.Estate.Root, EstateLoader.EnumerateRecordFiles(run.Estate.Root),
+            cache: null, verifyRecordedCut: (_, close, _) => close.Reference != first.Reference || firstCutAvailable);
+    }
+
+    [Fact]
     public void AStepsRequestNamesAReservedStepOfTheRunPinsItsWorkAndCarriesOneCommand()
     {
         using var run = new FlowFixture(options: new JsonObject { ["step.review-lyrics"] = "off", ["step.shorts"] = "off" });

@@ -116,6 +116,18 @@ public static class EstateLoader
         return findings;
     }
 
+    // Run the same record checks without the outcome conflict, which itself needs the eligible candidates.
+    internal static bool ClosureSemanticsPass(EstateModel model, RecordEnvelope record, bool historicalRequestRevision)
+    {
+        var findings = new FindingList();
+        if (FindType(record, findings) is not IRecordType type) return false;
+        ValidateSubject(model, record, type, findings);
+        var context = new ValidationContext(model, record, findings);
+        if (type is OperatorRequestCloseType) OperatorRequestCloseType.ValidateOutcome(context, historicalRequestRevision);
+        else ObservationType.ValidateRecord(context, historicalRequestRevision);
+        return !findings.HasErrors;
+    }
+
     private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings,
         IReadOnlySet<RecordReference>? proposedRecords = null)
     {
@@ -127,14 +139,21 @@ public static class EstateLoader
         {
             bool wrongHash = pin != target.Reference && SignatureChecks.IsAuthentic(model, record);
             bool unsigned = pin == target.Reference && record.Signatures.Count == 0 && model.Counts(record);
-            if (wrongHash || unsigned)
+            // Keep ordinary diagnostics about invalid imports. During admission an authentic retained
+            // outcome that fails its type's rules cannot veto the addressee's valid close of that request.
+            bool correcting = pin == target.Reference && proposedRecords is { Count: > 0 }
+                && SignatureChecks.IsAuthentic(model, record)
+                && !ClosureSemanticsPass(model, record, historicalRequestRevision: true)
+                && OperatorRequests.HasCorrectiveClose(model, target, proposedRecords);
+            if (wrongHash || unsigned || correcting)
             {
                 var retained = new FindingList();
                 Validate(retained);
                 foreach (Finding finding in retained)
                 {
                     if ((wrongHash && finding.Code is ("record.subject-hash" or "operator-request.target"))
-                        || (unsigned && finding.Code == "signature.required"))
+                        || (unsigned && finding.Code == "signature.required")
+                        || (correcting && finding.Severity == Severity.Error))
                         findings.Add(finding with { Severity = Severity.Warning });
                     else
                         findings.Add(finding);

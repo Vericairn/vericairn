@@ -1243,7 +1243,7 @@ internal static partial class StandingAgents
     /// an occurrence of the goal; none starts once its until time has passed, while its failure pause holds, or once a cap of the period
     /// that holds it is reached.
     /// </summary>
-    public static IReadOnlyList<(string Code, string Message)> RunRefusals(EstateModel model, RecordEnvelope goal, string? assignment, RecordEnvelope? before)
+    public static IReadOnlyList<(string Code, string Message)> RunRefusals(EstateModel model, RecordEnvelope goal, string? assignment, RecordEnvelope? before, bool historicalDispatch = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -1289,8 +1289,9 @@ internal static partial class StandingAgents
             refusals.Add(("operation.standing", $"{awaiting.ToString(CultureInfo.InvariantCulture)} of standing agent {goal.Id}'s results await review, its cap of {cap.ToString(CultureInfo.InvariantCulture)}: no run starts until they are reviewed."));
         }
 
-        // From GOAL-08: open outputs at the plan's cap hold dispatch (§ 10).
-        int open = StandingOutputs.OpenCount(model, goal, before);
+        // From GOAL-08: open outputs at the plan's cap hold dispatch (§ 10). A stored intent replays
+        // the signed outcomes as of its time. Changes to local cut material affect future dispatch only.
+        int open = StandingOutputs.OpenCount(model, goal, before, historicalDispatch);
         int openCap = StandingOutputs.CapsOf(goal).Open;
         if (open >= openCap)
         {

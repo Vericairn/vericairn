@@ -311,6 +311,44 @@ public class StandingOutputTests
         Assert.Contains(Validate(fixture, "goal", body, supersedes: revised.Id), f => f.Code == "standing.outputs");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoredDispatchReplaysItsOutputCapBeforeALaterReplacementClose(bool firstCutAvailable)
+    {
+        using var fixture = new StandingFixture();
+        (RecordEnvelope assignment, RecordEnvelope run, string key) = Carried(fixture);
+        JsonObject raised = RaisedBy(fixture, assignment, run, key);
+        RecordEnvelope request = fixture.Add("operator-request", Publication(fixture, raised, fixture.Estate.OperatorId, fixture.Estate.BuilderId),
+            builder: true, subject: fixture.Work.Reference);
+        fixture.Settle(run, "observed-success");
+
+        JsonObject body = fixture.GoalBody();
+        body["plan"]!["standing"]!["outputs"] = new JsonObject { ["open"] = 1 };
+        RecordEnvelope revised = fixture.Add("goal", body, supersedes: fixture.Goal.Id);
+        fixture.Activate(revised);
+        Assert.Equal(1, StandingOutputs.OpenCount(fixture.Estate.Load(), revised));
+        JsonObject dismissed = new() { ["outcome"] = "dismissed", ["reason"] = "Keep these words as a draft." };
+        RecordEnvelope first = fixture.Add("operator-request-close", dismissed, subject: request.Reference);
+        RecordEnvelope dispatched = fixture.RunIntent(assignment, "run-after-close");
+        Assert.True(SignatureChecks.IsAuthentic(fixture.Estate.Load(), dispatched));
+        Assert.False(fixture.Estate.Load().Findings.HasErrors, Errors(fixture.Estate.Load().Findings));
+        RecordEnvelope replacement = fixture.Add("operator-request-close", dismissed, subject: request.Reference);
+
+        EstateModel replayed = Judge();
+        Assert.Equal(replacement.Reference, Assert.Single(OperatorRequests.Closures(replayed, request)).Reference);
+        Assert.False(replayed.Findings.HasErrors, Errors(replayed.Findings));
+
+        // The same intent still needs available cut material if the write is being judged for admission.
+        Assert.Equal(!firstCutAvailable, Judge([dispatched.Reference]).Findings.Any(f =>
+            f.Location == dispatched.ExpectedPath && f.Code == "operation.standing" && f.Message.Contains("outputs are open", StringComparison.Ordinal)));
+
+        EstateModel Judge(HashSet<RecordReference>? proposals = null) =>
+            EstateLoader.Load(fixture.Estate.Root, EstateLoader.EnumerateRecordFiles(fixture.Estate.Root),
+                cache: null, verifyRecordedCut: (_, close, _) => close.Reference != first.Reference || firstCutAvailable,
+                proposedRecords: proposals);
+    }
+
     [Fact]
     public void ARevisionThatDisposesOfNothingIsWrittenAndLoadsWhoeverRevisesIt()
     {
