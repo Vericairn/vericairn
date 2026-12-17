@@ -6,7 +6,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
@@ -234,13 +236,21 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     [InlineData("wrong creation marker")]
     [InlineData("wrong launch")]
     [InlineData("wrong socket")]
-    [InlineData("unreadable")]
+    [InlineData("directory")]
+    [InlineData("FIFO")]
+    [InlineData("link to FIFO")]
+    [InlineData("link to regular receipt")]
+    [InlineData("link to receipt directory")]
     public async Task FirstLaunchRefusesUnusableReceiptsEvenWhenTheMatchingPublicationIsAvailable(string fault)
     {
+        Assert.SkipWhen((fault is "FIFO" or "link to FIFO") && !OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux(),
+            "This receipt fixture needs a Unix FIFO.");
         using var estate = new TestEstate();
         string preferences = Seed.Temp("first-launch-unusable-receipt");
         DaemonInstance launch = RecordLaunch(estate.Root);
         string path = DaemonLaunchReceipt.PathFor(estate.Root, launch.InstanceId);
+        string? fifo = null;
+        var damaged = TestTiming.Signal();
         var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }, DamageReceipt);
         DaemonEndpoint publication = PublishedEndpoint(estate.Root, launch);
         if (fault == "wrong socket")
@@ -261,12 +271,25 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
         try
         {
-            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+            Task opening = fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: cancellation));
+            await Task.WhenAny(damaged.Task, opening).WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            // Start the refusal bound once the fixture has installed the unusable receipt.
+            TimeSpan refusalBound = TimeSpan.FromSeconds(3);
+            try { await opening.WaitAsync(refusalBound, cancellation); }
+            catch (TimeoutException) when (fifo is not null && !opening.IsCompleted)
+            {
+                // Release a regressed blocking reader before failing, so the shared UI dispatcher can continue.
+                ReleaseFifoReader(fifo);
+                await opening.WaitAsync(refusalBound, cancellation);
+                throw;
+            }
 
             Assert.True(manager.Started);
             Assert.Null(connection.Api);
             Assert.Equal("unavailable", shell.RuntimeMode);
-            Assert.Equal(fault == "wrong socket" ? 1 : 0, discoveriesAfterStart);
+            Assert.Equal(fault == "wrong socket" && !OperatingSystem.IsWindows() ? 1 : 0, discoveriesAfterStart);
             Assert.Equal(0, connectionAttempts);
             Assert.Contains("Workbench could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
             Assert.Contains("The local launch receipt is missing, unreadable, or does not identify the requested daemon", shell.Status, StringComparison.Ordinal);
@@ -279,7 +302,8 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
         void DamageReceipt()
         {
-            DaemonLaunchReceipt receipt = Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.Read(path));
+            using Process process = Process.GetCurrentProcess();
+            var receipt = new DaemonLaunchReceipt(process.Id, DaemonLaunchReceipt.ReadCreationMarker(process), launch.InstanceId);
             string contents = File.ReadAllText(path);
             switch (fault)
             {
@@ -293,7 +317,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
                     File.WriteAllText(path, "invalid daemon receipt");
                     break;
                 case "wrong version":
-                    File.WriteAllText(path, "2" + contents[contents.IndexOf(' ')..]);
+                    File.WriteAllText(path, "unknown" + contents[contents.IndexOf(' ')..]);
                     break;
                 case "wrong process":
                     ReplaceReceipt(receipt with { ProcessId = receipt.ProcessId + 1 });
@@ -308,13 +332,37 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
                     string otherSocket = DaemonLaunchReceipt.LaunchAddress("unix", Path.Combine(preferences, "daemon.sock"), launch.InstanceId)!;
                     ReplaceReceipt(receipt with { SocketPath = otherSocket });
                     break;
-                case "unreadable":
+                case "directory":
                     File.Delete(path);
                     Directory.CreateDirectory(path);
+                    break;
+                case "FIFO":
+                    File.Delete(path);
+                    fifo = path;
+                    MakeFifo(fifo);
+                    break;
+                case "link to FIFO":
+                    File.Delete(path);
+                    fifo = Path.Combine(preferences, "receipt-fifo");
+                    MakeFifo(fifo);
+                    CreateReceiptLink(path, fifo);
+                    break;
+                case "link to regular receipt":
+                    string target = path + ".target";
+                    File.Move(path, target);
+                    CreateReceiptLink(path, target);
+                    break;
+                case "link to receipt directory":
+                    string directory = Path.GetDirectoryName(path)!;
+                    string moved = Path.Combine(preferences, "receipts");
+                    Directory.Move(directory, moved);
+                    CreateReceiptLink(directory, moved, directory: true);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(fault), fault, "Unknown receipt fixture.");
             }
+
+            damaged.TrySetResult();
         }
 
         void ReplaceReceipt(DaemonLaunchReceipt replacement)
@@ -323,6 +371,42 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             replacement.Publish(path);
         }
     }
+
+    private static void CreateReceiptLink(string path, string target, bool directory = false)
+    {
+        try
+        {
+            if (directory) Directory.CreateSymbolicLink(path, target);
+            else File.CreateSymbolicLink(path, target);
+        }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a symbolic link requires Windows Developer Mode or symbolic link privileges.");
+        }
+    }
+
+    private static void MakeFifo(string path)
+    {
+        const uint ownerReadWrite = 0x180;
+        int result = MkFifo(path, ownerReadWrite);
+        Assert.True(result == 0, $"Could not create the fixture FIFO (errno {Marshal.GetLastPInvokeError()}).");
+    }
+
+    private static void ReleaseFifoReader(string path)
+    {
+        UnixFileOpenFlags flags = UnixFileOpenFlags.Current;
+        using var writer = new SafeFileHandle(UnixFileOpen.OpenAt(-1, path,
+            UnixFileOpenFlags.WriteOnly | flags.NoFollow | flags.NonBlock | flags.CloseOnExec), ownsHandle: true);
+        Assert.False(writer.IsInvalid, $"Could not release the fixture FIFO reader (errno {Marshal.GetLastPInvokeError()}).");
+    }
+
+#pragma warning disable SYSLIB1054 // The project does not use unsafe code.
+#pragma warning disable CA2101 // Explicit UTF-8 Unix paths.
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int MkFifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+#pragma warning restore CA2101
+#pragma warning restore SYSLIB1054
 
     [Fact]
     public async Task FirstLaunchRefusesAReceiptThatBecomesMalformedDuringTheFirstStatusRead()

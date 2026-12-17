@@ -9,7 +9,8 @@ using Microsoft.Win32.SafeHandles;
 namespace Vericairn.Records.Processes;
 
 /// <summary>A process reference held while observing or cleaning up one recorded local daemon launch.</summary>
-internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt receipt, SafeFileHandle? descriptor, bool ownsProcess) : IDisposable
+internal sealed partial class DaemonLaunchProcess(Process process, DaemonLaunchReceipt receipt, SafeFileHandle? descriptor,
+    DaemonLaunchProcess.MacSignalIdentity? macIdentity, bool ownsProcess) : IDisposable
 {
     private const int NoSuchProcess = 3, Interrupted = 4, NotImplemented = 38, PermissionDenied = 1, KillSignal = 9;
     private const short PollReadable = 1, PollHangup = 16;
@@ -41,7 +42,14 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
 
             if (process.HasExited) return null;
             DaemonLaunchReceipt receipt = getReceipt();
-            var launch = new DaemonLaunchProcess(process, receipt, descriptor, ownsProcess);
+            MacSignalIdentity? macIdentity = null;
+            if (OperatingSystem.IsMacOS() && MacSignalIdentity.IsAvailable)
+            {
+                // Read the creation time and the signal's PID version in the same kernel snapshot.
+                macIdentity = MacSignalIdentity.Read(process.Id);
+                if (macIdentity is not { } observed || observed.CreationMarker != receipt.CreationMarker) return null;
+            }
+            var launch = new DaemonLaunchProcess(process, receipt, descriptor, macIdentity, ownsProcess);
             if (!receipt.Matches(process) || !launch.IsAlive) return null;
             attached = true;
             return launch;
@@ -93,7 +101,8 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
     private static bool PidIsMissing(int pid) => Kill(pid, 0) == -1 && Marshal.GetLastPInvokeError() == NoSuchProcess;
 
     internal bool IsAlive => descriptor is not null ? !DescriptorExited(descriptor)
-        : OperatingSystem.IsWindows() ? !process.HasExited : MatchesLivePid();
+        : OperatingSystem.IsWindows() ? !process.HasExited
+        : macIdentity is { } identity ? MacSignalIdentity.Read(receipt.ProcessId) == identity : MatchesLivePid();
 
     private static bool DescriptorExited(SafeFileHandle descriptor)
     {
@@ -120,6 +129,11 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
         if (descriptor is not null)
         {
             return SignalSucceeded(SignalLinuxDescriptor(descriptor));
+        }
+
+        if (macIdentity is { } identity)
+        {
+            return CheckSignalError(identity.Signal(KillSignal));
         }
 
         // Keep the original child observation when available, and require fresh creation evidence for a numeric signal.
@@ -161,10 +175,11 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
         if (ownsProcess) process.Dispose();
     }
 
-    private static bool SignalSucceeded(int result)
+    private static bool SignalSucceeded(int result) => CheckSignalError(result == 0 ? 0 : Marshal.GetLastPInvokeError());
+
+    private static bool CheckSignalError(int error)
     {
-        if (result == 0) return true;
-        int error = Marshal.GetLastPInvokeError();
+        if (error == 0) return true;
         if (error == NoSuchProcess) return false;
         throw new Win32Exception(error);
     }

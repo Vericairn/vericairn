@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 using Vericairn.Sdk;
@@ -41,7 +42,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         try
         {
             DaemonLaunchReceipt.Publish(receiptPath, child, instanceId);
-            DaemonLaunchReceipt receipt = Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.Read(receiptPath));
+            DaemonLaunchReceipt receipt = Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.ReadFor(root, instanceId));
             Assert.True(receipt.Matches(child));
 
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -120,10 +121,11 @@ public class RealRuntimeTests(HeadlessFixture fixture)
                 // Clean both attempted launches, including a failed successor with no publication.
                 foreach (string path in LaunchReceiptPaths(root).ToArray())
                 {
-                    if (DaemonLaunchReceipt.Read(path) is not { } receipt) continue;
+                    if (!Guid.TryParseExact(Path.GetFileName(path), "N", out Guid id)
+                        || DaemonLaunchReceipt.ReadIn(directory, id) is not { } receipt) continue;
                     using DaemonLaunchProcess? process = DaemonLaunchProcess.Open(receipt);
                     if ((process is not null && await ReapAsync(process)) || DaemonLaunchProcess.IsProvenDead(receipt))
-                        DaemonLaunchReceipt.RemoveArtifacts(directory, receipt.InstanceId, receipt.SocketPath);
+                        RemoveLaunchArtifacts(root, receipt);
                 }
             }
         }
@@ -133,7 +135,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             RuntimeOutcome outcome = await runtime.StartAsync(root, startup.Token);
             Assert.True(outcome.Ok, outcome.Output);
             DaemonInstance launch = Assert.IsType<DaemonInstance>(outcome.Launch);
-            return Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathIn(directory, launch.InstanceId)));
+            return Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.ReadIn(directory, launch.InstanceId));
         }
     }
 
@@ -295,7 +297,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     private static DaemonLaunchReceipt? ReadOnlyTestLaunch(string root)
     {
         string? path = LaunchReceiptPaths(root).SingleOrDefault();
-        return path is null ? null : DaemonLaunchReceipt.Read(path);
+        return Guid.TryParseExact(Path.GetFileName(path), "N", out Guid id) ? DaemonLaunchReceipt.ReadFor(root, id) : null;
     }
 
     private static IEnumerable<string> LaunchReceiptPaths(string root)
@@ -306,8 +308,8 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     }
 
     private static void RemoveLaunchArtifacts(string root, DaemonLaunchReceipt receipt) =>
-        DaemonLaunchReceipt.RemoveArtifacts(Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!,
-            receipt.InstanceId, receipt.SocketPath);
+        receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!,
+            OperatingSystem.IsWindows() ? null : DaemonHost.SocketDirectory());
 
     private static async Task<bool> ReapRecordedDaemonAsync(string root)
     {

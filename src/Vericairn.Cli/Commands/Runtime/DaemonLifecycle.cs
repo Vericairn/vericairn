@@ -74,7 +74,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 if (Console.ReadLine() != "start")
                     return context.Fail("The launcher did not release the daemon's recorded start.");
                 using Process current = Process.GetCurrentProcess();
-                launch = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(root, id));
+                launch = DaemonLaunchReceipt.ReadFor(root, id);
                 if (launch is null || launch.InstanceId != id || !launch.Matches(current))
                     return context.Fail("The daemon's launch receipt could not be verified.");
             }
@@ -270,8 +270,9 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                     // Before release, closing this child's input refuses its start. After release, use the
                     // process reference captured for the receipt and retain the artifacts unless exit is confirmed.
                     ReapUnready(process, released ? launch : null);
-                    if (receiptPublished)
-                        DaemonLaunchReceipt.RemoveArtifacts(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!, instanceId, socketPath);
+                    if (receiptPublished && launch is not null)
+                        launch.Receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!,
+                            Path.GetDirectoryName(socketPath), context.Error.WriteLine);
                 }
             }
         }

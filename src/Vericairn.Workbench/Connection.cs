@@ -194,7 +194,7 @@ public sealed class DaemonConnection : IEstateConnection
     }
 
     private DaemonLaunchReceipt? ReadLaunch(Guid instanceId) =>
-        DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(Root, instanceId));
+        DaemonLaunchReceipt.ReadFor(Root, instanceId);
 
     private DaemonLaunchProcess? OpenLaunch(DaemonInstance launch)
     {

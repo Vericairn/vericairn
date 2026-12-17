@@ -147,7 +147,7 @@ public sealed class CliRuntimeManager : IRuntimeManager
         CommandOutput command = await RunCommandAsync(root, request, cancellationToken, "runtime", "start").ConfigureAwait(false);
         if (!command.Ok) return command.Outcome;
 
-        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(root, request));
+        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.ReadFor(root, request);
         if (receipt is null || receipt.InstanceId != request)
             return new RuntimeOutcome(true, command.WithDiagnostics(string.Empty)) { LaunchReceiptUnavailable = true };
 

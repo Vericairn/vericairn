@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -143,7 +144,7 @@ public sealed class DaemonHost : IAsyncDisposable
     private readonly object gate = new();
     private readonly object rotation = new();
     private readonly CancellationTokenSource schedule = new();
-    private string? launchSocket;
+    private string? launchSocketDirectory;
     private WebApplication? app;
     private WebApplication? publicMcpApp;
     private Task? scheduled;
@@ -261,7 +262,7 @@ public sealed class DaemonHost : IAsyncDisposable
         return Path.Combine(SocketDirectory(), name[..16] + ".sock");
     }
 
-    /// <summary>The user's runtime directory for socket files, created owner-only; refused when it exists and cannot be made owner-only.</summary>
+    /// <summary>The user's private runtime directory for socket files.</summary>
     public static string SocketDirectory()
     {
         string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
@@ -274,16 +275,46 @@ public sealed class DaemonHost : IAsyncDisposable
         ];
         foreach (string candidate in candidates.Where(c => c.Length > 0 && Encoding.UTF8.GetByteCount(c) <= 80))
         {
-            Directory.CreateDirectory(candidate);
-            if (!OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(candidate);
+            else
             {
-                File.SetUnixFileMode(candidate, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                using var directory = RegularFileHandle.OpenUnredirectedRoot(candidate, createPrivate: true);
+                directory.RequirePrivateUnixDirectory();
             }
 
             return candidate;
         }
 
         throw new InvalidOperationException("No runtime directory short enough for a socket path is available; set XDG_RUNTIME_DIR or TMPDIR.");
+    }
+
+    private static Socket BindLaunchSocket(UnixDomainSocketEndPoint endpoint, string runtimeDirectory,
+        string socketDirectory, DaemonLaunchReceipt launch)
+    {
+        using var sockets = RegularFileHandle.OpenUnredirectedRoot(socketDirectory);
+        sockets.RequirePrivateUnixDirectory();
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            socket.Bind(new LaunchSocketEndPoint(endpoint));
+            launch.RecordBoundSocket(runtimeDirectory, sockets);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    // Socket.Dispose unlinks the pathname when Bind receives a UnixDomainSocketEndPoint. The launch owns
+    // unlinking here so stopping the listener also uses the same type and identity checks as stale cleanup.
+    private sealed class LaunchSocketEndPoint(UnixDomainSocketEndPoint endpoint) : EndPoint
+    {
+        public override AddressFamily AddressFamily => endpoint.AddressFamily;
+        public override SocketAddress Serialize() => endpoint.Serialize();
+        public override EndPoint Create(SocketAddress socketAddress) => endpoint.Create(socketAddress);
+        public override string ToString() => endpoint.ToString();
     }
 
     /// <summary>Reads the endpoint file of an estate, or null when no daemon has published one.</summary>
@@ -332,7 +363,8 @@ public sealed class DaemonHost : IAsyncDisposable
             throw new InvalidOperationException("The launch receipt does not match the daemon's local listener.");
         }
 
-        DaemonLaunchReceipt.ReclaimStale(directory, options.Log);
+        string? launchSocketDirectory = !pipe && options.LocalTransport is null ? Path.GetDirectoryName(address) : null;
+        DaemonLaunchReceipt.ReclaimStale(directory, launchSocketDirectory, options.Log);
         if (!pipe && File.Exists(address))
         {
             File.Delete(address);
@@ -377,7 +409,7 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             Mcp = options.Mcp ?? settings.Mcp,
             McpAllowedOrigins = options.McpAllowedOrigins ?? settings.AllowedOrigins,
-        }, certificates, identity) { launchSocket = pipe ? null : launchAddress };
+        }, certificates, identity) { launchSocketDirectory = launchSocketDirectory };
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
@@ -400,6 +432,13 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         WebApplicationBuilder builder = host.CreateApplicationBuilder();
+        if (launchSocketDirectory is not null && launchAddress is not null && options.Launch is { } socketLaunch)
+        {
+            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint =>
+                endpoint is UnixDomainSocketEndPoint unix && unix.ToString() == launchAddress
+                    ? BindLaunchSocket(unix, directory, launchSocketDirectory, socketLaunch)
+                    : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
+        }
         if (options.LocalTransport is { } localTransport)
             builder.Services.AddSingleton(localTransport.Factory);
         if (host.Relay is { } relay)
@@ -534,11 +573,6 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.SetUnixFileMode(address, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            if (!pipe && launchAddress is not null)
-            {
-                File.SetUnixFileMode(launchAddress, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-
             if (host.Relay?.GatewayListener is { } gateway)
             {
                 await host.StartPublicMcpHostAsync(gateway.EndPoint, gateway, cancellationToken).ConfigureAwait(false);
@@ -561,6 +595,7 @@ public sealed class DaemonHost : IAsyncDisposable
             if (host.publicMcpApp is not null)
                 await host.publicMcpApp.DisposeAsync().ConfigureAwait(false);
             await app.DisposeAsync().ConfigureAwait(false);
+            options.Launch?.RemoveArtifacts(directory, launchSocketDirectory, host.Log);
             host.DisposePublicMcpCertificate();
             certificates?.Dispose();
             service.Dispose();
@@ -1599,10 +1634,7 @@ public sealed class DaemonHost : IAsyncDisposable
                 if (File.Exists(Endpoint.Address)) File.Delete(Endpoint.Address);
             }
 
-            if (options.Launch is { } launch)
-            {
-                DaemonLaunchReceipt.RemoveArtifacts(directory, launch.InstanceId, launchSocket);
-            }
+            options.Launch?.RemoveArtifacts(directory, launchSocketDirectory, Log);
 
             Relay?.Dispose();
             Service.Dispose();
