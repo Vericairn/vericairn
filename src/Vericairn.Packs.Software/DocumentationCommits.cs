@@ -157,7 +157,8 @@ internal static partial class DocumentationCommits
             {
                 int limit = Math.Max(afterLink, start - LinkReach);
                 while (start > limit && UrlCharacter(text[start - 1])) start--;
-                link = LinkPrefix(text[start..match.Index]);
+                bool angleEnclosed = start > 0 && text[start - 1] == '<' && ClosesAutolink(text.AsSpan(match.Index + match.Length));
+                link = BareLinkPrefix(text.AsSpan(start, match.Index - start), angleEnclosed);
             }
             found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), link, match.Index));
         }
@@ -173,10 +174,33 @@ internal static partial class DocumentationCommits
         return lines;
     }
 
-    private static string? LinkPrefix(string before)
+    private static string? BareLinkPrefix(ReadOnlySpan<char> before, bool angleEnclosed)
     {
         int scheme = before.LastIndexOf("://", StringComparison.Ordinal);
-        return scheme < 0 ? null : before[(scheme + 3)..];
+        if (scheme < 0) return null;
+        ReadOnlySpan<char> address = before[(scheme + 3)..];
+        // Angle delimiters give autolinks an explicit boundary. In a bare URL run, an unmatched closing
+        // parenthesis ends attribution even when surrounding markup obscures the Markdown link label.
+        if (!angleEnclosed)
+        {
+            int depth = 0;
+            foreach (char c in address)
+            {
+                if (c == '(') depth++;
+                else if (c == ')' && depth-- == 0) return null;
+            }
+        }
+        return address.ToString();
+    }
+
+    private static bool ClosesAutolink(ReadOnlySpan<char> after)
+    {
+        foreach (char c in after)
+        {
+            if (c == '>') return true;
+            if (c <= ' ' || c is '\u007f' or '<') return false;
+        }
+        return false;
     }
 
     internal static List<FindingDto> Unjudgeable(ReferenceScan scan, string code, string prefix, string severity, string? suffix = null) =>

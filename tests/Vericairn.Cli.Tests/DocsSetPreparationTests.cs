@@ -752,6 +752,8 @@ public class DocsSetPreparationTests
     [InlineData(false, true)]
     [InlineData(true, true, "[![Elsewhere](icon.png)]")]
     [InlineData(false, true, "[Elsewhere `]`]")]
+    [InlineData(true, true, """[<span title="]">Elsewhere</span>]""")]
+    [InlineData(false, true, """[<span title="]">Elsewhere</span>]""")]
     public void AFrozenSetJudgesTheBareIdAfterAClosedForeignMarkdownLink(bool prepare, bool spaced, string label = "[Elsewhere]")
     {
         string root = CliHarness.TempDirectory("docs-closed-foreign-link");

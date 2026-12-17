@@ -160,6 +160,7 @@ public sealed class DocumentationCommitTests
         [
             $"https://github.com/example/other/commit/{Fabricated}", $"https://www.github.com/example/other/tree/{Fabricated}",
             $"https://raw.githubusercontent.com/example/other/{Fabricated}/README.md",
+            $"<https://github.com/example/other/tree/branch)/{Fabricated}>",
             $"[a fork](https://github.com/someone/widget.git/commit/{Fabricated})", $"https://gitlab.com/example/group/widget/-/commit/{Fabricated}",
         ];
         foreach (string link in ours) Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
