@@ -107,7 +107,11 @@ internal static partial class ReferenceSet
             offset = at + sentence.Length;
             if (!BuildWord().IsMatch(sentence)) continue;
             foreach (Match id in CommitId().Matches(sentence))
-                if (id.Value.ToLowerInvariant() != build) lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
+            {
+                string commit = id.Value.ToLowerInvariant();
+                if (!string.Equals(commit, build, StringComparison.Ordinal))
+                    lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
+            }
         }
 
         return [.. lines];
