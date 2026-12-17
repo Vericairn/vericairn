@@ -95,7 +95,7 @@ public sealed partial class ReleasePolicyGateTests
     public void BookAdmissionDoesNotRequireAGitRevisionOrClone(string? revision)
     {
         using var f = new Fixture();
-        var provider = new BookReleaseProvider();
+        var provider = new BookReleaseProvider(() => f.Clock.Now);
         f.Api.Providers.Register(provider);
         f.Api.Providers.Register(new UnexpectedGitSource());
         JsonObject productBody = Fixture.ProductBody("anthology");
@@ -366,7 +366,7 @@ public sealed partial class ReleasePolicyGateTests
     private static KeyValuePair<string, string>[] BytesOf(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
         .Select(path => new KeyValuePair<string, string>(Path.GetRelativePath(root, path), SharedFileHash.Sha256(path))).OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
 
-    private sealed class BookReleaseProvider : IReleaseProvider
+    private sealed class BookReleaseProvider(Func<DateTimeOffset> now) : IReleaseProvider
     {
         internal List<DispatchRequest> Dispatches { get; } = [];
         public string Provider => "book-releases";
@@ -375,7 +375,7 @@ public sealed partial class ReleasePolicyGateTests
         public DispatchReceipt Dispatch(DispatchRequest request)
         {
             Dispatches.Add(request);
-            return new("typesetting-run", null, "Typesetting is queued.", "2026-12-01T00:00:00Z");
+            return new("typesetting-run", "https://books.example.invalid/jobs/typesetting-run", "Typesetting is queued.", RecordParser.FormatTimestamp(now()));
         }
         public RunObservation? ObserveRun(string destination, string runId) => throw new InvalidOperationException("Unexpected observation.");
         public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings) => throw new InvalidOperationException("Unexpected observation.");
