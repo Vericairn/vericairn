@@ -328,7 +328,7 @@ public sealed partial class EffectReviewTests
         Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
         if (evidence != "missing") File.WriteAllText(journal, first.ComputedHash + "\n" + evidence);
         if (evidence == "positive") File.Delete(InitialFencePath(service, first));
-        service.RegisterEffectAttemptEvidence(pack.Action, ReadJournal);
+        service.RegisterEffectAttemptEvidence(pack.Action, "book-distribution", ReadJournal);
 
         OperatorHeldItem held = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held,
             row => row.Subject.Id == request.Id || row.Subject.Id == second.Id);

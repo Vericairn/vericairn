@@ -36,7 +36,6 @@ public sealed class ProviderRegistry
     private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Action, string Provider), Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>> effectAttemptEvidence = [];
     private readonly HashSet<(string Action, string Provider)> conflictingEffectAttemptEvidence = [];
-    private readonly HashSet<string> authoritativeEffectActions = new(StringComparer.Ordinal);
 
     internal CheckedChangeFacade? CheckedChanges { get; set; }
 
@@ -71,9 +70,11 @@ public sealed class ProviderRegistry
                 ? effectReviews.GetValueOrDefault(action) : null;
     }
 
-    /// <summary>Registers the authoritative evidence reader for the exact action, including its recorded provider and receiver.</summary>
-    /// <remarks>Use this when the exit owns its own journal or verified provider reconciliation. With multiple distinct registrations,
-    /// evidence for the action is unavailable. A registered reader takes precedence over the runtime's fenced journal.</remarks>
+    /// <summary>Registers the authoritative evidence reader for the exact action and recorded provider, including its receiver.</summary>
+    /// <remarks>Use this when the exit owns its own journal or verified provider reconciliation. Authority routes by the exact action
+    /// and provider: another provider of the same action keeps the runtime's fenced journal. With multiple distinct registrations for
+    /// one action and provider, its evidence is unavailable. A registered reader takes precedence over the runtime's fenced journal for
+    /// its own route, and a hold admitted under it pins that authority.</remarks>
     public void RegisterEffectAttemptEvidence(string action, string provider, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
@@ -82,21 +83,21 @@ public sealed class ProviderRegistry
         lock (gate)
         {
             var key = (action, provider);
-            authoritativeEffectActions.Add(action);
             if (!effectAttemptEvidence.TryAdd(key, read) && !effectAttemptEvidence[key].Equals(read))
                 conflictingEffectAttemptEvidence.Add(key);
         }
     }
 
+    // Whether the exact action and provider has registered authority, and its reader unless registrations conflict.
     internal bool TryEffectAttemptEvidence(string action, string? provider,
         out Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? read)
     {
         lock (gate)
         {
             read = null;
-            if (provider is not null && !conflictingEffectAttemptEvidence.Contains((action, provider)))
-                read = effectAttemptEvidence.GetValueOrDefault((action, provider));
-            return authoritativeEffectActions.Contains(action);
+            if (provider is null || !effectAttemptEvidence.TryGetValue((action, provider), out var registered)) return false;
+            if (!conflictingEffectAttemptEvidence.Contains((action, provider))) read = registered;
+            return true;
         }
     }
 

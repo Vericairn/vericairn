@@ -43,19 +43,23 @@ public sealed partial class EstateService
         };
     }
 
-    private readonly Dictionary<string, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>> localEffectAttemptEvidence = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Action, string Provider), Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>> localEffectAttemptEvidence = [];
 
-    // Runtime-owned exits register with their service instance. Domain Packs can register through the host's provider registry.
-    internal void RegisterEffectAttemptEvidence(string action, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read) =>
-        localEffectAttemptEvidence.Add(action, read);
+    // Runtime-owned exits register with their service instance for their exact action and provider. Domain Packs can register
+    // through the host's provider registry.
+    internal void RegisterEffectAttemptEvidence(string action, string provider, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read) =>
+        localEffectAttemptEvidence.Add((action, provider), read);
 
+    // Authority routes by the exact action and provider. Two authorities for one route leave its evidence unavailable, and another
+    // provider of the same action keeps the runtime's fenced journal.
     private bool TryAttemptEvidenceReader(string? action, string? provider, out Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? read)
     {
         read = null;
-        if (action is null) return false;
-        if (!localEffectAttemptEvidence.TryGetValue(action, out read)) return Providers.TryEffectAttemptEvidence(action, provider, out read);
-        if (Providers.TryEffectAttemptEvidence(action, provider, out _)) read = null;
-        return true;
+        if (action is null || provider is null) return false;
+        bool local = localEffectAttemptEvidence.TryGetValue((action, provider), out var own);
+        bool registered = Providers.TryEffectAttemptEvidence(action, provider, out var pack);
+        read = local && registered ? null : own ?? pack;
+        return local || registered;
     }
 
     private sealed record AttemptEvidence(EffectAttemptState? State, bool Authoritative = false);
