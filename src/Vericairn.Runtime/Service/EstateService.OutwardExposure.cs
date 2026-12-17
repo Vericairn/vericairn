@@ -94,7 +94,7 @@ public sealed partial class EstateService
         JsonObject exposure = intent["exposure"]!.AsObject();
         exposure["verdict"] = "stop";
         exposure["code"] = code;
-        intent["target"]!["effectReviewHold"] = "true";
+        intent["target"]![EffectReviewPolicy.InitialHoldField] = "true";
         return OutwardStopProblem(Element(exposure), code, packHeld: true);
     }
 
@@ -109,16 +109,18 @@ public sealed partial class EstateService
                 : CompleteHeldEffectRequest(model, operation);
         }, problem => problem);
 
-    private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination, string? recoveredBy = null)
+    private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination, string? recoveredBy = null, RecordEnvelope? former = null)
     {
         EstateModel model = session.Load();
         RecordEnvelope intent = model.ById[model.Chain(operation)[0]];
         JsonElement exposure = intent.Body.GetProperty("exposure");
         string code = StopCode(exposure)!;
-        bool packHeld = RunExposure.Text(RunExposure.Child(intent.Body, "target"), "effectReviewHold") == "true";
+        JsonElement target = RunExposure.Child(intent.Body, "target");
+        bool packHeld = RunExposure.Text(target, EffectReviewPolicy.InitialHoldField) == "true"
+            || RunExposure.Text(target, "effectReviewHold") == "true";
         EffectReviewRequest? description = Providers.DescribeEffectRequest(intent);
         Problem stopped = OutwardStopProblem(exposure, code, packHeld, description?.Reason);
-        if (model.OfType("operator-request").Any(request => request.Supersedes is null && request.Subject == intent.Reference && model.Counts(request)))
+        if (former is null && OperatorRequestType.StopRequestRoots(model, intent).Any(model.Counts))
             return stopped;
 
         destination = EffectRequestDestination(intent) ?? destination;
@@ -127,7 +129,7 @@ public sealed partial class EstateService
 
         string wording = EffectReviewText.Bounded(description?.Action ?? $"Review the stopped {EstateModel.BodyString(intent, "action")} effect");
         string text = $"{wording} at {intent.Reference}.";
-        JsonElement body = JsonSerializer.SerializeToElement(new
+        JsonObject draft = JsonSerializer.SerializeToNode(new
         {
             to = addressed,
             askedBy = intent.By,
@@ -140,11 +142,16 @@ public sealed partial class EstateService
             kind = "action",
             destination,
             content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
-        }, ProtocolJson.Options);
+        }, ProtocolJson.Options)!.AsObject();
+        if (former is not null)
+        {
+            draft["readdresses"] = former.Id;
+            draft["readdressesHash"] = former.ComputedHash;
+        }
         string author = recoveredBy ?? intent.By;
         ExpectPresence(author, [new PresenceSignature("operator-request", intent.Id, wording)],
             "the outward effect stopped and needs an operator request");
-        WriteOutcome written = WriteLocked(new("operator-request", author, body, intent.Reference), model);
+        WriteOutcome written = WriteLocked(new("operator-request", author, Element(draft), intent.Reference), model);
         if (written.Ok) return stopped;
         string? explanation = written.Written is null && EffectRequestDestination(intent) is not null
             ? PendingEffectRequestMessage : written.Problem?.Message;

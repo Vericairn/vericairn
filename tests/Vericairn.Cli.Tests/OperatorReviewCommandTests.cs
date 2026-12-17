@@ -15,6 +15,52 @@ namespace Vericairn.Cli.Tests;
 public sealed class OperatorReviewCommandTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALocalListingDistinguishesRequestRepairFromPreparationThatNeedsTheOriginalProvider(bool daemon)
+    {
+        CliHarness.EnsureHome();
+        if (daemon) CliHarness.RequireDaemonTransport(tls: false);
+        using var stop = new StoppedChangeFixture(signedBuilder: true, requestPending: !daemon);
+        if (daemon) stop.InterruptReplacement(afterSignedInvalidation: false);
+        string root = stop.Service.Root;
+        string by = stop.Resume.By;
+        string home = stop.Service.Session.Home;
+        stop.Service.Dispose();
+        Func<IReadOnlyList<IDeviceKeyStore>>? stores = DeviceKeyStores.AllOverride;
+        DeviceKeyStores.AllOverride = () => [new FileKeyStore(home)];
+        try
+        {
+            await using DaemonHost? host = daemon
+                ? await DaemonHost.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
+                : null;
+            string[] target = ["--estate", root, "--json"];
+            CliHarness.Outcome listed = CliHarness.Run([.. target, "operator", "act", "--ready"]);
+            Assert.True(listed.Code == 0, listed.Err);
+            JsonElement item = Assert.Single(listed.Json.GetProperty("held").EnumerateArray());
+            CliHarness.Outcome recovered = CliHarness.Run([.. target, "changes", "push", "--recover", stop.Operation.Id, "--by", by]);
+            if (daemon)
+            {
+                Assert.False(item.TryGetProperty("recoveryCommand", out _));
+                Assert.Contains("provider is unavailable", item.GetProperty("reason").GetString(), StringComparison.Ordinal);
+                Assert.Contains("provider is unavailable", recovered.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+                Assert.Equal(0, stop.Pushes);
+                return;
+            }
+
+            Assert.Equal($"vericairn changes push --recover {stop.Operation.Id} --by {by}",
+                item.GetProperty("recoveryCommand").GetString());
+            Assert.Equal("not-started", recovered.Json.GetProperty("status").GetString());
+            Assert.Equal(stop.Operation.Id, recovered.Json.GetProperty("operation").GetProperty("id").GetString());
+            CliHarness.Outcome repaired = CliHarness.Run([.. target, "operator", "act", "--ready"]);
+            Assert.True(repaired.Code == 0, repaired.Err);
+            Assert.False(Assert.Single(repaired.Json.GetProperty("held").EnumerateArray()).TryGetProperty("recoveryCommand", out _));
+            Assert.Equal(0, stop.Pushes);
+        }
+        finally { DeviceKeyStores.AllOverride = stores; }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

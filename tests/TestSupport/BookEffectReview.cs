@@ -27,6 +27,7 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
 
     public string Action => "publish-book-edition";
     public bool HoldPublication { get; init; }
+    public bool RenderOnly { get; init; }
     public EffectReviewStop? Disposition { get; set; }
     public string? CancellationRefusal { get; init; }
     public EffectReviewPreparation? Preparation { get; init; }
@@ -41,6 +42,10 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
     public string? CancellationProblem(EstateModel model, RecordEnvelope operation) => CancellationRefusal;
 
     public bool RequiresHold(JsonElement intent) => HoldPublication;
+
+    public bool IsRenderOnly(JsonElement intent) => RenderOnly;
+
+    public string? ReviewedExit(JsonElement intent) => RenderOnly ? null : "publish-paperback-edition";
 
     public EffectReviewRequest? DescribeRequest(RecordEnvelope operation) => HoldPublication
         ? new("Review the paperback manuscript", "Examine the exact manuscript and charter before signing.",
@@ -131,7 +136,7 @@ public sealed class BookEffectReview(byte[]? manuscript = null) : IEffectReviewP
         ["identity"] = PaperbackIdentity,
         ["intent"] = "Publish the paperback edition.",
         ["status"] = "not-started",
-        ["target"] = new JsonObject(),
+        ["target"] = new JsonObject { ["receiver"] = "paperback-catalog" },
         ["evidence"] = new JsonArray(),
         ["exposure"] = JsonSerializer.SerializeToNode(new
         {

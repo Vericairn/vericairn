@@ -4,9 +4,11 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -101,6 +103,51 @@ public sealed class LocalPushTests : IDisposable
         AssertPreparationGuidance(fixture, stopped, "receiving repository or its observed refs changed", "Re-observe the changed material");
         if (changed == "unavailable-receiver") File.Move(Path.Combine(remote, "new-config"), Path.Combine(remote, "config"));
         Assert.Equal(changed == "ref" ? basis : null, adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void InterruptedPreparationUsesTheExactLinkedCheckoutOrOffersCheckoutGuidance()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        ChangesPushRequest push = fixture.Push with { Head = head, Worktree = worktree };
+        RecordWritten stopped = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.True(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.DoesNotContain(worktree, held.Body.GetRawText(), StringComparison.Ordinal);
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Supersedes == stopped.Id))
+                throw new IOException("The original invalidation was interrupted.");
+        };
+        try { Assert.False(fixture.Service.ChangesPush(push).Ok); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        runtime.KeyStores = fixture.Service.KeyStores;
+        using var local = runtime.ForLocalSocketRequest();
+        string by = push.By;
+        var recover = new ChangesPushRequest("", "", "", by) { Recover = stopped.Id };
+        Git(repository, "worktree", "remove", worktree);
+        OperatorHeldItem unavailable = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Null(unavailable.RecoveryCommand);
+        Assert.Contains("registered linked checkout", unavailable.Reason, StringComparison.Ordinal);
+        Assert.Contains("registered linked checkout", runtime.ChangesPush(recover).Message, StringComparison.Ordinal);
+
+        Git(repository, "worktree", "add", "--", worktree, "work/change");
+        OperatorHeldItem ready = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes push --recover {stopped.Id} --by {by}", ready.RecoveryCommand);
+        RecordWritten replacement = Assert.IsType<RecordWritten>(runtime.ChangesPush(recover).Operation);
+        Assert.NotEqual(stopped.Id, replacement.Id);
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(runtime.Session.Load().ById[replacement.Id]));
+        Assert.Null(adapter.Observe(repository, remote, "work/change"));
         Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
     }
 

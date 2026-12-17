@@ -13,6 +13,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 using static Vericairn.BookFixture.BookEffectReview;
 
@@ -57,6 +58,8 @@ public sealed partial class EffectReviewTests
         using var service = EstateService.Open(estate.Root);
         service.Providers = registry;
         using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        using (service.Session.HoldWriteLock())
+            Assert.True(new EffectDispatchJournal(service.Session).RecordNeverDispatched(operation));
         string by = estate.OperatorId;
         CancellationToken token = TestContext.Current.CancellationToken;
         OperatorHeldItem unavailable = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held, item => item.Subject.Id == request.Id);
@@ -296,7 +299,8 @@ public sealed partial class EffectReviewTests
         string by = estate.OperatorId;
         const string action = "Review the exact paperback manuscript.";
         JsonObject intent = BookIntent("publish-book-edition");
-        EstateService.PinEffectReview(intent["target"]!.AsObject(), new(pins) { Material = inventory });
+        EstateService.PinEffectReview(intent["target"]!.AsObject(), new(pins) { Material = inventory },
+            reviewedExit: "publish-paperback-edition");
         RecordEnvelope operation = estate.Add("operation", by, intent.ToJsonString());
         RecordEnvelope request = estate.Add("operator-request", by, JsonSerializer.Serialize(new
         {

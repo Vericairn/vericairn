@@ -40,6 +40,8 @@ public sealed class OperatorRequestType : IRecordType
         new("content", "object[]", true, "At least one exact item: kind (text|command|file), hash, text for text/command or name for a file. Text hashes cover UTF-8 bytes.", 3),
         new("sourceAsk", "ulid", false, "The exact original ask carried over; the ask remains readable and is not answered by this request.", 3),
         new("sourceAskHash", "hash", false, "The exact carried ask's hash; required with sourceAsk.", 3),
+        new("readdresses", "ulid", false, "The former exact request for this held effect, retained with its own outcomes when a successor operator records a new request.", 3),
+        new("readdressesHash", "hash", false, "The former exact request's hash; required with readdresses.", 3),
         new("flowStep", "object", false, "The reserved step of a run the request waits on: goal (the run's first revision), key and, for a step that runs over a list, instance. Its subject is the run's work order and its content one command item; it is delivered only while the step waits on the operator with that exact command, and it grants nothing.", 3),
         new("optional", "boolean", false, "From 0.9.4, true marks the request optional: a possible todo the operator may never do, shown in its own section with its guide, recommendation and commands. It never holds a release's closing or a goal's evaluation, and closes, done or dismissed, whenever the operator chooses, on their word. Its requester may create it optional; a required request becomes optional only by a revision of the operator it is put to, a person, changing nothing else. A run's reserved step is never optional here: its step says whether it is required.", 3),
         new("raisedBy", "object", false, "From 0.9.4, a standing agent's words outside the estate: goal (its goal's first revision), occurrence, assignment and, for an agent, run, as a possibility's. A publication request pinning the agent's work order, put to an operator other than its author, its exact text labeled the agent's draft, which the operator approves; it dispatches nothing. Every revision keeps raisedBy as the first revision names it and stays a publication request, and only an operator who is a person closes it, directly: anyone else's close closes nothing.", 3),
@@ -72,6 +74,11 @@ public sealed class OperatorRequestType : IRecordType
         }
         string? source = body.Ulid("sourceAsk", false);
         string? sourceHash = body.Hash("sourceAskHash", source is not null);
+        string? formerId = body.Ulid("readdresses", false);
+        string? formerHash = body.Hash("readdressesHash", formerId is not null);
+        if ((formerId is not null || formerHash is not null)
+            && (formerId is null || source is not null || context.Record is not { Subject.Type: "operation", Supersedes: null }))
+            context.BodyError("operator-request.readdress", "Only a new exact held-effect request can name its former request and hash.");
         BodyReader? flowStep = body.Nested("flowStep", false);
         if (flowStep is not null)
         {
@@ -103,7 +110,9 @@ public sealed class OperatorRequestType : IRecordType
                 if (!AttributesStopRequest(context.Model, operation, context.Record))
                     context.Error("operator-request.stop-requester",
                         "The exact stop's action request preserves the original requester. Its author or an eligible human operator records it.");
-                if (StopRequestRoots(context.Model, operation).Any(earlier => GoalRules.Before(earlier, context.Record)))
+                if (formerId is not null && ReaddressedStopRequest(context.Model, operation, context.Record) is null)
+                    context.Error("operator-request.readdress", "A successor operator must sign the exact held-effect request and pin its former request.");
+                if (formerId is null && StopRequestRoots(context.Model, operation).Any(earlier => GoalRules.Before(earlier, context.Record)))
                     context.Error(DuplicateStop, "This exposure stop already has an operator request. A second request cannot release it.");
             }
         }
@@ -173,6 +182,37 @@ public sealed class OperatorRequestType : IRecordType
     // The exact subject identifies the stop independently of the request's author or addressed operator.
     internal static IEnumerable<RecordEnvelope> StopRequestRoots(EstateModel model, RecordEnvelope operation) =>
         model.About(operation.Id, "operator-request").Where(request => request.Supersedes is null && request.Subject == operation.Reference);
+
+    internal static RecordEnvelope? ReaddressedStopRequest(EstateModel model, RecordEnvelope operation, RecordEnvelope request)
+    {
+        string? formerId = EstateModel.BodyString(request, "readdresses");
+        if (formerId is null || !model.ById.TryGetValue(formerId, out RecordEnvelope? former)
+            || former.Type != "operator-request" || former.Subject != operation.Reference || !model.Counts(former)
+            || EstateModel.BodyString(request, "readdressesHash") != former.ComputedHash || !GoalRules.Before(former, request)
+            || !RecoveryRequest(model, operation, request) || request.By != EstateModel.BodyString(request, "to")
+            || EstateOperatorAt(model, request) != request.By || !FormerEffectAudience(model, former, request.By, request))
+            return null;
+
+        RecordEnvelope? preceding = StopRequestRoots(model, operation).Where(root => GoalRules.Before(root, request))
+            .OrderBy(root => root.At, StringComparer.Ordinal).ThenBy(root => root.Id, StringComparer.Ordinal).LastOrDefault();
+        return preceding is not null && model.Chain(model.Latest(preceding)).Select(id => model.ById[id])
+                .LastOrDefault(revision => GoalRules.Before(revision, request))?.Reference == former.Reference
+            ? former : null;
+    }
+
+    internal static bool FormerEffectAudience(EstateModel model, RecordEnvelope former, string successor, RecordEnvelope? at = null)
+    {
+        string? addressed = EstateModel.BodyString(former, "to");
+        return addressed is not null && addressed != successor
+            && (!(at is null ? model.HasRole(addressed, Roles.Operator) : model.HasRoleAt(addressed, Roles.Operator, at))
+                || EstateOperatorAt(model, former) == addressed);
+    }
+
+    private static string? EstateOperatorAt(EstateModel model, RecordEnvelope at) =>
+        model.CurrentEstate is { } estate
+            ? model.Chain(estate).Select(id => model.ById[id]).LastOrDefault(revision => GoalRules.Before(revision, at)) is { } charter
+                ? EstateModel.BodyString(charter, "operator") : null
+            : null;
 
     /// <summary>
     /// A request for a reserved step of a run (the estate's design/flow.md §§ 8 and 12; design/release-procedure.md § 9): it names the

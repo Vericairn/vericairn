@@ -67,7 +67,7 @@ internal static class RunExposureStatus
             if (opened.Supersedes is not null || opened.Subject is not { Type: "operation", Hash: { } hash } subject
                 || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? operation) || operation.ComputedHash != hash
                 || unreadable.ContainsKey(operation.Reference)
-                || !OutwardExposure.IsStop(operation) || !ValidRoot(model, operation) || !ValidRoot(model, opened))
+                || !OutwardExposure.IsStop(operation) || !ReadableRoot(model, operation) || !ReadableRoot(model, opened))
                 continue;
 
             string? addressed = EstateModel.BodyString(opened, "to");
@@ -162,6 +162,10 @@ internal static class RunExposureStatus
     private static bool Authorized(EstateModel model, ExposureOrigins origins, RecordEnvelope revision, string? addressed) =>
         revision.By == addressed && model.HasRoleAt(revision.By, Roles.Operator, revision) && HasNoErrors(model, revision)
         && origins.CanEstablishHumanOrigin(revision);
+
+    // Readable records follow estate trust, including counted unsigned records where signatures are optional.
+    internal static bool ReadableRoot(EstateModel model, RecordEnvelope record) =>
+        EffectStopIdentity.Verified(model, record) || ValidRoot(model, record);
 
     // A fork or duplicate is a ledger finding, even when reported at the original's path. It cannot clear an authentic stop.
     internal static bool ValidRoot(EstateModel model, RecordEnvelope record)

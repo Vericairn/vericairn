@@ -10,6 +10,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -129,6 +130,27 @@ public sealed class RunExposureStatusTests
         Assert.Empty(status.GetProperty("readingRunsByMachine").EnumerateArray());
         Assert.Equal(admitted.Run, Assert.Single(run.Service.Status(includeRunHistory: true).Json.GetProperty("agentRuns").EnumerateArray())
             .GetProperty("run").GetString());
+    }
+
+    [Fact]
+    public void StatusShowsTheCountedUnsignedHoldAndItsExactRequest()
+    {
+        using var fixture = new StoppedChangeFixture();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.False(fixture.Operation.HasSignatures);
+        Assert.False(fixture.Request.HasSignatures);
+        Assert.True(model.Counts(fixture.Operation));
+        Assert.True(model.Counts(fixture.Request));
+
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(fixture.Operation.Id, row.GetProperty("operation").GetProperty("id").GetString());
+        Assert.Equal(fixture.Operation.ComputedHash, row.GetProperty("operation").GetProperty("hash").GetString());
+        Assert.Equal(fixture.Request.Id, row.GetProperty("request").GetProperty("id").GetString());
+        Assert.Contains("0.9.8", row.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        ExposureStopRow listed = Assert.Single(fixture.Service.Runs().ExposureStops!);
+        Assert.Equal(fixture.Operation.Id, listed.Operation.Id);
+        Assert.Equal(fixture.Request.Id, listed.Request?.Id);
+        Assert.Equal(0, fixture.Pushes);
     }
 
     [Fact]
@@ -354,20 +376,32 @@ public sealed class RunExposureStatusTests
     [InlineData("presence", true)]
     [InlineData("unobserved-presence", false)]
     [InlineData("invalid-presence", false)]
+    [InlineData("unproved-presence", false)]
     public void OnlyAValidAuthorizedCancellationRemovesAnExposureStop(string signing, bool clears)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
         (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        if (signing != "unproved-presence")
+        {
+            using WorkingTreeLock.Hold held = run.Service.Session.HoldWriteLock();
+            Assert.True(new EffectDispatchJournal(run.Service.Session).RecordNeverDispatched(operation));
+        }
         JsonObject canceled = PolicyFixture.Body(operation);
         canceled["status"] = "canceled";
-        if (signing is "file-key" or "presence")
+        if (signing is "file-key" or "presence" or "unproved-presence")
         {
             var change = new NewRecordRequest("operation", operation.By, PolicyFixture.Element(canceled), Supersedes: operation.Id);
-            if (signing == "presence")
+            if (signing is "presence" or "unproved-presence")
             {
                 run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
-                presence.Write(run, change);
+                if (signing == "presence") presence.Write(run, change);
+                else
+                {
+                    WriteOutcome refused = presence.Submit(run, change);
+                    Assert.Null(refused.Written);
+                    Assert.Contains("exact original attempt and receiver", refused.Problem?.Message, StringComparison.Ordinal);
+                }
             }
             else RunEstate.Ok(run.Service.NewRecord(change));
             AssertValid(run);

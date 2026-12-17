@@ -13,10 +13,11 @@ namespace Vericairn.BookFixture;
 
 public static class BookFixtureEntry
 {
-    public static IEffectReviewProvider Create(bool holdPublication, Action? beforePrepare) =>
+    public static IEffectReviewProvider Create(bool holdPublication, Action? beforePrepare, bool renderOnly) =>
         new BookEffectReview
         {
             HoldPublication = holdPublication,
+            RenderOnly = renderOnly,
             BeforePrepare = beforePrepare,
             Disposition = new("Paperback edition", "Publish the edition.", "Cancel the edition."),
         };
@@ -27,6 +28,13 @@ public static class BookFixtureEntry
 
     public static string Observe(string home, string estate, RecordEnvelope dispatch) =>
         BookEffectReview.ObservePublication(home, estate, dispatch);
+
+    public static void RegisterDistributorEvidence(ProviderRegistry providers, IEffectReviewProvider pack,
+        Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read)
+    {
+        providers.RegisterEffectAttemptEvidence(pack.Action, "book-distribution", context =>
+            context.Attempt.Body.GetProperty("target").GetProperty("receiver").ValueEquals("paperback-catalog") ? read(context) : null);
+    }
 
     public static WriteOutcome Revise(EstateService service, string by, RecordEnvelope previous, string status,
         RecordEnvelope? approval, string? receipt)

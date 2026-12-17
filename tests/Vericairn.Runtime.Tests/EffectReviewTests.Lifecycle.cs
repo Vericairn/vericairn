@@ -6,7 +6,6 @@ using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
-using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
@@ -157,44 +156,37 @@ public sealed partial class EffectReviewTests
         var edition = new PaperbackEdition(estate.Estate.Reference, "The door was blue.");
         RecordEnvelope stop = Assert.IsType<RecordEnvelope>(HoldBook(author, by, pack.Action, edition).Operation);
         RecordEnvelope request = RequestFor(author, stop);
-        string otherHome = Path.Combine(Path.GetTempPath(), "book-replacement-" + Ulid.NewUlid().Value);
-        try
+        // A competing runtime on this clone can use the original authority's fenced journal.
+        using var replacement = EstateService.Open(estate.Root);
+        replacement.Providers = author.Providers;
+        replacement.KeyStores = author.KeyStores;
+        author.RenderedCutReview = (_, _) =>
         {
-            using var replacement = EstateService.Open(estate.Root, null, otherHome);
-            replacement.Providers = author.Providers;
-            replacement.KeyStores = author.KeyStores;
-            author.RenderedCutReview = (_, _) =>
+            if (interruptReplacement)
             {
-                if (interruptReplacement)
+                replacement.BeforeValidatingRecords = records =>
                 {
-                    replacement.BeforeValidatingRecords = records =>
-                    {
-                        if (records.Any(record => record.Envelope.Type == "operation" && record.Envelope.Supersedes is null))
-                            throw new IOException("The replacement write was interrupted after invalidation.");
-                    };
-                    var interrupted = HoldBook(replacement, by, pack.Action, edition, stop);
-                    Assert.Null(interrupted.Operation);
-                    Assert.Equal("refused", interrupted.Problem.Code);
-                    Assert.True(EffectReviewPolicy.ApprovalInvalidated(replacement.Session.Load().Latest(stop)));
-                }
-                else
-                {
-                    RecordEnvelope updated = Assert.IsType<RecordEnvelope>(
-                        HoldBook(replacement, by, pack.Action, edition with { Manuscript = "The door was red." }, stop).Operation);
-                    Assert.NotEqual(stop.Reference, updated.Reference);
-                }
-                return true;
-            };
+                    if (records.Any(record => record.Envelope.Type == "operation" && record.Envelope.Supersedes is null))
+                        throw new IOException("The replacement write was interrupted after invalidation.");
+                };
+                var interrupted = HoldBook(replacement, by, pack.Action, edition, stop);
+                Assert.Null(interrupted.Operation);
+                Assert.Equal("refused", interrupted.Problem.Code);
+                Assert.True(EffectReviewPolicy.ApprovalInvalidated(replacement.Session.Load().Latest(stop)));
+            }
+            else
+            {
+                RecordEnvelope updated = Assert.IsType<RecordEnvelope>(
+                    HoldBook(replacement, by, pack.Action, edition with { Manuscript = "The door was red." }, stop).Operation);
+                Assert.NotEqual(stop.Reference, updated.Reference);
+            }
+            return true;
+        };
 
-            WriteOutcome judgment = author.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash));
-            Assert.Null(judgment.Written);
-            Assert.Contains(interruptReplacement ? "invalidated" : "replaced", judgment.Problem?.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain(author.Session.Load().OfType("operator-request-close"), close => close.Subject == request.Reference);
-        }
-        finally
-        {
-            if (Directory.Exists(otherHome)) Directory.Delete(otherHome, recursive: true);
-        }
+        WriteOutcome judgment = author.OperatorRequestDone(request.Id, new(by, Expected: request.ComputedHash));
+        Assert.Null(judgment.Written);
+        Assert.Contains(interruptReplacement ? "invalidated" : "replaced", judgment.Problem?.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(author.Session.Load().OfType("operator-request-close"), close => close.Subject == request.Reference);
     }
 
     private static BookEffectReview InstallActionableBookPack(EstateService service)

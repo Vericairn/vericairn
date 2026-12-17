@@ -129,6 +129,26 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void ACountedUnsignedStopCanBeFetchedByOperationId()
+    {
+        using var fixture = new StoppedChangeFixture();
+        Assert.False(fixture.Operation.HasSignatures);
+        Assert.False(fixture.Request.HasSignatures);
+        string folder = Path.Combine(fixture.Service.Root, "unsigned-held-operation");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Operation.Id, "--to", folder, "--json"]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+        string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+        Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+        Assert.Contains("0.9.8", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public void FetchShowsTheActiveHoldAfterDismissalAndReportsItsCorruptCustody()
     {
         using var fixture = new StoppedChangeFixture(signedBuilder: true);

@@ -16,7 +16,7 @@ public sealed partial class EstateService
     private long? ExposureWriteStamp() =>
         ExposureWriteReceipts.NextStamp(session.Home, session.Manifest.Estate, eventClock.GetUtcNow().UtcTicks);
 
-    private void StoreWithExposure(AuthoredRecord record, EstateModel model)
+    private void StoreWithExposure(AuthoredRecord record, EstateModel model, bool fenceHeldIntent = false)
     {
         RecordEnvelope envelope = record.Envelope;
         if (GuardedEffectRevision(model, envelope) is not null
@@ -46,13 +46,14 @@ public sealed partial class EstateService
             }
             if (HeldEffectRequestRecoveryProblem(model, envelope, evidence) is { } recoveryProblem)
                 throw new CutWriteRefusal(recoveryProblem);
+            // Even if the journal is unavailable, retain the stopped intent. Its disposition requires reconciliation.
+            if (fenceHeldIntent)
+                _ = new EffectDispatchJournal(session).RecordNeverDispatched(envelope);
             if (GuardedEffectRevision(model, envelope) is { } stop)
             {
                 if (HeldEffectWriteProblem(model, stop, envelope, evidence) is { } outcomeProblem)
                     throw new CutWriteRefusal(outcomeProblem);
                 var journal = new EffectDispatchJournal(session);
-                if (CancelsBeforeDispatch(envelope) && !journal.RecordNeverDispatched(stop))
-                    throw new CutWriteRefusal("The locked dispatch journal could not verify cancellation before dispatch.");
                 if (EstateModel.BodyString(envelope, "status") == "dispatched" && !journal.RecordClaim(stop))
                     throw new CutWriteRefusal("The locked dispatch journal could not record the exact dispatch claim.");
             }

@@ -135,6 +135,41 @@ public sealed class HeldPushReplacementTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptedRepreparationNamesAnUnavailableProviderOrChangedRepositoryDeclaration(bool providerMissing)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.InterruptReplacement(afterSignedInvalidation: false);
+        if (!providerMissing) fixture.ChangeRepositoryDeclaration();
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = providerMissing ? new ProviderRegistry() : fixture.Service.Providers;
+        if (providerMissing)
+        {
+            runtime.Providers.PushAdapter = fixture.Service.Providers.PushAdapter;
+            Vericairn.Packs.Software.SoftwareEffectReviews.Register(runtime.Providers);
+        }
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        string by = fixture.Resume.By;
+
+        string reason = providerMissing ? "provider is unavailable" : "repository declaration changed";
+        OperatorHeldItem held = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Null(held.RecoveryCommand);
+        Assert.Contains(reason, held.Reason, StringComparison.Ordinal);
+        Assert.Null(Assert.Single(runtime.OperatorActItems(by).Held).RecoveryCommand);
+
+        int inspections = fixture.Inspections;
+        ChangeResponse refused = runtime.ChangesPush(new("", "", "", by) { Recover = fixture.Operation.Id });
+        Assert.False(refused.Ok);
+        Assert.Contains(reason, refused.Message, StringComparison.Ordinal);
+        Assert.Equal(inspections, fixture.Inspections);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Theory]
     [InlineData("first-request")]
     [InlineData("replacement-request")]
     [InlineData("marker-only")]

@@ -16,13 +16,17 @@ public static class SoftwareEffectReviews
     /// <summary>Installs the Software Domain Pack's review providers and declares the standalone push hold.</summary>
     /// <remarks>Supply the optional inspector from the registry's installed push adapter.
     /// A replacement adapter needs its own declaration. The pack can still read previously retained material.</remarks>
-    public static void Register(ProviderRegistry registry, PushReviewInspector? inspectOutgoing = null)
+    public static void Register(ProviderRegistry registry, PushReviewInspector? inspectOutgoing = null) =>
+        Register(registry, inspectOutgoing, checkout: null);
+
+    /// <summary>Installs the hold, read-only inspector and optional exact checkout resolver for interrupted preparation.</summary>
+    public static void Register(ProviderRegistry registry, PushReviewInspector? inspectOutgoing, PushReviewCheckout? checkout)
     {
         ArgumentNullException.ThrowIfNull(registry);
         RegisterCheckedCompatibility(registry);
         PushEffectReview push = StandalonePush.GetValue(registry, static _ => new());
         if (registry.PushAdapter is { } adapter && inspectOutgoing is not null)
-            push.DeclareInspection(adapter, inspectOutgoing);
+            push.DeclareInspection(adapter, inspectOutgoing, checkout);
         registry.RegisterEffectHold(push);
         registry.RegisterIfAbsent(Opening);
     }

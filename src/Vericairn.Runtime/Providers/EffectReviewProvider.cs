@@ -33,7 +33,11 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal const string CommandLineWithPack = OperatorHeldItem.CommandLineWithPackGuidance;
 
     internal const string RequestDestinationField = OperatorRequestType.EffectRequestDestination;
+    internal const string LocalSourceField = "effectReviewLocalSource";
     internal const string RenderOnlyField = "effectReviewRenderOnly";
+    internal const string InitialHoldField = "effectReviewInitialHold";
+    internal const string ReviewedExitField = "effectReviewExit";
+    internal const string EvidenceRequiredField = "effectReviewAuthoritativeEvidence";
     internal const string PreparationHashField = "effectPreparationHash";
     internal const string MaterialHashField = "effectReviewMaterialHash";
     internal const string MaterialBytesField = "effectReviewMaterialBytes";
@@ -57,11 +61,21 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal static bool ApprovalInvalidated(RecordEnvelope current) =>
         Flag(current.Body.GetProperty("target"), InvalidatedField);
 
+    /// <summary>Whether recovery must select an eligible local source of the kind used in the original preparation.</summary>
+    public static bool RequiresLocalSource(RecordEnvelope operation) =>
+        Flag(RunExposure.Child(operation.Body, "target"), LocalSourceField);
+
     internal static bool IsRenderOnly(RecordEnvelope operation)
     {
         JsonElement target = RunExposure.Child(operation.Body, "target");
         return Flag(target, RenderOnlyField) || Flag(target, "effectReviewHold");
     }
+
+    internal static string? PinnedExit(RecordEnvelope operation) =>
+        RunExposure.Text(RunExposure.Child(operation.Body, "target"), ReviewedExitField);
+
+    internal static bool RequiresAuthoritativeEvidence(RecordEnvelope operation) =>
+        Flag(RunExposure.Child(operation.Body, "target"), EvidenceRequiredField);
 
     private static bool Flag(JsonElement target, string name) =>
         target.ValueKind == JsonValueKind.Object && target.TryGetProperty(name, out JsonElement field)
@@ -93,6 +107,9 @@ public sealed record EffectReviewStop(string Title, string? Resume, string? Canc
 
 /// <summary>The pack's wording for the request addressed to the operator of a held effect.</summary>
 public sealed record EffectReviewRequest(string Action, string Recommendation, string Consequence, string? Reason = null);
+
+/// <summary>The local source selected for interrupted preparation, or bounded guidance when its prerequisites are unavailable.</summary>
+public sealed record EffectReviewRecovery(string? LocalSource, string? Problem = null);
 
 /// <summary>A labeled exact byte sequence and the digest verified when it joins the canonical rendering.</summary>
 public sealed record EffectReviewFile(string Name, string Hash, byte[] Bytes)
@@ -199,6 +216,9 @@ public sealed class EffectReviewEvidenceContext
 /// <summary>Pack-owned pins for the signed target and a safe explanation when preparation is unavailable.</summary>
 public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null)
 {
+    /// <summary>Whether the preparation depends on a local source that recovery must verify again.</summary>
+    public bool LocalSourceRequired { get; init; }
+
     /// <summary>The material a judgment must show, as established during preparation.</summary>
     public EffectReviewInventory Material { get; init; } = EffectReviewInventory.Empty;
 
@@ -206,7 +226,10 @@ public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem =
     public EffectReviewExposure? Exposure { get; init; }
 }
 
-/// <summary>Supplies a Domain Pack effect's review pins, rendering and operator routes by its recorded action.</summary>
+/// <summary>Supplies a Domain Pack effect's admission policy, exact review pins, rendering and operator routes by its recorded action.</summary>
+/// <remarks>A required initial hold precedes adapter calls. A render-only declaration bars dispatch. An eligible exit consumes verified
+/// current approval for its exact request, operation, provider and receiver. The lock serializes approval use, cancellation, and replacement.
+/// An eligible successor can recover the exact request while the former audience retains its request and closures.</remarks>
 public interface IEffectReviewProvider
 {
     /// <summary>The exact operation action this provider handles.</summary>
@@ -215,8 +238,20 @@ public interface IEffectReviewProvider
     /// <summary>Whether the pack holds this intent before the runtime can call a dispatch adapter.</summary>
     bool RequiresHold(JsonElement intent) => false;
 
+    /// <summary>Whether this held intent bars even a reviewed dispatch. The producer pins this veto in the operation.</summary>
+    bool IsRenderOnly(JsonElement intent) => false;
+
+    /// <summary>The stable identifier of the authorized exact reviewed exit, or null. Dispatch rechecks the signed exit pin.</summary>
+    string? ReviewedExit(JsonElement intent) => null;
+
     /// <summary>Validates exact target pins before the runtime prepares a new effect.</summary>
     Problem? ValidateIntent(JsonElement intent) => null;
+
+    /// <summary>Checks the same prerequisites for listing and executing interrupted preparation.</summary>
+    /// <remarks>Use the operation's exact pins and read-only checks. A local source stays with the runtime and is never displayed
+    /// or persisted. Request-only repair does not invoke this hook.</remarks>
+    EffectReviewRecovery CheckRepreparation(Service.EstateService service, EstateModel model, RecordEnvelope operation,
+        string? localSource = null) => new(null, "The Domain Pack supplies no route for interrupted preparation.");
 
     /// <summary>Refuses cancellation while the pack's write prerequisites are unavailable.</summary>
     string? CancellationProblem(EstateModel model, RecordEnvelope operation) => null;

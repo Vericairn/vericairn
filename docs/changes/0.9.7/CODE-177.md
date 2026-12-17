@@ -12,7 +12,9 @@
 > The command line, runtime API and Workbench show available held-change actions. Operator Act, Remote and hosts without
 > the Software Domain Pack show the held operation, its reason and where to open it on the command line of a host with the pack.
 > CODE-211 covers held-change commands on those three surfaces. Attention, the action list, estate status and the fetched guide
-> keep the operation and its signed stopping reason visible while its request is missing or unusable.
+> keep the operation and its recorded stopping reason visible while its request is missing or unusable.
+> In an estate that allows unsigned records, a readable hold and request that count also appear in status
+> and can be fetched by operation ID.
 > Duplicate identifiers can leave a verified operation visible with record reconciliation guidance. Its commands and
 > preview return after the record line is readable and the runtime verifies current eligibility.
 > On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing device.
@@ -22,9 +24,10 @@
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
 > rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
 > rendering. If recording the request or replacement is interrupted, the current eligible operator can retry the exact intent
-> with `changes push --recover <operation-id> --by <operator-id>`. Recovery keeps the existing pins
-> and request attribution when the stop has already been recorded. If the earlier rendering was invalidated before its
-> replacement was stored, recovery records a fresh rendering and leaves the earlier request with its original audience.
+> with `changes push --recover <operation-id> --by <operator-id>`. If the operation already holds the exact material,
+> recovery keeps its pins and requester and can address a new request to the current operator. Earlier requests keep their
+> original audiences and closures. Recovery that needs a fresh rendering checks the recorded provider, current repository
+> declaration and any required linked checkout. The listing gives guidance when one of those inputs is unavailable.
 > Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request keeps the recorded
 > stopping reason and the applicable repair step. The current operator can cancel an eligible operation even after the producer's
 > repository-write authority ends. The former operator's request and its review material stay with their original audience.
@@ -34,8 +37,9 @@
 > Standalone approval and resume are unavailable in 0.9.7. A current operator can cancel an undispatched stop using
 > the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
 > earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. A prior cancellation
-> or failure counts as evidence of non-dispatch only when the fenced dispatch journal or the original provider can
-> substantiate the exact attempt and receiver. Possible dispatch keeps the effect in reconciliation even when a later
+> or failure needs proof of non-dispatch from the fenced dispatch journal, the original provider or the authoritative
+> exit journal for that exact attempt and receiver. Missing or inconclusive proof keeps the lineage held.
+> Possible dispatch keeps the effect in reconciliation even when a later
 > record omits its dispatch timestamp. Separate repository range review supplies no standalone push route.
 
 ## docs/limitations-and-platforms.md

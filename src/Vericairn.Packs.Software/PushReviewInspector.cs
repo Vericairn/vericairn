@@ -10,3 +10,6 @@ namespace Vericairn.Packs.Software;
 /// <remarks>The pack records unavailable material on failure. Adapter diagnostics and process output stay local.</remarks>
 public delegate (PushPlan Plan, string? ReceiverIdentity, string Text)? PushReviewInspector(string directory, string destination,
     string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree);
+
+/// <summary>Read-only selection of the exact registered checkout used to resume held material preparation.</summary>
+public delegate string? PushReviewCheckout(string directory, string branch, string head, string? selected);

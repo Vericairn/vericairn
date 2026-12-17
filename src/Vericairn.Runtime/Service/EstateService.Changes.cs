@@ -100,7 +100,8 @@ public sealed partial class EstateService
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
             ChangeSession("changes push", request.Product, request.Repository, request.Head, null, new(action, request.Branch, null, null, 2, [])));
         return HoldCheckedChange(request.Product, request.Repository, request.By, action, request.Branch, request.Head,
-            request.Reconciliation, configuration => (this, configuration, request), recoveryPin);
+            request.Reconciliation, (configuration, checkedSource) => (this, configuration, request with { Worktree = checkedSource }),
+            recoveryPin, request.Worktree);
     }
 
     // The operator-record workflow calls this only after proving the exact authored commit.
@@ -1514,7 +1515,8 @@ public sealed partial class EstateService
                 target[EffectReviewPolicy.PreparationProblemField] = "The installed host cannot retain the exact opening payload.";
             }
         }
-        WriteOutcome stopped = NewRecord(new("operation", by, EstateServiceValues.Element(body), $"product:{configuration.Product.Id}"));
+        WriteOutcome stopped = Write(new("operation", by, EstateServiceValues.Element(body),
+            new("product", configuration.Product.Id, null)), fenceHeldIntent: true);
         if (!stopped.Ok) throw new ChangeWriteException(stopped.Problem!);
         return ChangeExposureStop(session.Load().ById[stopped.Written!.Id]);
     }

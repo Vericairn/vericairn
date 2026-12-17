@@ -58,6 +58,7 @@ public sealed class StoppedChangeFixture : IDisposable
     public ChangesPushRequest Push { get; }
     public RecordEnvelope Operation { get; }
     public RecordEnvelope Request { get; private set; }
+    internal RecordEnvelope? FormerClosure { get; private set; }
     public ChangesObserveRequest Resume { get; }
     public int Pushes => fixture.Adapter.Pushes;
     internal int Inspections => fixture.Adapter.Inspections;
@@ -96,7 +97,7 @@ public sealed class StoppedChangeFixture : IDisposable
         }
     }
 
-    internal void InterruptReplacement(bool afterSignedInvalidation = true)
+    public void InterruptReplacement(bool afterSignedInvalidation = true)
     {
         Service.BeforeValidatingRecords = records =>
         {
@@ -174,7 +175,7 @@ public sealed class StoppedChangeFixture : IDisposable
         return fixture.Estate.Add("operation", Push.By, body.ToJsonString(), Operation.Subject, dispatched.Id, signer: key);
     }
 
-    public string RotateOperator()
+    public string RotateOperator(bool closeFormerRequest = false)
     {
         Assert.Null(Request);
         StoreSigner issuer = Assert.IsType<StoreSigner>(authority);
@@ -194,7 +195,24 @@ public sealed class StoppedChangeFixture : IDisposable
             recommendation = "Read the recorded effect.", consequence = "The effect stays held.", kind = "action",
             destination = "Example/widget", content = new[] { new { kind = "text", text, hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)) } },
         }), Operation.Reference, signer: Assert.IsType<StoreSigner>(builder));
-        TimeSpan untilRemoval = Request.AtTime.AddSeconds(1) - DateTimeOffset.UtcNow;
+        if (closeFormerRequest)
+        {
+            TimeSpan untilPresent = Request.AtTime.AddSeconds(2) - DateTimeOffset.UtcNow;
+            if (untilPresent > TimeSpan.Zero) Thread.Sleep(untilPresent);
+            using var signer = new WritePresenceSigner(fixture.Estate, Service, "desktop", charterPresence: null,
+                desktopPrincipal: delegateOperator.Id);
+            Service.RenderedCutReview = (device, _) => device == signer.Device;
+            try
+            {
+                WriteOutcome dismissed = Service.OperatorRequestDismiss(Request.Id, new(delegateOperator.Id, Request.ComputedHash,
+                    "Leave the operation waiting for further review."));
+                Assert.True(dismissed.Ok, dismissed.Problem?.Message);
+                EstateModel signed = Service.Session.Load();
+                FormerClosure = Assert.Single(OperatorRequests.Closures(signed, Request));
+            }
+            finally { Service.RenderedCutReview = null; }
+        }
+        TimeSpan untilRemoval = (FormerClosure ?? Request).AtTime.AddSeconds(1) - DateTimeOffset.UtcNow;
         if (untilRemoval > TimeSpan.Zero) Thread.Sleep(untilRemoval);
         WriteOutcome removal = Service.NewRecord(new("principal", Resume.By,
             JsonSerializer.SerializeToElement(new { kind = "human", name = "Delegated Operator", roles = ContributorRoles }),
@@ -206,6 +224,15 @@ public sealed class StoppedChangeFixture : IDisposable
         Assert.False(model.HasRole(delegateOperator.Id, Roles.Operator));
         Assert.True(model.Counts(model.ById[Request.Id]));
         return Resume.By;
+    }
+
+    internal void ChangeRepositoryDeclaration()
+    {
+        RecordEnvelope product = Service.Session.Load().ById[Push.Product];
+        JsonObject body = JsonNode.Parse(product.Body.GetRawText())!.AsObject();
+        body["changes"]!["target"] = "new-target";
+        WriteOutcome changed = Service.NewRecord(new("product", Resume.By, JsonSerializer.SerializeToElement(body), Supersedes: product.Id));
+        Assert.True(changed.Ok, changed.Problem?.Message);
     }
 
     internal void EndRepositoryWriteAuthority()

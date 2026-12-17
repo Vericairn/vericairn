@@ -19,7 +19,10 @@ public sealed partial class EstateService
         IEffectReviewProvider? declaration = Providers.DeclaredEffectReview(stop);
         if (declaration is null && RequiresEffectReview(stop))
             return "Restore the Domain Pack's verified cancellation policy before canceling this held effect.";
-        return declaration?.CancellationProblem(model, stop) ?? declaration?.DescribeStop(model, stop, by)?.CancellationProblem;
+        string? prerequisite = declaration?.CancellationProblem(model, stop) ?? declaration?.DescribeStop(model, stop, by)?.CancellationProblem;
+        if (prerequisite is not null) return prerequisite;
+        return disposition.Evidence == EffectAttemptState.NeverDispatched
+            ? null : (disposition with { State = EffectState.UnverifiedEvidence }).Reason;
     }
 
     private (string? Command, string? Wait) HeldEffectCancellation(EstateModel model, RecordEnvelope stop,

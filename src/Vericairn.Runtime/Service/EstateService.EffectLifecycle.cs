@@ -15,7 +15,10 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     private bool RenderOnlyEffect(RecordEnvelope operation) =>
-        EffectReviewPolicy.IsRenderOnly(operation) || Providers.RequiresEffectHold(operation);
+        EffectReviewPolicy.IsRenderOnly(operation) || Providers.DeclaresRenderOnlyEffect(operation);
+
+    private bool HasReviewedExit(RecordEnvelope operation) =>
+        EffectReviewPolicy.PinnedExit(operation) is { } exit && ReviewProviderFor(operation)?.ReviewedExit(operation.Body) == exit;
 
     private static bool ReviewedEffectLifecycle(RecordEnvelope operation) => EffectReviewPolicy.IsRequired(operation);
 
@@ -67,10 +70,10 @@ public sealed partial class EstateService
         model.HasRoleAt(record.By, Roles.Operator, record) && GoalRules.IsPerson(model, record.By)
         && (!signed || SignatureChecks.IsAuthentic(model, record));
 
-    private bool ObservedEffectCancellation(EstateModel model, RecordEnvelope cancellation)
+    private bool ObservedEffectCancellation(EstateModel model, RecordEnvelope cancellation, EffectAttemptState? evidence)
     {
         if (!CancelsBeforeDispatch(cancellation) || GuardedEffectRevision(model, cancellation) is not { } stop
-            || DispatchEvidenceFor(stop) != EffectDispatchEvidence.NeverDispatched
+            || evidence != EffectAttemptState.NeverDispatched
             || !KeepsHeldEffectPins(stop, cancellation) || !EffectStopIdentity.Verified(model, cancellation)
             || !EffectOperatorAt(model, cancellation, signed: ReviewedEffectLifecycle(stop))
             || EffectStopIdentity.MayHaveDispatched(model, cancellation, candidate => LegacyEffectPredecessor(model, candidate)))
@@ -92,27 +95,28 @@ public sealed partial class EstateService
         && KeepsEffectIdentity(root, revision) && KeepsEffectTarget(root, revision)
         && ExposureWriteReceipts.Read(session.Home, session.Manifest.Estate, revision) is not null;
 
-    private bool VerifiedEffectFailure(EstateModel model, RecordEnvelope root, RecordEnvelope revision)
+    private bool VerifiedEffectFailure(EstateModel model, RecordEnvelope root, RecordEnvelope revision, EffectAttemptState? evidence)
     {
         if (!OutwardExposure.IsStop(root) || !EffectReviewPolicy.ApprovalInvalidated(revision))
-            return HasExactNonDispatchEvidence(model, root, revision);
+            return HasExactNonDispatchEvidence(model, root, revision, evidence);
 
-        // A checked invalidation retires a rendering. The signed revision can be verified by another
-        // runtime on this tree. The disposition independently checks all the lines for dispatch evidence.
+        // A signed invalidation retires the rendering. The original attempt still needs an independent fence.
         return revision.Supersedes is not null && KeepsHeldEffectPins(root, revision)
             && RunExposure.Text(RunExposure.Child(revision.Body, "observed"), "summary") == EffectReviewPolicy.InvalidatedMessage
+            && evidence == EffectAttemptState.NeverDispatched
             && (revision.Signatures.Count > 0 ? SignatureChecks.IsAuthentic(model, revision)
                 : root.Signatures.Count == 0 && HasExactEffectWriteReceipt(root, revision));
     }
 
-    private bool HasExactNonDispatchEvidence(EstateModel model, RecordEnvelope root, RecordEnvelope revision) =>
+    private bool HasExactNonDispatchEvidence(EstateModel model, RecordEnvelope root, RecordEnvelope revision, EffectAttemptState? evidence) =>
         model.Chain(revision)[0] == root.Id && EffectStopIdentity.Verified(model, root)
         && EffectStopIdentity.Verified(model, revision) && HasExactEffectWriteReceipt(root, revision)
-        && DispatchEvidenceFor(root) == EffectDispatchEvidence.NeverDispatched;
+        && evidence == EffectAttemptState.NeverDispatched;
 
-    private bool ObservedPredecessorCancellation(EstateModel model, RecordEnvelope root, RecordEnvelope cancellation) =>
-        (OutwardExposure.IsStop(root) ? ObservedEffectCancellation(model, cancellation)
-            : HasExactNonDispatchEvidence(model, root, cancellation))
+    private bool ObservedPredecessorCancellation(EstateModel model, RecordEnvelope root, RecordEnvelope cancellation,
+        EffectAttemptState? evidence) =>
+        (OutwardExposure.IsStop(root) ? ObservedEffectCancellation(model, cancellation, evidence)
+            : HasExactNonDispatchEvidence(model, root, cancellation, evidence))
         && EffectOperatorAt(model, cancellation)
         && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
@@ -135,9 +139,11 @@ public sealed partial class EstateService
 
         if (UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
         if (RenderOnlyEffect(stop)) return "This effect is held for rendering only. Dispatch and settlement are unavailable.";
+        if (!HasReviewedExit(stop)) return "The exact reviewed exit declared for this held effect is unavailable.";
         if (EstateModel.BodyString(record, "status") == "dispatched")
         {
-            if (disposition.State != EffectState.Active || !ClaimsExactTarget(stop, record)
+            if (disposition.State != EffectState.Active || disposition.Evidence != EffectAttemptState.NeverDispatched
+                || !ClaimsExactTarget(stop, record)
                 || CurrentOutwardStopRequest(model, stop, record.By) is not { } request
                 || HeldEffectFor(model, request) is not { } exact || EffectApprovalProblem(model, record.By, exact) is not null
                 || !DispatchApprovalVerified(model, stop, record, runAdmission.Origins(model), request))
@@ -150,19 +156,17 @@ public sealed partial class EstateService
             || VerifiedEffectDispatch(model, stop, disposition.Current, origins) is not { } dispatch
             || !KeepsEffectDispatch(dispatch, record))
             return "The original approved dispatch could not be verified. Reconcile the exact held effect before recording its outcome.";
-        return EstateModel.BodyString(record, "status") == "observed-success" && !PackVerifiesSettlement(model, stop, dispatch, record)
+        return EstateModel.BodyString(record, "status") == "observed-success"
+            && !PackVerifiesSettlement(model, stop, dispatch, record, AttemptEvidenceFor(model, stop, record))
             ? "The Domain Pack could not verify the outcome from the original provider." : null;
     }
 
-    private bool VerifiedEffectSettlement(EstateModel model, RecordEnvelope stop, RecordEnvelope settlement)
+    private bool VerifiedEffectSettlement(EstateModel model, RecordEnvelope stop, RecordEnvelope settlement, AttemptEvidence evidence)
     {
         ExposureOrigins origins = runAdmission.Origins(model);
-        HashSet<string> ownChain = [.. model.Chain(settlement)];
-        return EffectOperatorAt(model, settlement) && origins.ObservedWithoutExposure(settlement)
-            && !EffectStopIdentity.Revisions(model, stop, candidate => LegacyEffectPredecessor(model, candidate))
-                .Any(revision => !ownChain.Contains(revision.Id) && MayHaveDispatched(revision))
+        return HasReviewedExit(stop) && EffectOperatorAt(model, settlement) && origins.ObservedWithoutExposure(settlement)
             && VerifiedEffectDispatch(model, stop, settlement, origins) is { } dispatch
-            && PackVerifiesSettlement(model, stop, dispatch, settlement);
+            && PackVerifiesSettlement(model, stop, dispatch, settlement, evidence);
     }
 
     private static bool KeepsEffectDispatch(RecordEnvelope dispatch, RecordEnvelope revision) =>
@@ -202,8 +206,10 @@ public sealed partial class EstateService
         return false;
     }
 
-    private bool PackVerifiesSettlement(EstateModel model, RecordEnvelope stop, RecordEnvelope dispatch, RecordEnvelope settlement)
+    private bool PackVerifiesSettlement(EstateModel model, RecordEnvelope stop, RecordEnvelope dispatch, RecordEnvelope settlement,
+        AttemptEvidence evidence)
     {
+        if (evidence.Authoritative) return evidence.State == EffectAttemptState.ObservedSuccess;
         try { return ReviewProviderFor(stop)?.VerifySettlement(session.Home, session.Manifest.Estate, model, stop, dispatch, settlement) == true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ObjectCorruptedException)
         {

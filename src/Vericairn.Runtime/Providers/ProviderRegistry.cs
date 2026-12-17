@@ -34,6 +34,9 @@ public sealed class ProviderRegistry
     private readonly HashSet<string> conflictingHistoricalEffectReviews = new(StringComparer.Ordinal);
     private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
     private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Action, string Provider), Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>> effectAttemptEvidence = [];
+    private readonly HashSet<(string Action, string Provider)> conflictingEffectAttemptEvidence = [];
+    private readonly HashSet<string> authoritativeEffectActions = new(StringComparer.Ordinal);
 
     internal CheckedChangeFacade? CheckedChanges { get; set; }
 
@@ -51,7 +54,7 @@ public sealed class ProviderRegistry
         }
     }
 
-    /// <summary>Installs the mandatory render-and-hold policy for this pack action.</summary>
+    /// <summary>Installs the mandatory initial hold policy for this pack action.</summary>
     public void RegisterEffectHold(IEffectReviewProvider provider)
     {
         lock (gate)
@@ -66,6 +69,35 @@ public sealed class ProviderRegistry
         lock (gate)
             return effectReviewHolds.Contains(action) && !conflictingEffectReviews.Contains(action)
                 ? effectReviews.GetValueOrDefault(action) : null;
+    }
+
+    /// <summary>Registers the authoritative evidence reader for the exact action, including its recorded provider and receiver.</summary>
+    /// <remarks>Use this when the exit owns its own journal or verified provider reconciliation. With multiple distinct registrations,
+    /// evidence for the action is unavailable. A registered reader takes precedence over the runtime's fenced journal.</remarks>
+    public void RegisterEffectAttemptEvidence(string action, string provider, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        ArgumentNullException.ThrowIfNull(read);
+        lock (gate)
+        {
+            var key = (action, provider);
+            authoritativeEffectActions.Add(action);
+            if (!effectAttemptEvidence.TryAdd(key, read) && !effectAttemptEvidence[key].Equals(read))
+                conflictingEffectAttemptEvidence.Add(key);
+        }
+    }
+
+    internal bool TryEffectAttemptEvidence(string action, string? provider,
+        out Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? read)
+    {
+        lock (gate)
+        {
+            read = null;
+            if (provider is not null && !conflictingEffectAttemptEvidence.Contains((action, provider)))
+                read = effectAttemptEvidence.GetValueOrDefault((action, provider));
+            return authoritativeEffectActions.Contains(action);
+        }
     }
 
     /// <summary>Registers a pack's historical review declaration for its exact action, without enabling preparation.</summary>
@@ -92,15 +124,17 @@ public sealed class ProviderRegistry
     {
         if (!OutwardExposure.IsStop(operation) || EstateModel.BodyString(operation, "action") is not { } action) return false;
         IEffectReviewProvider? provider;
-        IEffectReviewProvider? historical;
         lock (gate)
         {
             if (conflictingHistoricalEffectReviews.Contains(action)) return true;
-            provider = effectReviewHolds.Contains(action) ? effectReviews.GetValueOrDefault(action) : null;
-            historical = HistoricalEffectReview(action);
+            provider = conflictingEffectReviews.Contains(action) ? null : effectReviews.GetValueOrDefault(action);
         }
-        return provider?.RequiresHold(operation.Body) == true || historical?.RequiresHold(operation.Body) == true;
+        return provider?.RequiresHold(operation.Body) == true || HistoricalEffectReview(operation)?.RequiresHold(operation.Body) == true;
     }
+
+    internal bool DeclaresRenderOnlyEffect(RecordEnvelope operation) =>
+        (EstateModel.BodyString(operation, "action") is { } action && EffectReview(action)?.IsRenderOnly(operation.Body) == true)
+        || HistoricalEffectReview(operation)?.IsRenderOnly(operation.Body) == true;
 
     // A signed hold or review requirement carries its declaration dependency across hosts.
     internal bool UnclassifiedEffectStop(RecordEnvelope operation) =>
@@ -111,10 +145,11 @@ public sealed class ProviderRegistry
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
     {
         if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
-        if (RequiresEffectHold(operation)) return EffectHold(action);
         lock (gate)
         {
             if (conflictingEffectReviews.Contains(action)) return null;
+            if (OutwardExposure.IsStop(operation) && HistoricalEffectReview(action)?.RequiresHold(operation.Body) == true)
+                return EffectHold(action);
             return effectReviews.GetValueOrDefault(action)
                 ?? (EffectReviewPolicy.IsRequired(operation) ? null : HistoricalEffectReview(action));
         }

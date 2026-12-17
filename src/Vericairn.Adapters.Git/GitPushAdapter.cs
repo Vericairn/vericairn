@@ -571,6 +571,35 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
         return result.StandardOutput;
     }
 
+    /// <summary>Finds the unique registered linked checkout at the exact branch and head, or verifies a caller-selected checkout.</summary>
+    public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected)
+    {
+        string reference = "refs/heads/" + branch;
+        if (!Patterns.Commit.IsMatch(head)) return null;
+        string? primary = selected is null ? WorktreePath(directory) : null;
+        if (selected is not null) return Matches(selected) ? selected : null;
+
+        ProcessResult list = Invoke(directory, ["worktree", "list", "--porcelain", "-z"]);
+        if (list is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) return null;
+        string[] candidates = [.. list.StandardOutput.Split('\0').Where(field => field.StartsWith("worktree ", StringComparison.Ordinal))
+            .Select(field => field["worktree ".Length..])
+            .Where(Matches).Take(2)];
+        return candidates is [string only] ? only : null;
+
+        bool Matches(string worktree)
+        {
+            try
+            {
+                if (primary is not null && string.Equals(WorktreePath(worktree), primary,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    return false;
+                RequireWorktreeCheckout(directory, worktree, reference, head);
+            }
+            catch (ProviderRefusedException) { return false; }
+            return true;
+        }
+    }
+
     private void RequireWorktreeCheckout(string directory, string worktree, string reference, string head)
     {
         if (!Path.IsPathFullyQualified(worktree) || !Directory.Exists(worktree))

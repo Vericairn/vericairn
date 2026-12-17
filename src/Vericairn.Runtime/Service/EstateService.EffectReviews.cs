@@ -33,8 +33,13 @@ public sealed partial class EstateService
         if (action is null || Providers.EffectReview(action) is not { } policy || policy is not IEffectReviewPreparer<TRequest> producer)
             return (null, new("refused", "Install the Domain Pack producer for this effect before recording the hold.", []));
         if (policy.ValidateIntent(body) is { } invalid) return (null, invalid);
+        bool renderOnly = policy.IsRenderOnly(body);
+        string? reviewedExit = renderOnly ? null : policy.ReviewedExit(body);
+        if (reviewedExit is not null && (string.IsNullOrWhiteSpace(reviewedExit) || reviewedExit != EffectReviewText.Bounded(reviewedExit)))
+            return (null, new("refused", "The Domain Pack's reviewed exit declaration is invalid.", []));
         return RecordHeldEffectCore(by, subject, draft, destination,
-            () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing, renderOnly: policy.RequiresHold(body));
+            () => producer.Prepare(session.Home, session.Manifest.Estate, request), replacing, renderOnly: renderOnly,
+            initialHold: policy.RequiresHold(body), reviewedExit: reviewedExit);
     }
 
     private const string PendingEffectRequestMessage =
@@ -45,6 +50,25 @@ public sealed partial class EstateService
 
     private static bool HasEffectRequest(EstateModel model, RecordEnvelope operation) =>
         OperatorRequestType.StopRequestRoots(model, operation).Any(request => EffectStopIdentity.Verified(model, request));
+
+    /// <summary>Completes or readdresses the current exact hold's request for the successor operator under the writer lock.</summary>
+    /// <remarks>The original operation and its evidence remain pinned. The former request and any closure remain part of the record history.</remarks>
+    public Problem RecoverHeldEffectRequest(RecordReference operation, string by)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        lock (gate)
+        {
+            return UnderWriteLock(() =>
+            {
+                EstateModel model = session.Load();
+                if (!model.ById.TryGetValue(operation.Id, out RecordEnvelope? exact) || exact.Reference != operation)
+                    return new("conflict", "Name the exact held operation to recover.", []);
+                if (!CanRecoverEffect(model, by))
+                    return new("refused", EffectRecoverySigner, []);
+                return RepairExactEffectRequestLocked(model, exact, by, validate: null);
+            }, problem => problem);
+        }
+    }
 
     private (RecordEnvelope? Operation, Problem Problem)? RepairPendingEffectRequest(EstateModel model, string by,
         RecordReference? subject, JsonObject intent, RecordEnvelope? replacing, RecordEnvelope? settledAttempt,
@@ -62,8 +86,7 @@ public sealed partial class EstateService
             && EstateModel.BodyString(candidate, "action") == intent["action"]!.GetValue<string>()
             && candidate.Subject == (replacing is null ? subject : replacing.Subject)
             && EffectRequestDestination(candidate) is not null);
-        if (operation is null || HasEffectRequest(model, operation) || EffectRenderingInvalidated(model, operation)
-            || !CurrentUndispatchedEffect(model, operation))
+        if (operation is null || HasEffectRequest(model, operation) || !CanRepairEffectRequest(model, DispositionOf(model, operation)))
             return null;
 
         return (operation, RepairExactEffectRequestLocked(model, operation, by, validateRecovery));
@@ -81,32 +104,56 @@ public sealed partial class EstateService
             return new("conflict", "The exact held effect changed before its request could be recorded.", []);
         EffectDisposition state = DispositionOf(model, exact);
         if (state.State == EffectState.Superseded) state = DispositionOf(model, state.Stop);
-        if (state.State != EffectState.Active || EffectRequestDestination(state.Stop) is null
+        if (!CanRepairEffectRequest(model, state) || EffectRequestDestination(state.Stop) is null
             || session.IsReadOnly || CurrentDeviceSigning is not null)
             return new("refused", state.Reason, []);
+        if (UnclassifiedEffectStop(state.Stop) || Providers.HasEffectReviewConflict(state.Stop))
+            return new("refused", EffectReviewPolicy.CommandLineWithPack, []);
 
         validate?.Invoke(model);
-        if (state.Stop.By != by && !HasEffectRequest(model, state.Stop)
-            && (!SignatureChecks.IsAuthentic(model, state.Stop) || !CanRecoverEffect(model, by)))
-            return new("refused", "Recover the exact held effect from a current human operator's admitted signing session.", []);
-        return CompleteHeldEffectRequest(model, state.Stop, recoveredBy: state.Stop.By == by ? null : by);
+        bool hasRequest = HasEffectRequest(model, state.Stop);
+        RecordEnvelope? former = VerifiedCurrentEffectRequest(model, state.Stop);
+        bool readdresses = former is not null && CanReaddressEffectRequest(model, former, by);
+        if ((readdresses || state.Stop.By != by && !hasRequest)
+            && (!SignatureChecks.IsAuthentic(model, state.Stop) || OutwardRequestOperator(model) != by || !CanRecoverEffect(model, by)))
+            return new("refused", EffectRecoverySigner, []);
+        return CompleteHeldEffectRequest(model, state.Stop, recoveredBy: state.Stop.By == by && !readdresses ? null : by,
+            former: readdresses ? former : null);
     }
 
-    private Problem CompleteHeldEffectRequest(EstateModel model, RecordEnvelope operation, string? recoveredBy = null)
+    private static bool CanReaddressEffectRequest(EstateModel model, RecordEnvelope former, string by) =>
+        OutwardRequestOperator(model) == by && OperatorRequestType.FormerEffectAudience(model, former, by);
+
+    // A signed, unchanged render-only intent can be addressed even when its clone lacks predecessor evidence.
+    // Repair preserves reconciliation and cannot authorize an exit.
+    private bool CanRepairEffectRequest(EstateModel model, EffectDisposition state) =>
+        state.State == EffectState.Active || state.State == EffectState.UnverifiedEvidence
+            && state.Current.Reference == state.Stop.Reference && EstateModel.BodyString(state.Stop, "status") == "not-started"
+            && EffectReviewPolicy.IsRenderOnly(state.Stop) && SignatureChecks.IsAuthentic(model, state.Stop)
+            && !HasEffectInvalidationMarker(state.Stop) && LatestEffectStop(model, state.Stop).Reference == state.Stop.Reference;
+
+    private Problem CompleteHeldEffectRequest(EstateModel model, RecordEnvelope operation, string? recoveredBy = null, RecordEnvelope? former = null)
     {
         if (!model.ById.TryGetValue(operation.Id, out RecordEnvelope? recorded) || recorded.Reference != operation.Reference
-            || !CurrentUndispatchedEffect(model, recorded) || EffectRequestDestination(recorded) is not { } destination)
+            || EffectRequestDestination(recorded) is not { } destination)
             return new("conflict", "The exact held effect changed before its request could be recorded.", []);
-        if (OperatorRequestType.StopRequestRoots(model, recorded).Any() && !HasEffectRequest(model, recorded))
+        EffectDisposition disposition = DispositionOf(model, recorded);
+        if (!CanRepairEffectRequest(model, disposition)) return new("conflict", disposition.Reason, []);
+        if (OperatorRequestType.StopRequestRoots(model, recorded).Any() && VerifiedCurrentEffectRequest(model, recorded) is null)
             return new("conflict", "The exact request lineage could not be verified.", []);
-        return WriteOutwardExposureRequest(recorded, destination, recoveredBy);
+        return WriteOutwardExposureRequest(recorded, destination, recoveredBy, former);
     }
 
-    internal static void PinEffectReview(JsonObject target, EffectReviewPreparation preparation, bool renderOnly = false)
+    internal static void PinEffectReview(JsonObject target, EffectReviewPreparation preparation, bool renderOnly = false,
+        bool initialHold = false, string? reviewedExit = null)
     {
         target[EffectReviewPolicy.RequiredField] = "required";
         if (renderOnly) target[EffectReviewPolicy.RenderOnlyField] = "true";
         else target.Remove(EffectReviewPolicy.RenderOnlyField);
+        if (initialHold) target[EffectReviewPolicy.InitialHoldField] = "true";
+        else target.Remove(EffectReviewPolicy.InitialHoldField);
+        if (!renderOnly && reviewedExit is not null) target[EffectReviewPolicy.ReviewedExitField] = reviewedExit;
+        else target.Remove(EffectReviewPolicy.ReviewedExitField);
         var accepted = new JsonObject();
         if (preparation.Pins is { } pins)
             foreach (var pin in pins)
@@ -138,7 +185,7 @@ public sealed partial class EstateService
     private (RecordEnvelope? Operation, Problem Problem) RecordHeldEffectCore(string by, RecordReference? subject, JsonObject intent,
         string destination, Func<EffectReviewPreparation> prepare, RecordEnvelope? replacing = null, Action<EstateModel>? validate = null,
         RecordEnvelope? settledAttempt = null, bool renderOnly = false, bool exactRecovery = false,
-        Action<EstateModel>? validateRecovery = null)
+        Action<EstateModel>? validateRecovery = null, bool initialHold = false, string? reviewedExit = null)
     {
         if (replacing is not null && settledAttempt is not null)
             throw new ArgumentException("A held effect either replaces an earlier hold or follows a settled attempt.", nameof(settledAttempt));
@@ -182,7 +229,9 @@ public sealed partial class EstateService
             preparation = new(null, "The Domain Pack could not prepare the exact effect material.");
         }
         JsonObject target = intent["target"]!.AsObject();
-        PinEffectReview(target, preparation, renderOnly || replacing is not null && RenderOnlyEffect(replacing));
+        if (preparation.LocalSourceRequired || replacing is not null && EffectReviewPolicy.RequiresLocalSource(replacing))
+            target[EffectReviewPolicy.LocalSourceField] = "true";
+        PinEffectReview(target, preparation, renderOnly || replacing is not null && RenderOnlyEffect(replacing), initialHold, reviewedExit);
         target[EffectReviewPolicy.RequestDestinationField] = destination;
 
         lock (gate)
@@ -221,13 +270,17 @@ public sealed partial class EstateService
                 else if (settledAttempt is not null)
                 {
                     if (!EffectStopIdentity.CanFollowSettlement(model, settledAttempt, subject, intent,
-                        first => PredecessorSettlementProblem(model, first, settledAttempt) is null))
+                        first => AttemptSettlementProblem(model, first, settledAttempt) is null))
                         return (null, new("conflict", "The earlier attempt changed before recording the new hold. Reconcile the original operation.", []));
                     EffectStopIdentity.PinAfterSettlement(intent, model, settledAttempt);
                 }
                 else EffectStopIdentity.PinOriginal(target);
 
-                WriteOutcome write = WriteLocked(new RecordDraft("operation", by, EstateServiceValues.Element(intent), subject), model);
+                bool authoritative = TryAttemptEvidenceReader(intent["action"]!.GetValue<string>(), intent["provider"]!.GetValue<string>(), out _);
+                if (authoritative) target[EffectReviewPolicy.EvidenceRequiredField] = "true";
+                else target.Remove(EffectReviewPolicy.EvidenceRequiredField);
+                WriteOutcome write = WriteLocked(new RecordDraft("operation", by, EstateServiceValues.Element(intent), subject), model,
+                    fenceHeldIntent: !authoritative);
                 if (write.Written is not { } written) return (null, write.Problem!);
                 EstateModel stored = session.Load();
                 RecordEnvelope operation = stored.ById[written.Id];
@@ -248,6 +301,8 @@ public sealed partial class EstateService
             return new("conflict", "The exact held effect changed before replacement. Refresh the held items.", []);
         EffectDisposition disposition = DispositionOf(model, original);
         if (!disposition.Replaceable) return new("conflict", disposition.Reason, []);
+        if (disposition.Evidence != EffectAttemptState.NeverDispatched)
+            return new("conflict", (disposition with { State = EffectState.UnverifiedEvidence }).Reason, []);
         if (CanRecoverInterruptedEffect(model, by, disposition)) return null;
         if (ReplacementWasInterrupted(disposition) && replacing.By != by)
             return new("refused", "Recover the exact interrupted replacement from a current human operator's admitted signing session.", []);
@@ -264,10 +319,13 @@ public sealed partial class EstateService
         ReplacementWasInterrupted(disposition) && SignatureChecks.IsAuthentic(model, disposition.Current)
         && CanRecoverEffect(model, by);
 
-    private bool CanRecoverEffect(EstateModel model, string by)
+    private const string EffectRecoverySigner = "Recover the exact held effect from a current human operator's admitted signing session.";
+
+    private bool CanRecoverEffect(EstateModel model, string by, bool prospective = false)
     {
         if (ActorRefusal(model, by) is not null || McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
-            || session.IsReadOnly || CurrentDeviceSigning is not null || RequestDeviceRefusal(model) is not null)
+            || session.IsReadOnly && !(prospective && PresenceProfile == EmbeddedProfile)
+            || CurrentDeviceSigning is not null || RequestDeviceRefusal(model) is not null)
             return false;
         RequestDeviceScope? request = requestDevice.Value is { Closed: false } device ? device : null;
         if (request is not null && (PresenceProfile != LocalSocketProfile
@@ -281,13 +339,20 @@ public sealed partial class EstateService
     private string? HeldEffectRequestRecoveryProblem(EstateModel model, RecordEnvelope request, IReadOnlyList<ExposureOrigins.Evidence> exposure)
     {
         if (request is not { Type: "operator-request", Supersedes: null, Subject: { Type: "operation" } pin }
-            || !model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.By == request.By)
+            || !model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation))
             return null;
 
-        return exposure.Count == 0 && CanRecoverEffect(model, request.By) && CurrentUndispatchedEffect(model, operation)
+        RecordEnvelope? former = VerifiedCurrentEffectRequest(model, operation);
+        bool readdressed = EstateModel.BodyString(request, "readdresses") is not null;
+        if (!readdressed && operation.By == request.By) return null;
+        return exposure.Count == 0 && CanRecoverEffect(model, request.By) && CanRepairEffectRequest(model, DispositionOf(model, operation))
+            && OutwardRequestOperator(model) == request.By
             && OperatorRequestType.AttributesStopRequest(model, operation, request)
-            && !OperatorRequestType.StopRequestRoots(model, operation).Any()
-            ? null : "Recover the exact held effect from a current human operator's admitted signing session.";
+            && (readdressed
+                ? former is not null && CanReaddressEffectRequest(model, former, request.By)
+                    && OperatorRequestType.ReaddressedStopRequest(model, operation, request)?.Reference == former.Reference
+                : !OperatorRequestType.StopRequestRoots(model, operation).Any())
+            ? null : EffectRecoverySigner;
     }
 
     private WriteOutcome WriteEffectInvalidation(EstateModel model, RecordEnvelope current, string by)

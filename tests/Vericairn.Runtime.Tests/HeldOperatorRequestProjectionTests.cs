@@ -501,11 +501,23 @@ public sealed class HeldOperatorRequestProjectionTests
         Assert.Equal(0, fixture.Pushes);
     }
 
-    [Fact]
-    public async Task ANewOperatorCanRepairTheHoldWithoutReceivingTheFormerOperatorsRequest()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ANewOperatorCanRepairTheHoldWithoutReceivingTheFormerOperatorsRequest(bool alreadyClosed, bool missingFence)
     {
         using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
-        string current = fixture.RotateOperator();
+        string current = fixture.RotateOperator(alreadyClosed);
+        fixture.EndRepositoryWriteAuthority();
+        if (missingFence)
+        {
+            string live = EstateLocations.LiveStorePath(fixture.Service.Root, fixture.Service.Session.Manifest.Estate,
+                fixture.Service.Session.Manifest.Profile, fixture.Service.Session.Home);
+            string evidence = Path.Combine(Path.GetDirectoryName(live)!, "effect-dispatch", "held-" + fixture.Operation.Id);
+            Assert.True(File.Exists(evidence));
+            File.Delete(evidence);
+        }
 
         OperatorActListResponse listed = fixture.Service.OperatorActItems(null, heldCommands: true);
         Assert.Equal(current, listed.By);
@@ -514,7 +526,8 @@ public sealed class HeldOperatorRequestProjectionTests
         Assert.Equal(new OperatorClosePin(fixture.Operation.Id, fixture.Operation.ComputedHash), held.Subject);
         Assert.Contains("Standalone pushes are held in 0.9.7", held.Reason, StringComparison.Ordinal);
         Assert.Equal("guidance", held.NextStepKind);
-        Assert.Contains("admitted signing session to cancel the held effect", held.Clears, StringComparison.Ordinal);
+        Assert.Contains(missingFence ? "Reconcile the original" : "admitted signing session to cancel the held effect",
+            held.Clears, StringComparison.Ordinal);
         Assert.Null(held.LocalPreviewAvailable);
         string actions = fixture.Service.OperatorActions().Json.GetRawText();
         Assert.DoesNotContain(fixture.Request.Id, actions, StringComparison.Ordinal);
@@ -534,9 +547,43 @@ public sealed class HeldOperatorRequestProjectionTests
             }
         }
 
-        RecordEnvelope replacement = fixture.Replace();
+        int inspections = fixture.Inspections;
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var successor = fixture.DesktopSigner(runtime);
+        using var successorSocket = runtime.ForLocalSocketRequest();
+        using var successorDevice = runtime.ForDeviceRequest(successor.Device, successor.PublicKey);
+        string command = $"vericairn changes push --recover {fixture.Operation.Id} --by {current}";
+        Assert.Equal(command, Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held).RecoveryCommand);
+        Assert.Null(Assert.Single(runtime.OperatorActItems(current).Held).RecoveryCommand);
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(fixture.Push).Message, StringComparison.Ordinal);
+        var recover = new ChangesPushRequest("", "", "", current) { Recover = fixture.Operation.Id };
+        Assert.Equal(fixture.Operation.Id, runtime.ChangesPush(recover).Operation?.Id);
+
+        EstateModel after = runtime.Session.Load();
+        RecordEnvelope replacement = Assert.Single(after.About(fixture.Operation.Id, "operator-request"), request => request.Id != fixture.Request.Id);
+        Assert.Equal(fixture.Operation.Reference, replacement.Subject);
+        Assert.Equal(fixture.Push.By, EstateModel.BodyString(replacement, "askedBy"));
         Assert.Equal(current, EstateModel.BodyString(replacement, "to"));
-        Assert.Equal(replacement.Id, Assert.Single(fixture.Service.OperatorActItems(current, heldCommands: true).Held).Subject.Id);
+        Assert.Equal(fixture.Request.Reference, after.ById[fixture.Request.Id].Reference);
+        Assert.Empty(OperatorRequests.Closures(after, replacement));
+        if (fixture.FormerClosure is { } closure)
+            Assert.Equal(closure.Reference, Assert.Single(OperatorRequests.Closures(after, fixture.Request)).Reference);
+        Assert.Equal(replacement.Id, Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held).Subject.Id);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Assert.Null((await runtime.OperatorHeldReviewAsync(current, fixture.Request.Id, token)).ExactReview);
+        OperatorHeldReview review = Assert.IsType<OperatorHeldReview>((await runtime.OperatorHeldReviewAsync(current, replacement.Id, token)).ExactReview);
+        Assert.Equal(fixture.Operation.ComputedHash, review.Effect.Hash);
+        if (missingFence)
+        {
+            OperatorHeldItem reconciliation = Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held);
+            Assert.Equal("reconciliation", reconciliation.Availability);
+            Assert.Null(reconciliation.RecoveryCommand);
+            Assert.False(runtime.ChangesObserve(new(fixture.Operation.Id, current, "The original outcome is unverified.")).Ok);
+        }
+        Assert.Equal(fixture.Operation.Id, runtime.ChangesPush(recover).Operation?.Id);
+        Assert.Equal(2, runtime.Session.Load().About(fixture.Operation.Id, "operator-request").Count());
+        Assert.Equal(inspections, fixture.Inspections);
         Assert.Equal(0, fixture.Pushes);
     }
 

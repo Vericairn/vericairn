@@ -14,6 +14,7 @@ using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Packs.Software;
 
@@ -30,14 +31,17 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
     private const string EndpointUnavailable = "The host could not resolve the declared receiving repository. "
         + "Check the repository declaration and provider availability, then prepare the held push again.";
 
-    private sealed record Inspection(IPushAdapter Adapter, PushReviewInspector Read);
+    private sealed record Inspection(IPushAdapter Adapter, PushReviewInspector Read, PushReviewCheckout? Checkout);
     private volatile Inspection? inspection;
 
-    internal void DeclareInspection(IPushAdapter adapter, PushReviewInspector read) => inspection = new(adapter, read);
+    internal void DeclareInspection(IPushAdapter adapter, PushReviewInspector read, PushReviewCheckout? checkout) =>
+        inspection = new(adapter, read, checkout);
 
     public string Action => PushReviewPins.Action;
 
     public bool RequiresHold(JsonElement intent) => PushReviewPins.IsStandaloneIntent(intent);
+
+    public bool IsRenderOnly(JsonElement intent) => RequiresHold(intent);
 
     public EffectReviewPolicy? Policy(RecordEnvelope operation) =>
         PushReviewPins.IsStandaloneStop(operation) ? Presence : null;
@@ -49,6 +53,30 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
 
     public string? CancellationProblem(EstateModel model, RecordEnvelope operation) =>
         CheckedChangeUpgrade.CheckedWriteProblem(model);
+
+    public EffectReviewRecovery CheckRepreparation(EstateService service, EstateModel model, RecordEnvelope operation, string? localSource = null)
+    {
+        try
+        {
+            EstateService.ChangeConfiguration configuration = service.HeldChangePreparationConfiguration(model, operation);
+            if (inspection is not { } installed || !ReferenceEquals(service.Providers.PushAdapter, installed.Adapter))
+                return new(null, "Restore the registered push adapter's read-only inspector before preparing the held push again.");
+            string directory = service.ChangeClone(configuration);
+            bool needsLinkedCheckout = EffectReviewPolicy.RequiresLocalSource(operation);
+            if (needsLinkedCheckout || localSource is not null)
+            {
+                JsonElement target = operation.Body.GetProperty("target");
+                string? checkout = Text(target, "branch") is { } branch && Text(target, "head") is { } head
+                    ? installed.Checkout?.Invoke(directory, branch, head, localSource) : null;
+                return checkout is null || needsLinkedCheckout && SameCheckout(directory, checkout)
+                    ? new(null, "Select a registered linked checkout at the recorded branch and head, then recover the held push with --worktree.")
+                    : new(checkout);
+            }
+            return new(null);
+        }
+        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? error.Message); }
+        catch (Exception) { return new(null, "The pinned provider, repository declaration or registered checkout could not be verified."); }
+    }
 
     public EffectReviewMaterial Read(EstateModel model, string home, string estate, RecordEnvelope operation, bool judging, int maximumBytes) =>
         CheckedEffectCompatibility.Read(model, operation, Read(home, estate, operation, judging, maximumBytes));
@@ -93,6 +121,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         try
         {
             string directory = service.ChangeClone(configuration);
+            bool linkedCheckout = request.Worktree is { } checkout && Directory.Exists(checkout) && !SameCheckout(directory, checkout);
             string destination;
             try { destination = configuration.Provider.PushRemote(configuration.Destination); }
             catch (Exception)
@@ -104,6 +133,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
                 configuration.Destination, request.Branch, configuration.Target);
             EffectReviewPreparation prepared = PrepareOutgoing(home, estate, installed.Adapter, installed.Read, directory, destination,
                 configuration.Target, request, bases);
+            prepared = prepared with { LocalSourceRequired = linkedCheckout };
             if (prepared.Pins?["targetHead"]?.GetValue<string>() is not { } targetHead) return prepared;
             string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
             return prepared with { Exposure = ChangeExposure.Prepare(service, configuration, request.Head,
@@ -115,6 +145,10 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             return new(null, PreparationUnavailable);
         }
     }
+
+    private static bool SameCheckout(string directory, string checkout) =>
+        string.Equals(WorkspacePaths.Canonical(directory), WorkspacePaths.Canonical(checkout),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static EffectReviewPreparation PrepareOutgoing(string home, string estate, IPushAdapter adapter, PushReviewInspector inspector,
         string directory, string endpoint, string target, ChangesPushRequest request, IReadOnlyList<PushCoverage.Covered> bases)

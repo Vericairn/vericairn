@@ -3017,16 +3017,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
     }
 
-    private WriteOutcome Write(RecordDraft draft)
+    private WriteOutcome Write(RecordDraft draft, bool fenceHeldIntent = false)
     {
         lock (gate)
         {
-            return WriteLocked(draft, session.Load());
+            return WriteLocked(draft, session.Load(), fenceHeldIntent: fenceHeldIntent);
         }
     }
 
     /// <summary>Signs and judges the proposed state before publishing; no rejected record needs rollback. Caller holds the gate.</summary>
-    private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null)
+    private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null,
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3050,11 +3051,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
-        return WriteAuthoredLocked(draft, current, signers);
+        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent);
     }
 
     /// <summary>Authors with the signers given, or this machine's for the author, then judges and stores. Caller holds the gate.</summary>
-    private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers)
+    private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers,
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3100,7 +3102,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreWithCheckpointLocked(record, current, trigger, draft.By)), WriteOutcome.Fail);
         }
 
-        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current)), WriteOutcome.Fail);
+        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current, fenceHeldIntent)), WriteOutcome.Fail);
     }
 
     /// <summary>
@@ -3174,7 +3176,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
-    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
+    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current, bool fenceHeldIntent = false)
     {
         if (renderedCuts.TryGetValue(record.Envelope, out _) || GuardedEffectRevision(current, record.Envelope) is not null)
             current = session.Load();
@@ -3211,7 +3213,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 GeneratedOutputStore.Validate(session.Root, generated.Changes);
                 outputJournal = BatchJournal.Begin(session, "Store the record and its generated companions.", null, [record], generated.Changes, generated.RetiredDirectories);
             }
-            StoreWithExposure(record, current);
+            StoreWithExposure(record, current, fenceHeldIntent);
             stored = true;
             if (outputJournal is not null)
             {

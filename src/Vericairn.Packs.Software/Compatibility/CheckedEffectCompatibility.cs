@@ -82,6 +82,8 @@ internal static class CheckedEffectCompatibility
 
         public bool RequiresHold(JsonElement intent) => Action == Push.Action && !HasOperatorRecord(intent);
 
+        public bool IsRenderOnly(JsonElement intent) => RequiresHold(intent);
+
         public RecordEnvelope? FindHistoricalPredecessor(EstateModel model, RecordEnvelope operation) =>
             Action == Push.Action ? FindHistoricalPushPredecessor(model, operation) : null;
 
