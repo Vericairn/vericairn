@@ -1448,7 +1448,7 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushAdapter
+    internal sealed class TestPushAdapter : IPushGuardAdapter
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
@@ -1460,6 +1460,27 @@ public sealed class ChangesFlowTests
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         internal string? Worktree { get; private set; }
+        internal string GuardDefaultBranch { get; set; } = "main";
+        internal int GuardDefaultReads { get; private set; }
+
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
+            Assert.Equal(Worktree, directory);
+
+        public string ObserveDefaultBranch(string directory, string remote)
+        {
+            GuardDefaultReads++;
+            return GuardDefaultBranch;
+        }
+
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+        {
+            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
+            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
+            {
+                RemoteHead = update.RemoteHead,
+            };
+        }
+
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
         {
             Worktree = worktree;
@@ -1469,6 +1490,13 @@ public sealed class ChangesFlowTests
         {
             Assert.Equal(Worktree, worktree);
             Push(directory, remote, plan, scan, recorded);
+        }
+
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff)
+        {
+            handoff();
+            Push(directory, remote, plan, scan, recorded, worktree);
         }
 
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }

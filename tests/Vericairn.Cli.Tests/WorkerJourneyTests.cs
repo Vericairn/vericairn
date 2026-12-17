@@ -9,6 +9,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
 
@@ -356,6 +357,7 @@ public sealed class WorkerJourneyTests : IDisposable
         CliHarness.Ok("--estate", root, "--json", "records", "new", "work-order", "--by", op, "--body", CliHarness.WriteJson(scratch, "order.json", $$"""{"key":"W-1","kind":"ordinary","title":"Build the widget","intent":"Build it.","scope":["widget"],"exitQuestion":"Does the widget build and pass its tests?","inputs":[{"type":"goal","id":"{{goal}}"}],"deliverables":["widget"]}"""));
         string clone = Path.Combine(scratch, "widget");
         Directory.CreateDirectory(clone);
+        RepositoryProgramProbe.MakePrivateCheckout(clone);
         Git(clone, "init", "-q", "-b", "main");
         Git(clone, "config", "core.autocrlf", "false");
         File.WriteAllText(Path.Combine(clone, "README.md"), "widget\n");

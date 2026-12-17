@@ -9,6 +9,7 @@ internal sealed class ChangesCommand : Command
 {
     public ChangesCommand(CommandContext context) : base("changes", "Record checked pushes, pull requests, pinned merges and their observations.")
     {
+        Subcommands.Add(new ChangesGuardCommand(context));
         Subcommands.Add(new ChangesPushCommand(context));
         Subcommands.Add(new ChangesOpenCommand(context));
         Subcommands.Add(new ChangesMergeCommand(context));

@@ -10,6 +10,7 @@ namespace Vericairn.Records.Processes;
 internal static partial class RegularFileHandle
 {
     private const uint WindowsListDirectory = 0x00000001;
+    private const uint WindowsExecute = 0x00000020;
     private const uint WindowsReadAttributes = 0x00000080;
     private const uint WindowsSynchronize = 0x00100000;
     private const uint WindowsGenericWrite = 0x40000000;
@@ -18,8 +19,29 @@ internal static partial class RegularFileHandle
     private const uint WindowsOpenExisting = 1, WindowsCreateNew = 2;
     private const uint WindowsDirectoryFile = 0x00000001, WindowsNonDirectoryFile = 0x00000040;
 
+    private static bool CanExecuteWindows(string path)
+    {
+        try
+        {
+            using SafeFileHandle file = OpenWindows(Path.GetFullPath(path), directory: false,
+                fileShare: 7, followLinks: true, fileAccess: WindowsExecute | WindowsReadAttributes);
+            return true;
+        }
+        catch (IOException) { return false; }
+    }
+
     internal sealed partial class OpenedDirectory
     {
+        internal string? WindowsEntryName(string leaf)
+        {
+            string full = Path.Combine(FullPath, leaf);
+            using SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsReadAttributes, share: 7, out _);
+            string? name = Path.GetFileName(GetWindowsPhysicalPath(child));
+            if (name is null || !SafeName(name)) return null;
+            using SafeFileHandle named = OpenWindowsRelative(DirectoryHandle, name, full, WindowsReadAttributes, share: 7, out _);
+            return SameFile(child, named) ? name : null;
+        }
+
         private Entry ClassifyWindowsRelative(string leaf, string full)
         {
             using SafeFileHandle child = OpenWindowsRelative(DirectoryHandle, leaf, full, WindowsReadAttributes, share: 7, out WindowsFileInfo info);

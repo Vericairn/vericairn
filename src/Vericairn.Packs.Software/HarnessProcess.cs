@@ -98,8 +98,20 @@ internal static class HarnessProcess
             Task<string> error = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(timeout))
             {
-                process.Kill(entireProcessTree: true);
-                throw new ProviderRefusedException($"{string.Join(' ', command.Skip(1))} did not answer within {timeout.TotalSeconds} seconds.");
+                string refusal = $"{string.Join(' ', command.Skip(1))} did not answer within {timeout.TotalSeconds} seconds.";
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                    // Kill is asynchronous. Give the terminated probe time to release its directory handles
+                    // before the caller starts cleanup, while keeping the probe's original deadline and refusal.
+                    if (!process.WaitForExit(TimeSpan.FromSeconds(1)))
+                        throw new ProviderRefusedException(refusal, new TimeoutException("The timed-out inventory process did not exit during cleanup."));
+                }
+                catch (Exception cleanup) when (cleanup is InvalidOperationException or Win32Exception or AggregateException)
+                {
+                    throw new ProviderRefusedException(refusal, cleanup);
+                }
+                throw new ProviderRefusedException(refusal);
             }
 
             return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());

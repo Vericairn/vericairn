@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -19,7 +20,8 @@ internal static partial class RegularFileHandle
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
         && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
 
-    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false)
+    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false,
+        bool protectUnixAncestry = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
@@ -27,7 +29,7 @@ internal static partial class RegularFileHandle
         bool windows = OperatingSystem.IsWindows();
         var current = new OpenedDirectory(filesystem,
             windows ? OpenWindows(filesystem, directory: true) : OpenUnix(-1, filesystem, directory: true, filesystem),
-            windowsRelativeEntries: windowsRelativeEntries,
+            windowsRelativeEntries: windows && windowsRelativeEntries,
             // Anchored workspace reads retain the sharing of the previous path-based reads.
             windowsRelativeFileShare: FileShare.ReadWrite | FileShare.Delete);
         try
@@ -36,6 +38,16 @@ internal static partial class RegularFileHandle
             foreach (string component in full[filesystem.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
             {
                 OpenedDirectory child = current.OpenDirectory(component, retainParent: windows);
+                try
+                {
+                    if (!windows && protectUnixAncestry)
+                        current.RequireProtectedUnixName(child.UnixPermissions().Owner);
+                }
+                catch
+                {
+                    child.Dispose();
+                    throw;
+                }
                 if (!windows) current.Dispose();
                 current = child;
             }
@@ -68,28 +80,43 @@ internal static partial class RegularFileHandle
         return OpenUnixFile(-1, full, full, singleLink: false, out _);
     }
 
+    // The installed command may use a normal system symlink. Check the path's actual execute access.
+    internal static bool CanExecutePath(string path)
+        => Path.IsPathFullyQualified(path) && File.Exists(path)
+            && (OperatingSystem.IsWindows() ? CanExecuteWindows(path) : faccessat(-1, path, 1, 0) == 0);
+
+    internal static bool CanReadPath(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) return false;
+        try
+        {
+            using SafeFileHandle file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     // Case aliases are accepted only when the volume opens the very same file.
     internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
+        => Identity(first) == Identity(second);
+
+    internal static string Identity(SafeFileHandle file)
     {
         bool windows = OperatingSystem.IsWindows();
-        byte[] left = new byte[windows ? 24 : 256];
-        byte[] right = new byte[left.Length];
+        byte[] information = new byte[windows ? 24 : 256];
         if (windows)
         {
             // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
-            if (!GetFileInformationByHandleEx(first, 18, left, left.Length)
-                || !GetFileInformationByHandleEx(second, 18, right, right.Length))
+            if (!GetFileInformationByHandleEx(file, 18, information, information.Length))
                 throw new IOException("The observed file's identity is unavailable.");
-            return left.AsSpan().SequenceEqual(right);
+            return Convert.ToHexStringLower(information);
         }
 
-        int firstStatus = MacIntel ? FstatMac(first, left) : fstat(first, left);
-        int secondStatus = MacIntel ? FstatMac(second, right) : fstat(second, right);
-        if (firstStatus != 0 || secondStatus != 0)
+        int status = MacIntel ? FstatMac(file, information) : fstat(file, information);
+        if (status != 0)
             throw new IOException("The observed file's identity is unavailable.");
         int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
-        return left.AsSpan(0, deviceBytes).SequenceEqual(right.AsSpan(0, deviceBytes))
-            && left.AsSpan(8, 8).SequenceEqual(right.AsSpan(8, 8));
+        return Convert.ToHexStringLower(information.AsSpan(0, deviceBytes)) + Convert.ToHexStringLower(information.AsSpan(8, 8));
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
@@ -102,6 +129,31 @@ internal static partial class RegularFileHandle
         private SafeFileHandle DirectoryHandle => handle;
 
         private bool WindowsRelativeEntries => windowsRelativeEntries;
+
+        internal string Identity => RegularFileHandle.Identity(handle);
+
+        // The lock follows the verified directory and is released when this handle closes.
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal bool TryLockUnixExclusive(TimeSpan timeout)
+        {
+            const int exclusiveNonBlocking = 2 | 4; // LOCK_EX | LOCK_NB
+            int wouldBlock = OperatingSystem.IsMacOS() ? 35 : 11; // EWOULDBLOCK
+            long started = Stopwatch.GetTimestamp();
+            do
+            {
+                if (flock(Descriptor, exclusiveNonBlocking) == 0) return true;
+                int error = Marshal.GetLastPInvokeError();
+                if (error != Interrupted && error != wouldBlock)
+                    throw NativeFailure("the verified directory could not be locked.");
+                if (error == wouldBlock) Thread.Sleep(20);
+            }
+            while (Stopwatch.GetElapsedTime(started) < timeout);
+
+            return false;
+        }
+
+        // Git tests X_OK using the process account. Git for Windows maps X_OK to an existence check.
+        internal bool CanExecute(string leaf) => OperatingSystem.IsWindows() || faccessat(Descriptor, leaf, 1, 0) == 0;
 
         internal bool HasEntry(string leaf)
         {
@@ -141,6 +193,15 @@ internal static partial class RegularFileHandle
             mode = RegularMode;
             if (windowsRelativeEntries) return OpenWindowsRelativeFile(leaf, full, singleLink, windowsRelativeFileShare);
             return OpenWindows(full, directory: false, singleLink: singleLink);
+        }
+
+        // Keep a verified Windows entry readable and deny changes or renames while another process opens it.
+        internal SafeFileHandle OpenPinnedRead(string leaf)
+        {
+            Entry entry = Classify(leaf);
+            if (!OperatingSystem.IsWindows() || !windowsRelativeEntries) return OpenFile(leaf, entry, out _);
+            RequireRegular(entry, singleLink: true);
+            return OpenWindowsRelativeFile(leaf, Path.Combine(path, leaf), singleLink: true, FileShare.Read);
         }
 
         internal FileStream OpenSharedRead(string leaf, Entry before, out int mode, bool singleLink = false)
@@ -390,11 +451,12 @@ internal static partial class RegularFileHandle
             : UnixFileOpenFlags.ReadOnly | flags.NoFollow | flags.CloseOnExec | flags.NonBlock | flags.NoControllingTerminal;
     }
 
-    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1, bool followLinks = false)
+    private static SafeFileHandle OpenWindows(string path, bool directory, bool singleLink = false, uint fileShare = 1,
+        bool followLinks = false, uint fileAccess = WindowsGenericRead)
     {
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
         SafeFileHandle handle = CreateFileW(ExtendedWindowsPath(path),
-            directory ? 0x81u : 0x80000000u, directory ? 3u : fileShare, 0, 3,
+            directory ? 0x81u : fileAccess, directory ? 3u : fileShare, 0, 3,
             (followLinks ? 0u : openReparsePoint) | (directory ? backupSemantics : 0u), 0);
         string error = directory ? "the directory could not be opened without following links." : "the file could not be opened without following links.";
         try
@@ -450,6 +512,7 @@ internal static partial class RegularFileHandle
     [DllImport("libc", SetLastError = true)] private static extern int fstat(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)] private static extern int FstatMac(SafeFileHandle file, [Out] byte[] stat);
     [DllImport("libc", SetLastError = true)] private static extern int fstatat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int faccessat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int mode, int flags);
     [DllImport("libc", EntryPoint = "fstatat$INODE64", SetLastError = true)] private static extern int FstatAtMac(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [Out] byte[] stat, int flags);
     [DllImport("libc", SetLastError = true)] private static extern nint fdopendir(int descriptor);
     [DllImport("libc", EntryPoint = "fdopendir$INODE64", SetLastError = true)] private static extern nint FdOpenDirMac(int descriptor);

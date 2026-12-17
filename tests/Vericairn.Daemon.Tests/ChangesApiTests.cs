@@ -93,13 +93,35 @@ public sealed class ChangesApiTests
                 """;
         }
         string? selection = multipleRepositories ? "code" : null;
-        string? worktree = multipleRepositories ? Path.Combine(estate.Root, "linked") : null;
         string product = estate.Add("product", estate.OperatorId, $$"""
             {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
              "changes":{{declaration}} }
             """).Id;
-        RepositoryClones.Register(estate.Estate.Id, repository, estate.Root);
-        var provider = new MemoryPullRequestProvider { Checks = [new("tests", Head, "completed", "success")] };
+        string clone = estate.Root;
+        string? worktree = null;
+        string head = Head;
+        if (multipleRepositories)
+        {
+            TestPrerequisites.RequireGit();
+            clone = Directory.CreateDirectory(Path.Combine(estate.Root, "code")).FullName;
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(clone, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            EstateGit.Run(clone, "init", "-q", "--initial-branch=main");
+            EstateGit.Run(clone, "config", "core.autocrlf", "false");
+            head = EstateGit.Commit(clone, "Initial fixture");
+            worktree = Path.Combine(estate.Root, "linked");
+            EstateGit.Run(clone, "worktree", "add", "-q", "-b", "work/change", worktree);
+        }
+        RepositoryClones.Register(estate.Estate.Id, repository, clone);
+        if (worktree is not null)
+        {
+            GitPushGuardHooks.Location location = GitPushGuardHooks.Locate(clone);
+            GitPushGuardHooks.Install(location, estate.Root, repository, [Environment.ProcessPath!], keepExisting: false);
+            using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate.Estate.Id);
+            inventory.Register(repository, clone, repository, location.Identity);
+        }
+
+        var provider = new MemoryPullRequestProvider { Checks = [new("tests", head, "completed", "success")] };
         var push = new LocalStandIn();
         TestContext.Current.TestOutputHelper!.WriteLine("Starting the local daemon.");
         await using DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken);
@@ -108,24 +130,24 @@ public sealed class ChangesApiTests
         host.Service.Providers.Register(provider);
         using var api = new VericairnClient(host.Endpoint);
         TestContext.Current.TestOutputHelper!.WriteLine("Checking the API's authority refusal.");
-        Assert.False(api.ChangesPush(new(product, "work/change", Head, estate.BuilderId)).Ok);
+        Assert.False(api.ChangesPush(new(product, "work/change", head, estate.BuilderId)).Ok);
         if (multipleRepositories)
         {
-            ChangeResponse refused = api.ChangesPush(new(product, "work/change", Head, estate.OperatorId));
+            ChangeResponse refused = api.ChangesPush(new(product, "work/change", head, estate.OperatorId));
             Assert.False(refused.Ok);
             Assert.Contains("--repository", refused.Message, StringComparison.Ordinal);
         }
-        ChangeResponse pushed = api.ChangesPush(new(product, "work/change", Head, estate.OperatorId) { Repository = selection, Worktree = worktree });
+        ChangeResponse pushed = api.ChangesPush(new(product, "work/change", head, estate.OperatorId) { Repository = selection, Worktree = worktree });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the push outcome.");
         Assert.True(pushed.Ok, pushed.Message);
         Assert.NotNull(pushed.Operation);
         Assert.NotNull(pushed.Observation);
         Assert.Equal(worktree, push.Worktree);
-        ChangeResponse opened = api.ChangesOpen(new(product, "work/change", Head, "Change", "Review it.", estate.OperatorId) { Repository = selection });
+        ChangeResponse opened = api.ChangesOpen(new(product, "work/change", head, "Change", "Review it.", estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
-        provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = Head });
-        ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, Head, estate.OperatorId) { Repository = selection });
+        provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = head });
+        ChangeResponse merged = api.ChangesMerge(new(product, opened.PullRequest!, head, estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);
         Assert.False(merged.Ok);
@@ -142,8 +164,9 @@ public sealed class ChangesApiTests
         Assert.Equal(0, host.Service.Validate().Errors);
     }
 
-    private sealed class LocalStandIn : IPushAdapter, ISecretScanner
+    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
     {
+        private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
         private string? remoteHead;
         internal string? Worktree { get; private set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
@@ -155,6 +178,12 @@ public sealed class ChangesApiTests
         {
             Assert.Equal(Worktree, worktree);
             Push(directory, remote, plan, scan, recorded);
+        }
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff)
+        {
+            handoff();
+            Push(directory, remote, plan, scan, recorded, worktree);
         }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
@@ -168,5 +197,12 @@ public sealed class ChangesApiTests
             remoteHead = plan.Head;
         }
         public string? Observe(string directory, string remote, string branch) => remoteHead;
+
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
+            guard.RequireWorktreeGuard(directory, registeredDirectory, registeredIdentity, estateRoot, repository);
+
+        public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+            throw new NotSupportedException();
     }
 }

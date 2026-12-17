@@ -155,6 +155,27 @@ public sealed class ProviderRegistry
         lock (gate) return pullRequests.GetValueOrDefault(provider);
     }
 
+    private readonly Dictionary<string, IGuardDestinationProvider> guardDestinations = new(StringComparer.Ordinal);
+
+    /// <summary>Installs a Domain Pack's destination capability unless the host already serves that provider id.</summary>
+    public bool RegisterIfAbsent(IGuardDestinationProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        lock (gate) return guardDestinations.TryAdd(provider.Provider, provider);
+    }
+
+    /// <summary>The destination capability serving exactly this provider id, or null.</summary>
+    public IGuardDestinationProvider? GuardDestination(string provider)
+    {
+        lock (gate) return guardDestinations.GetValueOrDefault(provider);
+    }
+
+    /// <summary>The registered destination capabilities, ordered by provider id.</summary>
+    public IReadOnlyList<IGuardDestinationProvider> GuardDestinationProviders
+    {
+        get { lock (gate) return guardDestinations.Values.OrderBy(provider => provider.Provider, StringComparer.Ordinal).ToArray(); }
+    }
+
     /// <summary>The registry of this process, which the host fills before any operation runs.</summary>
     public static ProviderRegistry Current { get; } = new();
 
