@@ -57,9 +57,9 @@ internal static class OperatorCommandLines
         return suffix.Length == 1 ? suffix : [];
     }
 
-    internal static T ReadListing<T>(string path) where T : class
+    internal static T ReadListing<T>(string path, Func<byte[]>? standardInput = null) where T : class
     {
-        using JsonDocument body = CommandContext.ReadBody(path);
+        using JsonDocument body = CommandContext.ReadBody(path, standardInput);
         return body.RootElement.Deserialize<T>(ProtocolJson.Options)
             ?? throw new JsonException("Supply a saved operator listing.");
     }
@@ -72,17 +72,28 @@ internal static class OperatorCommandLines
 
     internal static int WithListing<T>(CommandContext context, string estate, string path, Func<IEstateApi, string> refresh, Func<T, int> operation) where T : class
     {
-        if (!CommandContext.IsEstate(estate)) return context.Fail(CommandContext.NotAnEstate(estate));
         T listing;
-        try { listing = ReadListing<T>(path); }
+        try { listing = ReadListing<T>(path, context.OperatorStandardInput); }
         catch (Exception exception) when (ListingReadFailure(exception))
         {
-            string hint = string.Empty;
-            context.WithApi(estate, api => { hint = refresh(api); return CommandContext.Clean; }, readOnly: true);
-            return context.Fail("Could not read the operator listing: " + Plain(exception.Message) + hint);
+            string? hint = null;
+            if (CommandContext.IsEstate(estate))
+                context.WithApi(estate, api => { hint = refresh(api); return CommandContext.Clean; }, readOnly: true);
+            return context.Fail("Could not read the operator listing: " + Plain(exception.Message)
+                + (string.IsNullOrWhiteSpace(hint) ? "\n" + UnreadableListing(path) : hint));
         }
 
         return operation(listing);
+    }
+
+    internal static string? InputRequestWhenUnavailable<T>(string? path, string? destination) where T : class
+    {
+        string? output = OperatorShellCommand.OutputRequest(destination);
+        if (path is null) return output;
+        if (path == "-") return Join(output, UnreadableListing(path));
+        try { _ = ReadListing<T>(path); }
+        catch (Exception exception) when (ListingReadFailure(exception)) { return Join(output, UnreadableListing(path)); }
+        return output;
     }
 
     internal static string UnreadableListing(string? path) => path == "-"
@@ -113,115 +124,166 @@ internal static class OperatorCommandLines
 
     internal static string EligibleSigner(string? root = null) =>
         "Choose an eligible operator with --by who can sign on their own admitted device."
-        + (root is null ? string.Empty : " The root operator can use --by " + Plain(root) + " from their own admitted device.");
+        + (root is null ? string.Empty : " The root operator is " + Plain(root) + ".");
 
-    /// <summary>The only route from a refusal or listing example to a signing command.</summary>
-    internal static OperatorReplayAdvice Replay<TLine, TItem>(
-        TLine listing, IReadOnlyList<TItem>? live, string defaultFile, string? from,
-        Func<IReadOnlyList<TItem>?>? readSource, Func<IReadOnlyList<TItem>, ResolvedReplay<TLine>>? resolve,
-        Func<TLine, IReadOnlyList<TItem>, IReadOnlyList<TItem>, ReplayChange> compare,
-        string? request = null, bool refresh = false, string? destination = null, bool bind = false)
-        where TLine : IOperatorReplayLine<TLine>
+    /// <summary>
+    /// The only route to a printed operator command. A signing retry is the typed action with one replacement input:
+    /// the new listing saved by the first line. Resolve the names to check the action, never to construct it.
+    /// </summary>
+    internal static OperatorReplayAdvice Replay<TItem>(IOperatorReplayLine line, IReadOnlyList<TItem>? live,
+        IReadOnlyList<OperatorHeldItem> held, string defaultFile, Func<IReadOnlyList<TItem>?>? readSource,
+        Func<IReadOnlyList<TItem>, IReadOnlyList<OperatorHeldItem>, OperatorSelection> select,
+        Func<TItem, string> id, Func<OperatorHeldItem, string?> heldId,
+        string? request, bool allowReplay, string? destination, bool unreadable)
     {
-        if (resolve is null)
-            return List(request, refresh, destination);
-        if (live is null)
-            return new(request ?? "Restore access to the estate and read the operator listing before retrying.", []);
-
-        IReadOnlyList<TItem>? source;
-        try { source = readSource is null ? live : readSource(); }
-        catch (Exception exception) when (ListingReadFailure(exception)) { source = null; }
-        if (source is null) return List(UnreadableListing(from), true);
-
-        ResolvedReplay<TLine> resolved = resolve(source);
-        if (!ReferenceEquals(source, live))
+        IReadOnlyList<TItem>? source = live;
+        if (readSource is not null && !unreadable)
         {
-            ResolvedReplay<TLine> current = resolve(live);
-            if (resolved.Missing && !current.Missing && current.Lines.Count > 0) return Stale();
-            if (resolved.Lines.Count > 0 && current.Lines.Count == 0) return List(current.Request, false);
+            try { source = readSource(); }
+            catch (Exception exception) when (ListingReadFailure(exception)) { source = null; }
         }
-        if (resolved.Lines.Count == 0) return List(resolved.Request, false);
+        unreadable |= readSource is not null && source is null;
+        if (live is null)
+            return new(Join(request, unreadable ? UnreadableListing(line.From) : null,
+                OperatorShellCommand.OutputRequest(destination), "Restore access to the estate and read the operator listing before retrying."));
 
-        var blocks = new List<string>();
-        string? failure = null;
-        foreach (TLine candidate in resolved.Lines)
+        OperatorSelection current = select(live, held);
+        OperatorSelection original = ReferenceEquals(source, live) || source is null ? current : select(source, []);
+        string[] changes = source is null ? [] : SelectionChanges(line.All, original, current, source, live, held, id, heldId);
+        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0;
+        string? input = Join(request, unreadable ? UnreadableListing(line.From) : null,
+            string.Join("\n", current.Problems.Concat(changes).Distinct(StringComparer.Ordinal)),
+            choose ? "Choose again from the fresh listing." : null);
+        bool signing = allowReplay && line.Signing && line.By is not null && destination is null && !unreadable && !choose;
+
+        // A change in the filesystem after printing can still refuse the save. The save itself never replaces a file.
+        string? file = destination ?? OperatorShellCommand.NewListingFile(line.From is null or "-" ? defaultFile : line.From);
+        if (file is null || (destination is not null && !OperatorShellCommand.CanSaveListing(file)))
+            return new(Join(input, OperatorShellCommand.NewOutputRequest));
+
+        string? failure = line.Listing(file).TryRender(out string save);
+        if (failure is not null) return new(Join(input, failure));
+        string? retry = null;
+        if (signing && line.Reading(file).TryRender(out retry) is string renderFailure)
         {
-            if (!candidate.Signing)
+            input = Join(input, renderFailure);
+            retry = null;
+        }
+
+        if (!OperatorShellCommand.ListingStillNew(file))
+            return new(Join(input, OperatorShellCommand.NewOutputRequest));
+        return retry is null ? new(input ?? "Read the fresh listing and choose the items to act on.", save)
+            : new(Join(input, "Read the fresh listing before running the signing command."), save + "\nthen: " + retry);
+    }
+
+    private static string? Join(params string?[] parts)
+    {
+        string joined = string.Join("\n", parts.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.Ordinal));
+        return joined.Length == 0 ? null : joined;
+    }
+
+    /// <summary>Look up the typed names against the exact items available. A saved item and its live hold are never used in the same lookup.</summary>
+    internal static OperatorSelection SelectAct(IReadOnlyList<string> names, IReadOnlyList<KeyValuePair<string, string>> dismiss,
+        IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorHeldItem> held)
+    {
+        Dictionary<string, OperatorActItem> ready = items.ToDictionary(i => i.Id, StringComparer.Ordinal);
+        Dictionary<string, OperatorHeldItem> holding = held.ToDictionary(i => i.Id, StringComparer.Ordinal);
+        (string Id, string? Key)[] offered = [.. items.Select(i => (i.Id, i.Key)), .. held.Select(i => (i.Id, i.Key))];
+        HashSet<string> dismissals = [.. dismiss.Select(entry => entry.Key)];
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var problems = new List<string>();
+        foreach (string name in names)
+        {
+            string[] ids = Accepts(name, offered);
+            if (ids is [string id] && ready.TryGetValue(id, out OperatorActItem? item))
             {
-                Add(candidate.Shell());
+                if (dismissals.Contains(name) && !item.Dismissable)
+                    problems.Add($"Item {Plain(id)} is not a request; only a request is dismissed.");
+                else if (!found.TryAdd(name, id)) problems.Add("Name each item once, in one of --select, --skip or --dismiss.");
                 continue;
             }
 
-            ReplayChange change = compare(candidate, source, live);
-            if (change == ReplayChange.Membership) return Stale();
-            TLine line = candidate;
-            if (bind && line.From is null || refresh || line.From == "-" || change == ReplayChange.Pins)
+            if (ids.Length > 1)
+                problems.Add($"{Plain(name)} names more than one item: {string.Join(", ", ids.Select(Describe))}. Name the one you mean.");
+            if (ids.Length == 0)
             {
-                string? file = line.From is not (null or "-") && listing.Shell().CanRefreshListing(line.From)
-                    ? line.From : OperatorShellCommand.NewListingFile(defaultFile);
-                if (file is null)
-                {
-                    failure ??= "Choose a writable filename for --out, then read the listing before retrying with --from.";
-                    continue;
-                }
-
-                string? saveFailure = listing.Shell(file).TryRender(out string save);
-                if (saveFailure is not null)
-                {
-                    failure ??= saveFailure;
-                    continue;
-                }
-
-                line = line.WithSource(file);
-                Add(line.Shell(), save);
+                string[] means = Means(name, offered);
+                problems.Add(means.Length == 1 ? $"{Plain(name)} is not an item id here; {Plain(means[0])} is."
+                    : $"{Plain(name)} is not in this listing of ready items, nor held in it.");
             }
-            else Add(line.Shell());
+            foreach (string heldKey in ids.Where(holding.ContainsKey)) problems.Add(Holding(name, holding[heldKey]));
         }
-
-        return blocks.Count == 0 ? List(failure ?? resolved.Request, false)
-            : new(Join(resolved.Request, failure), blocks);
-
-        void Add(OperatorShellCommand command, string? save = null)
+        if (dismiss.Count > 1)
         {
-            string? reason = command.TryRender(out string line);
-            if (reason is null) blocks.Add(save is null ? line : $"{save}\nthen: {line}");
-            else failure ??= reason;
-        }
-
-        OperatorReplayAdvice Stale() => List(from is null
-            ? "The ready items changed. Read a fresh listing and retry with --from pointing to its file."
-            : "The saved listing has different ready items. Read a fresh listing and retry with --from pointing to its file.", true);
-
-        OperatorReplayAdvice List(string? input, bool save, string? file = null)
-        {
-            if (file is not null && !OperatorShellCommand.CanSaveListing(file) && !listing.Shell().CanRefreshListing(file))
-                return new("Choose a writable filename for --out.", []);
-            if (live is null) return new(input, []);
-            if (save && file is null)
+            // Exact IDs may help explain a duplicate even when one spelling is only a hint.
+            string[] ids = [.. dismiss.Select(entry => found.TryGetValue(entry.Key, out string? id) ? id
+                : Means(entry.Key, offered) is [string hint] ? hint : null).OfType<string>()];
+            if (ids.Length == dismiss.Count)
             {
-                file = OperatorShellCommand.NewListingFile(defaultFile);
-                if (file is null) return new(Join(input, "Choose a writable filename for --out."), []);
+                string reasons = DismissalInput(dismiss, ids);
+                if (reasons.Length > 0) problems.Add(reasons);
             }
-
-            string? reason = listing.Shell(file).TryRender(out string line);
-            return reason is null ? new(input, [line]) : new(Join(input, reason), []);
         }
+        if (found.Values.Distinct(StringComparer.Ordinal).Count() != found.Count)
+            problems.Add("Name each item once, in one of --select, --skip or --dismiss.");
+        return new(found, problems);
 
-        static string? Join(string? first, string? second) => string.IsNullOrEmpty(first) ? second
-            : string.IsNullOrEmpty(second) ? first : first + " " + second;
+        string Describe(string id) => holding.TryGetValue(id, out OperatorHeldItem? item)
+            ? $"{Plain(id)} ({Plain(item.Title)}, held: {Plain(item.Hold)})"
+            : $"{Plain(id)} ({Plain(ready[id].Title)}, ready)";
     }
 
-    internal static ReplayChange CompareSelection<T>(bool all, IEnumerable<string> named,
+    internal static OperatorSelection SelectClose(IReadOnlyList<string> names, IReadOnlyList<OperatorCloseItem> items,
+        IReadOnlyList<OperatorHeldItem> held)
+    {
+        HashSet<string> ready = [.. items.Select(i => i.Key)];
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var problems = new List<string>();
+        foreach (string name in names)
+        {
+            string key = StepKey(name);
+            if (ready.Contains(key)) found.TryAdd(name, key);
+            else if (held.FirstOrDefault(i => i.Key == key) is OperatorHeldItem item) problems.Add(Holding(name, item));
+            else problems.Add($"{Plain(name)} is not a finished, reviewed and unaccepted step: no current work order has that key, it has no result yet, or its result is accepted.");
+        }
+        return new(found, problems);
+    }
+
+    internal static string[] SelectionChanges<T>(bool all, OperatorSelection original, OperatorSelection current,
+        IReadOnlyList<T> source, IReadOnlyList<T> live, IReadOnlyList<OperatorHeldItem> held, Func<T, string> id,
+        Func<OperatorHeldItem, string?> heldId)
+    {
+        if (ReferenceEquals(source, live)) return [];
+        var changes = new List<string>();
+        foreach ((string name, string key) in current.Names)
+        {
+            if (!original.Names.TryGetValue(name, out string? previous))
+                changes.Add($"{Plain(name)} is ready now but missing or ineligible in the saved listing.");
+            else if (previous != key)
+                changes.Add($"{Plain(name)} named {Plain(previous)} in the saved listing and now names {Plain(key)}.");
+        }
+        foreach (string name in original.Names.Keys.Except(current.Names.Keys, StringComparer.Ordinal))
+            changes.Add($"{Plain(name)} was offered for that choice in the saved listing and is no longer offered for it.");
+        if (all)
+        {
+            HashSet<string> before = [.. source.Select(id)], now = [.. live.Select(id)];
+            foreach (string added in now.Except(before)) changes.Add($"{Plain(added)} is newly ready.");
+            foreach (string removed in before.Except(now))
+            {
+                OperatorHeldItem? item = held.FirstOrDefault(h => heldId(h) == removed);
+                changes.Add(item is null ? $"{Plain(removed)} is no longer offered." : Holding(removed, item));
+            }
+        }
+        return [.. changes];
+    }
+
+    internal static bool PinsChanged<T>(bool all, IEnumerable<string> named,
         IReadOnlyList<T> source, IReadOnlyList<T> live, Func<T, string> id)
     {
-        if (ReferenceEquals(source, live)) return ReplayChange.None;
+        if (ReferenceEquals(source, live)) return false;
         Dictionary<string, T> before = source.ToDictionary(id, StringComparer.Ordinal);
         Dictionary<string, T> current = live.ToDictionary(id, StringComparer.Ordinal);
-        string[] chosen = [.. all ? before.Keys : named.Distinct(StringComparer.Ordinal)];
-        if (chosen.Any(key => !before.ContainsKey(key) || !current.ContainsKey(key))
-            || all && before.Count != current.Count)
-            return ReplayChange.Membership;
-        return chosen.Any(key => !SameItem(before[key], current[key])) ? ReplayChange.Pins : ReplayChange.None;
+        return (all ? before.Keys.AsEnumerable() : named).Any(key => !current.TryGetValue(key, out T? item) || !SameItem(before[key], item));
     }
 
     /// <summary>What holds an item, as operator act and operator close list it apart from the ready ones, every outside word escaped.</summary>
@@ -247,40 +309,42 @@ internal static class OperatorCommandLines
     private static IEnumerable<string> Lines(string? text) => (text ?? string.Empty).ReplaceLineEndings("\n").Split('\n').Select(Plain);
 }
 
-internal enum ReplayChange { None, Pins, Membership }
+internal sealed record OperatorSelection(IReadOnlyDictionary<string, string> Names, IReadOnlyList<string> Problems);
 
-internal sealed record ResolvedReplay<TLine>(IReadOnlyList<TLine> Lines, string? Request = null, bool Missing = false);
-
-internal sealed record OperatorReplayAdvice(string? Request, IReadOnlyList<string> Blocks)
+internal sealed record OperatorReplayAdvice(string? Request, string? Command = null)
 {
     public override string ToString() => (string.IsNullOrEmpty(Request) ? string.Empty : "\n" + Request)
-        + string.Concat(Blocks.Distinct(StringComparer.Ordinal).Select((block, i) => (i == 0 ? "\nRun: " : "\n or: ") + block));
+        + (Command is null ? string.Empty : "\nRun: " + Command);
 }
 
-internal interface IOperatorReplayLine<TLine>
+internal interface IOperatorReplayLine
 {
+    string? By { get; }
+    bool All { get; }
     bool Signing { get; }
     string? From { get; }
-    TLine WithSource(string file);
-    OperatorShellCommand Shell(string? output = null);
+    OperatorShellCommand Listing(string file);
+    OperatorShellCommand Reading(string file);
 }
 
-/// <summary>From 0.9.7 (FIX-202): an operator act's command line, rendered exactly, so that a refusal prints the one that would work.</summary>
 internal sealed record OperatorActLine(string? Estate, string? By, bool All, IReadOnlyList<string> Select, IReadOnlyList<string> Skip,
-    IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json, bool Embedded) : IOperatorReplayLine<OperatorActLine>
+    IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json, bool Embedded, string? AllArgument, string? EmbeddedArgument) : IOperatorReplayLine
 {
-    /// <summary>Whether the line chooses anything, and so signs rather than lists.</summary>
     public bool Signing => All || Select.Count > 0 || Dismiss.Count > 0;
 
-    public OperatorActLine WithSource(string file) => this with { From = file };
+    public OperatorShellCommand Listing(string file) =>
+        (this with { All = false, AllArgument = null, Select = [], Skip = [], Dismiss = [], Stake = null, From = null }).Shell(file);
 
-    public OperatorShellCommand Shell(string? output = null)
+    public OperatorShellCommand Reading(string file) => (this with { From = file }).Shell();
+
+    private OperatorShellCommand Shell(string? output = null)
     {
-        var line = new OperatorShellCommand(Estate, "act", Embedded);
+        var line = new OperatorShellCommand(Estate, "act", Embedded, EmbeddedArgument);
         line.Add("--ready");
         line.Option("--by", By);
         line.Option("--from", From);
-        if (All) line.Add("--all");
+        if (AllArgument is not null) line.Option("--all", AllArgument);
+        else if (All) line.Add("--all");
         foreach (string item in Select) line.Option("--select", item);
         foreach (string item in Skip) line.Option("--skip", item);
         foreach (KeyValuePair<string, string> dismissal in Dismiss) line.Option("--dismiss", dismissal.Key + "=" + dismissal.Value);
@@ -289,115 +353,27 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
         line.Option("--out", output);
         return line;
     }
-
-    /// <summary>
-    /// Every command that would carry out this request against the runtime's own ready items, as <paramref name="by"/>, the real operator:
-    /// each name as the ready id it means, each item once (a dismissal before a skip before a selection), a dismissal of an item that is no
-    /// request left waiting instead, either <c>--all</c> or <c>--select</c>, <c>--skip</c> only with <c>--all</c>, and <c>--from</c> only
-    /// with a choice. The likelier command comes first. From the reviews of rounds 2 and 3: a command that signs is printed only when
-    /// every name means exactly one ready item; a selection that could mean several gets one command for each, each signing one item the
-    /// name named. Where any name means no ready item, or a skip or a dismissal could mean several, only the listing is printed, so that
-    /// no printed command signs an item no one named, or one the operator meant to leave waiting.
-    /// </summary>
-    public ResolvedReplay<OperatorActLine> Corrections(string by, IReadOnlyList<OperatorActItem> ready, IReadOnlyList<OperatorHeldItem> held)
-    {
-        bool named = Select.Count > 0 || Skip.Count > 0 || Dismiss.Count > 0;
-        HashSet<string> heldIds = [.. held.Select(i => i.Id)];
-        (string Id, string? Key)[] items = [.. ready.Where(i => !heldIds.Contains(i.Id)).Select(i => (i.Id, i.Key)),
-            .. held.Select(i => (i.Id, i.Key))];
-        string[][] selects = [.. Select.Select(n => OperatorCommandLines.Means(n, items).Where(id => !heldIds.Contains(id)).ToArray())];
-        string[][] skips = [.. Skip.Select(n => OperatorCommandLines.Means(n, items))];
-        string[][] dismissals = [.. Dismiss.Select(d => OperatorCommandLines.Means(d.Key, items))];
-        string[] waiting = [.. Skip, .. Dismiss.Select(d => d.Key)];
-        string[][] waitingIds = [.. skips, .. dismissals];
-        string[] none = [.. Select.Zip(selects).Where(p => p.Second.Length == 0).Select(p => p.First),
-            .. waiting.Zip(waitingIds).Where(p => p.Second.Length == 0 || p.Second.All(heldIds.Contains)).Select(p => p.First)];
-        string[] several = [.. waiting.Zip(waitingIds).Where(p => p.Second.Length > 1 && p.Second.Any(id => !heldIds.Contains(id))).Select(p => p.First)];
-        static string Names(string[] names) => string.Join(", ", names.Distinct(StringComparer.Ordinal).Select(OperatorCommandLines.Plain));
-        string[] why = [.. none.Length == 0 ? [] : new[] { "No ready item is named by " + Names(none) },
-            .. several.Length == 0 ? [] : new[] { $"{Names(several)} {(several.Length == 1 ? "names" : "each name")} more than one ready item, and a skip or a dismissal must name exactly one" }];
-        if (why.Length > 0)
-            return new([], string.Join("; ", why) + ", so only the listing is printed and nothing is signed.", none.Length > 0);
-        if (selects.Count(ids => ids.Length > 1) > 1)
-            return new([], "Choose one exact item id for each ambiguous selection.");
-        string input = OperatorCommandLines.DismissalInput(Dismiss, [.. dismissals.Select(ids => ids[0])]);
-        if (input.Length > 0) return new([], input);
-        if (dismissals.Any(ids => selects.Concat(skips).Any(other => other.Contains(ids[0], StringComparer.Ordinal)))
-            || skips.Any(ids => selects.Any(other => other.Contains(ids[0], StringComparer.Ordinal))))
-            return new([], "Choose whether to sign, skip, or dismiss each item and name it once.");
-        IEnumerable<OperatorActLine> lines = [this with { By = by, Select = [], Skip = [], Dismiss = [] }];
-        foreach (string[] ids in selects) lines = lines.SelectMany(l => ids.Select(id => l with { Select = [.. l.Select, id] }));
-        foreach (string[] ids in skips) lines = lines.Select(l => l with { Skip = [.. l.Skip, ids[0]] });
-        foreach ((string[] ids, string reason) in dismissals.Zip(Dismiss.Select(d => d.Value)))
-            lines = lines.Select(l => ready.Single(i => i.Id == ids[0]).Dismissable
-                ? l with { Dismiss = [.. l.Dismiss, new(ids[0], reason)] } : All ? l with { Skip = [.. l.Skip, ids[0]] } : l);
-        return new([.. lines.SelectMany(l => l.Settled(ready, named))]);
-    }
-
-    /// <summary>The listing alone, as the operator named: what a refusal prints when a name means no one ready item.</summary>
-    public OperatorActLine Unresolved(string? by) => this with { By = by, All = false, Select = [], Skip = [], Dismiss = [], Stake = null, From = null };
-
-    // One resolved line made consistent, or the two it could mean. Where the operator named items and none is ready, only the listing:
-    // never a command that signs an item no one named.
-    private IEnumerable<OperatorActLine> Settled(IReadOnlyList<OperatorActItem> ready, bool named)
-    {
-        KeyValuePair<string, string>[] dismiss = [.. Dismiss.DistinctBy(d => d.Key, StringComparer.Ordinal)];
-        string[] skip = [.. Skip.Distinct(StringComparer.Ordinal).Where(s => !dismiss.Any(d => d.Key == s))];
-        string[] select = [.. Select.Distinct(StringComparer.Ordinal).Where(s => !skip.Contains(s, StringComparer.Ordinal) && !dismiss.Any(d => d.Key == s))];
-        IEnumerable<OperatorActLine> lines = [this with { Dismiss = dismiss, Skip = skip, Select = select }];
-        if (All && select.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false, Skip = [] } });
-        lines = lines.SelectMany(l => l.All || l.Skip.Count == 0 ? [l]
-            : l.Select.Count > 0 ? new[] { l with { Skip = [] }, l with { All = true, Select = [] } } : [l with { All = true }, l with { Skip = [] }]);
-        // A saved listing without a choice: the listing alone, or, when no item was named at all, an act on its first ready item.
-        lines = lines.SelectMany(l => l.Signing || l.From is null ? [l]
-            : !named && ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Id] } } : [l with { From = null }]);
-        // A line left with nothing to sign is the listing.
-        return lines.Select(l => l.Signing ? l : l with { From = null, Skip = [] });
-    }
-
 }
 
-/// <summary>From 0.9.7 (FIX-202): an operator close command line, rendered exactly, so that a refusal prints the one that would work.</summary>
-internal sealed record OperatorCloseLine(string? Estate, string? By, bool All, IReadOnlyList<string> Select, string? From, bool Json, bool Embedded) : IOperatorReplayLine<OperatorCloseLine>
+internal sealed record OperatorCloseLine(string? Estate, string? By, bool All, IReadOnlyList<string> Select,
+    string? From, bool Json, bool Embedded, string? AllArgument, string? EmbeddedArgument) : IOperatorReplayLine
 {
-    /// <summary>Whether the line selects anything, and so signs rather than lists.</summary>
     public bool Signing => All || Select.Count > 0;
 
-    public OperatorCloseLine WithSource(string file) => this with { From = file };
+    public OperatorShellCommand Listing(string file) => (this with { From = null, All = false, AllArgument = null, Select = [] }).Shell(file);
 
-    public OperatorShellCommand Shell(string? output = null)
+    public OperatorShellCommand Reading(string file) => (this with { From = file }).Shell();
+
+    private OperatorShellCommand Shell(string? output = null)
     {
-        var line = new OperatorShellCommand(Estate, "close", Embedded);
+        var line = new OperatorShellCommand(Estate, "close", Embedded, EmbeddedArgument);
         line.Option("--from", From);
-        if (All) line.Add("--all");
+        if (AllArgument is not null) line.Option("--all", AllArgument);
+        else if (All) line.Add("--all");
         foreach (string key in Select) line.Option("--select", key);
         if (Signing) line.Option("--by", By);
         if (Json || output is not null) line.Add("--json");
         line.Option("--out", output);
         return line;
     }
-
-    /// <summary>
-    /// Every command that would carry out this request against the runtime's own candidates, as <paramref name="by"/>, the real operator:
-    /// each key once, either <c>--all</c> or <c>--select</c>, and <c>--from</c> only with a selection; where any key names no ready step,
-    /// only the listing.
-    /// </summary>
-    public ResolvedReplay<OperatorCloseLine> Corrections(string by, IReadOnlyList<OperatorCloseItem> ready)
-    {
-        // From the review of round 3: a selection is printed only when every key names a ready step; otherwise only the listing.
-        string?[] resolved = [.. Select.Select(k => ready.FirstOrDefault(i => i.Key == OperatorCommandLines.StepKey(k))?.Key)];
-        string[] missing = [.. Select.Zip(resolved).Where(pair => pair.Second is null).Select(pair => pair.First).Distinct(StringComparer.Ordinal)];
-        if (missing.Length > 0)
-            return new([], "No ready step is named by " + string.Join(", ", missing.Select(OperatorCommandLines.Plain))
-                + ", so only the listing is printed and nothing is closed.", true);
-        string[] keys = [.. resolved.OfType<string>().Distinct(StringComparer.Ordinal)];
-        IEnumerable<OperatorCloseLine> lines = [this with { By = by, Select = keys }];
-        if (All && keys.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false } });
-        lines = lines.SelectMany(l => l.Signing || l.From is null ? [l]
-            : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Key] } } : [l with { From = null }]);
-        return new([.. lines.Select(l => l.Signing ? l : l.Unselected)]);
-    }
-
-    /// <summary>The listing alone, as the operator asked for it.</summary>
-    public OperatorCloseLine Unselected => this with { All = false, Select = [], From = null };
 }

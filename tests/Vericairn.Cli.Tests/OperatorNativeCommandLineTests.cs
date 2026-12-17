@@ -38,11 +38,96 @@ public sealed class OperatorNativeCommandLineTests
     [InlineData("PowerShell 7")]
     [InlineData("cmd")]
     [InlineData("POSIX sh")]
-    public async Task PrintedSavePairsReuseBinaryLiteralFilename(string shell)
+    public async Task PrintedSaveTreatsABinaryLiteralFilenameAsAnOptionValue(string shell)
     {
-        await ReplayStaleListing(shell, "act", "0b1010");
-        await ReplayStaleListing(shell, "close", "0b1010");
+        string shellPath = FindShell(shell);
+        string scratch = CliHarness.TempDirectory("operator-shell");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            using var fixture = new OperatorCloseFixture();
+            fixture.Add("STEP-1");
+            foreach (string verb in new[] { "act", "close" })
+            {
+                string[] prefix = ListingCommand(fixture, verb);
+                CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--select=STEP-1",
+                    "--by=" + fixture.Estate.OperatorId, "--out=0b1010"]);
+
+                Assert.Equal(2, refusal.Code);
+                AssertSuccess(await RunShell(shell, shellPath, scratch, ReadOnlyRetry(refusal.Err, verb)));
+                string literal = Path.Combine(scratch, "0b1010");
+                AssertUtf8Listing(literal);
+                Assert.False(File.Exists(Path.Combine(scratch, "10")));
+                File.Delete(literal);
+            }
+            Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
     }
+
+    [Theory]
+    [InlineData("Windows PowerShell 5.1")]
+    [InlineData("PowerShell 7")]
+    [InlineData("cmd")]
+    [InlineData("POSIX sh")]
+    public async Task PrintedSaveAndReplayKeepOptionLikePathsInTheirOwnOptions(string shell)
+    {
+        foreach (string file in new[] { "-h=listing.json", "@listing.json", "=listing.json", "--help.json" })
+            await ReplayStaleListing(shell, "act", file);
+    }
+
+    [Theory]
+    [InlineData("Windows PowerShell 5.1")]
+    [InlineData("PowerShell 7")]
+    [InlineData("cmd")]
+    [InlineData("POSIX sh")]
+    public async Task PrintedSlashHelpAliasesReachFileHandlingAsOptionValues(string shell)
+    {
+        string shellPath = FindShell(shell);
+        string scratch = CliHarness.TempDirectory("operator-shell");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            using var fixture = new OperatorCloseFixture();
+            fixture.Add("STEP-1");
+            foreach (string alias in new[] { "/h", "/?" })
+            {
+                // The drive or root is outside the fixture. A unique missing parent lets file handling
+                // show which option parsed without ever creating a file in that directory.
+                string path = alias + "=" + Guid.NewGuid().ToString("N") + "/listing.json";
+                foreach (string option in new[] { "--out", "--from" })
+                {
+                    var command = new OperatorShellCommand(fixture.Estate.Root, "act");
+                    command.Add("--ready");
+                    command.Option(option, path);
+                    if (option == "--out")
+                        command.Add("--json");
+                    else
+                    {
+                        command.Option("--by", fixture.Estate.OperatorId);
+                        command.Option("--select", "STEP-1");
+                    }
+                    Assert.Null(command.TryRender(out string line));
+                    CliHarness.Outcome result = await RunShell(shell, shellPath, scratch, line);
+                    Assert.Equal(2, result.Code);
+                    Assert.Contains(option == "--out" ? "Could not save the listing" : "Could not read the operator listing",
+                        result.Err, StringComparison.Ordinal);
+                }
+            }
+            Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Fact]
+    public Task PrintedSaveAndReplaySurviveZshEqualsExpansion() =>
+        ReplayStaleListing("POSIX zsh", "close", "=listing.json");
 
     [Theory]
     [InlineData("Windows PowerShell 5.1")]
@@ -77,9 +162,9 @@ public sealed class OperatorNativeCommandLineTests
     public void WindowsReplayMeasuresTheEncodedCommand(bool cjk)
     {
         string[] values = LongDismissals("first", cjk ? null : "second");
-        const string prefix = "vericairn operator act --ready --by operator --from listing.json";
+        const string prefix = "vericairn operator act --ready --by=operator --from=listing.json";
         string original = prefix + string.Concat(values.Select(value => " --dismiss \"" + value + "\""));
-        string rendered = prefix + string.Concat(values.Select(value => " --dismiss " + OperatorShellCommand.Quote(value, true, out _)))
+        string rendered = prefix + string.Concat(values.Select(value => " " + OperatorShellCommand.QuoteOption("--dismiss", value, true, out _)))
             + " --encoded-args";
         Assert.True(original.Length <= 8191);
         Assert.True(rendered.Length > 8191);
@@ -248,7 +333,8 @@ public sealed class OperatorNativeCommandLineTests
                 CliHarness.Outcome refusal = await RunCli(scratch, [.. (all ? early : named), "--from", previous]);
 
                 Assert.Equal(all ? 2 : 1, refusal.Code);
-                Assert.Contains("saved listing", refusal.Err, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains(all ? "newly ready" : "saved listing", refusal.Err, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("Choose again from the fresh listing.", refusal.Err, StringComparison.Ordinal);
                 string fresh = await ReplayReadOnlySave(shell, shellPath, scratch, refusal.Err, verb);
                 Assert.Equal(old, File.ReadAllBytes(oldPath));
                 Assert.Equal(count, fixture.Estate.Load().Records.Count);
@@ -317,21 +403,23 @@ public sealed class OperatorNativeCommandLineTests
             using var home = new CliHarness.IsolatedHome(scratch);
             using var fixture = new OperatorCloseFixture();
             var step = fixture.Add("STEP-1");
-            string[] prefix = ListingCommand(fixture, "act");
-            const string file = "previous.json";
-            AssertSuccess(await RunCli(scratch, [.. prefix, "--json", "--out", file]));
+            foreach (string verb in new[] { "act", "close" })
+                AssertSuccess(await RunCli(scratch, [.. ListingCommand(fixture, verb), "--json", "--out", "previous-" + verb + ".json"]));
             RecordEnvelope held = fixture.Review(step.Result, outcome: "findings", supersedes: step.Review.Id);
             int count = fixture.Estate.Load().Records.Count;
 
-            CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--select", "close:STEP-1",
-                "--by", fixture.Estate.OperatorId, "--from", file]);
+            foreach (string verb in new[] { "act", "close" })
+            {
+                CliHarness.Outcome refusal = await RunCli(scratch, [.. ListingCommand(fixture, verb), "--select", "close:STEP-1",
+                    "--by", fixture.Estate.OperatorId, "--from", "previous-" + verb + ".json"]);
 
-            Assert.Equal(1, refusal.Code);
-            Assert.Contains("is held, not offered", refusal.Err, StringComparison.Ordinal);
-            Assert.Contains(held.Id, refusal.Err, StringComparison.Ordinal);
-            Assert.DoesNotContain("names more than one item", refusal.Err, StringComparison.Ordinal);
-            AssertSuccess(await RunShell(shell, shellPath, scratch, ReadOnlyRetry(refusal.Err, "act")));
-            Assert.Equal(count, fixture.Estate.Load().Records.Count);
+                Assert.Equal(1, refusal.Code);
+                Assert.Contains("is held, not offered", refusal.Err, StringComparison.Ordinal);
+                Assert.Contains(held.Id, refusal.Err, StringComparison.Ordinal);
+                Assert.DoesNotContain("names more than one item", refusal.Err, StringComparison.Ordinal);
+                await ReplayReadOnlySave(shell, shellPath, scratch, refusal.Err, verb);
+                Assert.Equal(count, fixture.Estate.Load().Records.Count);
+            }
         }
         finally
         {
@@ -400,7 +488,7 @@ public sealed class OperatorNativeCommandLineTests
     [InlineData("POSIX sh", false)]
     public async Task RefusedOutputPathsAskForAWritableFilename(string shell, bool directory)
     {
-        string shellPath = FindShell(shell);
+        FindShell(shell);
         string scratch = CliHarness.TempDirectory("operator-shell");
         try
         {
@@ -419,10 +507,8 @@ public sealed class OperatorNativeCommandLineTests
                     "--by", fixture.Estate.OperatorId, "--out", collision]);
 
                 Assert.Equal(2, refusal.Code);
-                if (refusal.Err.Contains("Run: ", StringComparison.Ordinal))
-                    await ReplayReadOnlySave(shell, shellPath, scratch, refusal.Err, verb);
-                else
-                    Assert.Contains("writable", refusal.Err, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("Choose a new writable filename for --out.", refusal.Err, StringComparison.Ordinal);
+                Assert.DoesNotContain("Run: ", refusal.Err, StringComparison.Ordinal);
                 CliHarness.Outcome directSave = await RunCli(scratch, [.. prefix, "--json", "--out", collision]);
                 Assert.Equal(2, directSave.Code);
                 Assert.Contains("writable", directSave.Err, StringComparison.OrdinalIgnoreCase);
@@ -446,7 +532,7 @@ public sealed class OperatorNativeCommandLineTests
     [InlineData("cmd", false)]
     [InlineData("POSIX sh", true)]
     [InlineData("POSIX sh", false)]
-    public async Task GeneratedActSaveAndReplaySurviveDirectoryAndUnrelatedFileCollisions(string shell, bool directory)
+    public async Task GeneratedActSaveLeavesCollisionsUntouchedAndAsksForAChoice(string shell, bool directory)
     {
         string shellPath = FindShell(shell);
         string scratch = CliHarness.TempDirectory("operator-shell");
@@ -462,12 +548,17 @@ public sealed class OperatorNativeCommandLineTests
             CliHarness.Outcome listing = await RunCli(scratch, ListingCommand(fixture, "act"));
 
             AssertSuccess(listing);
-            string save = PrintedLine(listing.Out, "Sign from this listing: ");
-            string then = PrintedLine(listing.Out, "then: ");
-            await ReplaySavedFile(shell, shellPath, scratch, save);
+            Assert.DoesNotContain("then: ", listing.Out, StringComparison.Ordinal);
+            await ReplaySavedFile(shell, shellPath, scratch, PrintedLine(listing.Out, "Run: "));
+            // The operator chooses a fresh destination and the item after reading the listing.
             if (directory) Assert.Empty(Directory.EnumerateFileSystemEntries(collision));
             else Assert.Equal("""{"unrelated":true}""", File.ReadAllText(collision));
-            AssertSuccess(await RunShell(shell, shellPath, scratch, then));
+            Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
+            string[] prefix = ListingCommand(fixture, "act");
+            CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--from=listing.json"]);
+            Assert.Equal(2, refusal.Code);
+            string fresh = await ReplayReadOnlySave(shell, shellPath, scratch, refusal.Err, "act");
+            AssertSuccess(await RunCli(scratch, [.. prefix, "--select=STEP-1", "--by=" + fixture.Estate.OperatorId, "--from=" + fresh]));
             Assert.Equal(step.Result.Id, Assert.Single(fixture.Estate.Load().OfType("acceptance")).Subject!.Id);
         }
         finally
@@ -490,23 +581,24 @@ public sealed class OperatorNativeCommandLineTests
         {
             using var home = new CliHarness.IsolatedHome(scratch);
             using var fixture = new OperatorCloseFixture();
-            fixture.Add("STEP-1");
-            fixture.Add("STEP-2");
+            var actStep = fixture.Add("STEP-1");
+            var closeStep = fixture.Add("STEP-2");
             await using DaemonHost host = await DaemonHost.StartAsync(fixture.Estate.Root, loopback: false,
                 cancellationToken: TestContext.Current.CancellationToken);
             var status = await RunCli(scratch, ["--estate", fixture.Estate.Root, "runtime", "status", "--json"]);
             AssertSuccess(status);
             Assert.Equal("daemon", status.Json.GetProperty("mode").GetString());
 
-            foreach ((string verb, string key) in new[] { ("act", "STEP-1"), ("close", "STEP-2") })
+            foreach (var (verb, key, step) in new[] { ("act", "STEP-1", actStep), ("close", "STEP-2", closeStep) })
             {
                 string[] prefix = ["--embedded", .. ListingCommand(fixture, verb)];
                 CliHarness.Outcome listing = await RunCli(scratch, [.. prefix, "--json"]);
                 AssertSuccess(listing);
-                string[] early = verb == "act" ? [.. prefix[..^1], "--by", fixture.Estate.OperatorId] : prefix;
-                CliHarness.Outcome refusal = await RunCli(scratch, [.. early, "--select", key, "--from", "-"], listing.Out);
+                fixture.Review(step.Result, supersedes: step.Review.Id);
+                CliHarness.Outcome refusal = await RunCli(scratch,
+                    [.. prefix, "--by", fixture.Estate.OperatorId, "--select", key, "--from", "-"], listing.Out);
 
-                Assert.Equal(2, refusal.Code);
+                Assert.Equal(1, refusal.Code);
                 string save = PrintedLine(refusal.Err, "Run: ");
                 string then = PrintedLine(refusal.Err, "then: ");
                 Assert.Contains(" --embedded", save, StringComparison.Ordinal);
@@ -525,7 +617,7 @@ public sealed class OperatorNativeCommandLineTests
     [Theory]
     [InlineData("act")]
     [InlineData("close")]
-    public async Task InvalidEncodedArgumentsAreRefusedBeforeReplacingListing(string verb)
+    public async Task InvalidEncodedArgumentsAreRefusedBeforeWritingAListing(string verb)
     {
         string scratch = CliHarness.TempDirectory("operator-shell");
         try
@@ -576,8 +668,52 @@ public sealed class OperatorNativeCommandLineTests
 
             Assert.Equal(2, refusal.Code);
             Assert.Contains("Use --out to save a listing", refusal.Err, StringComparison.Ordinal);
+            Assert.Contains("Choose a new writable filename for --out.", refusal.Err, StringComparison.Ordinal);
+            Assert.DoesNotContain("Run: ", refusal.Err, StringComparison.Ordinal);
             Assert.Equal(old, File.ReadAllBytes(path));
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
+        }
+        finally
+        {
+            CliHarness.Delete(scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData("Windows PowerShell 5.1")]
+    [InlineData("PowerShell 7")]
+    [InlineData("cmd")]
+    [InlineData("POSIX sh")]
+    public async Task PrintedSaveNeverOverwritesAFileCreatedBeforeReplay(string shell)
+    {
+        string shellPath = FindShell(shell);
+        string scratch = CliHarness.TempDirectory("operator-shell");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            using var fixture = new OperatorCloseFixture();
+            var step = fixture.Add("STEP-1");
+            foreach (string verb in new[] { "act", "close" })
+            {
+                string[] prefix = ListingCommand(fixture, verb);
+                string path = Path.Combine(scratch, verb + ".json");
+                CliHarness.Outcome listing = await RunCli(scratch, [.. prefix, "--json"]);
+                AssertSuccess(listing);
+                step = step with { Review = fixture.Review(step.Result, supersedes: step.Review.Id) };
+                CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--select=STEP-1",
+                    "--by=" + fixture.Estate.OperatorId, "--out=" + path]);
+                Assert.Equal(2, refusal.Code);
+                string save = ReadOnlyRetry(refusal.Err, verb);
+                Assert.False(File.Exists(path));
+
+                File.WriteAllText(path, listing.Out);
+                byte[] before = File.ReadAllBytes(path);
+                CliHarness.Outcome collision = await RunShell(shell, shellPath, scratch, save);
+                Assert.Equal(2, collision.Code);
+                Assert.Contains("Choose a new writable filename for --out.", collision.Err, StringComparison.Ordinal);
+                Assert.Equal(before, File.ReadAllBytes(path));
+            }
+            Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
         }
         finally
         {
@@ -597,7 +733,7 @@ public sealed class OperatorNativeCommandLineTests
             using var fixture = new OperatorCloseFixture();
             fixture.Add("STEP-1");
             string[] prefix = ListingCommand(fixture, verb);
-            // A directory at the destination makes replacement fail after the new listing has been staged.
+            // A directory at the destination refuses a new file without changing anything it contains.
             string destination = Path.Combine(scratch, "listing.json");
             Directory.CreateDirectory(destination);
             string path = Path.Combine(destination, "previous.json");
@@ -622,31 +758,37 @@ public sealed class OperatorNativeCommandLineTests
     [Theory]
     [InlineData("act")]
     [InlineData("close")]
-    public async Task WindowsReplacementFailurePreservesTheLockedListing(string verb)
+    public async Task WindowsRefreshNeverReusesAListingOpenedWithoutDeleteSharing(string verb)
     {
-        Assert.SkipWhen(!OperatingSystem.IsWindows(), "This case verifies Windows file replacement while the prior listing is open.");
+        Assert.SkipWhen(!OperatingSystem.IsWindows(), "This case exercises Windows sharing modes.");
+        const string shell = "Windows PowerShell 5.1";
+        string shellPath = FindShell(shell);
         string scratch = CliHarness.TempDirectory("operator-shell");
         try
         {
             using var home = new CliHarness.IsolatedHome(scratch);
             using var fixture = new OperatorCloseFixture();
-            fixture.Add("STEP-1");
+            var step = fixture.Add("STEP-1");
             string[] prefix = ListingCommand(fixture, verb);
             string path = Path.Combine(scratch, "old listing.json");
             AssertSuccess(await RunCli(scratch, [.. prefix, "--json", "--out", path]));
             byte[] old = File.ReadAllBytes(path);
-            int count = fixture.Estate.Load().Records.Count;
+            fixture.Review(step.Result, supersedes: step.Review.Id);
 
-            // The open reader allows a second reader but denies the delete sharing needed for replacement.
-            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            // Read/write sharing allows the old replacement probe and denies the actual rename.
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--json", "--out", path]);
+                CliHarness.Outcome direct = await RunCli(scratch, [.. prefix, "--json", "--out", path]);
+                Assert.Equal(2, direct.Code);
+                Assert.Contains("Choose a new writable filename for --out.", direct.Err, StringComparison.Ordinal);
 
-                Assert.Equal(2, refusal.Code);
-                Assert.Contains("Could not save the listing", refusal.Err, StringComparison.Ordinal);
+                CliHarness.Outcome refusal = await RunCli(scratch, [.. prefix, "--by", fixture.Estate.OperatorId,
+                    "--select", "STEP-1", "--from", path]);
+                Assert.Equal(1, refusal.Code);
+                string fresh = await ReplayPair(shell, shellPath, scratch, refusal.Err);
+                Assert.NotEqual(path, fresh);
                 Assert.Equal(old, File.ReadAllBytes(path));
-                Assert.Empty(Directory.EnumerateFiles(scratch, "*.tmp"));
-                Assert.Equal(count, fixture.Estate.Load().Records.Count);
+                Assert.Equal(step.Result.Id, Assert.Single(fixture.Estate.Load().OfType("acceptance")).Subject!.Id);
             }
         }
         finally
@@ -690,18 +832,17 @@ public sealed class OperatorNativeCommandLineTests
             string[] prefix = ListingCommand(fixture, verb);
             CliHarness.Outcome listing = await RunCli(scratch, [.. prefix, "--json"]);
             AssertSuccess(listing);
+            fixture.Review(step.Result, supersedes: step.Review.Id);
             int count = fixture.Estate.Load().Records.Count;
-            // Act needs --ready. Close needs --by. The original listing for both requests is on stdin.
-            string[] request = verb == "act"
-                ? [.. prefix[..^1], "--by", fixture.Estate.OperatorId, "--select", "STEP-1", "--from", "-"]
-                : [.. prefix, "--select", "STEP-1", "--from", "-"];
+            // The originally read pin has moved. The typed signer and choice remain valid.
+            string[] request = [.. prefix, "--by", fixture.Estate.OperatorId, "--select", "STEP-1", "--from", "-"];
 
             CliHarness.Outcome refusal = await RunCli(scratch, request, listing.Out);
 
-            Assert.Equal(2, refusal.Code);
+            Assert.Equal(1, refusal.Code);
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
-            Assert.DoesNotContain(" --from -", refusal.Err, StringComparison.Ordinal);
-            await ReplayPair(shell, shellPath, scratch, refusal.Err, verb == "act" ? "listing.json" : "closing.json");
+            Assert.DoesNotContain(" --from=- ", refusal.Err, StringComparison.Ordinal);
+            await ReplayPair(shell, shellPath, scratch, refusal.Err);
             Assert.Equal(step.Result.Id, Assert.Single(fixture.Estate.Load().OfType("acceptance")).Subject!.Id);
         }
         finally
@@ -732,10 +873,7 @@ public sealed class OperatorNativeCommandLineTests
 
             Assert.Equal(2, refusal.Code);
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
-            string refresh = ReadOnlyRetry(refusal.Err, verb);
-            Assert.Contains(" --json --out ", refresh, StringComparison.Ordinal);
-            AssertSuccess(await RunShell(shell, shellPath, scratch, refresh));
-            AssertUtf8Listing(Path.Combine(scratch, verb == "act" ? "listing.json" : "closing.json"));
+            await ReplayReadOnlySave(shell, shellPath, scratch, refusal.Err, verb);
             Assert.Equal(old, File.ReadAllBytes(oldPath));
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
         }
@@ -752,8 +890,7 @@ public sealed class OperatorNativeCommandLineTests
             || line.TrimStart().StartsWith("or: ", StringComparison.Ordinal));
         string command = Assert.Single(lines, line => line.StartsWith("Run: ", StringComparison.Ordinal))["Run: ".Length..];
         Assert.Contains(" operator " + verb, command, StringComparison.Ordinal);
-        foreach (string option in new[] { "--all", "--select", "--dismiss", "--from" })
-            Assert.DoesNotContain(" " + option, command, StringComparison.Ordinal);
+        Assert.DoesNotMatch("""(?:^|\s)["']?--(?:all|select|skip|dismiss|from)(?:=|\s|$)""", command);
         return command;
     }
 
@@ -776,14 +913,13 @@ public sealed class OperatorNativeCommandLineTests
             fixture.Review(step.Result, supersedes: step.Review.Id);
 
             CliHarness.Outcome refusal = await RunCli(scratch,
-                [.. prefix, "--select", "STEP-1", "--by", fixture.Estate.OperatorId, "--from", file]);
+                [.. prefix, "--select", "STEP-1", "--by", fixture.Estate.OperatorId, "--from=" + file]);
 
             Assert.Equal(1, refusal.Code);
             Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
-            string save = await ReplayPair(shell, shellPath, scratch, refusal.Err, file);
-            Assert.False(before.AsSpan().SequenceEqual(File.ReadAllBytes(listingPath)), "The exact listing path still holds the stale listing.");
-            Assert.Contains(" --json --out ", save, StringComparison.Ordinal);
-            if (file == "0b1010") Assert.False(File.Exists(Path.Combine(scratch, "10")));
+            string fresh = await ReplayPair(shell, shellPath, scratch, refusal.Err);
+            Assert.StartsWith(Path.GetFileNameWithoutExtension(file) + "-", Path.GetFileName(fresh), StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllBytes(listingPath));
             Assert.Equal(step.Result.Id, Assert.Single(fixture.Estate.Load().OfType("acceptance")).Subject!.Id);
         }
         finally
@@ -811,17 +947,15 @@ public sealed class OperatorNativeCommandLineTests
 
             Assert.Equal(2, refusal.Code);
             Assert.Empty(EstateLoader.Load(clone).OfType("operator-request-close"));
-            await ReplayPair(shell, shellPath, scratch, refusal.Err, "listing.json");
+            await ReplayPair(shell, shellPath, scratch, refusal.Err);
             RecordEnvelope dismissal = Assert.Single(EstateLoader.Load(clone).OfType("operator-request-close"));
             Assert.Equal(request.Id, dismissal.Subject!.Id);
             Assert.Equal(reason, EstateModel.BodyString(dismissal, "reason"));
             // Either path would open the same directory. Check the transported value as well as the successful dismissal.
             if (repeatedSeparators)
             {
-                string argument = OperatingSystem.IsWindows()
-                    ? "utf8:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(estate))
-                    : "'" + estate.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
-                Assert.Contains("--estate " + argument + " operator act", refusal.Err, StringComparison.Ordinal);
+                string argument = OperatorShellCommand.QuoteOption("--estate", estate, OperatingSystem.IsWindows(), out _);
+                Assert.Contains(argument + " operator act", refusal.Err, StringComparison.Ordinal);
             }
         }
         finally
@@ -831,15 +965,14 @@ public sealed class OperatorNativeCommandLineTests
         }
     }
 
-    private static async Task<string> ReplayPair(string shell, string shellPath, string scratch, string refusal, string file)
+    private static async Task<string> ReplayPair(string shell, string shellPath, string scratch, string refusal)
     {
         string[] lines = refusal.ReplaceLineEndings("\n").Split('\n');
         string save = Assert.Single(lines, line => line.StartsWith("Run: ", StringComparison.Ordinal))["Run: ".Length..];
         string then = Assert.Single(lines, line => line.StartsWith("then: ", StringComparison.Ordinal))["then: ".Length..];
-        AssertSuccess(await RunShell(shell, shellPath, scratch, save));
-        AssertUtf8Listing(Path.Combine(scratch, file));
+        string file = await ReplaySavedFile(shell, shellPath, scratch, save);
         AssertSuccess(await RunShell(shell, shellPath, scratch, then));
-        return save;
+        return file;
     }
 
     private static string PrintedLine(string text, string prefix) =>
@@ -851,7 +984,7 @@ public sealed class OperatorNativeCommandLineTests
 
     private static async Task<string> ReplaySavedFile(string shell, string shellPath, string scratch, string command)
     {
-        Assert.Contains(" --json --out ", command, StringComparison.Ordinal);
+        Assert.Contains("--out=", command, StringComparison.Ordinal);
         string[] before = Directory.GetFiles(scratch, "*.json");
         AssertSuccess(await RunShell(shell, shellPath, scratch, command));
         string saved = Assert.Single(Directory.GetFiles(scratch, "*.json").Except(before, StringComparer.Ordinal));
@@ -868,8 +1001,9 @@ public sealed class OperatorNativeCommandLineTests
 
     private static string FindShell(string shell)
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows() == (shell == "POSIX sh"),
-            shell == "POSIX sh" ? "This case exercises a POSIX shell." : $"This case exercises {shell} on Windows.");
+        bool posix = shell.StartsWith("POSIX ", StringComparison.Ordinal);
+        Assert.SkipWhen(OperatingSystem.IsWindows() == posix,
+            posix ? "This case exercises a POSIX shell." : $"This case exercises {shell} on Windows.");
         string? path = shell switch
         {
             "Windows PowerShell 5.1" => Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -878,6 +1012,9 @@ public sealed class OperatorNativeCommandLineTests
                 .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe"))
                 .FirstOrDefault(File.Exists),
             "cmd" => Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "POSIX zsh" => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(folder => Path.Combine(folder, "zsh"))
+                .Prepend("/bin/zsh").FirstOrDefault(File.Exists),
             _ => "/bin/sh",
         };
         Assert.SkipWhen(!File.Exists(path), $"{shell} is unavailable on this machine.");
@@ -887,8 +1024,11 @@ public sealed class OperatorNativeCommandLineTests
     private static async Task<CliHarness.Outcome> RunShell(string shell, string shellPath, string scratch, string command)
     {
         ProcessStartInfo start = StartInfo(shellPath, scratch);
-        if (shell == "POSIX sh")
+        if (shell.StartsWith("POSIX ", StringComparison.Ordinal))
         {
+            if (shell == "POSIX zsh")
+                foreach (string argument in new[] { "-f", "-o", "EQUALS", "-o", "MAGIC_EQUAL_SUBST" })
+                    start.ArgumentList.Add(argument);
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(command);
         }
@@ -948,23 +1088,40 @@ public sealed class OperatorNativeCommandLineTests
 
     private static async Task<CliHarness.Outcome> RunProcess(ProcessStartInfo start, string? input = null)
     {
+        var elapsed = Stopwatch.StartNew();
         using Process process = Process.Start(start)!;
+        TimeSpan startup = elapsed.Elapsed;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(40));
         Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         Task<string> error = process.StandardError.ReadToEndAsync(timeout.Token);
+        string phase = "sending input";
         try
         {
             if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), timeout.Token);
             process.StandardInput.Close();
+            phase = "waiting for process exit";
             await process.WaitForExitAsync(timeout.Token);
+            phase = "reading redirected streams after process exit";
             return new(process.ExitCode, await output, await error);
+        }
+        catch (OperationCanceledException exception) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
+        {
+            bool exited = process.HasExited;
+            await Reap();
+            throw new TimeoutException($"{Path.GetFileName(start.FileName)} started in {startup.TotalMilliseconds:F0} ms "
+                + $"and timed out {phase} (process had exited: {exited}).", exception);
         }
         catch
         {
+            await Reap();
+            throw;
+        }
+
+        async Task Reap()
+        {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(CancellationToken.None);
-            throw;
         }
     }
 

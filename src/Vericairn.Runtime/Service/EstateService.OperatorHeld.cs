@@ -15,48 +15,62 @@ namespace Vericairn.Runtime.Service;
 /// </summary>
 public sealed partial class EstateService
 {
-    /// <summary>
-    /// A held item: <paramref name="hold"/> is <c>outcome</c>, <c>unreviewed</c> or <c>review</c>, <paramref name="reviews"/> the current
-    /// reviews that do not pass, and <paramref name="accept"/> the item's own acceptance command from operator list, when it has one.
-    /// <paramref name="needsRenderedReview"/> distinguishes a missing operator cut from an ordinary missing review.
-    /// </summary>
-    private static OperatorHeldItem HeldItem(string id, string kind, string? key, string title, RecordEnvelope subject, string hold,
-        RecordEnvelope[] reviews, string? accept, bool needsRenderedReview = false)
+    /// <summary>Explain every outstanding condition, retaining the primary hold code in the listing.</summary>
+    private static OperatorHeldItem HeldItem(string id, string kind, string? key, string title, RecordEnvelope subject,
+        bool incomplete, bool unreviewed, RecordEnvelope[] failing, bool needsRenderedReview, string? accept = null)
     {
-        string what = subject.Type switch { "release" => "release candidate", "work-order" => "milestone", _ => subject.Type };
         const string runFromEstateRoot = "Run it from the estate root — ";
+        string what = subject.Type switch { "release" => "release candidate", "work-order" => "milestone", _ => subject.Type };
         string pin = $"{subject.Type}:{subject.Id}:{subject.ComputedHash}";
-        // A revision's expected hash is the hash of the review it supersedes, as records new checks it; a first review's is the subject's.
+        string hold = incomplete ? "outcome" : failing.Length > 0 ? "review" : "unreviewed";
+        List<string> reasons = [];
+        List<string> clears = [];
+        if (incomplete)
+        {
+            reasons.Add($"Its result {subject.Id} is {EstateModel.BodyString(subject, "outcome") ?? "not completed"}; only a completed result is offered.");
+            clears.Add("Provide a completed result for a later attempt. The runtime checks that result's review requirements before offering it.");
+        }
+        if (failing.Length > 0)
+        {
+            reasons.Add($"Every current review of this exact {what} must pass, and {Describe(failing)}.");
+            if (failing.Length == 1 && !incomplete && !needsRenderedReview)
+                clears.Add($"A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. {Revise(failing[0])}");
+            else
+                clears.AddRange(failing.Select(review => $"A passing revision of review {review.Id} that supersedes it, with any remaining remarks as info findings, clears that review condition. {Revise(review)}"));
+
+            clears.Add($"A corrected {what} can supersede this one. Meet all review requirements for the exact replacement.");
+        }
+        if (unreviewed)
+        {
+            reasons.Add(incomplete || needsRenderedReview
+                ? $"No current review of this exact {what}. At least one current review is required."
+                : $"No current review of this exact {what}; it is offered once it has one and every current review of it passes.");
+            if (!needsRenderedReview)
+            {
+                string action = incomplete ? "A passing review of it clears the missing-review condition." : "A passing review of it clears it.";
+                clears.Add(action + " Prepare the review body, choose an eligible reviewer and fill in this template. " + runFromEstateRoot
+                    + $"vericairn records new review --by \"<reviewer-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"");
+            }
+        }
+        if (needsRenderedReview)
+        {
+            reasons.Add($"No current passing rendered review by an operator that the runtime can verify for this exact {what}.");
+            string action = unreviewed
+                ? "A passing review of the runtime's rendering supplies the first current review and clears the rendered-review condition."
+                : "A passing review of the runtime's rendering clears the rendered-review condition.";
+            clears.Add(action + " Prepare the review body, choose an operator who can sign with verified presence and fill in this template. " + runFromEstateRoot
+                + $"vericairn --embedded records new review --by \"<operator-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"");
+        }
+        if (accept is not null)
+            clears.Add($"To accept it using its command from operator list, supply the acceptance body with your statement on standard input. {runFromEstateRoot}{accept}");
+
+        return new(id, kind, key, title, subject.Type, new(subject.Id, subject.ComputedHash), hold, string.Join(' ', reasons),
+            string.Join('\n', clears), [.. failing.Select(ReviewOf)]);
+
+        // A revision's expected hash is the hash of the review it supersedes. A first review's is the subject's.
         string Revise(RecordEnvelope review) =>
             "Prepare the review body and replace the body path in this template. " + runFromEstateRoot
             + $"vericairn records new review --by {review.By} --subject {pin} --supersedes {review.Id} --expected {review.ComputedHash} --body \"<review.json>\"";
-        string reason = hold switch
-        {
-            "outcome" => $"Its result {subject.Id} is {EstateModel.BodyString(subject, "outcome") ?? "not completed"}; only a completed result is offered.",
-            "unreviewed" when needsRenderedReview => $"No current passing rendered review by an operator that the runtime can verify for this exact {what}.",
-            "unreviewed" => $"No current review of this exact {what}; it is offered once it has one and every current review of it passes.",
-            _ => $"Every current review of this exact {what} must pass, and {Describe(reviews)}.",
-        };
-        // Each way that clears it is a line of its own, with any command or template at the end.
-        List<string> clears = hold switch
-        {
-            "outcome" => ["A completed result of a later attempt is offered once every current review of it passes."],
-            "unreviewed" when needsRenderedReview =>
-            [
-                "A passing review of the runtime's rendering clears this hold. Prepare the review body, choose an operator who can sign with verified presence and fill in this template. " + runFromEstateRoot
-                + $"vericairn --embedded records new review --by \"<operator-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"",
-            ],
-            "unreviewed" =>
-            [
-                "A passing review of it clears it. Prepare the review body, choose an eligible reviewer and fill in this template. " + runFromEstateRoot
-                + $"vericairn records new review --by \"<reviewer-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"",
-            ],
-            _ when reviews.Length == 1 => [$"A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. {Revise(reviews[0])}"],
-            _ => [.. reviews.Select(r => $"A passing revision of review {r.Id} that supersedes it, with any remaining remarks as info findings, clears its hold. {Revise(r)}")],
-        };
-        if (hold == "review") clears.Add($"A corrected {what} that supersedes this one clears it too, once every current review of it passes.");
-        if (accept is not null) clears.Add($"To accept it using its command from operator list, supply the acceptance body with your statement on standard input. {runFromEstateRoot}{accept}");
-        return new(id, kind, key, title, subject.Type, new(subject.Id, subject.ComputedHash), hold, reason, string.Join('\n', clears), [.. reviews.Select(ReviewOf)]);
 
         static string Describe(RecordEnvelope[] reviews) => reviews.Length == 1
             ? $"review {reviews[0].Id} by {reviews[0].By} has outcome {EstateModel.BodyString(reviews[0], "outcome")}"

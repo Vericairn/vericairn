@@ -50,7 +50,7 @@ public sealed class OperatorHeldTests
         Assert.Equal("A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. "
             + "Prepare the review body and replace the body path in this template. Run it from the estate root — "
             + $"vericairn records new review --by {findings.Review.By} --subject {result} --supersedes {findings.Review.Id} --expected {findings.Review.ComputedHash} --body \"<review.json>\"\n"
-            + "A corrected result that supersedes this one clears it too, once every current review of it passes.", held.Clears);
+            + "A corrected result can supersede this one. Meet all review requirements for the exact replacement.", held.Clears);
         // Only the review that does not pass holds a step; a passing one beside it is not named.
         Assert.Equal([besideFail.Id], listed.Held.Single(h => h.Key == "BESIDE").Reviews.Select(r => r.Id));
         Assert.Equal([failed.Review.Id], listed.Held.Single(h => h.Key == "FAILED").Reviews.Select(r => r.Id));

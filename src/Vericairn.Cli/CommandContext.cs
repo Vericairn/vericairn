@@ -27,6 +27,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     private ClientBoundary? boundary;
     private readonly HashSet<string> daemonWarnings = new(StringComparer.Ordinal);
     internal IEstateApi? BorrowedApi { get; init; }
+    internal Func<byte[]>? OperatorStandardInput { get; init; }
     internal JsonElement? ReleaseNoticePin { get; set; }
 
     public bool UsingDaemon { get; private set; }
@@ -303,8 +304,8 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         }
     }
 
-    internal static JsonDocument ReadBody(string path) =>
-        CanonicalJson.Parse(path == "-" ? ReadStandardInput() : File.ReadAllBytes(path));
+    internal static JsonDocument ReadBody(string path, Func<byte[]>? standardInput = null) =>
+        CanonicalJson.Parse(path == "-" ? (standardInput ?? ReadStandardInput)() : File.ReadAllBytes(path));
 
     public int ReportOutcome(WriteOutcome outcome, bool json) => ReportOutcome(outcome, json, runtimeProblem: false);
 

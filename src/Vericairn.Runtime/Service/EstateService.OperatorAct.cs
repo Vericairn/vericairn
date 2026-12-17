@@ -208,18 +208,14 @@ public sealed partial class EstateService
                     reviews = [.. model.About(subject.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == subject.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
                     bool incomplete = subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed";
                     RecordEnvelope[] failing = [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")];
-                    if (incomplete || failing.Length > 0)
-                    {
-                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
-                            incomplete ? "outcome" : "review", failing, command["command"]?.GetValue<string>()));
-                        continue;
-                    }
+                    if (held is null && (incomplete || failing.Length > 0)) continue;
 
                     RecordEnvelope[]? passing = PassingReviewBasis(model, subject, reviews, origins);
-                    if (passing is null || passing.Length == 0)
+                    if (incomplete || failing.Length > 0 || passing is not { Length: > 0 })
                     {
                         held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
-                            "unreviewed", [], passing is null ? null : command["command"]?.GetValue<string>(), needsRenderedReview: passing is null));
+                            incomplete, reviews.Length == 0, failing, needsRenderedReview: passing is null,
+                            accept: passing is null ? null : command["command"]?.GetValue<string>()));
                         continue;
                     }
 

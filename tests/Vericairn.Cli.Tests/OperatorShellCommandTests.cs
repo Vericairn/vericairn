@@ -1,12 +1,56 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.CommandLine;
 using Vericairn.Cli;
 
 namespace Vericairn.Cli.Tests;
 
 public sealed class OperatorShellCommandTests
 {
+    [Theory]
+    [InlineData("/h=listing.json")]
+    [InlineData("/?=listing.json")]
+    [InlineData("-h=listing.json")]
+    [InlineData("-helpful.json")]
+    [InlineData("@listing.json")]
+    [InlineData("=listing.json")]
+    [InlineData("--help")]
+    [InlineData("--")]
+    [InlineData("")]
+    public void AttachedPathsReachThePinnedParserAsOptionValues(string path)
+    {
+        var root = new RootCommand();
+        var group = new Command("operator");
+        var act = new Command("act");
+        root.Subcommands.Add(group);
+        group.Subcommands.Add(act);
+        var from = new Option<string>("--from");
+        var output = new Option<string>("--out");
+        act.Options.Add(from);
+        act.Options.Add(output);
+        var encoding = OperatorShellCommand.AddEncodingOption(act, from, output);
+
+        foreach (bool windows in new[] { false, true })
+        {
+            string source = Word(from);
+            string destination = Word(output);
+            var parsed = root.Parse(["operator", "act", source, destination, "--encoded-args"]);
+            Assert.Empty(parsed.Errors);
+            Assert.Equal(path, OperatorShellCommand.Decode(parsed.GetValue(from), parsed.GetValue(encoding)));
+            Assert.Equal(path, OperatorShellCommand.Decode(parsed.GetValue(output), parsed.GetValue(encoding)));
+
+            string Word(Option<string> option)
+            {
+                string rendered = OperatorShellCommand.QuoteOption(option.Name, path, windows, out _);
+                // These inputs have no embedded quotes. Remove the surrounding shell quotes to get native argv.
+                if (rendered[0] is '\'' or '"') rendered = rendered[1..^1];
+                Assert.StartsWith(option.Name + "=", rendered, StringComparison.Ordinal);
+                return rendered;
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -26,7 +70,7 @@ public sealed class OperatorShellCommandTests
         const string value = "close:STEP-1=";
         const int wordLimit = 128;
         string userWord = value + new string('a', 99) + "\n";
-        string renderedWord = OperatorShellCommand.Quote(userWord, windows: false, out bool encoded);
+        string renderedWord = OperatorShellCommand.QuoteOption("--dismiss", userWord, windows: false, out bool encoded);
 
         Assert.True(encoded);
         Assert.True(OperatorShellCommand.FitsPosix([userWord], 4096, wordLimit, 0));
@@ -38,7 +82,7 @@ public sealed class OperatorShellCommandTests
     [Fact]
     public void PosixAggregateBudgetCountsMultibyteWordsAlongsideTheEnvironmentAndPointers()
     {
-        string[] words = ["vericairn", "operator", "act", "--dismiss", "'request:1=理由'", "--dismiss", "'request:2=理由'"];
+        string[] words = ["vericairn", "operator", "act", "'--dismiss=request:1=理由'", "'--dismiss=request:2=理由'"];
         const int environment = 41;
         int required = System.Text.Encoding.UTF8.GetByteCount(string.Join(' ', words)) + 1
             + environment + (words.Length + 2) * IntPtr.Size;

@@ -9,13 +9,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
-using Vericairn.Records.Canonical;
 
 namespace Vericairn.Cli;
 
 /// <summary>Builds an operator command for PowerShell and cmd on Windows, or a POSIX shell elsewhere.</summary>
 internal sealed partial class OperatorShellCommand
 {
+    internal const string NewOutputRequest = "Choose a new writable filename for --out.";
     private const int CmdLineLimit = 8191;
     private const int PosixMinimumArgMax = 4096;
     private const int PosixLauncherAllowance = 8192;
@@ -23,15 +23,14 @@ internal sealed partial class OperatorShellCommand
     private const string EncodedValue = "utf8:";
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly List<string> words = ["vericairn"];
-    private readonly string verb;
     private bool encoded;
     private bool unrepresentable;
 
-    internal OperatorShellCommand(string? estate, string command, bool embedded = false)
+    internal OperatorShellCommand(string? estate, string command, bool embedded = false, string? embeddedArgument = null)
     {
-        verb = command;
         Option("--estate", estate);
-        if (embedded) Add("--embedded");
+        if (embeddedArgument is not null) Option("--embedded", embeddedArgument);
+        else if (embedded) Add("--embedded");
         words.AddRange(["operator", command]);
     }
 
@@ -45,8 +44,7 @@ internal sealed partial class OperatorShellCommand
             unrepresentable = true;
             return;
         }
-        words.Add(name);
-        words.Add(Quote(value, OperatingSystem.IsWindows(), out bool useEncoding));
+        words.Add(QuoteOption(name, value, OperatingSystem.IsWindows(), out bool useEncoding));
         encoded |= useEncoding;
     }
 
@@ -115,24 +113,34 @@ internal sealed partial class OperatorShellCommand
     private static extern nint Sysconf(int name);
 #pragma warning restore SYSLIB1054
 
-    internal static string Quote(string value, bool windows, out bool encoded)
+    internal static string QuoteOption(string name, string value, bool windows, out bool encoded) =>
+        QuoteWord(name + "=", value, windows, out encoded);
+
+    internal static string Quote(string value, bool windows, out bool encoded) =>
+        QuoteWord(string.Empty, value, windows, out encoded);
+
+    private static string QuoteWord(string prefix, string value, bool windows, out bool encoded)
     {
         bool bare = value.Length > 0 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '='
             || (windows ? c == '\\' : c is '@' or '%' or '+' or ','))
-            && (!windows || !PowerShellNumber().IsMatch(value));
+            && !value.StartsWith('=') && (!windows || !PowerShellNumber().IsMatch(value));
 
-        // Control and format characters stay off the display. A leading @ would expand a response file in the CLI.
+        // The pinned parser expands raw @words and recognizes help aliases such as /h before an equals sign.
+        // Attaching the value to its option makes the parser bind everything after the first equals as one value.
+        // Quote leading equals values for zsh, and encode empty values, which the parser treats as missing.
+        // Control and format characters stay off the display.
         // A quoted final backslash and an embedded double quote need different handling in cmd and legacy PowerShell.
-        encoded = value.StartsWith(EncodedValue, StringComparison.Ordinal)
-            || value.StartsWith('@') || (value.Length > 1 && value.StartsWith('-'))
+        encoded = value.Length == 0 || value.StartsWith(EncodedValue, StringComparison.Ordinal)
+            || (prefix.Length == 0 && (value.StartsWith('@') || (value.Length > 1 && value.StartsWith('-'))))
             || value.EnumerateRunes().Any(rune => Rune.IsControl(rune) || Rune.GetUnicodeCategory(rune) is
                 UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
-            || (windows && !bare && (value.Length == 0 || value.EndsWith('\\') || value.Any(c =>
+            || (windows && !bare && (value.EndsWith('\\') || value.Any(c =>
                 c is '"' or '$' or '`' or '%' or '!' or (>= '\u2018' and <= '\u201f'))));
 
-        if (encoded) return EncodedValue + Convert.ToBase64String(Utf8.GetBytes(value));
-        if (bare) return value;
-        return windows ? "\"" + value + "\"" : "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        if (encoded) return prefix + EncodedValue + Convert.ToBase64String(Utf8.GetBytes(value));
+        string word = prefix + value;
+        if (bare) return word;
+        return windows ? "\"" + word + "\"" : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
     [GeneratedRegex(@"^[+-]?(0x[0-9a-f]+|0b[01]+|[0-9]+(\.[0-9]*)?(e[+-]?[0-9]+)?|\.[0-9]+(e[+-]?[0-9]+)?)[a-z]{0,4}$",
@@ -172,41 +180,36 @@ internal sealed partial class OperatorShellCommand
 
     internal static Option<string?> OutputOption() => new("--out")
     {
-        Description = "Write the successful --json listing directly to this file in UTF-8. Only a listing of the same kind can be replaced.",
+        Description = "Write the successful --json listing to a new file in UTF-8.",
     };
 
     internal static string? NewListingFile(string name)
     {
-        if (CanSaveListing(name)) return name;
-        string fresh = Path.GetFileNameWithoutExtension(name) + "-" + Path.GetRandomFileName() + ".json";
-        return CanSaveListing(fresh) ? fresh : null;
+        try
+        {
+            if (IsRepresentable(name))
+            {
+                string fresh = Path.Combine(Path.GetDirectoryName(name) ?? string.Empty,
+                    Path.GetFileNameWithoutExtension(name) + "-" + Path.GetRandomFileName() + ".json");
+                if (CanSaveListing(fresh)) return fresh;
+            }
+        }
+        catch (Exception exception) when (IsFileFailure(exception)) { }
+
+        string fallback = "listing-" + Path.GetRandomFileName() + ".json";
+        return CanSaveListing(fallback) ? fallback : null;
     }
 
-    internal static bool CanSaveListing(string file) => CanSaveListing(file, null);
-
-    internal bool CanRefreshListing(string file) => CanSaveListing(file, verb == "act"
-        ? IsSameListingKind<OperatorActListResponse> : IsSameListingKind<OperatorCloseCandidatesResponse>);
-
-    private static bool CanSaveListing(string file, Func<string, bool>? matches)
+    internal static bool CanSaveListing(string file)
     {
         try
         {
             string path = ListingPath(file);
-            FileAttributes? attributes = ListingAttributes(path);
-            if (attributes is { } existing)
-            {
-                if (matches is null || !RegularListingFile(existing) || !matches(path)) return false;
-                if (OperatingSystem.IsWindows())
-                {
-                    // A read-shared or read-only destination can be valid input yet fail replacement.
-                    using var previous = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-                }
-            }
-
-            // Test the same directory and access as the staged save without touching the requested name.
+            if (ListingExists(path)) return false;
+            // Check whether a new file can be created in this directory without creating the chosen file.
             string temporary = TemporaryBeside(path);
-            using var probe = new FileStream(temporary, ListingFileOptions(FileOptions.DeleteOnClose));
-            return true;
+            using (new FileStream(temporary, ListingFileOptions(FileOptions.DeleteOnClose))) { }
+            return !ListingExists(path);
         }
         catch (Exception exception) when (IsFileFailure(exception))
         {
@@ -214,37 +217,39 @@ internal sealed partial class OperatorShellCommand
         }
     }
 
+    internal static string? OutputRequest(string? file) =>
+        file is not null && !CanSaveListing(file) ? NewOutputRequest : null;
+
+    internal static bool ListingStillNew(string file)
+    {
+        try { return !ListingExists(ListingPath(file)); }
+        catch (Exception exception) when (IsFileFailure(exception)) { return false; }
+    }
+
     internal static int SaveListing<T>(CommandContext context, string file, T listing)
     {
         try
         {
             string path = ListingPath(file);
-            string temporary = TemporaryBeside(path);
-            bool staged = false;
+            bool created = false;
             try
             {
-                using (var stream = new FileStream(temporary, ListingFileOptions()))
-                {
-                    staged = true;
-                    JsonSerializer.Serialize(stream, listing, ProtocolJson.Options);
-                    stream.WriteByte((byte)'\n');
-                }
-
-                FileAttributes? attributes = ListingAttributes(path);
-                bool replace = attributes is { } existing && RegularListingFile(existing) && IsSameListingKind<T>(path);
-                File.Move(temporary, path, overwrite: replace);
-                staged = false;
+                using var stream = new FileStream(path, ListingFileOptions());
+                created = true;
+                JsonSerializer.Serialize(stream, listing, ProtocolJson.Options);
+                stream.WriteByte((byte)'\n');
             }
-            finally
+            catch (Exception) when (created)
             {
-                if (staged) File.Delete(temporary);
+                File.Delete(path);
+                throw;
             }
             return CommandContext.Clean;
         }
         catch (Exception exception) when (IsFileFailure(exception))
         {
             return context.Fail("Could not save the listing: " + OperatorCommandLines.Plain(exception.Message)
-                + "\nChoose a different writable path for --out and rerun the listing command.");
+                + "\n" + NewOutputRequest);
         }
     }
 
@@ -262,14 +267,11 @@ internal sealed partial class OperatorShellCommand
     [GeneratedRegex(@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WindowsDeviceName();
 
-    private static FileAttributes? ListingAttributes(string path)
+    private static bool ListingExists(string path)
     {
-        try { return File.GetAttributes(path); }
-        catch (FileNotFoundException) { return null; }
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
     }
-
-    private static bool RegularListingFile(FileAttributes attributes) =>
-        (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0;
 
     private static string TemporaryBeside(string path) =>
         Path.Combine(Path.GetDirectoryName(path) ?? throw new IOException("Choose a file path."), Guid.NewGuid().ToString("N") + ".tmp");
@@ -279,23 +281,6 @@ internal sealed partial class OperatorShellCommand
         var result = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = options };
         if (!OperatingSystem.IsWindows()) result.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         return result;
-    }
-
-    private static bool IsSameListingKind<T>(string path)
-    {
-        try
-        {
-            if (new FileInfo(path).Length == 0) return false;
-            using JsonDocument prior = CommandContext.ReadBody(path);
-            T? listing = prior.RootElement.Deserialize<T>(ProtocolJson.Options);
-            return (listing is OperatorActListResponse { Ok: true, Items: not null, Held: not null }
-                    or OperatorCloseCandidatesResponse { Ok: true, Items: not null, Held: not null })
-                && JsonElement.DeepEquals(prior.RootElement, JsonSerializer.SerializeToElement(listing, ProtocolJson.Options));
-        }
-        catch (Exception exception) when (IsFileFailure(exception) || exception is JsonException or CanonicalJsonException)
-        {
-            return false;
-        }
     }
 
     private static bool IsFileFailure(Exception error) =>

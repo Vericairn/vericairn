@@ -208,28 +208,16 @@ exact result must pass: a step whose result has a current review with findings o
 passing self-review beside a failed independent review, is no longer listed, and a selection of it is refused; before 0.9.4 one
 passing review was enough and the others were not shown. Each listed step shows every current review of its result.
 
-From 0.9.7 (FIX-202), the listing shows apart, under **Held** (`held` in the JSON), each current work order whose latest result is
-not accepted and not offered, so that no step leaves it without a word. Each held step shows the id `operator act` would give it
-(`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
-exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
-what clears it, one way per line. A review template pins the exact subject and any review to supersede, and tells you which
-inputs to supply. Run the filled-in template from the estate root, including when you obtained it with `--estate` from another
-directory. A further passing review beside one with findings leaves the step held.
-The display escapes control characters in words from records, such as titles. The listing ends with the command that closes its
-first step as the root operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does. A refusal prints
-a corrected command when it can carry your input. If the named signer is ineligible, the refusal asks you for an operator's principal
-ID with `--by`. A selected key that names no ready step refuses the whole selection, explains any hold, lists the ready keys and
-prints the read-only listing command. Run in the estate's folder:
+From 0.9.7 (FIX-202), the listing shows under **Held** (`held` in JSON) each current work order whose latest result is still waiting to close. Each
+held step shows the id `operator act` would give it (`close:<key>`), its exact result, and everything still required to close it.
+A result can need both a passing revision of a review with findings and a passing review of the runtime's rendering by an operator
+with verified presence. The explanation gives the outstanding conditions and how to meet each. A review template pins the exact
+subject and any review to supersede, and tells you which inputs to supply. Run the filled-in template from the estate root, including
+when you obtained it with `--estate` from another directory.
 
-```text
-$ vericairn operator close --select W-9 --select W-1 --by <operator-id>
-W-9 is held, not offered (close:W-9). Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
-A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. Prepare the review body and replace the body path in this template. Run it from the estate root — vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body "<review.json>"
-A corrected result that supersedes this one clears it too, once every current review of it passes.
-Ready to close: W-1. Nothing was written.
-No ready step is named by W-9, so only the listing is printed and nothing is closed.
-Run: vericairn operator close
-```
+`--select` also accepts `close:<key>`, in any case. A selected key that no longer names a ready step refuses the whole selection.
+The refusal explains the live hold or other change for each affected key and offers a fresh read-only listing when possible.
+If the signer is missing or ineligible, supply an eligible operator's principal ID with `--by`.
 
 ### Record a correction as a passing review or by superseding (0.9.7)
 
@@ -299,12 +287,11 @@ and complete passing-review pins with the current records. It refuses the entire
 any pin changed, a newer result arrived, a passing review is missing or replaced, an acceptance
 already arrived, or the actor is not an operator. `--all` also requires the complete eligible
 membership to remain unchanged. A partial selection is unaffected by changes to unselected steps.
-Refresh the listing and inspect the changed evidence before selecting again. When the saved membership no longer supports the
-selection, the CLI offers a read-only save so you can choose from the new listing. If a saved listing is missing or unreadable,
-including a UTF-16 listing saved using Windows PowerShell 5.1 redirection, the CLI offers a live refresh when it can read the
-estate. Supply the original readable UTF-8 listing if the live listing is unavailable. A retry that needs a listing previously
-supplied on standard input gives you a file to save and read before signing. Printed commands keep the supplied `--estate`
-and `--embedded` options. The destination and shell rules apply to both commands. [Saving and replaying operator listings](#sign-every-ready-item-in-one-reviewed-act-094)
+Inspect a fresh listing before trying again. When the original choices still work against the live estate, the CLI can print a
+save-and-sign pair that carries the same choices. If a saved listing is missing or unreadable, the CLI offers a live refresh when
+it can read the estate. If it cannot refresh the listing, supply the original readable UTF-8 file or, for `--from -`, its exact
+bytes on standard input. Printed commands keep the supplied `--estate` and `--embedded` options.
+[Saving and replaying operator listings](#sign-every-ready-item-in-one-reviewed-act-094)
 
 The command uses the same admitted-device signing path as `operator record`, requiring a signature
 even in an estate that permits unsigned records. The installed custody interface signs one record
@@ -404,27 +391,36 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 A work-order key, in any case, names the one item about that work order: `--select FIX-12` is `--select close:FIX-12` when the
 step's close is the only such item, ready or held. A milestone's key can also name the milestone's own acceptance
 (`milestone-acceptance:<id>`) or its result's (`milestone-result-acceptance:<id>`); then the name is refused with each exact id, and
-`close:<key>`, in any case, names the close item alone. `Run:` gives you the next command and `or:` gives another correction when
-a selection has more than one possible meaning. If the correction needs input the CLI cannot carry, the refusal tells you what to
-supply.
+`close:<key>`, in any case, names the close item alone. Use the exact ID when the CLI asks you to clarify a choice.
+
+### What a refusal prints for either command
+
+When a new listing carries the same choices against the live estate, the CLI can print a read-only save followed by a signing
+line. The signing line keeps the verb, signer, options and each selection or dismissal exactly as you supplied them. Only the
+listing filename changes. For example, the passing review for `FIX-12` changed, and the same key still names the same ready
+item. Here `operator-id` stands for the principal ID you typed and `listing-fresh.json` for the new filename the CLI generated.
+Read the saved file before running the second line.
 
 ```text
-$ vericairn operator act --select FIX-12 --by <operator-id> --from listing.json
-error: operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.
-Run: vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
+Run: vericairn operator act --ready --by=operator-id --json --out=listing-fresh.json
+then: vericairn operator act --ready --by=operator-id --from=listing-fresh.json --select=FIX-12
 ```
 
-An act with no terminal to confirm in and no `--from` can print the listing to save and then the act from it (`Run:`, then
-`then:`). A retry that needs a listing supplied through `--from -` also uses a saved file. If the items can still be resolved
-from the original listing and their evidence changed, the CLI can offer a save-and-read pair using the exact item IDs. Inspect
-the refreshed listing before running the follow-up. If membership changed and the CLI cannot carry the selection, it offers a
-read-only save. An item now held by the live runtime is identified by its hold and current review. An unreadable listing can
-be refreshed with `--json --out` when the estate is readable.
+If `FIX-12` becomes held, the CLI lists every outstanding condition and asks you to choose again. With a readable estate it
+prints only a read-only save. A missing or unreadable file also gets a read-only refresh if the estate is readable.
 
-Both commands save UTF-8 directly to `--out`. Generated filenames use a fresh destination if the default is occupied. Use
-a writable filename in an existing directory. A save can refresh an existing operator listing for the same command. If the
-destination is a directory or contains unrelated data, the CLI asks for a different filename. Printed read-only and signing
-commands keep the supplied `--estate` and `--embedded` options.
+```text
+Run: vericairn operator act --ready --by=operator-id --json --out=listing-fresh.json
+```
+
+When `--from` arrives without a choice, the CLI asks you to choose. For example, it can ask you to supply `--select` with
+the ID of an item you reviewed. For a missing or unreadable listing it cannot refresh, supply the original readable UTF-8
+file or its exact bytes on standard input when using `--from -`. A dismissal needs a request ID and one nonblank reason of
+at most 4,000 UTF-16 code units. If two entries resolve to the same request, give the request once with the reason you intend.
+
+Both commands save UTF-8 directly to a new `--out` file. A refresh uses a new filename in the original file's directory
+or the working directory. If your `--out` already exists, names a directory or cannot be written, choose a new writable
+filename. Printed commands keep the supplied `--estate` and `--embedded` options.
 
 Printed Windows commands use double quotes for ordinary quoted arguments and support Windows PowerShell 5.1, PowerShell 7 and
 cmd. Elsewhere they use POSIX shell quoting, with a literal single quote written as `'\''`. Some values, including those with
@@ -436,16 +432,10 @@ can supply directly and offers a read-only listing when it can. [Linux execve(2)
 [Darwin sysconf](https://github.com/apple-oss-distributions/Libc/blob/main/gen/FreeBSD/sysconf.c)
 [Darwin ARG_MAX](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/syslimits.h)
 
-A signing correction resolves the item names against the same listing your selection used and checks them against the live
-runtime. It names an eligible signer, or asks for one if it cannot use the requested signer. When `--by` is missing, the root
-operator can be used for the root operator's listing. If a dismissal lacks an item or reason, the CLI asks for it. Supply a
-nonblank reason of at most 4,000 UTF-16 code units. If two dismissal entries resolve to the same item, give that item once with
-the reason you intend. An unresolved `--select`, `--skip` or `--dismiss` refuses the whole act and identifies the name that failed,
-the ready item IDs and any current hold. When a `--select` key names more than one ready item, the CLI can offer one command for
-each exact ID while preserving the other choices. A correction for an ID written without its kind can supply an exact ID when
-the meaning is unique. Only requests can be dismissed. The display escapes control characters in words from records or listings.
+An unresolved `--select`, `--skip` or `--dismiss` refuses the whole act and identifies the name that failed, the ready item
+IDs and any current hold. Only requests can be dismissed. The display escapes control characters in words from records or listings.
 
-Without a choice the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
+With neither a choice nor `--from`, the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
 revision, the exact basis it rests on and, for an acceptance, every review it rests on: who reviewed, the outcome, the independence
 and the exact hash reviewed:
 

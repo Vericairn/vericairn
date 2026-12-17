@@ -267,14 +267,12 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 
 A chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
-without a record. From 0.9.7 (FIX-202), `Run:` gives the next command, or the refusal asks you for the input it needs. An act
-without `--ready` gets a correction with it. Unknown item names, ambiguous skips or dismissals, and malformed or incomplete
-dismissals get a read-only listing. An ambiguous selection gets its exact IDs and a command for each ready match.
+without a record. From 0.9.7 (FIX-202), a signing replay keeps your verb, options, signer and choices, and reads the fresh
+listing the CLI asks you to save and inspect first. Unknown or ambiguous item names get their exact IDs when available and a
+request to choose. A changed selection, ineligible dismissal, missing option, or unreadable listing can get a read-only
+refresh. Supply the eligible signer with `--by`, the original readable listing, or the exact bytes for `--from -` when asked.
 
-Both `operator act` and `operator close` offer a live refresh for an unreadable saved listing when the estate is readable, and a
-save-and-read pair when retrying with a listing previously supplied through `--from -`. Save with `--json --out <file>` and
-inspect the evidence before using `--from <file>`. Close asks for an eligible operator's principal ID with `--by` when the named
-signer is ineligible.
+Save with `--json --out <file>` using a new filename, then inspect the evidence before using `--from <file>`.
 
 Printed commands use Windows PowerShell 5.1, PowerShell 7 and cmd quoting on Windows, and POSIX shell quoting elsewhere. Keep
 `--encoded-args` when a printed command includes it so the CLI decodes the exact values. If a Windows correction would exceed
