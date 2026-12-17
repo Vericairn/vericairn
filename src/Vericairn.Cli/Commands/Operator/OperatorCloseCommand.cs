@@ -150,8 +150,6 @@ internal sealed class OperatorCloseCommand : Command
                     // From 0.9.7 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Written.Count == 0 && response.Problem?.Code == "conflict")
                         context.Error.WriteLine(Rebind(api).TrimStart('\n'));
-                    if (response.Written.Count == 0 && response.Problem?.Code == "denied" && Operator(api) is null)
-                        context.Error.WriteLine(ChooseOperator(api).TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                 }
 
