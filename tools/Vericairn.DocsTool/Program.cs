@@ -22,7 +22,7 @@ generate.Options.Add(artifactsOption);
 generate.SetAction(parseResult => ReferenceSet.Generate(parseResult.GetValue(outOption)!, parseResult.GetValue(documentsOption)!, parseResult.GetValue(jsonOption), parseResult.GetValue(provenanceOption), parseResult.GetValue(registerOption), parseResult.GetValue(artifactsOption)));
 root.Subcommands.Add(generate);
 
-var compare = new Command("compare", "Compare the set with this build and check commit references in a frozen set.");
+var compare = new Command("compare", "Compare the set with this build and check commit references in a version-matched or frozen set.");
 var directoryArgument = new Argument<string>("directory") { Description = "The documentation set to compare." };
 var compareArtifactsOption = new Option<string?>("--artifacts") { Description = "Also compare the retained payload observations with these exact local artifact bytes." };
 var alsoOption = new Option<string[]>("--also") { Description = "Another repository's clone, such as the estate's, whose remote-tracking branches and tags may reach a commit the set names in plain text; repeat for each." };

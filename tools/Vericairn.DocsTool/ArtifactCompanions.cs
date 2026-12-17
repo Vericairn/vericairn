@@ -127,7 +127,8 @@ internal static partial class ReferenceSet
         yield return ("documentation-contents", SetManifest, [SetManifest, ProductDocuments]);
     }
 
-    private static string[] CompareArtifactCompanions(string directory, JsonElement declaration, JsonArray outputs, string commit, string? artifacts)
+    private static string[] CompareArtifactCompanions(string directory, JsonElement declaration, JsonArray outputs, string commit, string? artifacts,
+        out Func<string, string, bool> workflowAction)
     {
         var retained = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (JsonElement item in declaration.GetProperty("artifactInputs").EnumerateArray())
@@ -173,6 +174,7 @@ internal static partial class ReferenceSet
                 throw new InvalidOperationException("The retained artifact companion bytes differ: " + name + ".");
             outputs.Add(Output(name, source, rendition, paths, commit));
         }
+        workflowAction = VerifiedWorkflowActions(retained);
         return retained.Keys.ToArray();
 
         void Exact(string retainedPath, string original)
@@ -180,6 +182,28 @@ internal static partial class ReferenceSet
             if (!retained[retainedPath].AsSpan().SequenceEqual(GitBytes(commit, original)))
                 throw new InvalidOperationException("A retained source differs from the exact build commit: " + original + ".");
         }
+    }
+
+    // The verified parser and rendition name pins of external GitHub Actions. Attribute only those IDs, and only in exact
+    // workflow evidence. A hand-kept file can still name the same ID as an ordinary documentation reference.
+    private static Func<string, string, bool> VerifiedWorkflowActions(IReadOnlyDictionary<string, byte[]> retained)
+    {
+        using JsonDocument capture = JsonDocument.Parse(retained[WorkflowInput]);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string action in Strings(capture.RootElement, "allowed"))
+        {
+            int at = action.LastIndexOf('@');
+            if (at < 0 || !Patterns.Commit.IsMatch(action[(at + 1)..])) continue;
+            string repository = action[..at];
+            if (!OrBelow(repository, "Vericairn/vericairn")) ids.Add(action[(at + 1)..]);
+        }
+
+        var paths = retained.Keys.Where(p => p.StartsWith(WorkflowRoot, StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        paths.Add("workflow-actions.md");
+        return (path, id) => paths.Contains(path) && ids.Contains(id);
+
+        static bool OrBelow(string path, string root) => path.Equals(root, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IEnumerable<string> WorkflowPaths(string commit) => GitPaths(commit).Where(p =>

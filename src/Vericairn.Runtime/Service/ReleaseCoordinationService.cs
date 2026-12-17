@@ -134,10 +134,12 @@ internal sealed partial class ReleaseCoordinationService(
     });
 
     private (ReleasePolicyAssessment Assessment, List<FindingDto> Objections, List<string> Compared, long BasisBytes) Admission(EstateModel model,
-        ReleaseSubmitRequest request, string? commit, ProviderDescriptor provider, string destination, JsonObject body, string? previous, bool probe = true, IReadOnlyList<RecordReference>? excluded = null)
+        ReleaseSubmitRequest request, string? commit, ProviderDescriptor provider, string destination, JsonObject body, string? previous,
+        IReleaseAdmissionCheck? releaseCheck, bool probe = true, IReadOnlyList<RecordReference>? excluded = null)
     {
         (List<string> changed, List<string> compared) = ReleaseDocumentChecks(model, request.Product, request.Version, request.By, now(), commit, provider, destination);
-        ReleasePolicyAssessment assessment = assessPolicies(model, request.Product, request.Version, commit, ReleaseRepositories(model, provider, destination), request.Line ?? "current");
+        IReadOnlySet<string> repositories = ReleaseRepositories(model, provider, destination);
+        ReleasePolicyAssessment assessment = assessPolicies(model, request.Product, request.Version, commit, repositories, request.Line ?? "current");
         List<FindingDto> objections = [.. assessment.Objections];
         objections.AddRange(CheckReleaseMetadata(model, request, commit, destination));
         if (recordAccess.RequestDeviceRefusal(model) is { } denied) objections.AddRange(denied.Findings.Count > 0 ? denied.Findings : [new("error", "release.device", "release", denied.Message)]);
@@ -150,7 +152,7 @@ internal sealed partial class ReleaseCoordinationService(
         objections.AddRange(changed.Select(message => new FindingDto("warning", "document.release-hold", "release-documents", message)));
         CheckBuild(model, request, objections);
         CheckSources(model, request, commit, provider, destination, assessment, objections);
-        CheckDocumentationCommits(model, request, commit, provider, destination, objections);
+        if (releaseCheck is not null) objections.AddRange(releaseCheck.Evaluate(model, request.Version, commit, repositories, Providers));
         byte[] basis = serializeBasis(assessment, compared, excluded ?? []);
         // From 0.9.4 (FIX-163) a basis past the object limit is retained as a split object, its parts named by a root: what is judged
         // is each object retention would write and the basis's bound, which its reader holds it to, and the evidence names the object
@@ -194,10 +196,11 @@ internal sealed partial class ReleaseCoordinationService(
         body["evidence"]!.AsArray().Add(BasisReference(assessment, hash));
     }
 
-    private static ReleaseResponse GateRefusal(string identity, string status, ReleasePolicyAssessment assessment, IReadOnlyList<FindingDto> objections)
+    private static ReleaseResponse GateRefusal(string identity, string status, ReleasePolicyAssessment assessment, IReadOnlyList<FindingDto> objections,
+        IReleaseAdmissionCheck? releaseCheck)
     {
         FindingDto[] findings = objections.Distinct().Select(f => f.Message.Contains(" Next: ", StringComparison.Ordinal)
-            ? f : f with { Message = f.Message + " Next: " + Objection(f).NextAction }).ToArray();
+            ? f : f with { Message = f.Message + " Next: " + Objection(f, releaseCheck).NextAction }).ToArray();
         return ReleaseProblem(identity, status, new Problem("refused", "Release admission refused: " + string.Join(" | ", findings.Select(o => o.Code + ": " + o.Message)) + ". No build or provider call was made.", findings)) with { Policies = assessment.View };
     }
 
@@ -418,6 +421,7 @@ internal sealed partial class ReleaseCoordinationService(
         else if (provider is null)
             setup.Add(new("error", "release.setup", "release", $"The release provider '{providerId}' has no implementation on the runtime's machine. Install that provider."));
         ProviderDescriptor descriptor = provider?.Descriptor ?? new(providerId, "unavailable", "candidate", [], [], Destination: "repository", Locations: ["github"]);
+        IReleaseAdmissionCheck? releaseCheck = Providers.ReleaseAdmission(providerId);
         var requested = new Dictionary<string, string>(request.Settings ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
         AddIfGiven(requested, "repository", request.Repository);
         AddIfGiven(requested, "ref", request.Ref);
@@ -506,7 +510,7 @@ internal sealed partial class ReleaseCoordinationService(
             AddReleaseMetadata(intentBody["target"]!.AsObject(), request);
             JsonObject claimBody = current is null ? intentBody : ReleaseFlow.RetryIntent(current.Body, intentBody, string.IsNullOrWhiteSpace(request.Reconciliation) ? "Pending admission." : request.Reconciliation);
             if (current is not null) claimBody["dispatchedAt"] = RecordParser.FormatTimestamp(now());
-            var first = Admission(model, request, releaseCommit, descriptor, destination, claimBody, current?.Id);
+            var first = Admission(model, request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck);
             first.Objections.AddRange(setup);
             first.Objections.AddRange(security);
             string? identityProblem = releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
@@ -524,20 +528,20 @@ internal sealed partial class ReleaseCoordinationService(
             if (identityProblem is not null) first.Objections.Add(new("error", "release.identity", identity, identityProblem));
             if (checkOnly)
             {
-                List<ReleaseObjection> objections = first.Objections.Distinct().Select(Objection).ToList();
+                List<ReleaseObjection> objections = first.Objections.Distinct().Select(f => Objection(f, releaseCheck)).ToList();
                 string message = withheld
                     ? "The visible records raised no submission objection at the requested commit."
                     : "Submission check passed at the requested commit.";
                 ReleaseResponse checkedResponse = objections.Count == 0
                     ? new(identity, "checked", message + " Nothing was signed, recorded, retained or dispatched; submission will check again.", true, Policies: first.Assessment.View)
-                    : GateRefusal(identity, "check-refused", first.Assessment, first.Objections);
+                    : GateRefusal(identity, "check-refused", first.Assessment, first.Objections, releaseCheck);
                 if (withheld) checkedResponse = checkedResponse with { Message = checkedResponse.Message + " Some estate records were withheld." };
                 return checkedResponse with { Check = new(releaseCommit, request.Expected, request.ClientBuild, EstateService.Version, first.BasisBytes, objections) };
             }
-            if (first.Objections.Count > 0) return GateRefusal(identity, status is "not-started" ? "uncertain" : status ?? "not-started", first.Assessment, first.Objections);
+            if (first.Objections.Count > 0) return GateRefusal(identity, status is "not-started" ? "uncertain" : status ?? "not-started", first.Assessment, first.Objections, releaseCheck);
             boundary("prepared");
-            var fresh = Admission(session.Read(), request, releaseCommit, descriptor, destination, claimBody, current?.Id);
-            if (fresh.Objections.Count > 0) return GateRefusal(identity, "not-started", fresh.Assessment, fresh.Objections);
+            var fresh = Admission(session.Read(), request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck);
+            if (fresh.Objections.Count > 0) return GateRefusal(identity, "not-started", fresh.Assessment, fresh.Objections, releaseCheck);
             admitted = fresh.Assessment;
             Retain(first.Assessment, first.Compared, claimBody, excluded, basisEvidence);
             if (!first.Assessment.HasSameInputsAndFindings(admitted)) Retain(admitted, fresh.Compared, claimBody, excluded, basisEvidence);
@@ -578,7 +582,7 @@ internal sealed partial class ReleaseCoordinationService(
                 HashSet<string> ownPaths = excluded.Select(e => currentModel.ById[e.Id].ExpectedPath).ToHashSet(StringComparer.Ordinal);
                 EstateModel basisModel = session.LoadFiles(session.Files().Where(f => !ownPaths.Contains(f.Path)).ToArray());
                 var fresh = Admission(basisModel, request, releaseCommit, descriptor, destination, JsonNode.Parse(previousBody.GetRawText())!.AsObject(),
-                    currentModel.ById[previousId].Supersedes, probe: false, excluded: excluded);
+                    currentModel.ById[previousId].Supersedes, releaseCheck, probe: false, excluded: excluded);
                 if (recordAccess.RequestDeviceRefusal(currentModel) is { } denied) fresh.Objections.AddRange(denied.Findings.Count > 0 ? denied.Findings : [new("error", "release.device", identity, denied.Message)]);
                 if (!currentModel.IsCurrent(currentModel.ById[previousId])) fresh.Objections.Add(new("error", "release.intent-changed", identity, "The admitted intent is no longer current; reconcile its identity."));
                 // The intent was signed moments ago in this submission, with presence where the device asks for it: that signature proves
@@ -623,7 +627,7 @@ internal sealed partial class ReleaseCoordinationService(
                         AddReleaseMetadata(stoppedIntent["target"]!.AsObject(), request);
                         return WriteStop(session.Load(), stoppedIntent, claimRevision) with { Policies = admitted.View, BasisEvidence = basisEvidence };
                     }
-                    ReleaseResponse refusal = GateRefusal(identity, settled.Ok ? "canceled" : "not-started", admitted, fresh.Objections);
+                    ReleaseResponse refusal = GateRefusal(identity, settled.Ok ? "canceled" : "not-started", admitted, fresh.Objections, releaseCheck);
                     return refusal with { Operation = settled.Written, BasisEvidence = basisEvidence, Message = refusal.Message + (settled.Ok ? " The intent was canceled before effects." : " The intent could not be canceled; reconcile it before retrying. " + settled.Problem!.Message) };
                 }
                 // A changed pre-dispatch basis must survive a crash before the provider returns a receipt.

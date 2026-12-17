@@ -417,8 +417,9 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        // From 0.9.7 (FIX-208): require a published build pin before any writes. For earlier frozen sets the file scan reports
-        // reachability warnings, including for the manifest.
+        // From 0.9.7 (FIX-208): require a published build pin before any writes. The file scan warns about an earlier frozen
+        // set's unreachable pin using the primary repository's history.
+        bool earlierFrozen = frozen && Docs.Earlier(set.Version, ReleaseVersion);
         string? build;
         try { build = frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
@@ -426,7 +427,7 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        if ((!frozen || !Docs.Earlier(set.Version, ReleaseVersion)) && build is not null && UnpublishedBuild(build) is string unpublished)
+        if (!earlierFrozen && build is not null && UnpublishedBuild(build) is string unpublished)
             return Commands.Fail(unpublished);
 
         if (frozen)
@@ -435,7 +436,8 @@ internal static partial class ReferenceSet
             if (confirmed != Commands.Clean) return confirmed;
             try
             {
-                List<FindingDto> findings = FrozenCommitFindings(set.Set, set.Version, others);
+                bool publishedBuild = set.Version == ReleaseVersion && build is not null;
+                List<FindingDto> findings = SetCommitFindings(set.Set, others, earlierFrozen, build, publishedBuild);
                 if (findings.Count > 0)
                 {
                     int errors = findings.Count(f => f.Severity == "error");
@@ -472,7 +474,7 @@ internal static partial class ReferenceSet
 
             code = Llms(set.Set, json);
             if (code != Commands.Clean) return code;
-            code = CompareWithBuild(set.Set, json);
+            code = CompareWithBuild(set.Set, json, also: others);
             if (code != Commands.Clean) return code;
             code = Freeze(set.Set, json, declaration, others);
             if (code != Commands.Clean) return code;

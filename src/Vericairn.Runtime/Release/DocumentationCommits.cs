@@ -58,12 +58,28 @@ internal static partial class DocumentationCommits
             counted = match.Index;
             int start = match.Index, limit = Math.Max(0, match.Index - LinkReach);
             while (start > limit && UrlCharacter(text[start - 1])) start--;
-            string before = text[start..match.Index];
+            ReadOnlySpan<char> before = AfterClosedMarkdownLinks(text.AsSpan(start, match.Index - start));
             int scheme = before.LastIndexOf("://", StringComparison.Ordinal);
-            found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), scheme < 0 ? null : before[(scheme + 3)..]));
+            found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), scheme < 0 ? null : before[(scheme + 3)..].ToString()));
         }
 
         return found;
+    }
+
+    // A closing Markdown destination delimiter ends its URL even when ordinary text follows with no space.
+    // Balanced parentheses inside a destination remain part of the URL.
+    private static ReadOnlySpan<char> AfterClosedMarkdownLinks(ReadOnlySpan<char> before)
+    {
+        int depth = 0, start = 0;
+        for (int i = 1; i < before.Length; i++)
+        {
+            if (before[i] == '(' && (depth > 0 || before[i - 1] == ']'))
+                depth++;
+            else if (before[i] == ')' && depth > 0 && --depth == 0)
+                start = i + 1;
+        }
+
+        return before[start..];
     }
 
     /// <summary>

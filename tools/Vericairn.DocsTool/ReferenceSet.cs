@@ -134,7 +134,7 @@ internal static partial class ReferenceSet
         }
     }
 
-    /// <summary>Refuses a set whose manifest does not match this build: a command, an operation or a record type the build has and the set lacks, or the reverse; every difference at once.</summary>
+    /// <summary>Reports every difference from this build and checks commit references in a version-matched or frozen set.</summary>
     public static int CompareWithBuild(string directory, bool json, string? artifacts = null, IReadOnlyList<string>? also = null)
     {
         var findings = new List<FindingDto>();
@@ -147,15 +147,24 @@ internal static partial class ReferenceSet
         using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
         JsonElement manifest = document.RootElement;
         string version = Str(manifest, "version") ?? string.Empty;
-        if (version != ReleaseVersion)
+        string? build = Str(manifest, "commit");
+        bool versionMatched = version == ReleaseVersion;
+        bool publishedBuild = false;
+        Func<string, string, bool>? verifiedWorkflowAction = null;
+        if (!versionMatched)
         {
             findings.Add(new FindingDto("error", "docs.version", "manifest.json", $"The set documents {version}; this build is {ReleaseVersion}. Compare a set with the build of the version it documents."));
         }
         else
         {
             // From 0.9.7 (FIX-208): the build commit the set retains is one the pushed history holds, as where the release workflow compares it.
-            if (Str(manifest, "commit") is string build && Patterns.Commit.IsMatch(build.ToLowerInvariant()) && UnpublishedBuild(build) is string unpublished)
-                findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
+            if (build is not null && Patterns.Commit.IsMatch(build.ToLowerInvariant()))
+            {
+                string? unpublished = UnpublishedBuild(build);
+                publishedBuild = unpublished is null;
+                if (unpublished is not null)
+                    findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
+            }
             Compare(Walk(CliApp.Build(), string.Empty).Select(c => c.Path).ToList(), Strings(manifest, "commands"), "command", "cli-reference.md", c => $"vericairn {c}", findings);
             using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
             Compare(Operations(api.RootElement), Strings(manifest, "operations"), "operation", "api-reference.md", o => o, findings);
@@ -163,10 +172,10 @@ internal static partial class ReferenceSet
 
             if (Str(manifest, "referenceInventory") != ReferenceInventoryFiles.Name)
                 findings.Add(new("error", "docs.reference-inventory", "manifest.json", "The set must name reference-inventory.json."));
-            findings.AddRange(ReferenceInventoryFiles.Check(directory, Str(manifest, "commit"),
+            findings.AddRange(ReferenceInventoryFiles.Check(directory, build,
                 Walk(CliApp.Build(), string.Empty).Select(c => "vericairn " + c.Path), Operations(api.RootElement), RecordTypeRegistry.All.Select(t => t.Name)));
 
-            findings.AddRange(CompareCompanions(directory, manifest, artifacts));
+            findings.AddRange(CompareCompanions(directory, manifest, artifacts, out verifiedWorkflowAction));
 
             // The release observer records the record formats the set states as the release's own, so they must be this build's.
             string built = DescribeFormats(BuildRecordFormat());
@@ -179,12 +188,14 @@ internal static partial class ReferenceSet
             }
         }
 
-        if (Docs.Frozen(directory))
+        bool frozen = Docs.Frozen(directory);
+        if (versionMatched || frozen)
         {
             try
             {
                 RefuseLinks(directory);
-                findings.AddRange(FrozenCommitFindings(directory, version, also));
+                findings.AddRange(SetCommitFindings(directory, also, frozen && Docs.Earlier(version, ReleaseVersion), build, publishedBuild,
+                    frozen ? null : verifiedWorkflowAction));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {

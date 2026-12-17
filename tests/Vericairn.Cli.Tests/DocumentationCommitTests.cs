@@ -591,6 +591,13 @@ public sealed class DocumentationCommitTests
         string[] arguments = ["--estate", estate.Root, "--json", "release", "submit", "--check", "--product", product.Id,
             "--version", "1.0.0", "--commit", provider.HeadSha, "--expected", product.ComputedHash, "--by", estate.OperatorId];
 
+        // A host without the software admission check does not inspect the software documentation convention.
+        CliHarness.Outcome withoutSoftware = CliHarness.RunWithApi(api, null, arguments);
+        Assert.True(withoutSoftware.Code == 0, withoutSoftware.Out + withoutSoftware.Err);
+        Assert.Empty(asked);
+        Assert.Empty(askedOther);
+
+        Composition.Register(api.Providers);
         CliHarness.Outcome refused = CliHarness.RunWithApi(api, null, arguments);
         Assert.Equal(2, refused.Code);
         JsonElement[] objections = [.. refused.Json.GetProperty("check").GetProperty("objections").EnumerateArray()];

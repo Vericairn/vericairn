@@ -304,7 +304,7 @@ internal static partial class Docs
         // A frozen set of an earlier release than this build's own is reported, not refused; any other set, the release's own included,
         // which release preparation freezes before the release workflow checks it, is refused.
         bool report = haveManifest && Frozen(directory) && Earlier(Str(manifest, "version") ?? string.Empty, BuildVersion);
-        findings.AddRange(Commits(directory, history, also, report));
+        findings.AddRange(Commits(directory, history, also, report, primaryBuild: haveManifest ? Str(manifest, "commit") : null));
         int errors = findings.Count(f => f.Severity == "error");
         return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, findings.Count(f => f.Severity == "warning"), findings), json);
     }
@@ -320,26 +320,43 @@ internal static partial class Docs
     /// file hard-linked with another clone; the build tooling, preparing a set in its own repository, passes that repository's history
     /// instead. Every set is refused, the release's own included, and so is one the check cannot judge because its repository's history
     /// cannot be read, or because its shallow clone lacks an id. Only with <paramref name="report"/>, for a frozen set of an earlier
-    /// release, is each of these a warning. A set in no repository gets a warning that it was not judged.
+    /// release, is each of these a warning. A set in no repository gets a warning that it was not judged unless the caller
+    /// must <paramref name="requireRepository"/>. The manifest's <paramref name="primaryBuild"/> is judged by the primary
+    /// repository alone, even when another repository holds it. A caller may identify a <paramref name="verifiedReference"/>
+    /// that another contract has already checked against a different repository's evidence.
     /// </summary>
     internal static List<FindingDto> Commits(string directory, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null, IReadOnlyList<string>? also = null,
-        bool report = false)
+        bool report = false, bool requireRepository = false, string? primaryBuild = null, Func<string, string, bool>? verifiedReference = null)
     {
         var files = new List<(string Path, byte[] Bytes)>();
+        string? pin = primaryBuild is { Length: 40 } && primaryBuild.All(char.IsAsciiHexDigit) ? primaryBuild.ToLowerInvariant() : null;
+        DocumentationCommits.Occurrence? buildPin = null;
         foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
-            files.Add((Path.GetRelativePath(directory, path).Replace('\\', '/'), File.ReadAllBytes(path)));
+            string relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
+            byte[] bytes = File.ReadAllBytes(path);
+            files.Add((relative, bytes));
+            if (pin is not null && relative == "manifest.json")
+                buildPin = new(relative, BuildPinLine(bytes), pin, null);
         }
 
         IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find(files);
-        if (found.Count == 0) return [];
-        string[] ids = [.. found.Select(o => o.Commit).Distinct(StringComparer.Ordinal)];
+        if (verifiedReference is not null)
+            found = [.. found.Where(o => !verifiedReference(o.File, o.Commit))];
+        IEnumerable<string> commits = found.Select(o => o.Commit);
+        if (buildPin is not null) commits = commits.Append(buildPin.Commit);
+        string[] ids = [.. commits.Distinct(StringComparer.Ordinal)];
+        if (ids.Length == 0) return [];
         string severity = report ? "warning" : "error";
         string? suffix = report ? "The set is a frozen set of an earlier release, so this is reported, not refused: a frozen set is never changed, and a correction goes into the next set." : null;
         string Tail(string message) => suffix is null ? message : message + " " + suffix;
         if (history is null && !InRepository(directory))
+        {
+            if (requireRepository)
+                return [new(severity, "docs.commit", "set", Tail("No repository history is available for the set. Check the set in a readable clone of its primary source repository."))];
             return [new("warning", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids and lies in no repository, so whether a remote-tracking branch or tag reaches each is not judged; check the set in its repository's working tree.")];
+        }
         ISourceAdapter? git = CommandProviders.SourceAdapter;
         CommitPublications? publications;
         try { publications = history is null ? git?.Publications(directory, ids) : history(ids); }
@@ -349,10 +366,13 @@ internal static partial class Docs
         }
 
         if (publications is null)
-            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched."))];
+            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched. Check the set in a readable clone of its primary source repository."))];
+
+        IReadOnlyList<DocumentationCommits.Occurrence> references = buildPin is null ? found
+            : [.. found.Where(o => o.File != buildPin.File || o.Commit != buildPin.Commit)];
         var findings = new List<FindingDto>();
         var others = new List<CommitPublications>();
-        string[] unresolved = DocumentationCommits.Unresolved(found, publications);
+        string[] unresolved = DocumentationCommits.Unresolved(references, publications);
         foreach (string clone in unresolved.Length == 0 ? [] : also ?? [])
         {
             try
@@ -369,8 +389,25 @@ internal static partial class Docs
             }
         }
 
-        findings.AddRange(DocumentationCommits.Judge(found, publications, "docs.commit", "the repository", string.Empty, severity, others, severity, suffix));
+        findings.AddRange(DocumentationCommits.Judge(references, publications, "docs.commit", "the repository", string.Empty, severity, others, severity, suffix));
+        if (buildPin is not null)
+            findings.AddRange(DocumentationCommits.Judge([buildPin], publications, "docs.commit", "the primary repository", string.Empty,
+                severity, severity: severity, suffix: suffix, hint: "the manifest must name a published build commit of the primary repository"));
         return findings;
+    }
+
+    // The parsed build pin can contain JSON escapes, so the raw text scan need not see it.
+    private static int BuildPinLine(byte[] manifest)
+    {
+        var reader = new Utf8JsonReader(manifest);
+        int offset = 0;
+        while (reader.Read())
+        {
+            if (reader.CurrentDepth != 1 || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("commit"u8)) continue;
+            if (reader.Read()) offset = (int)reader.TokenStartIndex;
+        }
+
+        return 1 + manifest.AsSpan(0, offset).Count((byte)'\n');
     }
 
     // The version this build documents: its informational version without a prerelease suffix or a commit.
@@ -401,7 +438,7 @@ internal static partial class Docs
     }
 
     // Whether the directory is inside a working tree: it or a directory above it holds a .git entry.
-    private static bool InRepository(string directory)
+    internal static bool InRepository(string directory)
     {
         for (string? path = Path.GetFullPath(directory); path is not null; path = Path.GetDirectoryName(path))
             if (Directory.Exists(Path.Combine(path, ".git")) || File.Exists(Path.Combine(path, ".git"))) return true;

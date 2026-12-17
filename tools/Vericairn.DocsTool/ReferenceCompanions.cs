@@ -190,8 +190,9 @@ internal static partial class ReferenceSet
         return rendition;
     }
 
-    private static List<FindingDto> CompareCompanions(string directory, JsonElement manifest, string? artifacts)
+    private static List<FindingDto> CompareCompanions(string directory, JsonElement manifest, string? artifacts, out Func<string, string, bool>? verifiedWorkflowAction)
     {
+        verifiedWorkflowAction = null;
         var findings = new List<FindingDto>();
         try
         {
@@ -230,13 +231,16 @@ internal static partial class ReferenceSet
             CheckOutput("reference-index", index);
             outputs.Add(Output("reference-index", ReferenceInventory.FileName, index, references.Keys, buildCommit));
             string[] artifactPaths = [];
-            if (Str(declaration, "scope") == "release") artifactPaths = CompareArtifactCompanions(directory, declaration, outputs, buildCommit, artifacts);
+            Func<string, string, bool>? workflowAction = null;
+            if (Str(declaration, "scope") == "release")
+                artifactPaths = CompareArtifactCompanions(directory, declaration, outputs, buildCommit, artifacts, out workflowAction);
             else if (Str(declaration, "scope") != "references" || artifacts is not null) throw new InvalidOperationException("The required serialized release companion inventory is unavailable.");
             if (CanonicalJson.Serialize(JsonSerializer.SerializeToElement(outputs)) != CanonicalJson.Serialize(declaration.GetProperty("outputs")))
                 findings.Add(new("error", "docs.companion-inventory", "manifest.json", "The companion output inventory or its input digests differ from this exact build."));
             string inputDirectory = Path.Combine(directory, "inputs");
             string[] actual = Directory.EnumerateFiles(inputDirectory, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(directory, p).Replace('\\', '/')).ToArray();
             if (!actual.ToHashSet(StringComparer.Ordinal).SetEquals(expected.Keys.Concat(hasRegister ? [RegisterPath] : []).Concat(artifactPaths))) findings.Add(new("error", "docs.companion-inventory", "inputs", "The retained input directory has missing or unexpected files."));
+            if (findings.Count == 0) verifiedWorkflowAction = workflowAction;
         }
         catch (Exception error) when (error is CompanionUnavailableException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {

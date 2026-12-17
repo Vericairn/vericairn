@@ -13,9 +13,9 @@ namespace Vericairn.DocsTool;
 /// <summary>
 /// From 0.9.7 (FIX-208): a set's build commit is one of the repository's pushed history. 0.9.5's set retained a build commit that a
 /// rebase had left on one machine: the comparison passed there, where the commit was a local object, and failed in the release
-/// workflow, whose clone holds only what a branch or tag reaches. <c>prepare</c> and <c>compare</c> now refuse a build commit that no
-/// remote-tracking branch or tag of the build's repository reaches, naming it and the remedy, before any file is written; and the
-/// set's overview, which a person writes, never names another build than its manifest does.
+/// workflow, whose clone holds only what a branch or tag reaches. Preparation and version-matched comparison require a build
+/// commit that a remote-tracking branch or tag of the build's repository reaches. An earlier frozen set receives a warning about an
+/// unreachable pin. The set's overview, which a person writes, never names another build than its manifest does.
 /// </summary>
 internal static partial class ReferenceSet
 {
@@ -88,8 +88,15 @@ internal static partial class ReferenceSet
         };
     }
 
-    private static List<FindingDto> FrozenCommitFindings(string directory, string version, IReadOnlyList<string>? also)
-        => Docs.Commits(directory, InBuildRepository(directory) ? BuildPublications : null, also, Docs.Earlier(version, ReleaseVersion));
+    private static List<FindingDto> SetCommitFindings(string directory, IReadOnlyList<string>? also, bool earlierFrozen, string? build, bool publishedBuild,
+        Func<string, string, bool>? verifiedWorkflowAction = null)
+    {
+        // A published version-matched pin identifies the build repository as the primary history for a copy outside a checkout.
+        Func<IReadOnlyCollection<string>, CommitPublications?>? history =
+            (publishedBuild && !Docs.InRepository(directory)) || InBuildRepository(directory) ? BuildPublications : null;
+        return Docs.Commits(directory, history, also, report: earlierFrozen, requireRepository: !earlierFrozen, primaryBuild: build,
+            verifiedReference: verifiedWorkflowAction);
+    }
 
     /// <summary>
     /// The lines of a set's overview that name a forty-digit id, in a sentence about the build, other than the build commit the manifest
