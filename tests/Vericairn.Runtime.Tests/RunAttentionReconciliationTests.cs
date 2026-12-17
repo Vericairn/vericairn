@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -160,7 +161,11 @@ public sealed class RunAttentionReconciliationTests
         {
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
             Assert.Single(BatchJournal.All(reopened.Session).Journals);
-            Assert.Contains(reopened.Check().Findings, f => f.Code == "batch.incomplete");
+            FindingDto incomplete = Assert.Single(reopened.Check().Findings, f => f.Code == "batch.incomplete");
+            RunRow row = Assert.Single(reopened.Runs().Runs);
+            Problem problem = Assert.IsType<Problem>(row.SettlementProblem);
+            Assert.Equal("reconcile-required", problem.Code);
+            Assert.Equal(incomplete, Assert.Single(problem.Findings));
         }
         // Complete the original batch's known missing fixture record; reopening must not have made a competing revision.
         RecordAuthor.Write(fixture.Estate.Root, batch[1]);

@@ -49,6 +49,8 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
+    internal Func<EstateModel, RecordEnvelope, RecordEnvelope?, bool>? VerifyProposedCut { get; set; }
+
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
     /// <summary>The Vericairn home this session keeps its machine-local state under.</summary>
@@ -333,10 +335,17 @@ public sealed class EstateSession : IDisposable
         RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null,
         IReadOnlyList<AuthoredRecord>? proposed = null, bool authorityAtRecordTime = false)
     {
-        var proposals = proposed?.Select(record => record.Envelope.Reference).ToHashSet();
+        var proposals = proposed?.GroupBy(record => record.Envelope.Reference).ToDictionary(group => group.Key, group => group.First().Envelope);
+        var verify = VerifyRecordedCut;
+        if (proposals is not null && VerifyProposedCut is { } verifyProposal)
+        {
+            var verifyStored = verify;
+            verify = (view, record, subject) => proposals.TryGetValue(record.Reference, out RecordEnvelope? authored)
+                ? verifyProposal(view, authored, subject) : verifyStored?.Invoke(view, record, subject) == true;
+        }
         EstateModel model = EstateLoader.Load(Root, files, cache, manifestBytes, ObjectReader, authorityAtRecordTime: authorityAtRecordTime, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency,
-            verifyRecordedCut: VerifyRecordedCut, proposedRecords: proposals);
+            verifyRecordedCut: verify, proposedRecords: proposals?.Keys.ToHashSet());
         if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
         return model;
     }

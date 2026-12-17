@@ -41,11 +41,13 @@ public static class OperatorActions
         AddReservedWork(model, items, states);
         AddAdoption(model, items);
 
-        // An invalid estate cannot provide an actionable authority claim. Keep its queue visible, but offer inspection only.
+        // Import diagnostics stay visible. An excluded outcome alone does not prevent the addressed person's close.
         if (model.Findings.HasErrors)
         {
+            bool closeBlocked = model.HasCloseBlockingErrors;
             foreach (JsonObject item in items.OfType<JsonObject>())
             {
+                if (!closeBlocked && item["kind"]?.GetValue<string>() == "operator-request") continue;
                 item["commands"] = new JsonArray();
                 item["waitsOn"]!.AsArray().Add("Resolve the estate's record errors before acting.");
             }
@@ -76,7 +78,7 @@ public static class OperatorActions
                 var commands = new JsonArray();
                 List<string> fetch = ["operator", "fetch", request.Id, "--to", "<folder>"];
                 commands.Add(new JsonObject { ["by"] = to, ["command"] = "vericairn " + string.Join(' ', fetch), ["arguments"] = Strings(fetch), ["purpose"] = "Write its pinned files, under their names, and its guide into a folder. Reading signs nothing." });
-                if (!model.Findings.HasErrors)
+                if (!model.HasCloseBlockingErrors)
                 {
                     foreach (string action in CloseActions)
                     {

@@ -97,6 +97,34 @@ public sealed class OperatorBatchRefusalTests
         fixture.Api.KeyStores = [signer.Store];
     }
 
+    [Fact]
+    public void ARefusedDocumentCreationReportsEveryJournalFinding()
+    {
+        using var fixture = new OperatorCloseFixture(device: false);
+        AdmitSigner(fixture);
+        string journals = Directory.CreateDirectory(BatchJournal.Directory(fixture.Api.Session)).FullName;
+        string[] ids = [Ulid.NewUlid().Value, Ulid.NewUlid().Value];
+        foreach (string id in ids)
+            File.WriteAllText(Path.Combine(journals, id + ".json"), "{");
+
+        CliHarness.Outcome json = Run("--json");
+        Assert.Equal(CommandContext.Failed, json.Code);
+        var findings = json.Json.GetProperty("problem").GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!;
+        Assert.Equal(ids.Length, findings.Length);
+        Assert.All(ids, id => Assert.Contains(findings, finding => finding.Code == "batch.unreadable"
+            && (finding.Location == "batch-journal:" + id || finding.Location.EndsWith(id + ".json", StringComparison.Ordinal))));
+        CliHarness.Outcome text = Run();
+        Assert.Equal(json.Code, text.Code);
+        Assert.All(findings, finding => Assert.Contains(
+            $"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}", text.Out, StringComparison.Ordinal));
+        Assert.Empty(fixture.Estate.Load().OfType("living-document"));
+        Assert.False(File.Exists(Path.Combine(fixture.Estate.Root, "design", "example.md")));
+
+        CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(fixture.Api, null,
+            ["--estate", fixture.Estate.Root, "docs", "new", "vericairn.estate/design-document", "design/example.md",
+             "--version", "1.0.0", "--by", fixture.Estate.OperatorId, "--title", "Example", .. args]);
+    }
+
     private static FindingDto[] Findings(CliHarness.Outcome refused)
     {
         Assert.Equal(CommandContext.HasErrors, refused.Code);

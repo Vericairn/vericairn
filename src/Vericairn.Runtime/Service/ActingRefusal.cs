@@ -37,10 +37,14 @@ internal static class ActingRefusal
     /// <param name="act">What would have been done, for the message, as "signing the decision record".</param>
     internal static Problem? BeforeSigning(EstateModel model, string act) => Refusal(model, act, record: true);
 
-    private static Problem? Refusal(EstateModel model, string act, bool record)
+    // An excluded outcome remains diagnosed. It cannot prevent the affected person from signing a request close.
+    internal static Problem? BeforeClosingRequests(EstateModel model, string act) => Refusal(model, act, record: false, closingRequests: true);
+
+    private static Problem? Refusal(EstateModel model, string act, bool record, bool closingRequests = false)
     {
         ArgumentNullException.ThrowIfNull(model);
-        List<Finding> errors = [.. model.Findings.Where(f => f.Severity == Severity.Error && (!record || UnreadCodes.Contains(f.Code, StringComparer.Ordinal)))];
+        List<Finding> errors = [.. model.Findings.Where(f => f.Severity == Severity.Error
+            && (!record || UnreadCodes.Contains(f.Code, StringComparer.Ordinal)) && (!closingRequests || !model.ExcludedClosureFindings.Contains(f)))];
         if (errors.Count == 0)
         {
             return null;

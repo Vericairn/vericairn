@@ -843,7 +843,11 @@ public static partial class FlowDecisions
         List<RecordEnvelope> kept = model.CountingRecords.Where(r => r.Id != record.Id && GoalRules.Before(r, record)).ToList();
         Dictionary<string, RecordEnvelope> byId = kept.GroupBy(r => r.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         Dictionary<string, string> superseded = model.SupersededBy.Where(p => byId.ContainsKey(p.Key) && byId.ContainsKey(p.Value)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-        return new EstateModel(model.Root, kept, byId, superseded, new FindingList()) { Manifest = model.Manifest, ObjectReader = model.ObjectReader, FilePaths = model.FilePaths };
+        return new EstateModel(model.Root, kept, byId, superseded, new FindingList())
+        {
+            Manifest = model.Manifest, ObjectReader = model.ObjectReader, FilePaths = model.FilePaths,
+            ClosureFileErrors = model.ClosureFileErrors, VerifyRecordedCut = model.VerifyRecordedCut,
+        };
     }
 
     /// <summary>

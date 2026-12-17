@@ -67,6 +67,11 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     public IDisposable HandleInterrupt(Action action) =>
         (boundary ?? throw new InvalidOperationException("No command is running.")).HandleInterrupt(action);
 
+    internal void PreserveFollowedRunProblem(Problem? problem)
+    {
+        if (boundary is not null) boundary.FollowedRunProblem = problem;
+    }
+
     public bool IsAlive(DaemonEndpoint endpoint)
     {
         using var client = new VericairnClient(endpoint);
@@ -211,11 +216,17 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 return result;
             }
         }
-        catch (Exception exception) when ((exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException) && exception is not IClientOperationFailure)
+        catch (Exception exception) when (IsLocalApiFailure(exception))
         {
+            // The follow's finally has now collected the stop problem. Keep both through the shared failure renderer.
+            if (boundary?.FollowedRunProblem is not null) throw;
             return Fail(exception.Message);
         }
     }
+
+    internal static bool IsLocalApiFailure(Exception exception) =>
+        (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or HttpRequestException or JsonException)
+        && exception is not IClientOperationFailure;
 
     /// <summary>
     /// Runs an operation, showing on standard error, for one that may write, the presence prompts its operator action asks for on the
@@ -313,13 +324,15 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         if (outcome.Written is RecordWritten written)
         {
-            if (json && (outcome.RevocationReach is not null || outcome.RunStops is not null || outcome.RetirementProblem is not null))
+            Problem? interrupted = outcome.Problem;
+            if (json && (outcome.RevocationReach is not null || outcome.RunStops is not null || outcome.RetirementProblem is not null || interrupted is { Findings.Count: > 0 }))
             {
                 var result = new JsonObject { ["path"] = written.Path, ["id"] = written.Id, ["hash"] = written.Hash };
                 if (outcome.Checkpoint is { } checkpoint) result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, ProtocolJson.Options);
                 if (outcome.RevocationReach is { } revocationReach) result["revocationReach"] = JsonSerializer.SerializeToNode(revocationReach, ProtocolJson.Options);
                 if (outcome.RunStops is { } stops) result["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                 if (outcome.RetirementProblem is { } retirement) result["retirementProblem"] = JsonSerializer.SerializeToNode(retirement, ProtocolJson.Options);
+                if (interrupted is { Findings.Count: > 0 }) result["problem"] = JsonSerializer.SerializeToNode(interrupted, ProtocolJson.Options);
                 Output.WriteLine(result.ToJsonString(ProtocolJson.Options));
             }
             else if (json && outcome.Checkpoint is { } triggered)
@@ -339,28 +352,33 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             {
                 ReportRuntimeFindings(outcome.RetirementProblem);
                 ReportRunStopFindings(outcome.RunStops);
+                ReportRuntimeFindings(interrupted);
             }
-            if (outcome.Problem is { } interrupted) return runtimeProblem ? Runtime(interrupted.Message) : Fail(interrupted.Message);
+            if (interrupted is not null) return runtimeProblem ? Runtime(interrupted.Message) : Fail(interrupted.Message);
             return Clean;
         }
 
         Problem problem = outcome.Problem ?? new Problem("refused", "refused", []);
         // A closing stored without its act (OPS-07) is a record written all the same: it is shown before the failure.
-        if (outcome.Checkpoint is { Written: not null } stored)
+        TriggeredCheckpoint? stored = outcome.Checkpoint is { Written: not null } checkpointReceipt ? checkpointReceipt : null;
+        if (stored is not null)
         {
-            if (json) Output.WriteLine(JsonSerializer.Serialize(new { code = problem.Code, checkpoint = stored }, ProtocolJson.Options));
-            else ReportCheckpoint(stored);
+            if (!json) ReportCheckpoint(stored);
+            else if (problem.Findings.Count > 0) Output.WriteLine(JsonSerializer.Serialize(new { code = problem.Code, checkpoint = stored, problem }, ProtocolJson.Options));
+            else Output.WriteLine(JsonSerializer.Serialize(new { code = problem.Code, checkpoint = stored }, ProtocolJson.Options));
         }
 
         if (problem.Code == "rejected")
         {
             if (runtimeProblem) WriteRuntime(Error, problem.Message);
             else Error.WriteLine(problem.Message);
-            return ReportFindings(new FindingsResponse("rejected", problem.Findings.Count(f => f.Severity == "error"), problem.Findings.Count(f => f.Severity == "warning"), problem.Findings), json);
+            int errors = problem.Findings.Count(f => f.Severity == "error");
+            if (json && stored is not null) return errors > 0 ? HasErrors : Clean;
+            return ReportFindings(new FindingsResponse("rejected", errors, problem.Findings.Count(f => f.Severity == "warning"), problem.Findings), json);
         }
 
         if (!json) ReportRuntimeFindings(problem);
-        else if (problem.Code == "presence-required" || problem.Findings.Count > 0)
+        else if (stored is null && (problem.Code == "presence-required" || problem.Findings.Count > 0))
             Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
 
         return runtimeProblem ? Runtime(problem.Message) : Fail(problem.Message);
@@ -381,6 +399,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         if (checkpoint is null) return;
         if (checkpoint.Written is { } written) Output.WriteLine($"{written.Path}  {written.Id}  {written.Hash}  (history checkpoint, trigger {checkpoint.Trigger})");
         else if (checkpoint.Skipped is { } skipped) Error.WriteLine("warning: " + skipped);
+        ReportRuntimeFindings(checkpoint.Problem);
     }
 
     public int ReportFindings(FindingsResponse findings, bool json)
@@ -419,10 +438,12 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         ReportRuntimeFindings(problem);
     }
 
-    internal void ReportRuntimeFindings(Problem? problem)
+    internal void ReportRuntimeFindings(Problem? problem) => ReportRuntimeFindings(Output, problem);
+
+    internal static void ReportRuntimeFindings(TextWriter output, Problem? problem)
     {
         foreach (FindingDto finding in problem?.Findings ?? [])
-            Output.WriteLine(PresenceNoticeReader.RuntimeMarker + DisplayText.SingleLinePreservingSpaces(FindingText(finding)));
+            output.WriteLine(PresenceNoticeReader.RuntimeMarker + DisplayText.SingleLinePreservingSpaces(FindingText(finding)));
     }
 
     internal void ReportRunStopFindings(IReadOnlyList<RunStopResponse>? stops)

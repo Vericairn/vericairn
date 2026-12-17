@@ -116,59 +116,31 @@ public static class EstateLoader
         return findings;
     }
 
-    // Run the same record checks without the outcome conflict, which itself needs the eligible candidates.
-    internal static bool ClosureSemanticsPass(EstateModel model, RecordEnvelope record, bool historicalRequestRevision)
+    // The same non-conflict type rules supply import diagnostics and judge candidates for selection.
+    internal static FindingList ClosureSemantics(EstateModel model, RecordEnvelope record, bool historicalRequestRevision)
     {
         var findings = new FindingList();
-        if (FindType(record, findings) is not IRecordType type) return false;
+        if (FindType(record, findings) is not IRecordType type) return findings;
         ValidateSubject(model, record, type, findings);
         var context = new ValidationContext(model, record, findings);
         if (type is OperatorRequestCloseType) OperatorRequestCloseType.ValidateOutcome(context, historicalRequestRevision);
         else ObservationType.ValidateRecord(context, historicalRequestRevision);
-        return !findings.HasErrors;
+        return findings;
     }
 
     private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings,
         IReadOnlySet<RecordReference>? proposedRecords = null)
     {
-        // These retained outcomes are excluded before cut judgment. Preserve their diagnostics without preventing the person
-        // from writing a correctly pinned and signed outcome. Proposed outcomes and all other checks keep their usual severity.
-        if (proposedRecords?.Contains(record.Reference) != true && OperatorRequests.IsClosure(record)
-            && record.Subject is { Type: "operator-request", Hash: not null } pin
-            && model.ById.GetValueOrDefault(pin.Id) is { Type: "operator-request" } target)
+        if (OperatorRequests.IsClosure(record))
         {
-            bool wrongHash = pin != target.Reference && SignatureChecks.IsAuthentic(model, record);
-            bool unsigned = pin == target.Reference && record.Signatures.Count == 0 && model.Counts(record);
-            // Keep ordinary diagnostics about invalid imports. During admission an authentic retained
-            // outcome that fails its type's rules cannot veto the addressee's valid close of that request.
-            bool correcting = pin == target.Reference && proposedRecords is { Count: > 0 }
-                && SignatureChecks.IsAuthentic(model, record)
-                && !ClosureSemanticsPass(model, record, historicalRequestRevision: true)
-                && OperatorRequests.HasCorrectiveClose(model, target, proposedRecords);
-            if (wrongHash || unsigned || correcting)
-            {
-                var retained = new FindingList();
-                Validate(retained);
-                foreach (Finding finding in retained)
-                {
-                    if ((wrongHash && finding.Code is ("record.subject-hash" or "operator-request.target"))
-                        || (unsigned && finding.Code == "signature.required")
-                        || (correcting && finding.Severity == Severity.Error))
-                        findings.Add(finding with { Severity = Severity.Warning });
-                    else
-                        findings.Add(finding);
-                }
-                return;
-            }
+            bool proposed = proposedRecords?.Contains(record.Reference) == true;
+            foreach (Finding finding in ClosureSemantics(model, record, historicalRequestRevision: !proposed)) findings.Add(finding);
+            OperatorRequestRules.ValidateConflict(new ValidationContext(model, record, findings) { ProposedRecords = proposedRecords });
+            return;
         }
 
-        Validate(findings);
-
-        void Validate(FindingList destination)
-        {
-            ValidateSubject(model, record, type, destination);
-            type.Validate(new ValidationContext(model, record, destination) { ProposedRecords = proposedRecords });
-        }
+        ValidateSubject(model, record, type, findings);
+        type.Validate(new ValidationContext(model, record, findings) { ProposedRecords = proposedRecords });
     }
 
     /// <summary>
@@ -202,6 +174,7 @@ public static class EstateLoader
         var records = new List<RecordEnvelope>();
         var byId = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
         var read = new List<(RecordEnvelope Record, string Location)>();
+        var closureFileErrors = new Dictionary<RecordReference, Finding[]>();
         HashSet<string>? duplicated = null;
         if (files.Count == 0)
         {
@@ -224,6 +197,7 @@ public static class EstateLoader
                 continue;
             }
 
+            int firstFileFinding = findings.Count;
             RecordEnvelope? record;
             if (cache is null)
             {
@@ -242,6 +216,12 @@ public static class EstateLoader
             if (!string.Equals(record.ExpectedPath, location, StringComparison.Ordinal))
             {
                 findings.Error("record.path", location, $"This record must live at {record.ExpectedPath} (records/<type>/<yyyy-MM of at>/<id>.json).");
+            }
+
+            if (findings.Count > firstFileFinding && OperatorRequests.IsClosure(record))
+            {
+                Finding[] errors = [.. Since(findings, firstFileFinding).Where(finding => finding.Severity == Severity.Error)];
+                if (errors.Length > 0) closureFileErrors[record.Reference] = errors;
             }
 
             if (!byId.TryAdd(record.Id, record))
@@ -276,6 +256,7 @@ public static class EstateLoader
             ObjectReader = objects ?? FileObjects(root),
             AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
+            ClosureFileErrors = closureFileErrors,
             AuthorityAtRecordTime = authorityAtRecordTime,
             ProjectedListMigration = projectedListMigration,
             ProjectedUpgradeDependency = projectedUpgradeDependency,
@@ -375,27 +356,34 @@ public static class EstateLoader
 
         if (verifyRecordedCut is not null) model.VerifyRecordedCut = (record, subject) => verifyRecordedCut(model, record, subject);
 
+        var excludedClosures = new Dictionary<RecordReference, bool>();
         foreach (RecordEnvelope record in records)
         {
-            if (FindType(record, findings) is not IRecordType type) continue;
-
-            if (removedBeforeHistory.TryGetValue(record.Id, out IReadOnlyList<RecordEnvelope>? losses))
+            int firstRecordFinding = findings.Count;
+            if (FindType(record, findings) is IRecordType type)
             {
-                // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
-                var own = new FindingList();
-                ValidateStoredRecord(model, record, type, own, proposedRecords);
-                foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
-                findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
-                if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
-                continue;
+                if (removedBeforeHistory.TryGetValue(record.Id, out IReadOnlyList<RecordEnvelope>? losses))
+                {
+                    // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
+                    var own = new FindingList();
+                    ValidateStoredRecord(model, record, type, own, proposedRecords);
+                    foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
+                    findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
+                }
+                else
+                {
+                    ValidateStoredRecord(model, record, type, findings, proposedRecords);
+                }
+                // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
+                if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
             }
 
-            ValidateStoredRecord(model, record, type, findings, proposedRecords);
-            // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
-            if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
+            foreach (Finding finding in Since(findings, firstRecordFinding)) CaptureExcludedFinding(record, finding);
+            if (closureFileErrors.TryGetValue(record.Reference, out Finding[]? fileErrors))
+                foreach (Finding finding in fileErrors) CaptureExcludedFinding(record, finding);
         }
 
-        SignatureChecks.Run(model, findings);
+        SignatureChecks.Run(model, findings, CaptureExcludedFinding);
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
             findings.Add(finding);
@@ -428,7 +416,10 @@ public static class EstateLoader
                 if (pending is not null && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, pending)
                     && (ReferenceEquals(record, pending) || InstructionReviewUpgrade.IsRequest(record)
                         && record.Subject == pending.Reference && record.By == pending.By && record.Format == pending.Format)) continue;
-                findings.Error("record.format-ahead", record.ExpectedPath, $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
+                var finding = new Finding(Severity.Error, "record.format-ahead", record.ExpectedPath,
+                    $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
+                findings.Add(finding);
+                CaptureExcludedFinding(record, finding);
             }
         }
         if (model.Manifest is not null && model.CurrentEstate is not null && model.Manifest.Estate != model.Chain(model.CurrentEstate)[0])
@@ -442,7 +433,18 @@ public static class EstateLoader
         }
 
         return model;
+
+        void CaptureExcludedFinding(RecordEnvelope record, Finding finding)
+        {
+            if (finding.Severity != Severity.Error || !OperatorRequests.IsClosure(record)) return;
+            if (!excludedClosures.TryGetValue(record.Reference, out bool excludedClosure))
+                excludedClosures[record.Reference] = excludedClosure = OperatorRequests.IsExcludedImport(model, record, proposedRecords);
+            if (excludedClosure) model.ExcludedClosureFindings.Add(finding);
+        }
     }
+
+    private static IEnumerable<Finding> Since(FindingList findings, int first) =>
+        Enumerable.Range(first, findings.Count - first).Select(index => findings[index]);
 
     /// <summary>
     /// From 0.9.4 (FIX-156): an identifier more than one record file carries is unreadable, whatever their dates, paths or contents, and so

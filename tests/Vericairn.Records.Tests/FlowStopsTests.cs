@@ -152,9 +152,10 @@ public class FlowStopsTests
             ["operatorWords"] = new JsonObject { ["by"] = run.Estate.OperatorId, ["statement"] = "I have done it.", ["source"] = "Operator conversation, message 4", ["at"] = request.At },
         }, builder: true, subject: request.Reference);
         Assert.Equal("stopped", run.Step("accept").State);
-        FlowStops.RunStop stop = Assert.Single(run.Position().Stops);
+        EstateModel judged = run.Estate.LoadWithVerifiedCuts();
+        FlowStops.RunStop stop = Assert.Single(FlowPosition.Derive(judged, run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("due", null), (stop.Delivery, stop.Record));
-        Assert.Empty(OperatorRequests.WaitingOf(run.Estate.Load(), null, run.Estate.Clock).Open);
+        Assert.Empty(OperatorRequests.WaitingOf(judged, null, run.Estate.Clock).Open);
 
         // An agent's record of the act does not count; the operator's own revision of it does.
         RecordEnvelope claimed = run.Marked("ACCEPTED", builder: true);
@@ -413,13 +414,13 @@ public class FlowStopsTests
         // It closes the operator's own request the same way: neither close silences the step, whose request stays due.
         RecordEnvelope request = run.Add("operator-request", RequestBody(run, accept), subject: run.Work.Reference);
         run.Add("operator-request-close", Words(request), builder: true, subject: request.Reference);
-        FlowStops.RunStop stop = Assert.Single(run.Position().Stops);
+        FlowStops.RunStop stop = Assert.Single(FlowPosition.Derive(run.Estate.LoadWithVerifiedCuts(), run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("due", null), (stop.Delivery, stop.Record));
 
         // Only the addressed operator's own close stops the request being made again while its command holds.
         RecordEnvelope again = run.Add("operator-request", RequestBody(run, accept), subject: run.Work.Reference);
         run.Add("operator-request-close", new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Not now." }, subject: again.Reference);
-        stop = Assert.Single(run.Position().Stops);
+        stop = Assert.Single(FlowPosition.Derive(run.Estate.LoadWithVerifiedCuts(), run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("closed", again.Id), (stop.Delivery, stop.Record!.Id));
     }
 

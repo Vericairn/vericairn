@@ -19,6 +19,8 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
 
     public CancellationToken Token => source.Token;
 
+    internal Problem? FollowedRunProblem { get; set; }
+
     public int Invoke(Func<int> action) => Invoke(action, json: false, output: null);
 
     /// <summary>Runs the invocation's action as <see cref="Invoke(Func{int}, bool, TextWriter?, string?)"/> does, naming no command.</summary>
@@ -47,19 +49,33 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
             Token.ThrowIfCancellationRequested();
             return action();
         }
-        catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
+        catch (Exception exception) when (ClientFailure.FromException(exception) is not null
+            || FollowedRunProblem is not null && CommandContext.IsLocalApiFailure(exception))
         {
-            ClientFailure failure = ClientFailure.FromException(exception)!;
+            ClientFailure failure = FollowedRunProblem is not null && CommandContext.IsLocalApiFailure(exception)
+                ? new("read-failed", exception.Message, false, CommandContext.Failed)
+                : ClientFailure.FromException(exception)!;
+            Problem? refusal = exception is IProblemRefusal { Problem.Findings.Count: > 0 } refused ? refused.Problem : null;
+            Problem? settlement = Equals(FollowedRunProblem, refusal) ? null : FollowedRunProblem;
             StoppedWrite? write = failure.Code is "timed-out" or "cancelled" ? StoppedWriting(exception) : null;
             // From 0.9.6 (FIX-204) a write stopped before it wrote anything says so, without the shared "outcome is unknown" diagnostic.
             string message = write is { NothingWritten: true } ? StoppedBeforeWriting + " " + Describe(write, command)
                 : failure.Message + (failure.Code == "timed-out" && Stopped(exception) is { } read ? " " + Describe(read) : string.Empty)
                     + (write is null ? string.Empty : " " + Describe(write, command));
             error.WriteLine("error: " + message);
-            if (json && output is not null && (failure.OutcomeUnknown || write is not null))
+            if (json && output is not null && (failure.OutcomeUnknown || write is not null || refusal is not null || settlement is not null))
             {
-                output.WriteLine(Result(failure, message, write));
+                output.WriteLine(Result(failure, message, write, refusal, settlement));
                 output.Flush();
+            }
+            else if (!json)
+            {
+                CommandContext.ReportRuntimeFindings(output ?? error, refusal);
+                if (settlement is not null)
+                {
+                    CommandContext.WriteRuntime(error, settlement.Message);
+                    CommandContext.ReportRuntimeFindings(output ?? error, settlement);
+                }
             }
             return failure.ExitCode;
         }
@@ -121,21 +137,22 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
         return text.EndsWith('.') ? text : text + ".";
     }
 
-    /// <summary>From 0.9.6 (FIX-204): the one JSON result a --json command prints when its outcome is unknown, the timeout included.</summary>
-    internal static string Result(ClientFailure failure, string message, StoppedWrite? write)
+    /// <summary>The JSON result for an unknown outcome or a failure with structured runtime findings.</summary>
+    internal static string Result(ClientFailure failure, string message, StoppedWrite? write, Problem? refusal = null, Problem? settlement = null)
     {
         bool before = write is { NothingWritten: true };
         var result = new JsonObject
         {
             ["ok"] = false,
-            ["status"] = before ? StoppedBeforeWritingCode : "uncertain",
+            ["status"] = before ? StoppedBeforeWritingCode : failure.OutcomeUnknown || write is not null ? "uncertain" : "failed",
             ["message"] = message,
-            ["problem"] = new JsonObject { ["code"] = before ? StoppedBeforeWritingCode : failure.Code, ["message"] = message, ["findings"] = new JsonArray() },
+            ["problem"] = JsonSerializer.SerializeToNode(refusal ?? new Problem(before ? StoppedBeforeWritingCode : failure.Code, message, []), ProtocolJson.Options),
             ["outcomeUnknown"] = failure.OutcomeUnknown && !before,
         };
         if (write?.Recorded is { } recorded) result["operation"] = new JsonObject { ["id"] = recorded };
         if (write?.Stage is { } stage) result["stage"] = stage;
         if (write is not null) result["nextStep"] = NextStep(write);
+        if (settlement is not null) result["settlementProblem"] = JsonSerializer.SerializeToNode(settlement, ProtocolJson.Options);
         return result.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 

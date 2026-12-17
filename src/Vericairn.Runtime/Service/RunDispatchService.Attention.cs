@@ -67,10 +67,9 @@ internal sealed partial class RunDispatchService
             {
                 // A partial settlement or cleanup already reserved its withdrawal identities. Its journal does not identify
                 // their predecessors, so do not create competing revisions while any journal still has an unwritten ask.
-                BatchJournal.ReadResult journals = BatchJournal.All(session);
-                if (journals.Unreadable.Count > 0 || journals.Journals.Any(j => j.Records.Any(r => r.Type == "ask" && !model.ById.ContainsKey(r.Id))))
+                if (EstateService.AttentionWithdrawalBatchRefusal(model, BatchJournal.All(session)) is { } blocked)
                 {
-                    Unresolved();
+                    Unresolved(blocked);
                     return;
                 }
                 foreach (var (run, ask) in pending)

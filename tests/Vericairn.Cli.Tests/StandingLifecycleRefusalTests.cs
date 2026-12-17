@@ -46,12 +46,13 @@ public sealed class StandingLifecycleRefusalTests
             {
                 Assert.False(receipt.GetProperty("paused").GetBoolean());
                 Assert.Equal(JsonValueKind.Null, receipt.GetProperty("record").ValueKind);
-                Problem problem = receipt.GetProperty("problem").Deserialize<Problem>(ProtocolJson.Options)!;
-                Assert.Equal("rejected", problem.Code);
-                Assert.Equal(2, problem.Findings.Count);
-                Assert.Contains(problem.Findings, f => f.Code == "body.length" && f.Message == "'note' must be 1 to 4000 characters."
+                Assert.Equal("Not written: the estate would be invalid with this record (2 errors).", receipt.GetProperty("problem").GetString());
+                FindingDto[] findings = receipt.GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!;
+                Assert.Equal(2, findings.Length);
+                Assert.All(findings, finding => Assert.Equal("error", finding.Severity));
+                Assert.Contains(findings, f => f.Code == "body.length" && f.Message == "'note' must be 1 to 4000 characters."
                     && f.Location.StartsWith("records/goal-status/", StringComparison.Ordinal) && f.Location.EndsWith("#body.note", StringComparison.Ordinal));
-                Assert.Contains(problem.Findings, f => f.Code == "portability.absolute-path" && f.Message.StartsWith("Machine-specific absolute path.", StringComparison.Ordinal)
+                Assert.Contains(findings, f => f.Code == "portability.absolute-path" && f.Message.StartsWith("Machine-specific absolute path.", StringComparison.Ordinal)
                     && f.Location.StartsWith("records/goal-status/", StringComparison.Ordinal));
             }
         }

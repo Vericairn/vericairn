@@ -392,7 +392,7 @@ public sealed partial class EstateService
         if (checkpoint is null)
         {
             WriteOutcome alone = StoreAuthoredLocked(record, current);
-            return checkpointProblem is null || alone.Written is null ? alone : alone with { Checkpoint = new TriggeredCheckpoint(trigger, null, CheckpointSkip(checkpointProblem)) };
+            return checkpointProblem is null ? alone : WithSkippedCheckpoint(alone, trigger, checkpointProblem.Message, checkpointProblem);
         }
 
         (IReadOnlyList<RecordWritten> written, Problem? problem) = StoreTogetherUnderLock([record, checkpoint.Record],
@@ -401,13 +401,22 @@ public sealed partial class EstateService
         {
             RemoveObjects(checkpoint);
             WriteOutcome alone = StoreAuthoredLocked(record, current);
-            return alone.Written is null ? alone : alone with { Checkpoint = new TriggeredCheckpoint(trigger, null, "The history checkpoint was refused, so the record was written alone: " + Describe(problem)) };
+            return WithSkippedCheckpoint(alone, trigger, "The history checkpoint was refused, so the record was written alone: "
+                + (problem?.Message ?? "no reason was given."), problem);
         }
 
         // The record was stored; a checkpoint stopped after it is the checkpoint's failure alone, reported with it and never as the record's.
         RecordWritten? stored = written.Count > 1 ? written[1] : null;
-        if (stored is null) RemoveObjects(checkpoint);
-        return new WriteOutcome(written[0], stored is null ? null : problem) { Checkpoint = new TriggeredCheckpoint(trigger, stored, stored is null ? "The history checkpoint was not stored: " + Describe(problem) : null) };
+        if (stored is null)
+        {
+            RemoveObjects(checkpoint);
+            return WriteOutcome.Success(written[0]) with
+            {
+                Checkpoint = SkippedCheckpoint(trigger, "The history checkpoint was not stored: " + (problem?.Message ?? "no reason was given."), problem),
+            };
+        }
+
+        return new WriteOutcome(written[0], problem) { Checkpoint = new TriggeredCheckpoint(trigger, stored, null) };
     }
 
     /// <summary>
@@ -501,11 +510,13 @@ public sealed partial class EstateService
         if (UndoStoredClosing(closing.Record, record))
         {
             RemoveObjects(closing);
-            return Refuse($"The {Act(closes.Kind)} was not written: {reason} Its closing, stored just before it in the same batch, was removed again, so nothing was written: write the {Act(closes.Kind)} again.");
+            return WriteOutcome.Fail(new Problem("refused",
+                $"The {Act(closes.Kind)} was not written: {reason} Its closing, stored just before it in the same batch, was removed again, so nothing was written: write the {Act(closes.Kind)} again.",
+                problem?.Findings ?? []));
         }
 
         return new WriteOutcome(null, new Problem(ClosingStoredCode,
-            $"The {Act(closes.Kind)} was not written: {reason} Closing {written[0].Id}, stored just before it in the same batch, was kept and closes {closes.Kind} {closes.Id} all the same, warned as history.closing-unfollowed until an act follows it. Writing the {Act(closes.Kind)} again as {record.Envelope.By} uses the stored closing: the {Act(closes.Kind)} is written after it, alone, with no new closing. Until then this machine reports the batch as a reconcile task (batch.incomplete).", []))
+            $"The {Act(closes.Kind)} was not written: {reason} Closing {written[0].Id}, stored just before it in the same batch, was kept and closes {closes.Kind} {closes.Id} all the same, warned as history.closing-unfollowed until an act follows it. Writing the {Act(closes.Kind)} again as {record.Envelope.By} uses the stored closing: the {Act(closes.Kind)} is written after it, alone, with no new closing. Until then this machine reports the batch as a reconcile task (batch.incomplete).", problem?.Findings ?? []))
         { Checkpoint = checkpoint };
     }
 
@@ -740,7 +751,7 @@ public sealed partial class EstateService
         if (checkpoint is null)
         {
             WriteOutcome outcome = StoreAuthoredLocked(record, current);
-            return checkpointProblem is null || outcome.Written is null ? outcome : outcome with { Checkpoint = new TriggeredCheckpoint("manual", null, CheckpointSkip(checkpointProblem)) };
+            return checkpointProblem is null ? outcome : WithSkippedCheckpoint(outcome, "manual", checkpointProblem.Message, checkpointProblem);
         }
 
         (IReadOnlyList<RecordWritten> written, Problem? problem) = StoreTogetherUnderLock([checkpoint.Record, record],
@@ -813,12 +824,13 @@ public sealed partial class EstateService
         return UnderWriteLock(() =>
         {
             (PreparedCheckpoint? checkpoint, Problem? checkpointProblem) = CheckpointLocked(LoadWith([]), trigger, by);
-            if (checkpoint is null) return new TriggeredCheckpoint(trigger, null, CheckpointSkip(checkpointProblem) ?? "No history checkpoint was asked.");
+            if (checkpoint is null)
+                return SkippedCheckpoint(trigger, checkpointProblem?.Message ?? "No history checkpoint was asked.", checkpointProblem);
             (IReadOnlyList<RecordWritten> written, Problem? problem) = StoreTogetherUnderLock([checkpoint.Record], $"Write the history checkpoint with trigger {trigger}.", null, null, null);
             if (written.Count == 1) return new TriggeredCheckpoint(trigger, written[0], null);
             RemoveObjects(checkpoint);
-            return new TriggeredCheckpoint(trigger, null, "The history checkpoint was not written: " + Describe(problem));
-        }, problem => new TriggeredCheckpoint(trigger, null, problem.Message));
+            return SkippedCheckpoint(trigger, "The history checkpoint was not written: " + (problem?.Message ?? "no reason was given."), problem);
+        }, problem => SkippedCheckpoint(trigger, problem.Message, problem));
     }
 
     /// <summary>
@@ -871,9 +883,17 @@ public sealed partial class EstateService
     private static string Describe(Problem? problem) => problem is null ? "no reason was given."
         : problem.Findings.Count == 0 ? problem.Message : problem.Message + " " + string.Join(" ", problem.Findings.Where(f => f.Severity == "error").Select(f => $"{f.Code}: {f.Message}"));
 
-    private static string? CheckpointSkip(Problem? problem) => problem is { Findings.Count: > 0 }
-        ? $"{problem.Message} ({problem.Code}) {string.Join(" ", problem.Findings.Select(f => $"{f.Severity} {f.Code} at {f.Location}: {f.Message}"))}"
-        : problem?.Message;
+    private static TriggeredCheckpoint SkippedCheckpoint(string trigger, string message, Problem? problem) =>
+        new(trigger, null, message) { Problem = problem is { Findings.Count: > 0 } ? problem : null };
+
+    private static WriteOutcome WithSkippedCheckpoint(WriteOutcome outcome, string trigger, string message, Problem? problem) =>
+        outcome.Written is not null ? outcome with { Checkpoint = SkippedCheckpoint(trigger, message, problem) }
+        : outcome with { Problem = IncludeFindings(outcome.Problem, problem) };
+
+    private static Problem? IncludeFindings(Problem? refusal, Problem? earlier) =>
+        earlier is not { Findings.Count: > 0 } ? refusal
+        : refusal is null ? earlier
+        : refusal with { Findings = [.. refusal.Findings.Concat(earlier.Findings).Distinct()] };
 
     /// <summary>
     /// The machine's memory at check time (design/signed-history.md § 7): warns history.rolled-back when the main line no longer holds the

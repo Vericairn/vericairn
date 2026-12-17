@@ -168,7 +168,7 @@ public sealed class SettledSubjectTests
 
     private static void AssertSubject(TestEstate estate, RecordEnvelope record, RecordEnvelope latest, RecordEnvelope? settlement)
     {
-        EstateModel model = estate.Load();
+        EstateModel model = record.Type == "operator-request" ? estate.LoadWithVerifiedCuts() : estate.Load();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
         Finding finding = Assert.Single(model.Findings, f => f.Location == record.ExpectedPath && f.Code.StartsWith("record.subject-", StringComparison.Ordinal));
         if (settlement is null)

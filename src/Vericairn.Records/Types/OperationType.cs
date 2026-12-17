@@ -185,7 +185,8 @@ public sealed class OperationType : IRecordType
                 && context.ProposedRecords?.Contains(context.Record.Reference) != true;
             foreach ((string code, string message) in AgentRuns.StartRefusals(context.Model, goal, assignment, cap.Element, context.Record, historicalDispatch))
             {
-                context.Error(code, message);
+                if (code == StandingAgents.HistoricalCutUnavailableCode) context.Warning(code, message);
+                else context.Error(code, message);
             }
 
             // A run launched under the sponsor's custody exception names one that covered the goal's revision when its intent was

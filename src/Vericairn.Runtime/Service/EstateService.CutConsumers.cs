@@ -27,6 +27,14 @@ public sealed partial class EstateService
             || !OutwardExposure.IsStop(target) && !ExposedForJudgment(origins, target);
     }
 
+    // The writer has already observed the exact rendering on the signing device. It checks it again before
+    // publication and retains it by exact record reference in the write receipt.
+    private bool ProposedCutCounts(EstateModel model, RecordEnvelope judgment, RecordEnvelope? subject) =>
+        Vericairn.Records.Estate.OperatorRequests.IsClosure(judgment) && subject is { Type: "operator-request" }
+        && EstateModel.BodyString(judgment, CutRendering.Field) is string hash
+            ? judgment.Subject == subject.Reference && renderedCuts.TryGetValue(judgment, out RenderedCut? reviewed) && reviewed.Hash == hash
+            : RecordedCutCounts(model, judgment, subject);
+
     private static bool ExposedForJudgment(ExposureOrigins origins, RecordEnvelope record) => RunExposure.OutsideOriginal(record)
         || origins.Of(record).Any(origin => origin.Reads && (origin.Run is not null
             || origin.Source.StartsWith("unlaunched session ", StringComparison.Ordinal)));

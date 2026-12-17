@@ -115,6 +115,13 @@ public sealed class EstateModel
     // judgment has no machine-local evidence and can still inspect the historical record and its signature.
     internal Func<RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
+    // Preserve exact file errors and the diagnostics of excluded outcomes when preparing a person's close.
+    internal IReadOnlyDictionary<RecordReference, Finding[]> ClosureFileErrors { get; init; } = new Dictionary<RecordReference, Finding[]>();
+
+    internal HashSet<Finding> ExcludedClosureFindings { get; init; } = new(ReferenceEqualityComparer.Instance);
+
+    internal bool HasCloseBlockingErrors => Findings.Any(finding => finding.Severity == Severity.Error && !ExcludedClosureFindings.Contains(finding));
+
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>

@@ -319,6 +319,32 @@ public class HistoryTriggerTests
     }
 
     [Fact]
+    public void AReleaseCheckpointRefusalCarriesTheOriginalJournalFindings()
+    {
+        using var f = new Fixture();
+        RecordEnvelope product = f.Records.Add("product", ReleaseLineFixture.ProductBody());
+        var provider = new FakeReleaseProvider();
+        f.Api.Providers = new ProviderRegistry();
+        f.Api.Providers.Register(provider);
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", provider.HeadSha);
+        string directory = Directory.CreateDirectory(BatchJournal.Directory(f.Api.Session)).FullName;
+        string journal = Ulid.NewUlid().Value;
+        f.Api.BeforeSigningRecord = () => File.WriteAllText(Path.Combine(directory, journal + ".json"), "{");
+
+        ReleaseResponse refused = f.Api.ReleaseSubmit(new(product.Id, "1.2.0", "Example/widget", f.Records.Estate.OperatorId,
+            Provider: provider.Provider, Commit: provider.HeadSha, Expected: product.ComputedHash) { ClientBuild = EstateService.Version });
+
+        Assert.False(refused.Ok);
+        Assert.Null(refused.Checkpoint!.Written);
+        Assert.Empty(provider.Dispatches);
+        Assert.Single(Checkpoints(f));
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "history.checkpoint");
+        FindingDto warning = Assert.Single(refused.Problem.Findings, finding => finding.Code == "batch.unreadable");
+        Assert.Equal(("warning", "batch-journal:" + journal), (warning.Severity, warning.Location));
+        Assert.StartsWith("The journal contains malformed or truncated JSON.", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnUpgradeWritesOneCheckpointInTheSameBatchAsItsMigration()
     {
         using var f = new Fixture();

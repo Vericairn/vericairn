@@ -71,7 +71,11 @@ public sealed class OperatorRequestTests
     public void CompleteSignedRequestsAndTheirCompanionsStayInFormatThree()
     {
         using PolicyFixture f = RecordedFixture();
-        EstateModel model = f.Estate.Load();
+        EstateModel portable = f.Estate.Load();
+        Assert.Equal(2, OperatorRequests.Open(portable).Count);
+        Assert.Equal(2, portable.Findings.Count(finding => finding.Code == "operator-request.cut-unavailable"));
+
+        EstateModel model = f.Estate.LoadWithVerifiedCuts();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
         Assert.Empty(OperatorRequests.Open(model));
         Assert.Equal("open", Asks.State(model, Assert.Single(model.Current("ask"))).State);
@@ -105,7 +109,7 @@ public sealed class OperatorRequestTests
         Assert.Equal(5, actions["items"]!.AsArray().Count);
         Assert.DoesNotContain("Recommended action 4", OperatorActions.RenderText(actions), StringComparison.Ordinal);
         f.Add("operator-request-close", new JsonObject { ["outcome"] = "dismissed", ["reason"] = "No longer needed." }, subject: revised.Reference);
-        model = f.Estate.Load();
+        model = f.Estate.LoadWithVerifiedCuts();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
         Assert.Contains("Recommended action 4", OperatorRequests.RenderText(model), StringComparison.Ordinal);
         Assert.Equal(4, OperatorRequests.Open(model).Count);
@@ -163,7 +167,8 @@ public sealed class OperatorRequestTests
         f.Add("operator-request-close", close, builder: agent, subject: request.Reference, sign: change != "unsigned");
         if (change == "duplicate") f.Add("operator-request-close", close, subject: request.Reference);
         if (change == "revision-after-close") f.Add("operator-request", draft, builder: true, subject: work.Reference, supersedes: request.Id);
-        Assert.Contains(f.Estate.Load().Findings, finding => finding.Code == code);
+        EstateModel judged = change == "revision-after-close" ? f.Estate.LoadWithVerifiedCuts() : f.Estate.Load();
+        Assert.Contains(judged.Findings, finding => finding.Code == code);
     }
 
     [Theory]
@@ -204,7 +209,7 @@ public sealed class OperatorRequestTests
             At: fixture.Estate.Clock.AddSeconds(1), Format: 3);
         AuthoredRecord close = RecordAuthor.Create(draft, fixture.OperatorSigner);
         EstateModel proposed = Judge(close);
-        Assert.False(proposed.Findings.HasErrors, string.Join('\n', proposed.Findings));
+        Assert.False(proposed.HasCloseBlockingErrors, string.Join('\n', proposed.Findings));
         Assert.Contains(proposed.Findings, finding => finding.Code == code && finding.Location == retained.ExpectedPath);
 
         RecordAuthor.Write(fixture.Estate.Root, close);
@@ -268,7 +273,7 @@ public sealed class OperatorRequestTests
 
         dismissal.Remove("operatorWords");
         RecordEnvelope authorized = f.Add("operator-request-close", dismissal, subject: request.Reference);
-        model = f.Estate.Load();
+        model = f.Estate.LoadWithVerifiedCuts();
         Assert.Equal(authorized.Id, Assert.Single(OperatorRequests.Closures(model, request)).Id);
         Assert.Empty(OperatorRequests.Open(model));
     }

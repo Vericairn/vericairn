@@ -28,7 +28,8 @@ internal static class RunConsole
         });
 
         RunRow? row = null;
-        RunStopResponse? stopped;
+        Problem? problem = null;
+        bool polled = false;
         try
         {
             int unobserved = 0;
@@ -46,6 +47,7 @@ internal static class RunConsole
 
                 unobserved = row.Observed ? 0 : unobserved + 1;
             }
+            polled = true;
         }
         finally
         {
@@ -56,22 +58,24 @@ internal static class RunConsole
                 following = false;
                 pending = stopping;
             }
-            stopped = pending?.GetAwaiter().GetResult();
-        }
-
-        Problem? problem = stopped?.Problem;
-        missingRowProblem = row is null ? problem : null;
-        if (row is not null && problem is not null)
-        {
-            if (row.SettlementProblem is { } retained)
+            try { problem = pending?.GetAwaiter().GetResult().Problem; }
+            catch (Exception exception) when (!polled)
             {
-                FindingDto[] additional = retained.Findings.Except(problem.Findings).ToArray();
-                problem = problem with { Findings = [.. problem.Findings, .. additional] };
+                // The poll already failed. Keep its error and any structured refusal from the stop request.
+                problem = (exception as IProblemRefusal)?.Problem;
             }
-            row = row with { SettlementProblem = problem };
+            finally
+            {
+                if (row?.SettlementProblem is { } retained)
+                    problem = problem is null ? retained
+                        : problem with { Findings = [.. problem.Findings, .. retained.Findings.Except(problem.Findings)] };
+                if (!polled || pending is { IsCompletedSuccessfully: false })
+                    context.PreserveFollowedRunProblem(problem);
+            }
         }
 
-        return row;
+        missingRowProblem = row is null ? problem : null;
+        return row is null ? null : row with { SettlementProblem = problem };
     }
 
     /// <summary>Prints a followed run as it ended, or as it was last observed.</summary>

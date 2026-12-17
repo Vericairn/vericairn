@@ -511,7 +511,8 @@ internal sealed class GoalOperations(CommandContext context)
                 WriteOutcome outcome = api.GoalPause(row.Id, new GoalActionRequest(by, note) { StopRuns = stopRuns });
                 if (json)
                 {
-                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem }, ProtocolJson.Options)!.AsObject();
+                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message }, ProtocolJson.Options)!.AsObject();
+                    if (outcome.Problem is { Findings.Count: > 0 } refusal) receipt["findings"] = JsonSerializer.SerializeToNode(refusal.Findings, ProtocolJson.Options);
                     if (outcome.RunStops is { } stops) receipt["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                     paused.Add(receipt);
                 }
