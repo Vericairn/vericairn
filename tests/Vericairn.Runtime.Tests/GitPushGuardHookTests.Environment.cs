@@ -123,7 +123,7 @@ public sealed partial class GitPushGuardHookTests
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
         bool windows = OperatingSystem.IsWindows();
         bool native = interpreter == "native";
-        if (windows) WriteWindowsPathControls(probe);
+        if (windows) WriteWindowsPathControls(probe, emptyConversion);
         string nativePath = windows ? hook + ".exe" : hook;
         string observer = Path.Combine(probe.Root, windows ? "observe entry.exe" : "observe entry");
         NativeSavedHookProbe.Write(observer);
@@ -516,26 +516,46 @@ public sealed partial class GitPushGuardHookTests
         }
     }
 
-    private static void WriteWindowsPathControls(RepositoryProgramProbe probe)
+    private static void WriteWindowsPathControls(RepositoryProgramProbe probe, bool emptyConversion)
     {
-        // Ask Git's bundled MSYS runtime how it maps each inert Win32 path. A mount
-        // can supply the POSIX prefix, so a drive-letter regex does not establish parity.
+        // Git for Windows mounts /tmp as usertemp. The runtime's GetTempPathW
+        // call prefers TMP over TEMP, so start cygpath with the same fixture
+        // paths as Git before using its result to judge the shell's first entry.
         string converter = Path.Combine(Path.GetDirectoryName(SavedHookShell(probe))!, "cygpath.exe");
+        var nativePaths = WindowsFixturePaths.Select(name => (Name: name,
+            Path: Directory.CreateDirectory(Path.Combine(probe.Root, "vericairn-startup-" + name)).FullName)).ToArray();
         var controls = new List<string>();
-        foreach (string name in WindowsFixturePaths)
+        foreach ((string name, string native) in nativePaths)
         {
-            string native = Directory.CreateDirectory(Path.Combine(probe.Root, "vericairn-startup-" + name)).FullName;
-            ProcessStartInfo start = PipeProbeStart(probe, converter, opaqueMarker: false);
-            foreach (string argument in new[] { "-u", "--", native }) start.ArgumentList.Add(argument);
-            ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
-            TestContext.Current.TestOutputHelper?.WriteLine($"MSYS path control {name}: {PipeProbeFailure(result)}");
-            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
-            string msys = result.StandardOutput.TrimEnd('\r', '\n');
+            string msys = ConvertFixturePath(name, "-u", native);
             Assert.True(msys.StartsWith('/') && !msys.Contains('\r') && !msys.Contains('\n') && !msys.Contains('\t'),
                 $"The MSYS control did not produce a single POSIX path for {name}.");
+            if (name == "TMP")
+            {
+                string roundTrip = ConvertFixturePath(name, "-w", msys);
+                bool matchesFixture = string.Equals(Path.TrimEndingDirectorySeparator(roundTrip), native,
+                    StringComparison.OrdinalIgnoreCase);
+                bool usesUserTempMount = string.Equals(msys, "/tmp", StringComparison.Ordinal);
+                TestContext.Current.TestOutputHelper?.WriteLine(
+                    $"MSYS TMP control: POSIX bytes={Encoding.UTF8.GetByteCount(msys)}, "
+                    + $"matches /tmp={usesUserTempMount}, maps to fixture={matchesFixture}.");
+                Assert.True(matchesFixture, "The MSYS TMP control did not resolve to the seeded Win32 directory.");
+            }
             controls.Add($"{name}\t{native}\t{msys}\n");
         }
         File.WriteAllText(Path.Combine(probe.Repository, WindowsPathControls), string.Concat(controls));
+
+        string ConvertFixturePath(string name, string option, string path)
+        {
+            ProcessStartInfo start = PipeProbeStart(probe, converter, opaqueMarker: false);
+            foreach (var fixture in nativePaths) start.Environment[fixture.Name] = fixture.Path;
+            if (emptyConversion) start.Environment[Conversion] = "";
+            foreach (string argument in new[] { option, "--", path }) start.ArgumentList.Add(argument);
+            ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+            TestContext.Current.TestOutputHelper?.WriteLine($"MSYS path control {name} {option}: {PipeProbeFailure(result)}");
+            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
+            return result.StandardOutput.TrimEnd('\r', '\n');
+        }
     }
 
     private static void SeedWindowsStartupEntries(RepositoryProgramProbe probe, ProcessStartInfo start)

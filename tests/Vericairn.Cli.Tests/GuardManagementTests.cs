@@ -133,6 +133,11 @@ public sealed partial class GuardManagementTests
         Assert.Contains("quoted argument after about 8,186 bytes with MSYS=glob or MSYS unset", help, StringComparison.Ordinal);
         Assert.Contains("bracket pattern matching a file with MSYS=glob or MSYS unset", help, StringComparison.Ordinal);
         Assert.Contains("embedded double quotes with doubled trailing backslashes with MSYS=noglob", help, StringComparison.Ordinal);
+        Assert.Contains("These five cases pass the argument check.", help, StringComparison.Ordinal);
+        Assert.Contains("With MSYS=glob or MSYS unset, a bracket pattern matching two or more files expands into extra arguments.",
+            help, StringComparison.Ordinal);
+        Assert.Contains("The guard refuses without running the kept hook. Rename the remote or set MSYS=noglob and retry.",
+            help, StringComparison.Ordinal);
         Assert.Contains("the clone's hooks directory and the current temporary root", help, StringComparison.Ordinal);
         Assert.Contains("a different temporary root when that root is used again", help, StringComparison.Ordinal);
     }

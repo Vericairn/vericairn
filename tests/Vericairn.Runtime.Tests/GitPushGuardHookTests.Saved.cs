@@ -189,7 +189,7 @@ public sealed partial class GitPushGuardHookTests
             [.. GitPushGuardHooks.WindowsSavedScriptHeader("_=captured underscore fixture", hook, remote, address), .. refs]);
         Executable(hook, "#!/bin/" + interpreter + "\n"
             + "[ \"${_-}\" = 'captured underscore fixture' ] || exit 53\n"
-            + "[ \"${REPLY-}\" = 'original reply fixture' ] || exit 51\n" + ObserveShellArguments
+            + "[ \"${REPLY-}\" = 'original reply fixture' ] || exit 51\n" + NativeSavedHookProbe.ObserveShellArguments
             + "/bin/cat > observed-refs\n");
         var start = new ProcessStartInfo("/bin/bash")
         {
@@ -206,7 +206,7 @@ public sealed partial class GitPushGuardHookTests
         ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout,
             cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, NativeSavedHookProbe.DescribeHookResult(result));
-        Assert.True(arguments.SequenceEqual(File.ReadAllBytes(Path.Combine(probe.Repository, ArgumentObservation))),
+        Assert.True(arguments.SequenceEqual(File.ReadAllBytes(Path.Combine(probe.Repository, NativeSavedHookProbe.ArgumentObservation))),
             "The dispatcher changed an inert argument.");
         Assert.True(refs.SequenceEqual(File.ReadAllBytes(reference)), "The dispatcher changed the binary ref fixture.");
     }

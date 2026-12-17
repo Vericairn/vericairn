@@ -6,15 +6,23 @@ using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Runtime.Providers;
 using Vericairn.TestSupport;
+using static Vericairn.TestSupport.NativeSavedHookProbe;
 
 namespace Vericairn.Runtime.Tests;
 
 public sealed partial class GitPushGuardHookTests
 {
-    private const string ObserveArguments = "VERICAIRN_TEST_OBSERVE_ARGUMENTS";
-    private const string ArgumentObservation = ".fixture-hook-arguments";
     private const string LauncherArgumentObservation = ".fixture-launcher-arguments";
-    private const string ObserveShellArguments = "printf '%s\\000' \"$@\" > .fixture-hook-arguments\n";
+
+    [Fact]
+    public void WindowsArgumentExpansionFrameRefusesBeforeCaptureCompletes()
+    {
+        using var frame = new MemoryStream("fixture=marker\0\0windows-argument-expansion\0"u8.ToArray());
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
+            GitPushGuardInput.Read(frame, TestContext.Current.CancellationToken));
+        Assert.Equal("guard.unavailable", refused.Code);
+        Assert.Contains("Rename the remote or set MSYS=noglob", refused.Message, StringComparison.Ordinal);
+    }
 
     public static TheoryData<string, string, string> WindowsArgumentCases()
     {
@@ -109,51 +117,6 @@ public sealed partial class GitPushGuardHookTests
         }
     }
 
-    [Theory]
-    [InlineData("glob")]
-    [InlineData("default")]
-    public void WindowsMultipleBracketMatchesAtShellEntryDoNotRunTheKeptHook(string glob)
-    {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "This fixture exercises Git for Windows and MSYS argument boundaries.");
-        string[] arguments = ["fixture-match[abc]", "https://example.invalid/a.git"];
-        string[] matches = ["fixture-matcha", "fixture-matchb", "fixture-matchc"];
-        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
-        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
-        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
-        string observer = Path.Combine(probe.Repository, ArgumentObservation);
-        string captured = Path.Combine(probe.Repository, LauncherArgumentObservation);
-        foreach (string match in matches) File.WriteAllText(Path.Combine(probe.Repository, match), "");
-        NativeSavedHookProbe.ConfigureHooksPath(probe, clone.Hooks);
-
-        NativeSavedHookProbe.Write(hook + ".exe");
-        ProcessResult direct = InvokeWindowsArgumentHook(probe, glob, arguments);
-        byte[][]? directBytes = ReadArguments(observer);
-
-        File.Move(hook + ".exe", Path.Combine(probe.Root, "observer.exe"));
-        Executable(hook, "#!/bin/sh\n" + ObserveShellArguments);
-        ProcessResult entry = InvokeWindowsArgumentHook(probe, glob, arguments);
-        byte[][]? entryBytes = ReadArguments(observer);
-
-        File.Delete(hook);
-        File.Move(Path.Combine(probe.Root, "observer.exe"), hook + ".exe");
-        InstallPipeProbe(probe, clone);
-        ProcessResult chained = InvokeWindowsArgumentHook(probe, glob, arguments);
-        byte[][]? launcherBytes = ReadArguments(captured);
-        byte[][]? keptBytes = ReadArguments(observer);
-        byte[][] expected = arguments.Select(Encoding.UTF8.GetBytes).ToArray();
-        byte[][] expanded = matches.Append(arguments[1]).Select(Encoding.UTF8.GetBytes).ToArray();
-        string directReport = DescribeArguments("direct native", directBytes, expected, direct);
-        string entryReport = DescribeArguments("Git to shim shell", entryBytes, expanded, entry);
-        string launcherReport = DescribeArguments("shim shell to launcher", launcherBytes, entryBytes, chained);
-        string keptReport = DescribeArguments("launcher to kept native", keptBytes, launcherBytes);
-        string report = string.Join("\n", directReport, entryReport, launcherReport, keptReport);
-        TestContext.Current.TestOutputHelper?.WriteLine(report);
-
-        Assert.True(direct is { Outcome: ProcessOutcome.Exited, ExitCode: 0 } && SameArguments(directBytes, expected), directReport);
-        Assert.True(entry is { Outcome: ProcessOutcome.Exited, ExitCode: 0 } && SameArguments(entryBytes, expanded), entryReport);
-        Assert.True(chained is { Outcome: ProcessOutcome.Exited, ExitCode: 1 } && launcherBytes is null && keptBytes is null, report);
-    }
-
     private static ProcessResult InvokeWindowsArgumentHook(RepositoryProgramProbe probe, string glob, string[] arguments)
     {
         ProcessStartInfo start = PipeProbeStart(probe, "git", opaqueMarker: false);
@@ -164,26 +127,6 @@ public sealed partial class GitPushGuardHookTests
             start.ArgumentList.Add(argument);
         return BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
     }
-
-    private static byte[][]? ReadArguments(string observation)
-    {
-        if (!File.Exists(observation)) return null;
-        byte[] bytes = File.ReadAllBytes(observation);
-        File.Delete(observation);
-        var arguments = new List<byte[]>();
-        int start = 0;
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            if (bytes[i] != 0) continue;
-            arguments.Add(bytes[start..i]);
-            start = i + 1;
-        }
-        return start == bytes.Length ? arguments.ToArray() : null;
-    }
-
-    private static bool SameArguments(byte[][]? observed, byte[][]? reference) =>
-        observed is not null && reference is not null && observed.Length == reference.Length
-        && observed.Zip(reference).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second));
 
     private static string DescribeArguments(string name, byte[][]? observed, byte[][]? reference = null,
         ProcessResult? result = null)

@@ -715,6 +715,16 @@ public class ContinuousIntegrationTests
         Assert.Contains("runner.os == 'Linux' && matrix.share == 1", step, StringComparison.Ordinal);
         Assert.Contains("git-2.98.0.rc2.tar.xz", step, StringComparison.Ordinal);
         Assert.Contains("sha256sum --check --strict", step, StringComparison.Ordinal);
+        Assert.Matches(@"rust_archive=rust-\d+\.\d+\.\d+-x86_64-unknown-linux-gnu\.tar\.xz\n", step);
+        Assert.Matches(@"rust_sha512=[0-9a-f]{128}\n", step);
+        int rustVerified = step.IndexOf("\"$rust_sha512\" \"$fixture/$rust_archive\" | sha512sum --check --strict", StringComparison.Ordinal);
+        int rustExtracted = step.IndexOf("tar -xJf \"$fixture/$rust_archive\"", StringComparison.Ordinal);
+        int rustInstalled = step.IndexOf("bash \"$fixture/rust-source/install.sh\" --prefix=\"$fixture/rust\"", StringComparison.Ordinal);
+        int build = step.IndexOf("env -i PATH=\"$fixture/rust/bin:/usr/bin:/bin\"", StringComparison.Ordinal);
+        Assert.True(rustVerified >= 0 && rustVerified < rustExtracted && rustExtracted < rustInstalled && rustInstalled < build,
+            "The pinned Rust archive must be verified before it supplies the isolated Git build path.");
+        Assert.Contains("--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo", step, StringComparison.Ordinal);
+        Assert.Contains("CARGO_NET_OFFLINE=true", step, StringComparison.Ordinal);
         Assert.Contains("env -i PATH=\"$fixture/install/bin:$PATH\"", step, StringComparison.Ordinal);
         Assert.DoesNotContain("GITHUB_PATH", step, StringComparison.Ordinal);
         Assert.Contains("python3 .github/scripts/run-tests.py --git-pre-push-events", step, StringComparison.Ordinal);

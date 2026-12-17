@@ -143,7 +143,7 @@ public sealed partial class GitPushGuardHookTests
         if (Environment.GetEnvironmentVariable(ObserveCapture) == "fixture"
             && kept.Native is GitPushGuardInput.WindowsInput captured)
             ObserveWindowsCapture(root, captured);
-        if (Environment.GetEnvironmentVariable(ObserveArguments) == "fixture"
+        if (Environment.GetEnvironmentVariable(NativeSavedHookProbe.ObserveArguments) == "fixture"
             && kept.Native is GitPushGuardInput.WindowsInput arguments)
             File.WriteAllBytes(Path.Combine(repository, LauncherArgumentObservation),
                 Encoding.UTF8.GetBytes(arguments.RemoteName + "\0" + kept.RemoteAddress + "\0"));

@@ -14,7 +14,7 @@ namespace Vericairn.Adapters.Git;
 /// <summary>The versioned pre-push shim Git runs, including in Git for Windows.</summary>
 internal static class GitPushGuardShim
 {
-    internal const int Contract = 4;
+    internal const int Contract = 5;
     internal const string RunKept = "--run-saved-hook";
     internal const string Hook = "pre-push";
     internal const string HookWithExecutableSuffix = "pre-push.exe";
@@ -22,6 +22,7 @@ internal static class GitPushGuardShim
     private const string ContractPrefix = "#!/bin/sh\n# vericairn push guard contract ";
     private const string Contract2 = ContractPrefix + "2\n# ";
     private const string Contract3 = ContractPrefix + "3\n# ";
+    private const string Contract4 = ContractPrefix + "4\n# ";
     private const string WindowsConversion = "MSYS2_ARG_CONV_EXCL='*' ";
     private const string LegacyConversion = "export MSYS2_ARG_CONV_EXCL='*'\n";
     private static readonly string Header = FormattableString.Invariant($"{ContractPrefix}{Contract}\n# ");
@@ -86,7 +87,7 @@ internal static class GitPushGuardShim
         string launcher = string.Join(" ", binding.Command.Select(QuotePath));
         string mode = binding.Estate is null ? " --workspace" : $" --estate {QuotePath(binding.Estate)} --repository {Quote(binding.Repository!)}";
         bool prior = version == 2;
-        string header = version switch { 2 => Contract2, 3 => Contract3, _ => Header };
+        string header = version switch { 2 => Contract2, 3 => Contract3, 4 => Contract4, _ => Header };
         string invocation = $"{launcher} changes guard{mode} -- \"$@\"";
         string script = header + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(binding)) + "\n";
         string checks = (prior && (OperatingSystem.IsWindows() || legacyUnixLauncherEnvironment) ? LegacyConversion : string.Empty)
@@ -100,7 +101,7 @@ internal static class GitPushGuardShim
                 + "    exit 1\nfi\n";
         }
 
-        if (version == Contract && binding.SavedHookIdentity is not null)
+        if (version >= 4 && binding.SavedHookIdentity is not null)
         {
             // Capture with the first command. The only reader of this anonymous pipe is the
             // guard. On Windows, env is an MSYS process, so its snapshot includes empty entries
@@ -112,8 +113,13 @@ internal static class GitPushGuardShim
                 ? "shim=$(/usr/bin/cygpath -am -- \"$0\") || exit 1\n"
                     + "shell=$(/usr/bin/cygpath -am -- /bin/sh.exe) || exit 1\n"
                 : "shim=$0\nshell=\n";
+            // MSYS globbing can split one Git argument into several before the first command.
+            // Send only a refusal marker in that case, never a partial argument or ref frame.
+            string arity = OperatingSystem.IsWindows() && version >= 5
+                ? $"if [ \"$#\" -gt 2 ]; then printf '%s\\000' '{GitPushGuardInput.WindowsArgumentExpansion}'; exit 1; fi\n"
+                : string.Empty;
             return Encoding.UTF8.GetBytes(script + "{\n( exec /usr/bin/env -0 ) && printf '\\000' || exit 1\n" + checks
-                + "[ \"$#\" -eq 2 ] || exit 1\n" + paths
+                + arity + "[ \"$#\" -eq 2 ] || exit 1\n" + paths
                 + "printf '%s\\000' \"$shim\" \"$shell\" \"$1\" \"$2\" && /bin/cat && printf '\\000'\n"
                 + "} | (\n"
                 + $"    ( {launcherConversion}exec {launcher} changes guard{mode} {RunKept} )\n"
@@ -158,8 +164,9 @@ internal static class GitPushGuardShim
     {
         string text = Encoding.UTF8.GetString(bytes);
         string header = text.StartsWith(Contract2, StringComparison.Ordinal) ? Contract2
-            : text.StartsWith(Contract3, StringComparison.Ordinal) ? Contract3 : Header;
-        int version = header == Contract2 ? 2 : header == Contract3 ? 3 : Contract;
+            : text.StartsWith(Contract3, StringComparison.Ordinal) ? Contract3
+            : text.StartsWith(Contract4, StringComparison.Ordinal) ? Contract4 : Header;
+        int version = header == Contract2 ? 2 : header == Contract3 ? 3 : header == Contract4 ? 4 : Contract;
         if (!text.StartsWith(header, StringComparison.Ordinal)) return null;
         int end = text.IndexOf('\n', header.Length);
         if (end < 0) return null;

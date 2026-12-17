@@ -16,7 +16,10 @@
 > cut off a quoted argument after about 8,186 bytes with `MSYS=glob` or with
 > `MSYS` unset, expand a bracket pattern matching a file with `MSYS=glob`
 > or with `MSYS` unset, or change embedded double quotes with doubled
-> trailing backslashes with `MSYS=noglob`.
+> trailing backslashes with `MSYS=noglob`. These five cases pass the argument
+> check. With `MSYS=glob` or `MSYS` unset, a bracket pattern matching two or
+> more files expands into extra arguments. The guard refuses the push without
+> running the kept hook. Rename the remote or set `MSYS=noglob` and retry.
 >
 > On Unix the guard tries the temporary directory first, then the hooks
 > directory, for a protected executable snapshot. Each resolved ancestor

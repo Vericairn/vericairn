@@ -8,6 +8,10 @@ namespace Vericairn.TestSupport;
 
 internal static class NativeSavedHookProbe
 {
+    internal const string ObserveArguments = "VERICAIRN_TEST_OBSERVE_ARGUMENTS";
+    internal const string ArgumentObservation = ".fixture-hook-arguments";
+    internal const string ObserveShellArguments = "printf '%s\\000' \"$@\" > .fixture-hook-arguments\n";
+
     private const string Source = """
         #include <errno.h>
         #include <stdio.h>
@@ -326,6 +330,26 @@ internal static class NativeSavedHookProbe
     // Git for Windows can find an .exe at a relative path with forward slashes
     // but fails to spawn it (git-for-windows/git#6542). Point Git at the same
     // physical hooks directory with an absolute name.
+    internal static byte[][]? ReadArguments(string observation)
+    {
+        if (!File.Exists(observation)) return null;
+        byte[] bytes = File.ReadAllBytes(observation);
+        File.Delete(observation);
+        var arguments = new List<byte[]>();
+        int start = 0;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] != 0) continue;
+            arguments.Add(bytes[start..i]);
+            start = i + 1;
+        }
+        return start == bytes.Length ? arguments.ToArray() : null;
+    }
+
+    internal static bool SameArguments(byte[][]? observed, byte[][]? reference) =>
+        observed is not null && reference is not null && observed.Length == reference.Length
+        && observed.Zip(reference).All(pair => pair.First.AsSpan().SequenceEqual(pair.Second));
+
     internal static void ConfigureHooksPath(RepositoryProgramProbe probe, string hooks)
     {
         if (OperatingSystem.IsWindows()) probe.Git("config", "--local", "core.hooksPath", hooks.Replace('\\', '/'));

@@ -9,6 +9,8 @@ namespace Vericairn.Adapters.Git;
 /// <summary>The kept-hook environment, arguments, and ref bytes on the shim's private input pipe.</summary>
 internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPushGuardInput.NativeInput native, MemoryStream refs) : IDisposable
 {
+    internal const string WindowsArgumentExpansion = "windows-argument-expansion";
+    private static readonly byte[] WindowsArgumentExpansionBytes = Encoding.ASCII.GetBytes(WindowsArgumentExpansion);
     private const int MaxFieldBytes = 128 * 1024;
     private const int MaxEnvironmentBytes = 4 * 1024 * 1024;
     // Four UTF-8 bytes per character, plus the control fields, for the maximum accepted ref input.
@@ -55,6 +57,13 @@ internal sealed class GitPushGuardInput(string shim, string remoteAddress, GitPu
         }
 
         Span<byte> snapshot = buffer.GetBuffer().AsSpan(0, snapshotStart - data.Length);
+        if (data.SequenceEqual(WindowsArgumentExpansionBytes))
+        {
+            snapshot.Clear();
+            throw new GuardRefusedException("guard.unavailable",
+                "Git for Windows' shell supplied more than two pre-push arguments. Rename the remote or set MSYS=noglob, then retry the push.");
+        }
+
         string shim = Decode(Field(ref data, MaxFieldBytes), utf8);
         string shell = Decode(Field(ref data, MaxFieldBytes), utf8);
         ReadOnlySpan<byte> remote = Field(ref data, MaxFieldBytes);

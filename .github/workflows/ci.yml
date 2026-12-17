@@ -356,13 +356,24 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/vericairn-git-event.XXXXXX")
           cleanup() { rm -rf -- "$fixture"; }
           trap cleanup EXIT
-          mkdir "$fixture/source" "$fixture/home" "$fixture/tmp"
+          mkdir "$fixture/source" "$fixture/home" "$fixture/tmp" "$fixture/rust-source"
           archive=git-2.98.0.rc2.tar.xz
           # From kernel.org's signed git/testing/sha256sums.asc.
           curl --disable -fsSL --retry 3 -o "$fixture/$archive" "https://www.kernel.org/pub/software/scm/git/testing/$archive"
           printf '%s  %s\n' dd3a66ced921da1ee4aa09714efdd14749f2722dbc882b7327f185c2cf5a3360 "$fixture/$archive" | sha256sum --check --strict
           tar -xJf "$fixture/$archive" --strip-components=1 -C "$fixture/source"
+          # The release's default make builds libgitcore with Cargo. Install its toolchain
+          # privately from the Rust release archive, pinned by Gentoo's rust-bin Manifest.
+          # https://github.com/gentoo/gentoo/blob/a968ffb758d9e11494f43416fb4402547b5ffe39/dev-lang/rust-bin/Manifest#L478
+          rust_archive=rust-1.85.1-x86_64-unknown-linux-gnu.tar.xz
+          rust_sha512=00ccc4feda5043f44193ad151333b40bbed2ef80eefd18c5ba257d9752453002b7eea01ae62b328806b5c8164813099274aa9b7e2f60acfa7fe4f5704b5c884a
+          curl --disable -fsSL --retry 3 -o "$fixture/$rust_archive" "https://static.rust-lang.org/dist/2025-03-18/$rust_archive"
+          printf '%s  %s\n' "$rust_sha512" "$fixture/$rust_archive" | sha512sum --check --strict
+          tar -xJf "$fixture/$rust_archive" --strip-components=1 -C "$fixture/rust-source"
           env -i PATH=/usr/bin:/bin HOME="$fixture/home" TMPDIR="$fixture/tmp" LC_ALL=C \
+            bash "$fixture/rust-source/install.sh" --prefix="$fixture/rust" --disable-ldconfig \
+              --components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo
+          env -i PATH="$fixture/rust/bin:/usr/bin:/bin" HOME="$fixture/home" TMPDIR="$fixture/tmp" LC_ALL=C CARGO_NET_OFFLINE=true \
             make -s -j4 -C "$fixture/source" prefix="$fixture/install" NO_CURL=1 NO_OPENSSL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_PERL=1 NO_TCLTK=1 all install
           env -i PATH="$fixture/install/bin:$PATH" HOME="$fixture/home" TMPDIR="$fixture/tmp" \
             DOTNET_ROOT="${DOTNET_ROOT:-}" DOTNET_CLI_HOME="$fixture/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
