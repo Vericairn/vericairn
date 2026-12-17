@@ -107,8 +107,7 @@ public sealed partial class EstateService
         if (!CanRepairEffectRequest(model, state) || EffectRequestDestination(state.Stop) is null
             || session.IsReadOnly || CurrentDeviceSigning is not null)
             return new("refused", state.Reason, []);
-        if (UnclassifiedEffectStop(state.Stop) || Providers.HasEffectReviewConflict(state.Stop))
-            return new("refused", EffectReviewPolicy.CommandLineWithPack, []);
+        if (EffectDeclarationProblem(state.Stop) is { } declaration) return new("refused", declaration, []);
 
         validate?.Invoke(model);
         bool hasRequest = HasEffectRequest(model, state.Stop);
@@ -222,6 +221,7 @@ public sealed partial class EstateService
                     return (false, repaired.Operation, repaired.Problem);
                 validate?.Invoke(model);
                 if (replacing is null) return (true, null, null);
+                if (EffectDeclarationProblem(replacing) is { } declaration) return (false, null, new("refused", declaration, []));
                 if (HeldEffectReplacementProblem(model, replacing, by, subject, intent) is { } stale) return (false, null, stale);
                 if (RunMcpWriteProblem(model, operationDraft, out _) is { } scope) return (false, null, scope);
                 if (ActingRefusal.BeforeSigning(model, "replacing the held effect") is { } unread) return (false, null, unread);

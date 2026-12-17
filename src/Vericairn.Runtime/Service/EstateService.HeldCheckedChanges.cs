@@ -36,6 +36,12 @@ public sealed partial class EstateService
     private bool HistoricalEffectDeclarationMissing(RecordEnvelope operation) =>
         CheckedChangeFacade.MissingDeclaration(Providers, operation);
 
+    // One declaration preflight for recovery discovery and every locked recovery writer: conflicting registrations for the action
+    // must be resolved, and a missing current or historical declaration needs its Domain Pack, before recovery is offered or stored.
+    private string? EffectDeclarationProblem(RecordEnvelope operation) =>
+        Providers.HasEffectReviewConflict(operation) ? EffectReviewPolicy.ConflictingDeclarationsMessage
+        : UnclassifiedEffectStop(operation) ? EffectReviewPolicy.CommandLineWithPack : null;
+
     private string EffectBaseIdentity(EstateModel model, RecordEnvelope operation) =>
         EffectStopIdentity.Base(operation, candidate => LegacyEffectBase(model, candidate));
 
@@ -107,6 +113,11 @@ public sealed partial class EstateService
                     RecordEnvelope interrupted = LatestEffectStop(model, exact);
                     if (!ReplacementWasInterrupted(DispositionOf(model, interrupted)))
                         return RepairAndDescribeHeldEffect(exact, by, exactRecovery: true);
+                    if (EffectDeclarationProblem(interrupted) is { } declaration)
+                        return ChangeDispositionResponse(DispositionOf(model, interrupted)) with
+                        {
+                            Message = declaration, Problem = new("refused", declaration, []),
+                        };
                     EffectReviewRecovery recovery = policy.CheckRepreparation(this, model, interrupted, localSource);
                     if (recovery.Problem is { } preparationProblem)
                         return ChangeDispositionResponse(DispositionOf(model, interrupted)) with

@@ -196,6 +196,7 @@ public sealed partial class EstateService
         bool needsReassignment = OutwardRequestOperator(model) is { } currentOperator
             && request is not null && OperatorRequestType.FormerEffectAudience(model, request, currentOperator);
         bool missingDeclaration = UnclassifiedEffectStop(operation);
+        string? declaration = EffectDeclarationProblem(operation);
         string details = state.State != EffectState.Active ? state.Reason
             : unverifiedRequest ? "The exact request lineage could not be verified."
             : missingDeclaration ? "The Domain Pack's verified declaration for this effect is unavailable on this host."
@@ -204,8 +205,8 @@ public sealed partial class EstateService
             : "The effect is held while its operator request is pending.";
         string next;
         string nextKind = "guidance";
-        if (missingDeclaration)
-            next = EffectReviewPolicy.CommandLineWithPack;
+        if (declaration is not null)
+            next = declaration;
         else if (state.State == EffectState.UnverifiedLineage || unverifiedRequest)
             next = "Reconcile the record lineage and refresh the held items.";
         else if (by is null)
@@ -244,8 +245,9 @@ public sealed partial class EstateService
         EffectReviewStop? route)
     {
         if (by is null || route?.Recover is not { } command || route.CancellationProblem is not null
-            || Providers.UnclassifiedEffectStop(state.Stop) || model.Findings.HasErrors || EffectRequestDestination(state.Stop) is null)
+            || model.Findings.HasErrors || EffectRequestDestination(state.Stop) is null)
             return (null, null);
+        if (EffectDeclarationProblem(state.Stop) is { } declaration) return (null, declaration);
 
         if (ReplacementWasInterrupted(state))
         {
