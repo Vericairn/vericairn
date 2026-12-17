@@ -11,10 +11,11 @@ using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class LocalPushTests : IDisposable
+public sealed partial class LocalPushTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "vericairn-push-test-" + Guid.NewGuid().ToString("N"));
     private readonly string repository;
@@ -29,6 +30,7 @@ public sealed class LocalPushTests : IDisposable
         configuration = Path.Combine(directory, "gitconfig");
         hooks = Path.Combine(directory, "hooks");
         Directory.CreateDirectory(repository);
+        RepositoryProgramProbe.MakePrivateCheckout(repository);
         Directory.CreateDirectory(hooks);
         File.WriteAllText(configuration, string.Empty);
     }
@@ -634,6 +636,7 @@ public sealed class LocalPushTests : IDisposable
     {
         (string worktree, string basis, string head) = StartWorktree();
         using var f = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(f);
         f.Provider.Remote = remote;
         var adapter = Adapter();
         var scanner = new WorktreeScanner((clone, plan) =>
@@ -717,6 +720,7 @@ public sealed class LocalPushTests : IDisposable
     {
         (string worktree, _, string head) = StartWorktree();
         using var f = new ChangesFlowTests.Fixture(clone: repository);
+        InstallRegisteredGuard(f);
         var log = new List<string>();
         f.Service.ChangeLog = log.Add;
         f.Provider.Remote = remote;
@@ -973,7 +977,7 @@ public sealed class LocalPushTests : IDisposable
 
     // The adapter isolates its own git processes. Only its read of the user's credential settings sees this test's stand-in
     // for the user's global configuration.
-    private GitPushAdapter Adapter() => new(info =>
+    private GitPushAdapter Adapter(Action<ProcessStartInfo, ProcessResult>? afterRun = null) => new(info =>
     {
         // Every remote access in this test is to the bare repository this test just created.
         if ((info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) && !info.ArgumentList.Contains(remote))
@@ -983,8 +987,10 @@ public sealed class LocalPushTests : IDisposable
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             info.Environment["GIT_CONFIG_GLOBAL"] = configuration;
         }
-        return BoundedProcess.Run(info, TestTiming.HangTimeout);
-    });
+        ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+        afterRun?.Invoke(info, result);
+        return result;
+    }) { GuardCommandLine = () => [Environment.ProcessPath!] };
 
     private string Git(string workingDirectory, params string[] args)
     {

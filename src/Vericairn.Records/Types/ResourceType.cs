@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+
 namespace Vericairn.Records.Types;
 
 /// <summary>A repository, service, storage or account the estate uses.</summary>

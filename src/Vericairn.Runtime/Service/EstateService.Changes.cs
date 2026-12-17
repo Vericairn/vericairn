@@ -109,39 +109,15 @@ public sealed partial class EstateService
     {
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
             ChangeSession("changes push", request.Product, request.Repository, request.Head, stoppedOperation, new("change-push", request.Branch, null, null, 3, [("push-head", 3, true)])));
-        ChangeResponse response = ChangeEffect(request.Product, request.Repository, request.By, "change-push", request.Branch, request.Head, request.Reconciliation, claim =>
+        return ChangeEffect(request.Product, request.Repository, request.By, "change-push", request.Branch, request.Head, request.Reconciliation, claim =>
         {
             IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
             ISecretScanner scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
             BeforeDispatch(claim, "observing the remote heads and computing the push range");
             string directory = ChangeClone(claim.Configuration);
-
-            string? warned = null;
-            SecretScan CheckPush(PushPlan plan)
-            {
-                BeforeDispatch(claim, "scanning exactly the push's commits");
-                SecretScan scan = scanner.Scan(directory, plan);
-                claim.Body["scan"] = JsonSerializer.SerializeToNode(scan, ChangeJson);
-                if (!scan.Passed(plan)) throw new ProviderRefusedException("The scan of exactly the push's commits did not pass.");
-                BeforeDispatch(claim, "checking the push's commit messages and disclosures");
-                warned = CheckPushedMessages(claim, adapter, directory, plan);
-                RefuseHeldDisclosure(claim, adapter, directory, plan);
-                RefusePublicOutsideRecords(claim, adapter, directory, plan);
-                return scan;
-            }
-            void VerifyCheckout()
-            {
-                PresenceEffectAhead();
-                if (request.Worktree is not null && ChangeClone(claim.Configuration) != directory)
-                    throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
-            }
-            void Dispatch()
-            {
-                DispatchChange(claim);
-                claim.EffectMayHaveStarted = true;
-                ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
-            }
-
+            string? worktree = request.Worktree;
+            if (worktree is null && operatorCommit is not null && !SameAbsoluteDirectory(Root, directory))
+                worktree = Root;
             string remote = ResolveEffectEndpoint(adapter, claim.Configuration.Provider.PushRemote(claim.Configuration.Destination));
             // A regular retry keeps the scan basis FIX-154 requires.
             JsonObject target = claim.Body["target"]!.AsObject();
@@ -149,7 +125,18 @@ public sealed partial class EstateService
             IReadOnlyList<PushCoverage.Covered> covered = PushBases(claim.Configuration, request.Branch, kept);
             string[] recorded = [.. covered.Select(candidate => candidate.Head)];
             PushPlan plan = adapter.Prepare(directory, remote, request.Branch, claim.Configuration.Target,
-                request.Head, recorded, request.Worktree);
+                request.Head, recorded, worktree);
+            string? guardedRepository = null;
+            string? guardedIdentity = null;
+            IPushGuardAdapter? checkoutGuard = null;
+            if (worktree is not null)
+            {
+                checkoutGuard = adapter as IPushGuardAdapter
+                    ?? throw ProviderRefusedException.WorktreeCheckout("The push adapter cannot verify the worktree's pre-push guard.");
+                lock (gate) guardedRepository = session.Load().Chain(claim.Configuration.Repository)[0];
+                guardedIdentity = RegisteredGuardIdentity(claim.Configuration, directory);
+                checkoutGuard.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository);
+            }
             if (plan.Head != request.Head || plan.Branch != request.Branch || plan.Target != claim.Configuration.Target
                 || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
                 || plan.RemoteHead is { } remoteHead && !Patterns.Commit.IsMatch(remoteHead))
@@ -160,16 +147,31 @@ public sealed partial class EstateService
             target["base"] = plan.Base;
             target["remoteHead"] = plan.RemoteHead ?? string.Empty;
             target["targetHead"] = plan.TargetHead;
-            SecretScan scan = CheckPush(plan);
+            BeforeDispatch(claim, "scanning exactly the push's commits");
+            SecretScan scan = scanner.Scan(directory, plan);
+            claim.Body["scan"] = JsonSerializer.SerializeToNode(scan, ChangeJson);
+            RequirePassingScan(scan, plan);
+            BeforeDispatch(claim, "checking the push's commit messages and disclosures");
+            string? warned = CheckPushedMessages(claim, adapter, directory, plan);
+            EstateModel disclosures;
+            lock (gate) disclosures = session.Load();
+            RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
+            RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
-            VerifyCheckout();
-            IPushAdapter transport = adapter;
-            if (adapter is IEffectHandoffProvider<IPushAdapter> boundary) transport = boundary.WithHandoff(Dispatch);
-            else Dispatch();
-            transport.Push(directory, remote, plan, scan, recorded, request.Worktree);
+
+            if (worktree is not null)
+                checkoutGuard!.PushWithGuardHandoff(directory, remote, plan, scan, recorded, worktree, Dispatch);
+            else
+            {
+                IPushAdapter transport = adapter;
+                if (adapter is IEffectHandoffProvider<IPushAdapter> boundary) transport = boundary.WithHandoff(Dispatch);
+                else Dispatch();
+                transport.Push(directory, remote, plan, scan, recorded, null);
+            }
             if (!claim.EffectMayHaveStarted)
                 throw new ProviderRefusedException("The push adapter returned before the checked handoff.");
+
             // The transport's success is not the observed effect. This read also has its own intent and outcome.
             string? observed = ObserveChange(claim, "push-head", observation =>
             {
@@ -181,8 +183,35 @@ public sealed partial class EstateService
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned)) with { Observation = receipt };
+
+            void Dispatch()
+            {
+                PresenceEffectAhead();
+                DispatchChange(claim, verifyHandoff: () =>
+                {
+                    if (!ReferenceEquals(Providers.PushAdapter, adapter)
+                        || ResolveEffectEndpoint(adapter, claim.Configuration.Provider.PushRemote(claim.Configuration.Destination)) != remote)
+                        throw new ProviderRefusedException("The repository destination or its adapter changed before the checked push.");
+                    if (ChangeClone(claim.Configuration) != directory
+                        || worktree is not null && RegisteredGuardIdentity(claim.Configuration, directory) != guardedIdentity)
+                        throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
+                    if (worktree is not null)
+                        checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
+                });
+                claim.EffectMayHaveStarted = true;
+                ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
+            }
         }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
-        return response;
+    }
+
+    private static bool SameAbsoluteDirectory(string left, string right) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static void RequirePassingScan(SecretScan? scan, PushPlan plan)
+    {
+        if (scan?.Passed(plan) != true) throw new ProviderRefusedException("The scan of exactly the push's commits did not pass.");
     }
 
     // CODE-81: every commit message the push carries, trailers included, is matched against the estate's blocked terms before anything
@@ -194,20 +223,34 @@ public sealed partial class EstateService
         CommitMessages.Settings settings;
         lock (gate) settings = CommitMessages.In(session.Load(), DateTimeOffset.UtcNow);
         if (!settings.Checks) return null;
+        (int count, string? warned) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
+        string checkedWhat = (settings.Lists.IsEmpty ? string.Empty : "the estate's blocked terms") + (settings.Lists.IsEmpty || settings.Trailers.IsEmpty ? string.Empty : " and ")
+            + (settings.Trailers.IsEmpty ? string.Empty : "the trailer lines it requires");
+        claim.Body["evidence"]!.AsArray().Add(new JsonObject
+        {
+            ["summary"] = $"The messages of the {count} {(count == 1 ? "commit" : "commits")} the push carries that the target branch does not hold were checked against {checkedWhat}" + (warned is null ? "; none was refused." : ". " + warned),
+        });
+        return warned;
+    }
+
+    private static (int Count, string? Warning) CheckPushMessages(CommitMessages.Settings settings, IPushAdapter adapter, string directory,
+        PushPlan plan, bool guarded)
+    {
+        if (!settings.Checks) return (0, null);
         IReadOnlyList<PushedCommit> commits = adapter.CommitMessages(directory, plan)
             ?? throw new ProviderRefusedException("The estate checks commit messages, and the push's messages could not be read to check them; nothing was pushed.");
         if (commits.Any(c => c is null || !Patterns.Commit.IsMatch(c.Commit) || c.Message is null))
             throw new ProviderRefusedException("The push's commit messages could not be read completely to check them; nothing was pushed.");
         (CommitMessages.Finding? refusal, IReadOnlyList<CommitMessages.Finding> warnings) = CommitMessages.Check(settings, commits.Select(c => ("Commit `" + c.Commit + "`", c.Message)));
-        if (refusal is not null) throw new ProviderRefusedException(CommitMessages.Describe(refusal) + " Nothing was pushed; reword the commit and push again.");
-        string checkedWhat = (settings.Lists.IsEmpty ? string.Empty : "the estate's blocked terms") + (settings.Lists.IsEmpty || settings.Trailers.IsEmpty ? string.Empty : " and ")
-            + (settings.Trailers.IsEmpty ? string.Empty : "the trailer lines it requires");
-        string? warned = MessageWarning(settings, warnings, "pushed");
-        claim.Body["evidence"]!.AsArray().Add(new JsonObject
+        if (refusal is not null)
         {
-            ["summary"] = $"The messages of the {commits.Count} {(commits.Count == 1 ? "commit" : "commits")} the push carries that the target branch does not hold were checked against {checkedWhat}" + (warned is null ? "; none was refused." : ". " + warned),
-        });
-        return warned;
+            string remedy = guarded
+                ? plan.RemoteHead is null ? " Correct the unpushed commit and try again."
+                    : " Review the commit with the repository maintainer before retrying."
+                : " Nothing was pushed; reword the commit and push again.";
+            throw new ProviderRefusedException(CommitMessages.Describe(refusal) + remedy);
+        }
+        return (commits.Count, MessageWarning(settings, warnings, guarded ? "permitted by the guard" : "pushed"));
     }
 
     // The warning a blocked term at the warn level gives: each commit and its list, and the policies that set the level.
@@ -216,16 +259,17 @@ public sealed partial class EstateService
             + string.Join(" ", warnings.Take(5).Select(CommitMessages.Describe)) + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty)
             + " The change was " + effect + ".";
 
-    private void RefusePublicOutsideRecords(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
+    private void RefusePublicOutsideRecords(RecordEnvelope repository, IPushAdapter adapter, string directory, PushPlan plan,
+        (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null)
     {
-        if (EstateModel.BodyString(claim.Configuration.Repository, "visibility") != "public") return;
+        if (EstateModel.BodyString(repository, "visibility") != "public") return;
         lock (gate)
         {
-            (EstateModel model, IReadOnlyList<RecordFile> files) = session.LoadWithFiles();
+            (EstateModel model, IReadOnlyList<RecordFile> files) = snapshot ?? session.LoadWithFiles();
             bool localEstateClone = (Directory.Exists(Path.Combine(session.Root, ".git")) || File.Exists(Path.Combine(session.Root, ".git")))
                 && string.Equals(Path.GetFullPath(directory), Path.GetFullPath(session.Root),
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-            if (!localEstateClone && !runAdmission.IsEstateRepository(model, claim.Configuration.Repository)) return;
+            if (!localEstateClone && !runAdmission.IsEstateRepository(model, repository)) return;
             var filesByPath = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
             var records = model.CountingRecords.ToDictionary(record => record.ExpectedPath, StringComparer.Ordinal);
             var origins = runAdmission.Origins(model);
@@ -252,15 +296,11 @@ public sealed partial class EstateService
     // push may carry them (FIX-137): the carrying release's documentation set, with the held fixes it carries, once the operator has
     // approved that release's Security section (DisclosureHolds.DocumentationSetRelease); the push must carry that set and nothing else
     // but the release's held fixes.
-    private void RefuseHeldDisclosure(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
+    private static void RefuseHeldDisclosure(EstateModel model, RecordEnvelope repository, string? product, IPushAdapter adapter, string directory, PushPlan plan)
     {
-        if (EstateModel.BodyString(claim.Configuration.Repository, "visibility") != "public") return;
-        List<(DisclosureHolds.Hold Hold, string? Release)> holds;
-        lock (gate)
-        {
-            EstateModel model = session.Load();
-            holds = [.. DisclosureHolds.Active(model).Select(h => (h, DisclosureHolds.DocumentationSetRelease(model, h, claim.Configuration.Product.Id)))];
-        }
+        if (EstateModel.BodyString(repository, "visibility") != "public") return;
+        List<(DisclosureHolds.Hold Hold, string? Release)> holds = [.. DisclosureHolds.Active(model)
+            .Select(h => (h, product is null ? null : DisclosureHolds.DocumentationSetRelease(model, h, product)))];
         if (holds.Count == 0) return;
         // The repository is read outside the gate, once for each release whose documentation set could let a hold pass.
         Dictionary<string, string?> refusedSet = holds.Select(h => h.Release).OfType<string>().Distinct(StringComparer.Ordinal)
@@ -1266,6 +1306,15 @@ public sealed partial class EstateService
         ?? throw ProviderRefusedException.WithSharedReason("No local clone is registered for the declared repository. "
             + "Register the clone, then prepare this held change again.");
 
+    private string? RegisteredGuardIdentity(ChangeConfiguration configuration, string directory)
+    {
+        RepositoryClones.KnownClone? registered = RepositoryClones.Known(session.Manifest.Estate).FirstOrDefault(clone =>
+            clone.Registered && clone.Repository == configuration.Repository.Id);
+        if (registered is null || registered.Path != directory)
+            throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the worktree push.");
+        return registered.Identity;
+    }
+
     private static JsonObject ChangeIntent(ChangeConfiguration configuration, string action, string identity, string head) => new()
     {
         ["provider"] = configuration.Provider.Provider, ["action"] = action, ["identity"] = identity,
@@ -1277,7 +1326,7 @@ public sealed partial class EstateService
         ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()), ["evidence"] = new JsonArray(),
     };
 
-    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true)
+    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true, Action? verifyHandoff = null)
     {
         // From 0.9.6 (FIX-204) the last safe point of an effect: after its dispatch record the effect and its observation run to their own
         // bounds, and the client waits for them however long the command has run.
@@ -1296,6 +1345,7 @@ public sealed partial class EstateService
                     RequireCurrentChangeDeclaration(model, claim.Configuration);
                     CheckChangeDispatchExposure(claim);
                 }
+                verifyHandoff?.Invoke();
                 claim.Body["dispatchedAt"] = Now();
                 SaveChange(claim, "dispatched");
                 if (claim.Action != "change-observe"

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.TestSupport;
 
@@ -27,13 +28,17 @@ internal sealed class RepositoryProgramProbe : IDisposable
     /// A committed repository with a tag, a commit carrying a signature header, a file its attributes send through a filter driver,
     /// one modified file and one untracked file. Nothing is configured yet: <see cref="Arm"/> adds the program.
     /// </summary>
-    internal RepositoryProgramProbe(string kind)
+    internal RepositoryProgramProbe(string kind, string? temporaryDirectory = null)
     {
         Kind = kind;
-        Root = Path.Combine(Path.GetTempPath(), "vericairn-probe-" + Guid.NewGuid().ToString("N"));
+        string parent = temporaryDirectory ?? Path.GetTempPath();
+        // Keep the fixture checkout physical when the test deliberately gives the product an aliased TMPDIR.
+        if (!OperatingSystem.IsWindows()) parent = WorkspacePaths.Canonical(parent);
+        Root = Path.Combine(parent, "vericairn-probe-" + Guid.NewGuid().ToString("N"));
         Repository = Path.Combine(Root, "repository");
         Marker = Path.Combine(Root, "marker");
         Directory.CreateDirectory(Repository);
+        MakePrivateCheckout(Repository);
         Directory.CreateDirectory(Path.Combine(Root, "programs"));
         Git("init", "-q", "-b", "main");
         Git("config", "core.autocrlf", "false");
@@ -158,19 +163,39 @@ internal sealed class RepositoryProgramProbe : IDisposable
     internal string Git(params string[] arguments)
     {
         Assert.True(Run(arguments, out string output, out string error) == 0, "git " + string.Join(' ', arguments) + " failed: " + error);
+        if (arguments[0] == "clone") MakePrivateCheckout(Path.GetFullPath(arguments[^1], Repository));
         return output.Trim();
+    }
+
+    internal static void MakePrivateCheckout(string checkout)
+    {
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(checkout, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     private int Run(string[] arguments, out string output, out string error)
     {
         var info = new ProcessStartInfo("git") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, WorkingDirectory = Repository };
         foreach (string argument in Identity.Concat(arguments)) info.ArgumentList.Add(argument);
-        info.Environment.Remove("GIT_OPTIONAL_LOCKS");
+        Allowlist(info);
         using Process process = Process.Start(info) ?? throw new InvalidOperationException("git did not start.");
         Task<string> diagnostics = process.StandardError.ReadToEndAsync();
         output = process.StandardOutput.ReadToEnd();
         Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The fixture process did not exit.");
         error = diagnostics.Result;
         return process.ExitCode;
+    }
+
+    internal static void Allowlist(ProcessStartInfo info)
+    {
+        info.Environment.Clear();
+        foreach (string name in new[]
+        {
+            "PATH", "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
+            "LANG", "LC_ALL", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM",
+            "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64", "DOTNET_CLI_HOME",
+        })
+            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        info.Environment["VERICAIRN_TEST_PROCESS_MARKER"] = "probe";
     }
 }

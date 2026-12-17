@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -87,21 +88,17 @@ internal sealed class SourceOperations(CommandContext context)
     }
 
     /// <summary>Registers this machine's clone of an adopted repository, for the sources that read it, such as living documents of other repositories; nothing is recorded.</summary>
-    public int SourcesClone(string root, string resourceId, string path, string? boundary, bool json)
+    public int SourcesClone(string root, string resourceId, string path, string? boundary, bool keepExisting, bool json)
     {
-        RepositoryObservation observation;
+        ISourceAdapter adapter;
         try
         {
-            ISourceAdapter adapter = CommandProviders.Git(context, out int failure)
+            adapter = CommandProviders.Git(context, out _)
                 ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
-            observation = adapter.Inspect(path, boundary);
-            if (boundary is not null && observation.GitRedirections.Count > 0)
+            if (!IsEstate(root))
             {
-                try { _ = adapter.Inspect(path); }
-                catch (ProviderRefusedException exception)
-                {
-                    return context.Fail("The clone could not be registered: later reads use the repository root as their boundary. " + exception.Message);
-                }
+                _ = InspectClone(adapter, path, boundary);
+                return context.Fail(NotAnEstate(root));
             }
         }
         catch (ProviderRefusedException exception)
@@ -111,26 +108,61 @@ internal sealed class SourceOperations(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            RecordResponse? resource = api.Record(resourceId);
-            if (resource is null || resource.Type != "resource" || !resource.Current)
-            {
+            if (api.Record(resourceId) is not { Type: "resource" } requested)
                 return context.Fail($"No current resource has id {resourceId}.");
-            }
-
-            // The clone is the repository the resource names: by its root commit where recorded, else by its GitHub remote.
-            JsonElement location = resource.Envelope.GetProperty("body").GetProperty("location");
-            string? rootCommit = location.TryGetProperty("rootCommit", out JsonElement r) ? r.GetString() : null;
-            string? github = location.TryGetProperty("github", out JsonElement g) ? g.GetString() : null;
-            bool matches = rootCommit is not null ? rootCommit == observation.RootCommit : github is not null && string.Equals(SourceAdoption.GitHubRepository(observation.Remote), github, StringComparison.OrdinalIgnoreCase);
-            if (!matches)
-            {
-                return context.Fail($"That working tree is not the repository of resource {resource.Id}: its {(rootCommit is not null ? "root commit" : "GitHub remote")} differs.");
-            }
 
             string estate = api.Health().Estate;
-            if (RepositoryClones.Find(estate, resource.Id) is null)
-                RepositoryBaselines.Remember(estate, observation);
-            RepositoryClones.Register(estate, resource.Id, path);
+            RecordResponse? resource;
+            RepositoryObservation observation;
+            try
+            {
+                using RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(estate);
+                var (location, recorded) = GuardManagement.LocateEnrollment(inventory, path,
+                    () => _ = InspectClone(adapter, path, boundary));
+                if (!requested.Current && !recorded.Any(row => row.PendingEnrollment?.Registration == resourceId))
+                    return context.Fail($"No current resource has id {resourceId}.");
+                resource = GuardManagement.CurrentResource(api, requested);
+                if (resource is null) return context.Fail(GuardManagement.PendingSourceProvenanceRecovery);
+
+                string original = GuardManagement.Original(api, resource);
+                using var pinned = GitPushGuardHooks.PinCheckout(location);
+                observation = InspectClone(adapter, location.Root, boundary);
+                RepositoryClones.KnownClone? pending = recorded.SingleOrDefault(row => row.Repository == original
+                    && row.PendingEnrollment?.Registration is not null);
+                if (!GuardManagement.Matches(ProviderRegistry.Current, resource, observation))
+                    return context.Fail(pending is null
+                        ? $"That working tree is not the repository of resource {resource.Id}: its root commit or remote differs."
+                        : GuardManagement.PendingSourceProvenanceRecovery);
+
+                string registration = resource.Id;
+                if (pending?.PendingEnrollment is { Registration: { } previous } enrollment && previous != resource.Id)
+                {
+                    if (pending.Identity != location.Identity || api.Record(previous) is not { Type: "resource" } prior
+                        || GuardManagement.Original(api, prior) != original
+                        || !GuardManagement.MatchesProvenance(ProviderRegistry.Current, prior, observation))
+                        return context.Fail(GuardManagement.PendingSourceProvenanceRecovery);
+                    if (keepExisting != enrollment.KeepExisting)
+                        return context.Fail("A different guard enrollment is pending. Resume with the original consent using "
+                            + GuardManagement.SourceEnrollmentCommand(resource.Id, enrollment.KeepExisting) + ".");
+                    // The existing journal and reservation keep their original registration ID.
+                    // Publish the current revision only after they have verified the same checkout.
+                    GuardManagement.RequireNoRemoval(inventory, location, resource.Id);
+                    registration = previous;
+                }
+
+                RepositoryClones.KnownClone[] verified = GuardManagement.VerifiedEnrollmentRows(api, inventory, recorded, original, observation);
+                GuardManagement.InstallGuard(inventory, root, original, location, keepExisting, registration, () =>
+                {
+                    if (RepositoryClones.Find(estate, resource.Id) is null)
+                        RepositoryBaselines.Remember(estate, observation);
+                    inventory.Register(resource.Id, location.Root, original, location.Identity, verified, retainPendingEnrollment: true);
+                }, displaced: verified.Where(row => row.DisplacedRegistration).ToArray());
+            }
+            catch (ProviderRefusedException exception) { return context.Fail(exception.Message); }
+            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+            {
+                return context.Fail("guard.unavailable: the clone inventory or pre-push hook could not be written.");
+            }
             if (json)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new { resource = resource.Id, commit = observation.Commit,
@@ -138,11 +170,26 @@ internal sealed class SourceOperations(CommandContext context)
             }
             else
             {
-                context.Output.WriteLine($"Registered this machine's clone of resource {resource.Id} at {observation.Commit[..12]}; the path stays in this machine's configuration, never in a record.");
+                context.Output.WriteLine($"Registered this machine's clone of resource {resource.Id} at {observation.Commit[..12]} and installed its pre-push guard; the path stays in this machine's configuration, never in a record.");
                 PrintAcquisition(observation);
             }
             return Clean;
-        });
+        }, readOnly: true);
+    }
+
+    private static RepositoryObservation InspectClone(ISourceAdapter adapter, string path, string? boundary)
+    {
+        RepositoryObservation observation = adapter.Inspect(path, boundary);
+        if (boundary is not null && observation.GitRedirections.Count > 0)
+        {
+            try { _ = adapter.Inspect(path); }
+            catch (ProviderRefusedException exception)
+            {
+                throw new ProviderRefusedException("The clone could not be registered: later reads use the repository root as their boundary. "
+                    + exception.Message, exception);
+            }
+        }
+        return observation;
     }
 
     public int SourcesObserve(string root, string path, string resourceId, string by, string? boundary, bool json)

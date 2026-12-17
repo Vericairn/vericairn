@@ -175,9 +175,13 @@ vericairn changes open --product <product-id> --repository code --branch work/ch
 
 For a linked worktree, pass `changes push --worktree <path>` alongside the other push
 arguments. The path must identify a worktree of the registered clone with the
-requested branch checked out at the pinned head. A different Git common directory,
-an unreadable checkout or a branch or head mismatch refuses the push. The runtime
-gives a remote API caller one checkout refusal. The runtime log and local CLI report
+requested branch checked out at the pinned head. From 0.9.7 (CODE-98), the worktree
+must share the registered clone's executable pre-push guard of the current contract,
+bound to the same estate and repository and able to run the current installed command.
+The runtime verifies the registered checkout and effective hook before the scan and
+again inside the prepared transport handoff before recording dispatch. A different
+Git common directory, an unreadable checkout or a branch or head mismatch refuses the push. The runtime gives a remote API
+caller one checkout refusal. The runtime log and local CLI report
 the detailed reason. The runtime reads the registered clone's refs and objects,
 computes its range and scans that range as usual. Without the option, the registered
 clone is the checkout.
@@ -544,6 +548,145 @@ the merge observes the pull request, and a pull request whose title or descripti
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
 applies to the commits a push carries, not to the merge commit the host creates. `operator record` pushes and merges through
 the same checks, and its commit ends with the estate's required trailer lines, so its push meets the requirement.
+
+## The pre-push guard (0.9.7)
+
+`sources clone` installs the guard when it registers the checkout. To add a further
+clone, run `vericairn --estate <root> changes guard --install <path>`. Supply
+`--repository <resource-id>` if more than one resource matches. An existing hook
+requires `--keep-existing`. On Windows, Git checks `pre-push` first and falls back
+to `pre-push.exe`. The installer can retain an executable regular hook when
+`pre-push.before-vericairn` is free. After the guard passes, it runs the verified
+saved copy of the script or native hook with the arguments received by the
+shim and supplies its standard input through a pipe. On Windows, Git starts
+the shim through its bundled shell, whose argument parsing takes place before
+the guard can capture the arguments. A native kept hook receives the shim's
+arguments. Compared with Git's direct native launch, the shell can cut off a
+quoted argument after about 8,186 bytes with `MSYS=glob` or with `MSYS` unset,
+expand a bracket pattern matching a file with `MSYS=glob` or with `MSYS`
+unset, or change embedded double quotes with doubled trailing backslashes
+with `MSYS=noglob`. These five cases pass the argument check. With `MSYS=glob`
+or `MSYS` unset, a bracket pattern matching two or more files expands into
+extra arguments. The guard refuses the push without running the kept hook.
+Rename the remote or set `MSYS=noglob` and retry.
+
+On Unix the guard first looks for a protected executable snapshot location
+under the temporary directory, then tries the hooks directory. Each resolved
+ancestor must belong to root or the invoking account, with write access
+limited to those accounts. A sticky world-writable directory is permitted
+when the invoking account owns the next component. The guard creates an
+owner-only directory and verifies the snapshot inside it before execution.
+If neither location qualifies, the push stops and doctor reports the same
+snapshot condition. The guard attempts cleanup when the hook finishes. If
+cleanup fails, the hook's exit status stands and the guard reports the cleanup
+failure. Guard runs and doctor sweep verified leftovers in the clone's hooks
+directory and the current temporary root. They find leftovers in another
+temporary root when that root is used again. [CERT secure directory rule](https://cmu-sei.github.io/secure-coding-standards/sei-cert-c-coding-standard/recommendations/input-output-fio/fio15-c/)
+
+The hook sees the saved copy's path as its own name. Adapt hooks that depend
+on their own name or location. Removing the guard restores the original hook
+name and bytes.
+
+The kept hook receives the exported environment from the shim's first
+command. The snapshot stays in an anonymous pipe and process memory for
+the hook invocation. On Unix, the guard passes the captured entries byte for
+byte at process start. On Windows the guard supplies the captured entries as
+a Unicode environment block, retaining case-distinct names and their values.
+The kept hook receives the original presence and value
+of the Windows argument conversion setting, including an empty value.
+The override applies only to the guard launcher. Launcher and transport
+variables are excluded from the kept hook's environment.
+
+Shell startup can set `PWD` and `SHLVL` on macOS, and `PWD` on Linux with
+`SHLVL` also set when `/bin/sh` is Bash. In Git for Windows, shell startup
+can set `PWD`, `SHLVL`, and `TERM`, and the shell runtime can supply
+`MSYSTEM`, `SYSTEMROOT`, and `WINDIR`. MSYS can convert path values in
+`PATH`, `ORIGINAL_PATH`, `HOME`, `SHELL`, `LD_LIBRARY_PATH`, `TMPDIR`,
+`TMP`, and `TEMP`. At startup it can normalize the spelling of
+`COMMONPROGRAMFILES`, `COMSPEC`, `MSYSTEM`, `PATH`, `PROGRAMFILES`,
+`SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `TMP`, and `WINDIR` to uppercase.
+It can represent a native drive directory entry named `=X:` as `!X:`.
+The interpreter used to start a kept Windows script can make the same
+startup changes. Its `-c` dispatch also initializes `BASH_EXECUTION_STRING`.
+
+Dash omits exported names that are invalid shell identifiers. When Git already
+exports shell-owned entries, dash also initializes `IFS`, `OPTIND` and
+`PPID`. The Bash versions used for `sh` can initialize or clear
+`BASH`, `BASHOPTS`, `BASH_VERSION`, `BASH_VERSINFO`, `BASH_SUBSHELL`,
+`BASH_COMMAND`, `BASH_EXECUTION_STRING`, `COMP_WORDBREAKS`, `HISTCMD`, `IFS`, `LINENO`, `OLDPWD`,
+`OPTERR`, `OPTIND`, `POSIXLY_CORRECT`, `PPID`, `PS1`, `PS2`, `RANDOM`
+and `SHELLOPTS`.
+
+On Unix the guard supports single-account checkouts. Installation and doctor
+require the invoking account to own the Git administration and hooks
+directories. They refuse configured group or wider Git sharing, shared
+directory write permissions, and Git administration or hooks directories
+that another account can reach and access. The access check includes Linux
+POSIX ACLs and macOS extended ACLs. On macOS, a grant is treated as possible
+sharing when access depends on unverified group membership or overlapping
+principals. A shared checkout root with private administration qualifies
+only when other accounts cannot replace the administration entry. Restrict
+write and search access at the checkout root or use a private checkout.
+The clone's own hooks
+directory must be effective. Remove an overriding
+`core.hooksPath` before installing. From Git 2.98, an effective
+`hook.pre-push.enabled=false` also disables the traditional hook. Install
+and doctor report disabled coverage, checked pushes refuse it, and
+workspace preparation and settlement check the event. Git versions before
+2.98 continue to run traditional hooks under that setting. A verified linked
+worktree shares its registered clone's guard when the event and the clone's
+hooks directory are effective for the worktree. If doctor reports a registration without a verified checkout
+identity, rerun `sources clone <recorded-path> --resource <resource-id>`. If
+another clone has replaced the original registration, use
+`changes guard --install <recorded-path> --repository <resource-id>` as
+directed by doctor. Both routes can migrate an older path inside a checkout
+to its containing root. They verify the working tree, its Git administration,
+and the original resource revision before updating the hook or inventory.
+
+The hook reads the estate and the push's remote and ref updates. It protects the
+declared target or, for an undeclared repository, the remote's default branch.
+It refuses tag and non-branch updates and non-fast-forward pushes. Deleting a
+branch other than the target is allowed. For a branch update it uses the checked
+push's recorded coverage, commit-message checks, secret scanner and disclosure
+hold. Missing inputs, failed reads and timeouts stop the push. The guard writes
+no operation record. Use `changes push` for an exact, recorded checked push.
+
+`vericairn doctor` and `doctor --json` report the hook status of every known clone,
+including registrations that a newer checkout replaced. A first enrollment
+stays pending until the shim is published and verified. Doctor can finish an
+interrupted replacement of a verified managed hook. If enrollment was
+interrupted, rerun the enrollment at the recorded checkout with the original
+options. If a source resource was superseded, doctor gives the command for
+the current revision after checking that the checkout and both resource
+revisions agree on provenance. If that check fails, restore the verified
+checkout or reconcile the resource declaration before resuming. If the
+interruption happened before the staging file's identity was saved, enrollment
+retries at a fresh staging name and leaves the unverified entry for manual recovery.
+If the installed command moved during enrollment, retrying settles the journal
+and refreshes the shim for the current command before reporting success.
+`doctor --repair-guard` updates a verified shim with a stale launcher or a
+recognized prior contract. It preserves foreign hooks. An unrecognized older
+shim format requires manual recovery.
+
+Use the recorded clone root with `changes guard --remove <path>`. The command
+accepts verified system path aliases, refuses ambiguous paths containing a
+parent component (`..`), and checks the recorded checkout and its Git
+administration before restoring a retained hook. An unknown path is refused.
+A redirected or unreadable recorded path stays tracked and is reported as stale
+or unreadable. If the managed shim is missing and the saved hook remains, the
+entry stays tracked for recovery. Doctor reports an absent additional clone
+as absent. Its inventory entry stays tracked. The clone must be present at
+the recorded root for removal to verify its checkout and Git administration.
+If removal stopped after restoring the hook, retry the same removal command
+to finish the inventory update. A registered clone stays visible to doctor
+after removal.
+
+Managed agent workspaces refuse every push through a separate guard and emit
+`workspace.guard-changed` at settlement if the hook, setting, or effective Git
+administration changed or could not be verified.
+Git can skip hooks and an untracked clone can push without this hook. The guard
+acts on Git invocations that run it. A checked push still covers unrecorded
+commits that reach the branch by another route.
 
 ## Merge and observe
 

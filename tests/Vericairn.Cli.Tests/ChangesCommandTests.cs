@@ -17,7 +17,48 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["guard", "merge", "observe", "open", "push"];
+
+    [Fact]
+    public void TheWorkspaceGuardRefusesWithoutOpeningAnEstate()
+    {
+        CliHarness.Outcome result = CliHarness.Run("--estate", "no-estate", "--json", "changes", "guard",
+            "--workspace", "--", "origin", "https://example.invalid/repository.git");
+        Assert.Equal(1, result.Code);
+        Assert.Equal("guard.workspace", result.Json.GetProperty("problem").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void TheCloneGuardFailsClosedWhenTheEstateCannotBeOpened()
+    {
+        CliHarness.Outcome result = CliHarness.RunWithInput("", "--estate", "no-estate", "changes", "guard",
+            "--repository", "resource", "--", "origin", "https://example.invalid/repository.git");
+        Assert.Equal(1, result.Code);
+        Assert.Contains("guard.unavailable", result.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGuardJudgmentPastItsDeadlineRefusesThePush()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var context = new CommandContext(output, error);
+        int finished = 0;
+        int result;
+        try
+        {
+            result = ChangesGuardCommand.Judge(context, json: false, TimeSpan.FromMilliseconds(30), _ =>
+            {
+                SpinWait.SpinUntil(() => Volatile.Read(ref finished) == 1, TimeSpan.FromSeconds(2));
+                return [];
+            });
+        }
+        finally { Volatile.Write(ref finished, 1); }
+        Assert.Equal(1, result);
+        Assert.Contains("guard.unavailable", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("before its deadline", CliHarness.Unfold(error.ToString()), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("push", "--branch")]
     [InlineData("open", "--branch")]

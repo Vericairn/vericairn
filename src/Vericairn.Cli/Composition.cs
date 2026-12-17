@@ -28,10 +28,11 @@ internal static class Composition
         registry.RegisterIfAbsent(new ProgressFileTarget());
         registry.RegisterIfAbsent(new ProgressWebhookTarget());
         registry.RegisterIfAbsent(Vericairn.Providers.NuGet.NuGetRegistryProvider.Default);
-        registry.PushAdapter ??= new GitPushAdapter();
+        registry.PushAdapter ??= new GitPushAdapter { GuardCommandLine = GuardManagement.CommandLine };
         registry.SecretScanner ??= new GitleaksScanner();
         registry.RecordCommitAdapter ??= new GitRecordCommitAdapter();
-        registry.RegisterIfAbsent(new GitCommandAdapter());
+        registry.RegisterIfAbsent(new GitCommandAdapter(new GitWorktreeWorkspaces(GuardManagement.CommandLine)));
+        SoftwareGuardDestinations.Register(registry);
         if (registry.PushAdapter is GitPushAdapter push)
             SoftwareEffectReviews.Register(registry, push.InspectOutgoing, push.ResolveReviewCheckout);
         else SoftwareEffectReviews.Register(registry);

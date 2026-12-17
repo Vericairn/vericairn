@@ -18,7 +18,7 @@ namespace Vericairn.Adapters.Git;
 /// hooks cannot change where or how a checked push goes. Only the declared remote's protocol is allowed, and the user's own
 /// configuration contributes only its credential helpers and the installation's TLS trust settings.
 /// </remarks>
-public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushAdapter>
+public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffProvider<IPushAdapter>
 {
     // Canonical names, as git config --get-regexp matches them: section and variable names in lower case.
     private const string Carried = @"^credential\.|^http\.(sslbackend|sslcainfo|sslcapath|schannelcheckrevoke|schannelusesslcainfo)$";
@@ -44,10 +44,13 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
     private readonly int textLimit;
     private readonly Action? handoff;
 
+    internal Func<IReadOnlyList<string>>? GuardCommandLine { get; init; }
+
     /// <summary>Each git process has bounded output and a two-minute deadline.</summary>
-    public GitPushAdapter() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)),
-        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), DefaultTextLimit), DefaultTextLimit,
-        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), EffectReviewPolicy.MaximumCustodyBytes)) { }
+    public GitPushAdapter() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), cancellationToken: PushGuardCancellation.Token),
+        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), DefaultTextLimit, cancellationToken: PushGuardCancellation.Token), DefaultTextLimit,
+        info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), EffectReviewPolicy.MaximumCustodyBytes,
+            cancellationToken: PushGuardCancellation.Token)) { }
 
     internal GitPushAdapter(Func<ProcessStartInfo, ProcessResult> run) : this(run, run, DefaultTextLimit) { }
 
@@ -86,10 +89,7 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
     {
         ArgumentNullException.ThrowIfNull(recorded);
         if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("A push needs an exact head.");
-        if (Read(directory, "rev-parse", "--is-shallow-repository").Trim() != "false")
-            throw Refuse("A checked push requires complete local history; a shallow clone cannot establish every commit in its scan range.",
-                "The clone is shallow and cannot establish the exact outgoing range. "
-                    + "Fetch complete history into the registered clone, then prepare the held push again.");
+        RequireCompleteHistory(directory, reviewing);
         Branch(directory, branch);
         Branch(directory, target);
         if (string.Equals(branch, target, StringComparison.Ordinal))
@@ -106,29 +106,50 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
             }
         }
         if (!SourceAt(directory, reference, head, registeredClone: worktree is null))
-            throw Refuse("The local branch or checked-out head moved.", "The local branch or checked-out head moved. "
+            throw ReadRefusal(reviewing, "The local branch or checked-out head moved.", "The local branch or checked-out head moved. "
                 + "Check the intended branch and head in the registered checkout, then prepare a hold for that exact head.");
         string? remoteHead = Observe(directory, remote, branch);
-        string targetHead = Observe(directory, remote, target) ?? throw ProviderRefusedException.WithSharedReason(
+        string targetHead = Observe(directory, remote, target) ?? throw ReadRefusal(reviewing, "The remote target branch does not exist.",
             "The remote target branch does not exist. Restore the declared target at the receiver, then run the same push command again to prepare a fresh rendering.");
-        // Use the live target head. The clone must hold that commit before it can establish the exact range.
+        return PrepareRange(directory, remote, branch, target, head, recorded, remoteHead, targetHead, guarded: false, reviewing);
+    }
+
+    private void RequireCompleteHistory(string directory, bool reviewing = false)
+    {
+        if (Read(directory, "rev-parse", "--is-shallow-repository").Trim() != "false")
+            throw ReadRefusal(reviewing, "A checked push requires complete local history; a shallow clone cannot establish every commit in its scan range.",
+                "The clone is shallow and cannot establish the exact outgoing range. "
+                    + "Fetch complete history into the registered clone, then prepare the held push again.");
+    }
+
+    private PushPlan PrepareRange(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded,
+        string? remoteHead, string targetHead, bool guarded, bool reviewing = false)
+    {
+        // From 0.9.6 (FIX-204): the range is computed from the target's head as the remote holds it now, never from the clone's
+        // remote-tracking ref. A clone that lacks that commit has a stale ref, as after a merge it has not fetched: the push refuses here,
+        // before any range is computed, and names the fetch that brings the target's head into the clone.
         if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
         if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
-            throw Refuse("The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.",
+        {
+            if (guarded)
+                throw new GuardRefusedException("guard.non-fast-forward",
+                    $"The remote branch is not a known ancestor of {head}. Fetch and reconcile with its current head, or push a new branch.");
+            throw ReadRefusal(reviewing, "The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.",
                 "The remote branch is not a known ancestor of this head. "
                     + "Fetch and reconcile the remote topic outside this operation before preparing the held push again.");
-
-        // A still-covered prior push supplies the scan base, otherwise use the observed target's merge base.
+        }
+        // The newest complete recorded push of the branch that the remote branch still holds, else the merge base with the target: the
+        // range then holds every commit the target does not hold that no complete checked push covered, however it reached the branch.
         string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
             .FirstOrDefault(r => r is not null && Patterns.Commit.IsMatch(r) && Ancestor(directory, r, remoteHead) && Ancestor(directory, r, head));
         basis ??= Read(directory, "merge-base", targetHead, head).Trim();
         if (!Patterns.Commit.IsMatch(basis)) throw new ProviderRefusedException("The exact scan base could not be established.");
         return new(branch, target, head, basis, remoteHead, targetHead);
 
-        ProviderRefusedException Refuse(string detail, string reviewGuidance) =>
-            reviewing ? ProviderRefusedException.WithSharedReason(reviewGuidance) : new(detail);
     }
 
+    private static ProviderRefusedException ReadRefusal(bool reviewing, string detail, string reviewGuidance) =>
+        reviewing ? ProviderRefusedException.WithSharedReason(reviewGuidance) : new(detail);
     // Whether the clone holds the commit, by the real objects.
     private bool HasCommit(string directory, string commit) =>
         Invoke(directory, ["cat-file", "-e", commit + "^{commit}"]) is { Outcome: ProcessOutcome.Exited, ExitCode: 0 };
@@ -197,7 +218,15 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
         Push(directory, remote, plan, scan, recorded, null);
 
     /// <inheritdoc />
-    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree)
+    public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded, string? worktree) =>
+        PushCore(directory, remote, plan, scan, recorded, worktree, null);
+
+    void IPushGuardAdapter.PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+        IReadOnlyList<string> recorded, string worktree, Action handoff) =>
+        PushCore(directory, remote, plan, scan, recorded, worktree, handoff);
+
+    private void PushCore(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded,
+        string? worktree, Action? guardHandoff)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(scan);
@@ -205,29 +234,24 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
         if (!scan.Passed(plan)) throw new ProviderRefusedException("A push requires a successful scan of exactly its commits.");
         if (Prepare(directory, remote, plan.Branch, plan.Target, plan.Head, recorded, worktree) != plan)
             throw new ProviderRefusedException("The push's remote expectation or scan range moved; prepare and scan again.");
-
-        ProcessResult result = Remote(remote, Objects(directory),
-            ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-                "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--",
-                remote, plan.Head + ":refs/heads/" + plan.Branch], info =>
-            {
-                handoff?.Invoke();
-                return run(info);
-            });
+        string objects = Objects(directory);
+        ProcessResult result = Remote(remote, objects, ["-c", "push.followTags=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+            "--force-with-lease=refs/heads/" + plan.Branch + ":" + (plan.RemoteHead ?? string.Empty), "--", remote, plan.Head + ":refs/heads/" + plan.Branch],
+            handoff: guardHandoff ?? handoff);
         if (!result.Started) throw new ProviderRefusedException("git could not be started; nothing was pushed.");
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderUncertainException("The push may have taken effect; observe its remote head before any retry.");
     }
 
     IPushAdapter IEffectHandoffProvider<IPushAdapter>.WithHandoff(Action beforeSend) =>
-        new GitPushAdapter(run, textRun, textLimit, reviewRun, beforeSend);
+        new GitPushAdapter(run, textRun, textLimit, reviewRun, beforeSend) { GuardCommandLine = GuardCommandLine };
 
     string IEffectHandoffProvider<IPushAdapter>.ResolveEndpoint(string endpoint) => ResolveDestination(endpoint);
 
     /// <summary>Resolves the repository endpoint before reading or sending the exact Git material.</summary>
     public static string ResolveDestination(string remote)
     {
-        if (Protocol(remote) == "file")
+        if (Protocol(remote, allowSsh: false) == "file")
         {
             try { return WorkspacePaths.Canonical(remote); }
             catch (ProviderRefusedException error) { throw new ProviderRefusedException("The local push destination could not be resolved.", error); }
@@ -242,7 +266,7 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
     public (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target, string head,
         IReadOnlyList<string> recorded, string? worktree)
     {
-        bool local = Protocol(destination) == "file";
+        bool local = Protocol(destination, allowSsh: false) == "file";
         string? identity = local ? ReadLocalReceiverIdentity(destination) : null;
         PushPlan plan = ReadOutgoingPlan(directory, destination, branch, target, head, recorded, worktree, reviewing: true);
         if (RenderOutgoing(directory, plan, reportSize: true) is not { } rendering) return null;
@@ -269,7 +293,7 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
         using var refs = root.OpenDirectory("refs");
         using var config = root.OpenFile("config", root.Classify("config"), out _);
         using var head = root.OpenFile("HEAD", root.Classify("HEAD"), out _);
-        return $"local-git:{root.Identity}/{objects.Identity}/{refs.Identity}/{RegularFileHandle.FileIdentity(config)}/{RegularFileHandle.FileIdentity(head)}";
+        return $"local-git:{root.FileIdentity}/{objects.FileIdentity}/{refs.FileIdentity}/{RegularFileHandle.FileIdentity(config)}/{RegularFileHandle.FileIdentity(head)}";
     }
 
     /// <summary>Renders the exact material beyond the prepared range and observed receiver refs.</summary>
@@ -541,25 +565,40 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
     }
 
     /// <inheritdoc />
-    public string? Observe(string directory, string remote, string branch)
+    public string? Observe(string directory, string remote, string branch) => ObserveBranch(directory, remote, branch, allowSsh: false);
+
+    private string? ObserveBranch(string directory, string remote, string branch, bool allowSsh)
     {
         Branch(directory, branch);
-        ProcessResult result = Remote(remote, null, ["ls-remote", "--heads", "--", remote, "refs/heads/" + branch]);
+        return ObserveReference(remote, "refs/heads/" + branch, allowSsh);
+    }
+
+    private string? ObserveReference(string remote, string reference, bool allowSsh)
+    {
+        ProcessResult result = Remote(remote, null, ["ls-remote", "--heads", "--", remote, reference], allowSsh);
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderRefusedException("git could not establish the exact push range or remote head.");
-        string text = result.StandardOutput.Trim();
-        if (text.Length == 0) return null;
-        string[] fields = text.Split(['\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length != 2 || fields[1] != "refs/heads/" + branch || !Patterns.Commit.IsMatch(fields[0]))
+        if (result.StandardOutput.Length == 0) return null;
+        string[] fields = result.StandardOutput.TrimEnd('\r', '\n').Split('\t');
+        if (fields.Length != 2 || fields[1] != reference || !Patterns.Commit.IsMatch(fields[0]))
             throw new ProviderRefusedException("The remote branch observation was incomplete.");
         return fields[0];
     }
 
     private void Branch(string directory, string branch)
     {
-        if (string.IsNullOrWhiteSpace(branch) || branch.StartsWith('-') || branch.Length > 200
-            || Invoke(directory, ["check-ref-format", "refs/heads/" + branch]) is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
-            throw new ProviderRefusedException("A valid explicit branch name is required.");
+        if (CheckBranch(directory, branch) != true) throw new ProviderRefusedException("A valid explicit branch name is required.");
+    }
+
+    private bool? CheckBranch(string directory, string branch)
+    {
+        if (string.IsNullOrWhiteSpace(branch) || branch.StartsWith('-') || branch.Length > 200) return false;
+        return Invoke(directory, ["check-ref-format", "refs/heads/" + branch]) switch
+        {
+            { Outcome: ProcessOutcome.Exited, ExitCode: 0 } => true,
+            { Outcome: ProcessOutcome.Exited, ExitCode: 1 } => false,
+            _ => null,
+        };
     }
 
     private string Read(string directory, params string[] arguments)
@@ -711,9 +750,9 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
 
     // Remote access from a private bare repository with only the declared remote's protocol. It loads none of the clone's
     // configuration, attributes or hooks; a push reads the clone's objects through the object directory alone.
-    private ProcessResult Remote(string remote, string? objects, string[] arguments, Func<ProcessStartInfo, ProcessResult>? runner = null)
+    private ProcessResult Remote(string remote, string? objects, string[] arguments, bool allowSsh = false, Action? handoff = null)
     {
-        string protocol = Protocol(remote);
+        string protocol = Protocol(remote, allowSsh);
         string control = Path.Combine(Path.GetTempPath(), "vericairn-push-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -722,8 +761,14 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
             ProcessStartInfo info = Start(control, ["--git-dir=" + control, "-c", "core.hooksPath=" + Path.Combine(control, "hooks"),
                 "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", "-c", "http.followRedirects=false", .. arguments]);
             Isolate(info, settings);
+            if (protocol == "ssh")
+            {
+                info.Environment["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes";
+                info.Environment["GIT_SSH_VARIANT"] = "ssh";
+            }
             if (objects is not null) info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
-            return (runner ?? run)(info);
+            handoff?.Invoke();
+            return run(info);
         }
         finally
         {
@@ -740,9 +785,11 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
     }
 
     // A checked push goes to GitHub over https or, for local work and tests, to a repository on this machine.
-    private static string Protocol(string remote)
+    private static string Protocol(string remote, bool allowSsh)
     {
         if (remote.StartsWith("https://", StringComparison.Ordinal)) return "https";
+        if (allowSsh && (remote.StartsWith("ssh://git@", StringComparison.Ordinal) || remote.StartsWith("git@", StringComparison.Ordinal)))
+            return "ssh";
         if (Path.IsPathFullyQualified(remote) && !remote.Contains("://", StringComparison.Ordinal)) return "file";
         throw new ProviderRefusedException("A checked push goes only to an https remote or a repository on this machine.");
     }
