@@ -51,13 +51,6 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
-    private EstateModel AttachLocalVerification(EstateModel model)
-    {
-        if (VerifyRecordedCut is { } verify) model.VerifyRecordedCut = (record, subject) => verify(model, record, subject);
-        if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
-        return model;
-    }
-
     /// <summary>The Vericairn home this session keeps its machine-local state under.</summary>
     internal string Home => home;
 
@@ -341,14 +334,11 @@ public sealed class EstateSession : IDisposable
         IReadOnlyList<AuthoredRecord>? proposed = null, bool authorityAtRecordTime = false)
     {
         var proposals = proposed?.Select(record => record.Envelope.Reference).ToHashSet();
-        return AttachLocalVerification(EstateLoader.Load(Root, files, cache, manifestBytes, ObjectReader, authorityAtRecordTime: authorityAtRecordTime, context: Judgments,
+        EstateModel model = EstateLoader.Load(Root, files, cache, manifestBytes, ObjectReader, authorityAtRecordTime: authorityAtRecordTime, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency,
-            verifyRequestClosure: CountsForDuplicateCheck));
-
-        // A proposed close cannot have a write receipt yet. Reserve its outcome for this check so two proposals cannot close
-        // the same request. The normal presence, rendering, signature and storage checks still govern whether it can be written.
-        bool CountsForDuplicateCheck(EstateModel model, RecordEnvelope record, RecordEnvelope request) =>
-            proposals?.Contains(record.Reference) == true || VerifyRecordedCut?.Invoke(model, record, request) != false;
+            verifyRecordedCut: VerifyRecordedCut, proposedRecords: proposals);
+        if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
+        return model;
     }
 
     /// <summary>Judges proposed records against current files, reusing the original bytes and their parsed envelopes.</summary>

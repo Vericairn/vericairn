@@ -45,6 +45,17 @@ public class RunApiTests
     }
 
     [Fact]
+    public void OpenApiDescribesTheStructuredSettlementRefusal()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        JsonElement properties = schemas.GetProperty("RunRow").GetProperty("properties");
+        Assert.Equal("object", properties.GetProperty("settlementProblem").GetProperty("type").GetString());
+        if (schemas.GetProperty("RunRow").TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), name => name.GetString() == "settlementProblem");
+    }
+
+    [Fact]
     public void OpenApiDistinguishesLocalExposureFromRecordDerivedAttention()
     {
         using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);

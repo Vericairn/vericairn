@@ -801,7 +801,7 @@ public static class OpenApiDocument
                 "/v1/runs" => "RunResponse: what was recorded and launched; a problem inside when nothing was launched.",
                 "/v1/runs/reconcile" => "RunReconcileResponse: the number of open unconfined runs and each eligible run's exit observation and process liveness, or the prepared or written record for the exact batch.",
                 "/v1/runs/{id}/settle" => "RunSettleResponse: the recorded settlement, or a problem explaining why recovery was refused or remains unresolved.",
-                _ => "RunStopResponse: the stop's facts as observed; a problem inside when no stop was asked.",
+                _ => "RunStopResponse: the stop's facts as observed, with any problem publishing the stop or recording its settlement.",
             } };
             if (path == "/v1/runs/{id}/settle")
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RunSettleResponse" } } };
@@ -1383,7 +1383,7 @@ public static class OpenApiDocument
             ["HarnessQualifyRequest"] = Object(("launcher", "string"), ("by", "string"), ("settings", "object"), ("requireConfinement", "boolean")),
             ["RunResponse"] = Object(("run", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("cap", "object"), ("workspace", "string"), ("problem", "object"), ("notices", "array")),
             ["RunStopResponse"] = Object(("run", "string"), ("state", "string"), ("message", "string"), ("ok", "boolean"), ("stop", "object"), ("problem", "object")),
-            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string")),
+            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string"), ("settlementProblem", "object")),
             ["RunsResponse"] = Object(("runs", "array"), ("goals", "array"), ("readingRunsByMachine", "array"), ("exposureStops", "array"), ("exposureRefusals", "array")),
             ["ReleaseResponse"] = releaseResponse,
             ["ReleaseCheckDetails"] = releaseCheck,

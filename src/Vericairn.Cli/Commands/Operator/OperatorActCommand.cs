@@ -112,7 +112,11 @@ internal sealed class OperatorActCommand : Command
                             }
                         }
 
-                        if (listing.Problem is not null) CommandContext.WriteRuntime(context.Error, listing.Problem.Message);
+                        if (listing.Problem is { } problem)
+                        {
+                            if (json) CommandContext.WriteRuntime(context.Error, problem.Message);
+                            else context.ReportRuntimeProblem(problem);
+                        }
                         // From 0.9.7 (FIX-202): a listing refused for a principal who is no operator names the root operator's command.
                         if (listing.Problem?.Code == "denied" && Commands(api, asked) is { Length: > 0 } hint) context.Error.WriteLine(hint.TrimStart('\n'));
                         return listing.Ok ? CommandContext.Clean : CommandContext.HasErrors;

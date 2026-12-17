@@ -22,25 +22,46 @@ public static class OperatorRequests
     public const int PerDelivery = 3;
 
     /// <summary>
-    /// All outcomes pinned to any revision of this request, including observed effects. From 0.9.4 (FIX-155), of a standing agent's
-    /// publication request only those an operator who is a person recorded, neither its author nor its askedBy, close it, as the estate
-    /// check requires of each (standing.own-output, standing.publication): an agent's closure, written by hand with any date, closes nothing.
+    /// The configured runtime's authoritative retained outcome, if one counts. The latest counting outcome by record time and
+    /// identifier takes precedence so recovering an earlier cut's material cannot produce a second outcome. Portable projections
+    /// retain the signed historical outcome and validation reports that local cut judgment is unavailable.
     /// </summary>
     public static IEnumerable<RecordEnvelope> Closures(EstateModel model, RecordEnvelope request) =>
-        CountingClosures(model, request, ClosureCandidates(model, request));
+        ClosureCandidates(model, request)
+            .OrderByDescending(record => record.At, StringComparer.Ordinal).ThenByDescending(record => record.Id, StringComparer.Ordinal)
+            .Where(record => CutJudgment(model, record, request) != false).Take(1);
 
-    internal static bool HasConflictingClosure(ValidationContext context, RecordEnvelope request)
+    internal static void ValidateClosureConflict(ValidationContext context, RecordEnvelope request)
     {
-        RecordEnvelope[] candidates = [.. ClosureCandidates(context.Model, request)];
-        if (candidates.Length < 2) return false;
+        if (context.CheckingBody) return;
 
-        RecordEnvelope[] closures = [.. CountingClosures(context.Model, request, candidates, context.VerifyRequestClosure)];
-        return closures.Length > 1 && closures.Any(record => record.Id == context.Record.Id);
+        EstateModel model = context.Model;
+        IReadOnlySet<RecordReference>? batch = context.ProposedRecords;
+        bool proposed = batch?.Contains(context.Record.Reference) == true;
+        if (!proposed && model.VerifyRecordedCut is not null) return;
+
+        RecordEnvelope[] candidates = [.. ClosureCandidates(model, request)];
+        if (!candidates.Any(record => record.Reference == context.Record.Reference)) return;
+
+        // A proposal has no receipt yet. Reserve its outcome so the batch cannot close a request twice.
+        // Other write checks still require the proposal's own presence, rendering and authorization.
+        if (proposed && candidates.Any(record => record.Id != context.Record.Id &&
+            (batch?.Contains(record.Reference) == true || CutJudgment(model, record, request) == true)))
+        {
+            context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
+        }
+        else if (model.VerifyRecordedCut is null)
+        {
+            context.Warning("operator-request.cut-unavailable", "Local cut judgment is unavailable. Validate through the configured runtime to verify the request's outcome.");
+        }
     }
 
-    private static IEnumerable<RecordEnvelope> CountingClosures(EstateModel model, RecordEnvelope request,
-        IEnumerable<RecordEnvelope> candidates, Func<EstateModel, RecordEnvelope, RecordEnvelope, bool>? verify = null) =>
-        candidates.Where(record => verify?.Invoke(model, record, request) ?? model.RecordedCutCounts(record, request));
+    // The runtime checks local evidence against the request being read, including the displayed revision for rendered cuts.
+    private static bool? CutJudgment(EstateModel model, RecordEnvelope record, RecordEnvelope request) =>
+        model.VerifyRecordedCut?.Invoke(record, request);
+
+    internal static bool IsClosure(RecordEnvelope record) => record.Type == "operator-request-close"
+        || record.Type == "observation" && EstateModel.BodyString(record, "kind") == "operator-request";
 
     private static IEnumerable<RecordEnvelope> ClosureCandidates(EstateModel model, RecordEnvelope request)
     {
@@ -50,14 +71,16 @@ public static class OperatorRequests
         RecordEnvelope first = StandingOutputs.FirstOf(model, request);
         bool standing = StandingOutputs.Of(first) is not null;
         bool instructionUpgrade = InstructionReviewUpgrade.IsRequest(first);
-        IEnumerable<RecordEnvelope> related = chain.Count == 1
-            ? model.About(chain[0], "observation").Concat(model.About(chain[0], "operator-request-close"))
-            : model.CountingRecords;
-        return related.Where(r => r.Subject is { Type: "operator-request" } subject && chain.Contains(subject.Id) &&
-            (r.Type == "operator-request-close" || r.Type == "observation" && EstateModel.BodyString(r, "kind") == "operator-request")
-            && (!instructionUpgrade || (r.Type == "operator-request-close" && r.By == EstateModel.BodyString(first, "to")
-                && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r) && SignatureChecks.IsAuthentic(model, r)))
-            && (!standing || (r.By != first.By && r.By != EstateModel.BodyString(first, "askedBy") && GoalRules.IsPerson(model, r.By) && model.HasRoleAt(r.By, Roles.Operator, r))));
+        // Retained outcomes can refer to revisions on this request line. Every pin must match its named revision.
+        // New outcomes still have to pin the current revision under OperatorRequestRules.Closure.
+        return chain.SelectMany(id => model.About(id, "observation").Concat(model.About(id, "operator-request-close")))
+            .Where(record => IsClosure(record) && record.Subject is { Type: "operator-request" } subject
+                && model.ById.TryGetValue(subject.Id, out RecordEnvelope? revision) && revision.Reference == subject
+                && SignatureChecks.IsAuthentic(model, record)
+                && (!instructionUpgrade || (record.Type == "operator-request-close" && record.By == EstateModel.BodyString(first, "to")
+                    && GoalRules.IsPerson(model, record.By) && model.HasRoleAt(record.By, Roles.Operator, record)))
+                && (!standing || (record.By != first.By && record.By != EstateModel.BodyString(first, "askedBy")
+                    && GoalRules.IsPerson(model, record.By) && model.HasRoleAt(record.By, Roles.Operator, record))));
     }
 
     /// <summary>The current request that carries an ask, if any. The original ask remains readable and unanswered.</summary>

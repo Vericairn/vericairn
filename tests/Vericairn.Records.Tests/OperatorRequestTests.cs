@@ -136,7 +136,7 @@ public sealed class OperatorRequestTests
     [InlineData("future-words", "operator-request.words")]
     [InlineData("dismissal-reason", "body.missing")]
     [InlineData("publication-link", "body.missing")]
-    [InlineData("duplicate", "operator-request.closed")]
+    [InlineData("duplicate", "operator-request.cut-unavailable")]
     [InlineData("revision-after-close", "operator-request.closed")]
     public void InvalidClosesCannotEstablishTheRequiredOutcome(string change, string code)
     {

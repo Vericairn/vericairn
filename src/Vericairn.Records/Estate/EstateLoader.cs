@@ -117,10 +117,39 @@ public static class EstateLoader
     }
 
     private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings,
-        Func<EstateModel, RecordEnvelope, RecordEnvelope, bool>? verifyRequestClosure = null)
+        IReadOnlySet<RecordReference>? proposedRecords = null)
     {
-        ValidateSubject(model, record, type, findings);
-        type.Validate(new ValidationContext(model, record, findings) { VerifyRequestClosure = verifyRequestClosure });
+        // These retained outcomes are excluded before cut judgment. Preserve their diagnostics without preventing the person
+        // from writing a correctly pinned and signed outcome. Proposed outcomes and all other checks keep their usual severity.
+        if (proposedRecords?.Contains(record.Reference) != true && OperatorRequests.IsClosure(record)
+            && record.Subject is { Type: "operator-request", Hash: not null } pin
+            && model.ById.GetValueOrDefault(pin.Id) is { Type: "operator-request" } target)
+        {
+            bool wrongHash = pin != target.Reference && SignatureChecks.IsAuthentic(model, record);
+            bool unsigned = pin == target.Reference && record.Signatures.Count == 0 && model.Counts(record);
+            if (wrongHash || unsigned)
+            {
+                var retained = new FindingList();
+                Validate(retained);
+                foreach (Finding finding in retained)
+                {
+                    if ((wrongHash && finding.Code is ("record.subject-hash" or "operator-request.target"))
+                        || (unsigned && finding.Code == "signature.required"))
+                        findings.Add(finding with { Severity = Severity.Warning });
+                    else
+                        findings.Add(finding);
+                }
+                return;
+            }
+        }
+
+        Validate(findings);
+
+        void Validate(FindingList destination)
+        {
+            ValidateSubject(model, record, type, destination);
+            type.Validate(new ValidationContext(model, record, destination) { ProposedRecords = proposedRecords });
+        }
     }
 
     /// <summary>
@@ -144,7 +173,7 @@ public static class EstateLoader
     internal static EstateModel Load(string root, IReadOnlyList<RecordFile> files, RecordParseCache? cache, byte[]? manifestBytes = null, Func<string, byte[]?>? objects = null, bool judge = true,
         bool authorityAtRecordTime = false, JudgmentContext? context = null,
         RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null,
-        Func<EstateModel, RecordEnvelope, RecordEnvelope, bool>? verifyRequestClosure = null)
+        Func<EstateModel, RecordEnvelope, RecordEnvelope?, bool>? verifyRecordedCut = null, IReadOnlySet<RecordReference>? proposedRecords = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
@@ -325,6 +354,8 @@ public static class EstateLoader
                 r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts));
         }
 
+        if (verifyRecordedCut is not null) model.VerifyRecordedCut = (record, subject) => verifyRecordedCut(model, record, subject);
+
         foreach (RecordEnvelope record in records)
         {
             if (FindType(record, findings) is not IRecordType type) continue;
@@ -333,14 +364,14 @@ public static class EstateLoader
             {
                 // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                 var own = new FindingList();
-                ValidateStoredRecord(model, record, type, own, verifyRequestClosure);
+                ValidateStoredRecord(model, record, type, own, proposedRecords);
                 foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                 findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
                 continue;
             }
 
-            ValidateStoredRecord(model, record, type, findings, verifyRequestClosure);
+            ValidateStoredRecord(model, record, type, findings, proposedRecords);
             // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
             if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
         }
@@ -818,8 +849,7 @@ public static class EstateLoader
                     return $"ask {record.Id} records its withdrawal";
                 break;
             case "operator-request":
-                if (OperatorRequests.Closures(model, record).Where(r => SignatureChecks.IsAuthentic(model, r))
-                    .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault() is { } closure)
+                if (OperatorRequests.Closures(model, record).SingleOrDefault() is { } closure)
                     return $"{closure.Type} {closure.Id} closes this operator request";
                 break;
             case "operation" when EstateModel.BodyString(record, "action") == Types.OperationType.AgentRun:

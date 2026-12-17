@@ -196,6 +196,7 @@ internal sealed partial class RunDispatchService
         settlementProblems.Remove(run.Id);
         observed.Settled = status;
         observed.Problem = null;
+        observed.SettlementProblem = null;
         string message = settledMessage(status!);
         try { directory.Write(observed); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)

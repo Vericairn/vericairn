@@ -78,6 +78,8 @@ internal static class RunConsole
             context.Output.WriteLine($"  worker {signal.Severity} {signal.Code}: {signal.Summary} ({(signal.Attention is null ? "attention recording pending" : "ask " + signal.Attention)})");
         }
 
+        if (row.SettlementProblem is { } problem) context.ReportRuntimeProblem(problem);
+
         if (row.Stop is not null)
         {
             PrintStop(context, row.Stop);

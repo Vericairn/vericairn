@@ -88,8 +88,7 @@ internal static class OperatorRequestRules
         {
             if (string.CompareOrdinal(context.Record.At, request.At) < 0)
                 context.Error("operator-request.time", "A close follows its recorded request.");
-            if (OperatorRequests.HasConflictingClosure(context, request))
-                context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
+            OperatorRequests.ValidateClosureConflict(context, request);
             if (InstructionReviewUpgrade.IsRequest(request)
                 && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(request, "to")
                     || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))

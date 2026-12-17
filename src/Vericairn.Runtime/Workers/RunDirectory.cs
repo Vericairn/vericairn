@@ -99,6 +99,9 @@ public sealed class RunObservedState
 
     /// <summary>Why settlement or subsequent local branch retention failed, when it did.</summary>
     public string? Problem { get; set; }
+
+    [JsonInclude]
+    internal Problem? SettlementProblem { get; set; }
 }
 
 /// <summary>

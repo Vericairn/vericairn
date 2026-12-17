@@ -189,7 +189,8 @@
   "capabilities": {
     "Agent runs and worker management": {
       "additionalStages": {
-        "Worker configuration": {"api": "planned:DESIGN-72", "sdk": "planned:DESIGN-72"}
+        "Worker configuration": {"api": "planned:DESIGN-72", "sdk": "planned:DESIGN-72"},
+        "Structured worker settlement refusals": {"cli": "built", "api": "built", "sdk": "built"}
       },
       "cliCommands": [
         "run",
@@ -614,6 +615,9 @@
       "surfaces": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"}
     },
     "Pairing and runtime connections": {
+      "additionalStages": {
+        "Structured pairing refusals": {"cli": "built", "api": "built", "sdk": "built"}
+      },
       "cliCommands": [
         "connections",
         "connections add",

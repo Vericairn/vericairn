@@ -48,9 +48,16 @@ internal sealed class OperatorAnswerCommand : Command
                 {
                     if (!answering)
                     {
-                        if (parse.GetValue(context.JsonOption)) WriteJson(candidates);
-                        else Show(context.Output, candidates.Items);
-                        if (candidates.Problem is not null) CommandContext.WriteRuntime(context.Error, candidates.Problem.Message);
+                        if (parse.GetValue(context.JsonOption))
+                        {
+                            WriteJson(candidates);
+                            if (candidates.Problem is { } problem) CommandContext.WriteRuntime(context.Error, problem.Message);
+                        }
+                        else
+                        {
+                            Show(context.Output, candidates.Items);
+                            if (candidates.Problem is { } problem) context.ReportRuntimeProblem(problem);
+                        }
                         return candidates.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
 

@@ -58,7 +58,11 @@ internal sealed class OperatorCloseCommand : Command
                 {
                     if (!closing)
                     {
-                        if (parse.GetValue(context.JsonOption)) WriteJson(candidates);
+                        if (parse.GetValue(context.JsonOption))
+                        {
+                            WriteJson(candidates);
+                            if (candidates.Problem is { } problem) context.Error.WriteLine(problem.Message);
+                        }
                         else
                         {
                             Show(context.Output, candidates.Items);
@@ -67,9 +71,9 @@ internal sealed class OperatorCloseCommand : Command
                             OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
                             if (candidates.Ok && candidates.Items is { Count: > 0 } && Operator(api) is string root)
                                 context.Output.WriteLine("Close: " + (asked with { Select = [candidates.Items[0].Key], By = root, Json = false }));
+                            if (candidates.Problem is { } problem) context.ReportRuntimeProblem(problem);
                         }
 
-                        if (candidates.Problem is not null) context.Error.WriteLine(candidates.Problem.Message);
                         return candidates.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
                     if (!candidates.Ok) return Refused(candidates.Problem!, true);

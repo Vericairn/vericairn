@@ -281,6 +281,7 @@ internal sealed partial class RunDispatchService(
                 RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
                 OperationHash = includeLocalObservations ? run.Latest.ComputedHash : null,
                 OperationRevision = includeLocalObservations ? run.Latest.Id : null,
+                SettlementProblem = run.InFlight ? observed?.SettlementProblem : null,
             });
         }
 
@@ -452,11 +453,13 @@ internal sealed partial class RunDispatchService(
 
         RunStop stop = observed?.Stop is { } seen && seen.RequestedAt == asked.RequestedAt && seen.Reason == asked.Reason
             ? seen : new RunStop(asked.RequestedAt, asked.RequestedBy, asked.Reason);
+        Problem? settlement = null;
         lock (gate)
         {
-            if (AgentRuns.Find(session.Load(), found.Id) is { } settled && RecordedStop(settled.Latest) is { } recorded)
+            if (AgentRuns.Find(session.Load(), found.Id) is { } latest)
             {
-                stop = recorded;
+                stop = RecordedStop(latest.Latest) ?? stop;
+                if (latest.InFlight) settlement = observed?.SettlementProblem;
             }
         }
 
@@ -474,11 +477,19 @@ internal sealed partial class RunDispatchService(
         {
             message += " " + unobserved.Message;
         }
+        if (unobserved?.Problem is { Findings.Count: > 0 } refusedSettlement)
+        {
+            settlement = refusedSettlement;
+        }
+        else if (settlement is not null)
+        {
+            message += " " + settlement.Message;
+        }
         if (observationUnavailable)
         {
             message = $"Run {found.Id}: the stop request is kept; the worker's observation could not be read. The last confirmed stop state is {stop.State}; no additional transmission or containment is inferred.";
         }
-        return new RunStopResponse(found.Id, stop.State, message, true, stop);
+        return new RunStopResponse(found.Id, stop.State, message, true, stop, settlement);
     }
 
     // The caller holds the service gate while checking this pin and publishing the reviewed stop.
@@ -752,7 +763,7 @@ internal sealed partial class RunDispatchService(
                     observedExit: true);
                 if (!settled.Ok)
                 {
-                    supervisor.Settled(null, settled.Problem?.Message);
+                    supervisor.Settled(null, settled.Problem?.Message, settled.Problem);
                     return;
                 }
 

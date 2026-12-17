@@ -144,6 +144,27 @@ public sealed class OperatorActCommandTests
         Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
     }
 
+    [Fact]
+    public void ARefusedReadyListingPrintsEveryFinding()
+    {
+        using var f = new OperatorCloseFixture(device: false);
+        RecordEnvelope request = OperatorActTests.Request(f, "action");
+        string directory = Path.Combine(f.Estate.Root, "records", "operator-request", request.At[..7]);
+        string invalid = Path.Combine(directory, Records.Identity.Ulid.NewUlid().Value + ".json");
+        File.WriteAllText(invalid, "{");
+
+        CliHarness.Outcome json = Run(f, "--ready", "--json");
+        Assert.Equal(CommandContext.HasErrors, json.Code);
+        FindingDto[] expected = json.Json.GetProperty("problem").GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!;
+        Assert.Contains(expected, finding => finding.Location.EndsWith(Path.GetFileName(invalid), StringComparison.Ordinal));
+
+        CliHarness.Outcome human = Run(f, "--ready");
+        Assert.Equal(CommandContext.HasErrors, human.Code);
+        foreach (FindingDto finding in expected)
+            Assert.Contains($"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}", human.Out, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+    }
+
     // The listing the operator read, saved as operator act --ready --json writes it.
     private static string Save(OperatorCloseFixture f)
     {

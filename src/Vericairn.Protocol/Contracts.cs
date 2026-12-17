@@ -1098,6 +1098,10 @@ public sealed record RunRow(string Run, string Identity, string Launcher, string
     /// <summary>Pins for locally retained public retrieval originals, independent of access to their bytes.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RetainedSourcePins { get; init; }
+
+    /// <summary>The batch findings from this worker's unrecorded settlement, for a local observation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Problem? SettlementProblem { get; init; }
 }
 
 /// <summary>One unit of a goal's ledger.</summary>

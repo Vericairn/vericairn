@@ -214,6 +214,7 @@ internal sealed class WorkerOperations(CommandContext context)
             }
 
             context.Output.WriteLine("  " + response.Message);
+            context.ReportRuntimeFindings(response.Problem);
         }
 
         return response.Ok ? Clean : HasErrors;

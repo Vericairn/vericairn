@@ -96,8 +96,8 @@ public sealed class ValidationContext
 
     internal bool CheckingBody => !ReferenceEquals(BodyFindings, Findings);
 
-    // Local cut evidence is available to the runtime's duplicate-outcome check. Other type checks still read the portable record.
-    internal Func<EstateModel, RecordEnvelope, RecordEnvelope, bool>? VerifyRequestClosure { get; init; }
+    // Exact records that the runtime is validating before it writes them.
+    internal IReadOnlySet<RecordReference>? ProposedRecords { get; init; }
 
     /// <summary>Reader over the body.</summary>
     public BodyReader Body { get; }
