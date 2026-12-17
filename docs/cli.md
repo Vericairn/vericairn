@@ -242,9 +242,9 @@ recommendations, a goal's acceptance, a release candidate's, a milestone's and a
 has only passing reviews, and action requests' closes, each with what its signature records, its exact subject and basis, and an
 acceptance's reviews. It writes nothing. From 0.9.7 (FIX-202), the listing then shows apart, under **Held** (`held` in the JSON),
 each item it does not offer: a step `operator close` holds, and a release candidate, milestone or milestone result whose acceptance
-`operator list` offers but whose reviews or result hold it, each with what holds it, why and what clears it, a line that gives the
-exact command ending with it. The listing ends with the exact commands that sign its first item, from a saved listing or confirmed
-in a terminal:
+`operator list` offers but whose reviews or result hold it. Each entry says why it is held and what clears it. Review templates
+pin the exact subject and explain which inputs to supply. The listing ends with the commands that sign its first item from a
+saved listing or with confirmation in a terminal.
 
 ```sh
 vericairn operator act --ready --by <operator-id> --json --out listing.json
@@ -267,18 +267,20 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 
 A chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
-without a record. From 0.9.7 (FIX-202), every refusal prints after `Run:` the exact command that would carry out what was asked,
-with the operator, items and listing named, and after `or:` the other one where the request could mean two things: an act without
-`--ready` gets the same act with it; a name in `--select`, `--skip` or `--dismiss` that names no ready item, or a `--skip` or
-`--dismiss` that names more than one, refuses the whole act, and the refusal says what holds it, lists the exact ids of the ready
-items, names the name and prints only the listing, never a command that signs, skips or dismisses; a `--select` key that names more
-than one ready item is refused with each exact id and one command for each; and an act whose saved listing changed gets the command
-that saves it again, then the act from it. Each printed command is built from the runtime's own listing,
-never from a saved file, and names `--by`'s operator, or the root operator when `--by` is missing or names no operator. It is quoted
-for PowerShell 5.1 or 7 and cmd on Windows and for a POSIX shell elsewhere. Keep `--encoded-args` when a printed command
-includes it so the CLI decodes the exact values. For `operator close`, use `--json --out <file>` to save the evidence for
-`--from <file>` as well. Outside text,
-such as a title, a held item's reason or a saved listing's words, is shown with its control characters escaped.
+without a record. From 0.9.7 (FIX-202), `Run:` gives the next command, or the refusal asks you for the input it needs. An act
+without `--ready` gets a correction with it. Unknown item names, ambiguous skips or dismissals, and malformed or incomplete
+dismissals get a read-only listing. An ambiguous selection gets its exact IDs and a command for each ready match.
+
+Both `operator act` and `operator close` offer a live refresh for an unreadable saved listing when the estate is readable, and a
+save-and-read pair when retrying with a listing previously supplied through `--from -`. Save with `--json --out <file>` and
+inspect the evidence before using `--from <file>`. Close asks for an eligible operator's principal ID with `--by` when the named
+signer is ineligible.
+
+Printed commands use Windows PowerShell 5.1, PowerShell 7 and cmd quoting on Windows, and POSIX shell quoting elsewhere. Keep
+`--encoded-args` when a printed command includes it so the CLI decodes the exact values. If a Windows correction would exceed
+cmd's 8,191-character limit, the refusal asks for the input needed to retry. Displayed text from a record or saved listing has
+its control characters escaped.
+
 Where presence sessions are on, the act's records sign under one presence check, under the session action
 `operator act`, whose announced list names each, up to 16 to a list, a list for each 16
 ([presence sessions on standard error](#presence-sessions-on-standard-error-094)). Exit 0 means every chosen record was stored, 1 a

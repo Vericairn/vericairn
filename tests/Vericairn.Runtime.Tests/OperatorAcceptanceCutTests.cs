@@ -159,7 +159,13 @@ public sealed class OperatorAcceptanceCutTests
         Assert.True(close.Ok, close.Problem?.Message);
         Assert.DoesNotContain(act.Items, item => item.Subject.Id == result.Id);
         Assert.Empty(close.Items);
-        Assert.Contains("rendered review", Assert.Single(act.Held, item => item.Subject.Id == result.Id).Reason, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("rendered review", Assert.Single(close.Held).Reason, StringComparison.OrdinalIgnoreCase);
+        OperatorHeldItem actHold = Assert.Single(act.Held, item => item.Subject.Id == result.Id);
+        OperatorHeldItem closeHold = Assert.Single(close.Held);
+        Assert.Contains("rendered review", actHold.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(actHold.Reason, closeHold.Reason);
+        Assert.Contains("Prepare the review body, choose an operator who can sign with verified presence and fill in this template", closeHold.Clears, StringComparison.Ordinal);
+        Assert.EndsWith($"vericairn --embedded records new review --by \"<operator-id>\" --subject result:{result.Id}:{result.ComputedHash} --expected {result.ComputedHash} --body \"<review.json>\"",
+            closeHold.Clears, StringComparison.Ordinal);
+        Assert.Equal(closeHold.Clears, actHold.Clears);
     }
 }

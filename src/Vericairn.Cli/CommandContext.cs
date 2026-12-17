@@ -294,7 +294,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         try
         {
-            using JsonDocument body = CanonicalJson.Parse(bodyPath == "-" ? ReadStandardInput() : File.ReadAllBytes(bodyPath));
+            using JsonDocument body = ReadBody(bodyPath);
             return operation(body.RootElement.Clone());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CanonicalJsonException)
@@ -302,6 +302,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return Fail(exception.Message);
         }
     }
+
+    internal static JsonDocument ReadBody(string path) =>
+        CanonicalJson.Parse(path == "-" ? ReadStandardInput() : File.ReadAllBytes(path));
 
     public int ReportOutcome(WriteOutcome outcome, bool json) => ReportOutcome(outcome, json, runtimeProblem: false);
 

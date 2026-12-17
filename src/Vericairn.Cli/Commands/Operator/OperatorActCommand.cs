@@ -16,7 +16,7 @@ namespace Vericairn.Cli;
 internal sealed class OperatorActCommand : Command
 {
     public OperatorActCommand(CommandContext context)
-        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and every refusal prints the command that would work. Not exposed through MCP.")
+        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Not exposed through MCP.")
     {
         var ready = new Option<bool>("--ready") { Description = "List, or act on, every operator item whose command is ready. Required." };
         var all = new Option<bool>("--all") { Description = "Sign every listed item except those skipped or dismissed; refuses if the list changes." };
@@ -42,18 +42,22 @@ internal sealed class OperatorActCommand : Command
             string?[] dismissedRaw = [.. (parse.GetValue(dismiss) ?? []).Select(Decode)];
             var dismissed = new Dictionary<string, string>(StringComparer.Ordinal);
             var dismissals = new List<KeyValuePair<string, string>>();
-            bool malformed = false, twice = false;
+            var missingDismissalInput = new List<string>();
+            bool twice = false;
             foreach (string? raw in dismissedRaw)
             {
                 int equals = raw?.IndexOf('=', StringComparison.Ordinal) ?? -1;
-                bool complete = raw is not null && equals > 0 && !string.IsNullOrWhiteSpace(raw[(equals + 1)..]);
-                malformed |= !complete;
-                // A dismissal that names no item has none to carry into a printed command; one without a reason keeps its placeholder.
-                string? item = equals > 0 ? raw![..equals] : equals < 0 && !string.IsNullOrWhiteSpace(raw) ? raw : null;
-                if (item is null) continue;
-                string reason = complete ? raw![(equals + 1)..] : "<your reason>";
-                if (complete && !dismissed.TryAdd(item, reason)) twice = true;
-                dismissals.Add(new(item, reason));
+                string? item = equals < 0 ? raw : raw![..equals];
+                string? reason = equals < 0 ? null : raw![(equals + 1)..];
+                if (string.IsNullOrWhiteSpace(item) || item == "<item id>")
+                    missingDismissalInput.Add("Supply the request item id for each --dismiss entry that has none.");
+                else if (string.IsNullOrWhiteSpace(reason) || reason == "<your reason>")
+                    missingDismissalInput.Add($"Supply a dismissal reason for {OperatorCommandLines.Plain(item)}.");
+                else
+                {
+                    if (!dismissed.TryAdd(item, reason)) twice = true;
+                    dismissals.Add(new(item, reason));
+                }
             }
 
             bool acting = every || selected.Length > 0 || dismissedRaw.Length > 0;
@@ -72,8 +76,9 @@ internal sealed class OperatorActCommand : Command
             // From the review of OPS-24: an act binds to a listing the operator read, a saved one (--from) or the one shown here and confirmed
             // in a terminal; never to a listing this command fetches and signs at once.
             bool confirm = acting && saved is null;
-            string? refusal = !parse.GetValue(ready) ? "operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them."
-                : malformed ? "Dismiss a request as --dismiss <item id>=<your reason>."
+            string? refusal = missingDismissalInput.Count > 0 ? string.Join(" ", missingDismissalInput.Distinct(StringComparer.Ordinal))
+                    + " Provide each dismissal as its item id followed by an equals sign and the reason."
+                : !parse.GetValue(ready) ? "operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them."
                 : destination is not null && acting ? "Use --out to save a listing before choosing items."
                 : twice ? "Dismiss each item once."
                 : every && selected.Length > 0 ? "Use either --select or --all."
@@ -90,16 +95,25 @@ internal sealed class OperatorActCommand : Command
                 // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
                 if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
                 bool shown = false;
-                int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api, asked)); }, readOnly: true);
+                int code = context.WithApi(estate, api =>
+                {
+                    shown = true;
+                    string hint = missingDismissalInput.Count > 0 ? ReadOnlyListing(api)
+                        : destination is not null && acting
+                            ? " Read the saved listing, then repeat your choice using --from." + ReadOnlyListing(api, destination)
+                            : Commands(api, asked);
+                    return context.Fail(refusal + hint);
+                }, readOnly: true);
                 return shown ? code : context.Fail(refusal);
             }
 
-            return context.WithApi(estate, api =>
+            return saved is null ? Execute(null)
+                : OperatorCommandLines.WithListing<OperatorActListResponse>(context, estate, saved,
+                    api => ReadOnlyListing(api, OperatorCommandLines.NewListingFile("listing.json")), Execute);
+
+            int Execute(OperatorActListResponse? input) => context.WithApi(estate, api =>
             {
-                if (saved is not null)
-                    return context.WithBody(saved, body => Run(body.Deserialize<OperatorActListResponse>(ProtocolJson.Options)
-                        ?? throw new JsonException("Supply a saved operator act --ready listing.")));
-                return Run(api.OperatorActItems(actor));
+                return Run(input ?? api.OperatorActItems(actor));
 
                 int Run(OperatorActListResponse listing)
                 {
@@ -115,9 +129,17 @@ internal sealed class OperatorActCommand : Command
                             if (listing.Ok && listing.Items is { Count: > 0 } && listing.By is not null)
                             {
                                 OperatorActLine example = asked with { By = listing.By, Select = [listing.Items[0].Id], From = null, Json = false };
-                                context.Output.WriteLine("Sign from this listing: " + example.SaveListing("listing.json"));
-                                context.Output.WriteLine("  then: " + (example with { From = "listing.json" }));
-                                context.Output.WriteLine("  or, confirming in a terminal: " + example);
+                                string save = example.SaveListing("listing.json");
+                                string sign = (example with { From = "listing.json" }).ToString();
+                                string confirmInTerminal = example.ToString();
+                                if (OperatorShellCommand.Fits(save) && OperatorShellCommand.Fits(sign) && OperatorShellCommand.Fits(confirmInTerminal))
+                                {
+                                    context.Output.WriteLine("Sign from this listing: " + save);
+                                    context.Output.WriteLine("  then: " + sign);
+                                    context.Output.WriteLine("  or, confirming in a terminal: " + confirmInTerminal);
+                                }
+                                else
+                                    context.Output.WriteLine(OperatorCommandLines.Run([$"{save}\nthen: {sign}", confirmInTerminal]).TrimStart('\n'));
                             }
                         }
 
@@ -243,12 +265,25 @@ internal sealed class OperatorActCommand : Command
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
             }, readOnly: !acting);
 
+            OperatorActListResponse LiveListing(IEstateApi api)
+            {
+                OperatorActListResponse live = api.OperatorActItems(actor);
+                return !live.Ok && actor is not null ? api.OperatorActItems() : live;
+            }
+
+            string ReadOnlyListing(IEstateApi api, string? file = null)
+            {
+                OperatorActListResponse live = LiveListing(api);
+                if (!live.Ok || live.By is null) return string.Empty;
+                OperatorActLine listing = asked.Unresolved(live.By);
+                return OperatorCommandLines.Run([file is null ? listing.ToString() : listing.SaveListing(file)]);
+            }
+
             // From 0.9.7 (FIX-202): the commands that would carry out the request, built only from the runtime's own listing of the operator
             // named, or of the root operator when none is named or the one named is no operator, so that each names a real operator and ready ids.
             string Commands(IEstateApi api, OperatorActLine line, bool bind = false)
             {
-                OperatorActListResponse live = api.OperatorActItems(actor);
-                if (!live.Ok && actor is not null) live = api.OperatorActItems();
+                OperatorActListResponse live = LiveListing(api);
                 if (!live.Ok || live.By is null) return string.Empty;
                 // From the reviews of rounds 3 and 4: a name that means no ready item, or a skip or dismissal that means more than one, leaves
                 // only the listing, and the refusal says which and why.
@@ -257,7 +292,7 @@ internal sealed class OperatorActCommand : Command
                 string[] why = [.. none.Length == 0 ? [] : new[] { "No ready item is named by " + Names(none) },
                     .. several.Length == 0 ? [] : new[] { $"{Names(several)} {(several.Length == 1 ? "names" : "each name")} more than one ready item, and a skip or a dismissal must name exactly one" }];
                 return (why.Length == 0 ? string.Empty : "\n" + string.Join("; ", why) + ", so only the listing is printed and nothing is signed.")
-                    + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind);
+                    + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind, line.Unresolved(live.By).ToString());
             }
         });
     }

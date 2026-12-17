@@ -13,6 +13,7 @@ namespace Vericairn.Cli;
 /// <summary>Builds an operator command for PowerShell and cmd on Windows, or a POSIX shell elsewhere.</summary>
 internal sealed partial class OperatorShellCommand
 {
+    private const int CmdLineLimit = 8191;
     private const string EncodedArgs = "--encoded-args";
     private const string EncodedValue = "utf8:";
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -36,6 +37,9 @@ internal sealed partial class OperatorShellCommand
     }
 
     public override string ToString() => string.Join(' ', words) + (encoded ? " " + EncodedArgs : string.Empty);
+
+    // Windows lines are shared by PowerShell and cmd, so they must fit the smaller cmd limit.
+    internal static bool Fits(string line, bool? windows = null) => !(windows ?? OperatingSystem.IsWindows()) || line.Length <= CmdLineLimit;
 
     internal static string Quote(string value, bool windows, out bool encoded)
     {
@@ -80,7 +84,7 @@ internal sealed partial class OperatorShellCommand
                 }
                 catch (Exception exception) when (exception is FormatException or DecoderFallbackException)
                 {
-                    result.AddError($"Invalid UTF-8 argument for {option.Name}.");
+                    result.AddError($"Invalid UTF-8 argument for {option.Name}. Supply the original value or copy the complete encoded argument.");
                 }
             }
         });
@@ -120,7 +124,8 @@ internal sealed partial class OperatorShellCommand
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return context.Fail("Could not save the listing: " + OperatorCommandLines.Plain(exception.Message));
+            return context.Fail("Could not save the listing: " + OperatorCommandLines.Plain(exception.Message)
+                + "\nChoose a different writable path for --out and rerun the listing command.");
         }
     }
 }

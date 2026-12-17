@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Types;
 using Vericairn.Sdk;
 
@@ -60,11 +62,54 @@ internal static class OperatorCommandLines
     /// The commands that would work, one block for each alternative: <c>Run:</c> before the first and <c>or:</c> before the others. A block
     /// of two lines saves a listing first, then acts <c>--from</c> it.
     /// </summary>
-    internal static string Run(IEnumerable<string> blocks)
+    internal static string Run(IEnumerable<string> blocks, string? listing = null, bool? windows = null)
     {
         var text = new StringBuilder();
-        foreach (string block in blocks.Distinct(StringComparer.Ordinal)) text.Append(text.Length == 0 ? "\nRun: " : "\n or: ").Append(block);
-        return text.ToString();
+        bool tooLong = false;
+        foreach (string block in blocks.Distinct(StringComparer.Ordinal))
+        {
+            if (Fits(block)) Append(block);
+            else tooLong = true;
+        }
+
+        if (!tooLong) return text.ToString();
+        if (text.Length == 0 && listing is not null && Fits(listing)) Append(listing);
+        return "\nA replay exceeds cmd's 8,191-character line limit. Retry with the corrected options and supply the full original values in a shell that accepts their length."
+            + text;
+
+        bool Fits(string block) => block.Split('\n').All(line => OperatorShellCommand.Fits(
+            line.StartsWith("then: ", StringComparison.Ordinal) ? line["then: ".Length..] : line, windows));
+        void Append(string block) => text.Append(text.Length == 0 ? "\nRun: " : "\n or: ").Append(block);
+    }
+
+    // A refresh for unreadable input uses a new file, since the original may belong to something else.
+    internal static string NewListingFile(string name) =>
+        Path.Exists(name) ? Path.GetFileNameWithoutExtension(name) + "-" + Path.GetRandomFileName() + ".json" : name;
+
+    internal static int WithListing<T>(CommandContext context, string estate, string path, Func<IEstateApi, string> refresh, Func<T, int> operation) where T : class
+    {
+        T listing;
+        try
+        {
+            if (!CommandContext.IsEstate(estate)) return context.Fail(CommandContext.NotAnEstate(estate));
+            using JsonDocument body = CommandContext.ReadBody(path);
+            listing = body.RootElement.Deserialize<T>(ProtocolJson.Options)
+                ?? throw new JsonException("Supply a saved operator listing.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or JsonException or CanonicalJsonException)
+        {
+            string hint = string.Empty;
+            context.WithApi(estate, api => { hint = refresh(api); return CommandContext.Clean; }, readOnly: true);
+            string input = path == "-"
+                ? "Supply the exact original listing on standard input, or read a fresh listing and retry with --from pointing to its file."
+                : hint.Length > 0
+                    ? "Read a fresh listing and retry with --from pointing to its file. Choose a different writable path for --out if needed."
+                    : "Supply the original listing as readable UTF-8 JSON with --from, or restore access to the estate to refresh it.";
+            return context.Fail("Could not read the operator listing: " + Plain(exception.Message) + "\n" + input + hint);
+        }
+
+        return operation(listing);
     }
 
     /// <summary>What holds an item, as operator act and operator close list it apart from the ready ones, every outside word escaped.</summary>
@@ -98,7 +143,7 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
     public bool Acting => All || Select.Count > 0 || Dismiss.Count > 0;
 
     /// <summary>The same operator's listing, written directly to the file the act reads.</summary>
-    public string SaveListing(string file) => (this with { All = false, Select = [], Skip = [], Dismiss = [], Stake = null, From = null, Json = true }).Render(file);
+    public string SaveListing(string file) => (Unresolved(By) with { Json = true }).Render(file);
 
     /// <inheritdoc />
     public override string ToString() => Render();
@@ -158,7 +203,7 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
     }
 
     /// <summary>The listing alone, as the operator named: what a refusal prints when a name means no one ready item.</summary>
-    public OperatorActLine Unresolved(string by) => this with { By = by, All = false, Select = [], Skip = [], Dismiss = [], Stake = null, From = null };
+    public OperatorActLine Unresolved(string? by) => this with { By = by, All = false, Select = [], Skip = [], Dismiss = [], Stake = null, From = null };
 
     // One resolved line made consistent, or the two it could mean. Where the operator named items and none is ready, only the listing:
     // never a command that signs an item no one named.
@@ -179,15 +224,18 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
     }
 
     /// <summary>
-    /// The blocks <see cref="OperatorCommandLines.Run"/> prints for these lines. An act without <c>--from</c> where there is no terminal to
-    /// confirm it, or where <paramref name="bind"/> asks, saves the listing to the line's own saved file (or listing.json) and acts from it.
+    /// The blocks <see cref="OperatorCommandLines.Run"/> prints for these lines. Use a save and read pair to replace stdin, to refresh a
+    /// saved listing, or when there is no terminal to confirm an act without a saved listing.
     /// </summary>
-    public static string Run(IEnumerable<OperatorActLine> lines, bool terminal, bool bind = false) => OperatorCommandLines.Run(lines.Select(l =>
+    public static string Run(IEnumerable<OperatorActLine> lines, bool terminal, bool bind, string listing)
     {
-        if (!l.Acting || (l.From is not null && !bind) || (terminal && !bind)) return l.ToString();
-        string file = l.From is null or "-" ? "listing.json" : l.From;
-        return $"{l.SaveListing(file)}\nthen: {l with { From = file }}";
-    }));
+        return OperatorCommandLines.Run(lines.Select(l =>
+        {
+            if (!l.Acting || (!bind && l.From != "-" && (l.From is not null || terminal))) return l.ToString();
+            string file = l.From is null or "-" ? OperatorCommandLines.NewListingFile("listing.json") : l.From;
+            return $"{l.SaveListing(file)}\nthen: {l with { From = file }}";
+        }), listing);
+    }
 }
 
 /// <summary>From 0.9.7 (FIX-202): an operator close command line, rendered exactly, so that a refusal prints the one that would work.</summary>
@@ -216,27 +264,28 @@ internal sealed record OperatorCloseLine(string? Estate, string? By, bool All, I
     /// each key once, either <c>--all</c> or <c>--select</c>, and <c>--from</c> only with a selection; where any key names no ready step,
     /// only the listing.
     /// </summary>
-    public IReadOnlyList<string> Corrections(string by, IReadOnlyList<OperatorCloseItem> ready)
+    public IReadOnlyList<OperatorCloseLine> Corrections(string by, IReadOnlyList<OperatorCloseItem> ready)
     {
         // From the review of round 3: a selection is printed only when every key names a ready step; otherwise only the listing.
         string?[] resolved = [.. Select.Select(k => ready.FirstOrDefault(i => i.Key == OperatorCommandLines.StepKey(k))?.Key)];
-        if (resolved.Any(k => k is null)) return [Listing];
+        if (resolved.Any(k => k is null)) return [Unselected];
         string[] keys = [.. resolved.OfType<string>().Distinct(StringComparer.Ordinal)];
         IEnumerable<OperatorCloseLine> lines = [this with { By = by, Select = keys }];
         if (All && keys.Length > 0) lines = lines.SelectMany(l => new[] { l with { Select = [] }, l with { All = false } });
         lines = lines.SelectMany(l => l.Closing || l.From is null ? [l]
             : ready.Count > 0 ? new[] { l with { From = null }, l with { Select = [ready[0].Key] } } : [l with { From = null }]);
-        return [.. lines.Select(l => (l.Closing ? l : l with { From = null }).ToString())];
+        return [.. lines.Select(l => l.Closing ? l : l.Unselected)];
     }
 
     /// <summary>The listing alone, as the operator asked for it.</summary>
-    public string Listing => (this with { All = false, Select = [], From = null }).ToString();
+    public OperatorCloseLine Unselected => this with { All = false, Select = [], From = null };
+
+    public string SaveListing(string file) => (Unselected with { Json = true }).Render(file);
 
     /// <summary>The listing saved to the line's own file (or closing.json), then the selection from it.</summary>
     public string Rebind()
     {
-        string file = From is null or "-" ? "closing.json" : From;
-        string save = (this with { All = false, Select = [], From = null, Json = true }).Render(file);
-        return $"{save}\nthen: {this with { From = file }}";
+        string file = From is null or "-" ? OperatorCommandLines.NewListingFile("closing.json") : From;
+        return $"{SaveListing(file)}\nthen: {this with { From = file }}";
     }
 }

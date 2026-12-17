@@ -10,7 +10,7 @@ namespace Vericairn.Cli;
 internal sealed class OperatorCloseCommand : Command
 {
     public OperatorCloseCommand(CommandContext context)
-        : base("close", "List finished, reviewed and unaccepted steps with their exact results, reviews and exit questions, and apart from them each step held back with the review or state that holds it. Select some or all to sign their acceptances in one validated action on the operator's admitted device, such as operator close --select FIX-12 --by <operator-id>. Changed evidence refuses the whole selection, and every refusal prints the command that would work. Not exposed through MCP.")
+        : base("close", "List finished, reviewed and unaccepted steps with their exact results, reviews and exit questions, and apart from them each step held back with the review or state that holds it. Select some or all to sign their acceptances in one validated action on the operator's admitted device, such as operator close --select FIX-12 --by <operator-id>. Changed evidence refuses the whole selection, and a refusal prints a corrected command or asks for the inputs needed to retry. Not exposed through MCP.")
     {
         var select = new Option<string[]>("--select") { Description = "Work-order key to close, or operator act's close:<key>; repeat to select more than one.", AllowMultipleArgumentsPerToken = true };
         var all = new Option<bool>("--all") { Description = "Close every displayed candidate; refuses if the complete membership changes." };
@@ -54,16 +54,24 @@ internal sealed class OperatorCloseCommand : Command
                 // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
                 if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
                 bool shown = false;
-                int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api)); }, readOnly: true);
+                int code = context.WithApi(estate, api =>
+                {
+                    shown = true;
+                    string hint = destination is not null && closing
+                        ? " Read the saved listing, then repeat your choice using --from." + ReadOnlyListing(api, destination)
+                        : Commands(api);
+                    return context.Fail(refusal + hint);
+                }, readOnly: true);
                 return shown ? code : context.Fail(refusal);
             }
 
-            return context.WithApi(estate, api =>
+            return saved is null ? Execute(null)
+                : OperatorCommandLines.WithListing<OperatorCloseCandidatesResponse>(context, estate, saved,
+                    api => ReadOnlyListing(api, OperatorCommandLines.NewListingFile("closing.json")), Execute);
+
+            int Execute(OperatorCloseCandidatesResponse? input) => context.WithApi(estate, api =>
             {
-                if (saved is not null)
-                    return context.WithBody(saved, body => Run(body.Deserialize<OperatorCloseCandidatesResponse>(ProtocolJson.Options)
-                        ?? throw new JsonException("Supply a saved operator close listing.")));
-                return Run(api.OperatorCloseCandidates());
+                return Run(input ?? api.OperatorCloseCandidates());
 
                 int Run(OperatorCloseCandidatesResponse candidates)
                 {
@@ -78,7 +86,11 @@ internal sealed class OperatorCloseCommand : Command
                             // as the root operator, whose listing operator act shows without --by.
                             OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
                             if (candidates.Ok && candidates.Items is { Count: > 0 } && Operator(api) is string root)
-                                context.Output.WriteLine("Close: " + (asked with { Select = [candidates.Items[0].Key], By = root, Json = false }));
+                            {
+                                string example = (asked with { Select = [candidates.Items[0].Key], By = root, Json = false }).ToString();
+                                context.Output.WriteLine(OperatorShellCommand.Fits(example) ? "Close: " + example
+                                    : OperatorCommandLines.Run([example]).TrimStart('\n'));
+                            }
                         }
 
                         if (candidates.Problem is not null) context.Error.WriteLine(candidates.Problem.Message);
@@ -136,8 +148,10 @@ internal sealed class OperatorCloseCommand : Command
                         if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
                     }
                     // From 0.9.7 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
-                    if (response.Problem?.Code == "conflict" && response.Written.Count == 0)
+                    if (response.Written.Count == 0 && response.Problem?.Code == "conflict")
                         context.Error.WriteLine(Rebind(api).TrimStart('\n'));
+                    if (response.Written.Count == 0 && response.Problem?.Code == "denied" && Operator(api) is null)
+                        context.Error.WriteLine(ChooseOperator(api).TrimStart('\n'));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                 }
 
@@ -152,28 +166,44 @@ internal sealed class OperatorCloseCommand : Command
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
             }, readOnly: !closing);
 
-            // From 0.9.7 (FIX-202): the operator a printed command names: --by's, or the root operator's when none is named.
-            string? Operator(IEstateApi api) => actor ?? (api.OperatorActItems() is { Ok: true, By: string root } ? root : null);
+            // Use the live operator listing to verify --by, or to find the root operator when none was supplied.
+            string? Operator(IEstateApi api) => api.OperatorActItems(actor) is { Ok: true, By: string eligible } ? eligible : null;
+
+            string ReadOnlyListing(IEstateApi api, string file) => api.OperatorCloseCandidates().Ok
+                ? OperatorCommandLines.Run([asked.SaveListing(file)]) : string.Empty;
+
+            string ChooseOperator(IEstateApi api)
+            {
+                string root = api.OperatorActItems() is { Ok: true, By: string eligible }
+                    ? " The root operator can use --by " + OperatorCommandLines.Plain(eligible) + " from their own admitted device."
+                    : string.Empty;
+                return "\nChoose an eligible operator with --by who can sign on their own admitted device." + root
+                    + OperatorCommandLines.Run([asked.Unselected.ToString()]);
+            }
 
             // The commands that would carry out the selection, built only from the runtime's own candidates and naming a real operator.
             string Commands(IEstateApi api)
             {
                 OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
-                if (!live.Ok || Operator(api) is not string operatorId) return string.Empty;
+                if (!live.Ok) return string.Empty;
+                if (Operator(api) is not string operatorId) return ChooseOperator(api);
                 // From the review of round 3: a key that names no ready step leaves only the listing, and the refusal says which.
                 string[] unresolved = [.. typed.Where(k => !live.Items.Any(i => i.Key == OperatorCommandLines.StepKey(k))).Distinct(StringComparer.Ordinal)];
                 return (unresolved.Length == 0 ? string.Empty : "\nNo ready step is named by " + string.Join(", ", unresolved.Select(OperatorCommandLines.Plain))
-                    + ", so only the listing is printed and nothing is closed.") + OperatorCommandLines.Run(asked.Corrections(operatorId, live.Items));
+                    + ", so only the listing is printed and nothing is closed.") + OperatorCommandLines.Run(asked.Corrections(operatorId, live.Items)
+                        .Select(line => line.Closing && line.From == "-" ? line.Rebind() : line.ToString()), asked.Unselected.ToString());
             }
 
             // The listing to save again and the selection from it, as the operator named, keys that are ready only.
             string Rebind(IEstateApi api)
             {
                 OperatorCloseCandidatesResponse live = api.OperatorCloseCandidates();
-                if (!live.Ok || Operator(api) is not string operatorId) return string.Empty;
+                if (!live.Ok) return string.Empty;
+                if (Operator(api) is not string operatorId) return ChooseOperator(api);
                 // From the review of round 3: the save-then-close pair only when every selected key is still a ready step; else the listing.
                 OperatorCloseLine line = asked with { By = operatorId, Select = [.. keys.Distinct(StringComparer.Ordinal)] };
-                return OperatorCommandLines.Run([line.Closing && keys.All(k => live.Items.Any(i => i.Key == k)) ? line.Rebind() : line.Listing]);
+                string listing = line.Unselected.ToString();
+                return OperatorCommandLines.Run([line.Closing && keys.All(k => live.Items.Any(i => i.Key == k)) ? line.Rebind() : listing], listing);
             }
         });
     }
