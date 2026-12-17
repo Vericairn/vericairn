@@ -113,6 +113,8 @@ public sealed class HeldPushPreparationTests
     [InlineData(true, false, true)]
     [InlineData(true, true, false)]
     [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
     public void MissingReadersLeaveNamedUnknownExposureAndTheExactRendering(bool history, bool source, bool inventory)
     {
         using var fixture = new Fixture(renderAndHold: true);

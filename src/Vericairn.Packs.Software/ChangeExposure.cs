@@ -90,7 +90,7 @@ internal static class ChangeExposure
         string head, string clone, string branch, string? targetHead, string? remoteHead, HashSet<string>? carried,
         List<EffectReviewObservation>? observations)
     {
-        if (carried is { Count: 0 } || targetHead is null || source is null) return [];
+        if (carried is { Count: 0 } || targetHead is null || source is null && observations is null) return [];
         if (service.Providers.PushAdapter is not { } push)
         {
             Missing(observations, NoteInventoryReader);
@@ -100,8 +100,10 @@ internal static class ChangeExposure
         if (push.ChangedPaths(clone, plan) is not { } paths)
         {
             Missing(observations, NoteInventoryReader);
-            return [new("release note inventory at the change head", head, null)];
+            return source is null ? [] : [new("release note inventory at the change head", head, null)];
         }
+        if (source is null) return [];
+
         var notes = new List<ReleaseNoteExposure.Source>();
         string home = service.Session.Home;
         string estate = service.Session.Manifest.Estate;

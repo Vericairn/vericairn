@@ -43,8 +43,8 @@
 ### After "Machine-local worker configuration and qualification"
 
 > From 0.9.7 (CODE-177), the Software Domain Pack keeps the exact material in protected local custody. If the runtime
-> cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. A missing source
-> reader or history reader is recorded as unknown exposure alongside the material the runtime can verify. The Workbench
+> cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. Missing history, release
+> note source or inventory readers are recorded individually as unknown exposure alongside the material the runtime can verify. The Workbench
 > preview limit is 512 KiB for the complete rendering. The signed local export uses separate limits of 8 MiB for retained
 > material and 32 MiB for the final document. A desktop size refusal points to signed export when the complete reader verifies
 > both limits. Oversized retained material or documents stay held with guidance on the available recovery step.
