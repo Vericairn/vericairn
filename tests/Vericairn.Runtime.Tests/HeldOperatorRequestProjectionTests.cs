@@ -53,6 +53,61 @@ public sealed class HeldOperatorRequestProjectionTests
         AssertHeld(item, requests.Text);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASignedDelegatedOperatorsDefaultActListingShowsEveryHeldEffect(bool requestRecorded)
+    {
+        using var fixture = new ChangesFlowTests.Fixture(renderAndHold: true);
+        fixture.Grant();
+        string delegated = fixture.Estate.Add("principal", fixture.Estate.OperatorId,
+            """{"kind":"human","name":"Delegated Operator","roles":["operator"]}""").Id;
+        if (!requestRecorded)
+            fixture.Service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operator-request"))
+                    throw new IOException("The operator request write was interrupted.");
+            };
+        RecordWritten written;
+        try { written = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(fixture.Push with { By = fixture.Estate.BuilderId }).Operation); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope operation = model.ById[written.Id];
+        RecordEnvelope? request = model.About(operation.Id, "operator-request").SingleOrDefault();
+        Assert.Equal(requestRecorded, request is not null);
+        if (request is not null) Assert.Equal(fixture.Estate.OperatorId, EstateModel.BodyString(request, "to"));
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = new WritePresenceSigner(fixture.Estate, runtime, "desktop", charterPresence: null, desktopPrincipal: delegated);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+
+        // The default listing is the authenticated delegated operator's own audience and keeps the held operation with its reason.
+        OperatorActListResponse listing = runtime.OperatorActItems();
+        OperatorHeldItem held = Assert.Single(listing.Held!);
+        Assert.Equal(delegated, listing.By);
+        Assert.Equal("operation:" + operation.Id, held.Id);
+        Assert.Equal(operation.ComputedHash, held.Subject.Hash);
+        Assert.False(string.IsNullOrWhiteSpace(held.Reason));
+        Assert.Null(held.RecoveryCommand);
+        Assert.Null(held.CompleteReviewCommand);
+
+        // Naming another operator from this device keeps the same bounded operation row.
+        OperatorHeldItem named = Assert.Single(runtime.OperatorActItems(fixture.Estate.OperatorId).Held!);
+        Assert.Equal(held.Id, named.Id);
+        Assert.Equal(operation.ComputedHash, named.Subject.Hash);
+        if (request is not null)
+        {
+            // Request wording and the exact rendering stay with the addressed operator's device.
+            Assert.DoesNotContain(EstateModel.BodyString(request, "why")!, held.Reason, StringComparison.Ordinal);
+            CancellationToken token = TestContext.Current.CancellationToken;
+            Assert.Null((await runtime.OperatorHeldReviewAsync(fixture.Estate.OperatorId, request.Id, token)).ExactReview);
+            Assert.Null((await runtime.OperatorHeldReviewAsync(null, request.Id, token)).ExactReview);
+        }
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
     [Fact]
     public void AfterTurnoverStatusAndRequestProjectionsCarryTheCurrentOperatorsExactRecovery()
     {

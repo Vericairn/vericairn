@@ -112,7 +112,7 @@ public sealed partial class EstateService
         {
             // Inspection neither refreshes the live store nor signs records.
             EstateModel model = session.Read();
-            string? by = principal ?? OutwardRequestOperator(model) ?? Routing.RootOperator(model);
+            string? by = principal ?? AuthenticatedOperatorAudience(model) ?? OutwardRequestOperator(model) ?? Routing.RootOperator(model);
             bool localReader = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null;
             if (ActorRefusal(model, by) is Problem refused)
                 return new(by, [], refused)
@@ -130,9 +130,21 @@ public sealed partial class EstateService
             List<OperatorActItem> ready = ReadyItems(model, by!, held);
             if (mayReadEffectHolds)
                 held.AddRange(HeldEffects(model, by!));
+            else if (localReader && RequestDeviceRefusal(model) is null)
+                // Another admitted device sees every held effect as a bounded operation row with its reason. Request wording,
+                // custody and rendering stay with the addressed operator's device.
+                held.AddRange(PendingHeldEffects(model, by));
             return new(by, ready, CloseModelProblem(model)) { Held = held };
         }
     }
+
+    // A listing without a named principal defaults to the authenticated device's principal when that principal is a person who holds
+    // the operator role, so a delegated operator's default listing is their own audience.
+    private string? AuthenticatedOperatorAudience(EstateModel model) =>
+        requestDevice.Value is { Closed: false } device && RequestDeviceRefusal(model) is null
+        && Standing(model, device.Device)?.Principal is { } principal
+        && model.HasRole(principal, Roles.Operator) && GoalRules.IsPerson(model, principal) && ActorRefusal(model, principal) is null
+            ? principal : null;
 
     /// <inheritdoc />
     public OperatorActResponse OperatorAct(OperatorActRequest request) => OperatorAct(request, CancellationToken.None);
