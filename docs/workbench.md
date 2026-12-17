@@ -97,8 +97,10 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   refused (named with --as; …)`, so a shortened line keeps that part. It is a Tab stop, after the chooser and before the record box:
   focused, it shows the whole line in the inspector (Cmd+3, or Ctrl+3, reaches the inspector), and a screen reader reads it whole.
 - Every center tab is announced by its title and has its own close control (×) at the right of its header, named "Close" and the
-  tab's title for a screen reader; a long title shortens before the control, which stays inside the tab. Cmd+W (Ctrl+W), or **View
-  → Close the open tab**, closes the open one; the tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
+  tab's title for a screen reader. Hover a shortened title to read it in full. Tabs scroll in one row at every supported window
+  size. Use the strip's ‹ and › buttons to reveal any tab and its close control. With focus on a tab, Left Arrow and Right Arrow
+  select neighboring tabs and bring them into view. Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
+  The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
   and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the
   reconciliation notice under the status line until its original operation is reconciled; the activity log says so when such a
   tab closes. Once no tab is left, Home's summary returns.
@@ -106,7 +108,8 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   documents take two thirds and Home's summary scrolls in the top third, where before a busy Home could leave the document no
   height at all. Cmd+2 (Ctrl+2) then focuses the document. Hand-over and resume, communication settings and the operator act are
   the exception: as before, they move the navigation to Work and take the whole center. Home's summary scrolls whenever it is
-  taller than the center. At the smallest window the documents' share is small, and the tab strip can take most of it.
+  taller than the center. In the headless check at 720 by 480 with the default panels, 41 of the documents' 79 units are available
+  below the strip.
 - For a run of a flow, the Goals workspace names the flow revision the run pins, its id, version and hash, which `vericairn goal show`
   prints as `Flow: <id> <version> (<hash>)`, and adds that the run is complete once it is, or why it is not run here. Each done
   step names what settled it, by id and hash, from the run's position: a decision step its decision and a review of it, a review
@@ -116,9 +119,11 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   into the record box.
 - On macOS the menus show each shortcut with Cmd, and the [keyboard](#keyboard) table gives both forms.
 
-Headless tests check the target bar at 1200 by 800 and at 720 by 480, the acting line and its keyboard route, the Tab order of the
-bar, each tab's accessible name, the close controls inside the tab strip at 720 by 480, Cmd+W, Ctrl+W and the View menu's item,
-closing a tab with an unconfirmed effect, the center shared with Home, and the Goals page's flow revision and settling records.
+Headless tests check the target bar at 1200 by 800 and 720 by 480, the acting line and its keyboard route, and the Tab order of
+the bar. At both sizes they reveal and close every tab in a twelve-tab strip by pointer, check that it stays one row tall,
+and check that the selected tab comes into view after opening, keyboard selection, and closing its neighbor. They also check
+each tab's accessible name, Cmd+W, Ctrl+W and the View menu's item, closing a tab with an unconfirmed effect, the center shared
+with Home, and the Goals page's flow revision and settling records.
 They do not establish the native desktop: a native check on macOS is observed by a person and recorded per cell in the platform
 obligations, as for the rest of Workbench.
 

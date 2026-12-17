@@ -5,10 +5,13 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -255,48 +258,231 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         }
     }
 
-    [Fact]
-    public async Task AtTheSmallestWindowEachTabsCloseControlStaysInsideTheTabStrip()
-    {
-        string root = Seed.Temp("wb-tabs-small");
-        Seed.Init(root);
-        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-small-prefs")));
-        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell) { Width = 720, Height = 480 }; w.Show(); return w; });
-        try
+    [Theory]
+    [InlineData(720, 480)]
+    [InlineData(1200, 800)]
+    public Task ManyCenterTabsFitInOneRowAndEveryTabClosesByPointer(int width, int height) =>
+        WithTabsBesideHome(width, height, async (window, shell, documents) =>
         {
-            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            shell.Open(documents[0]);
+            SettleLayout(window);
+            double oneTabHeight = VisibleTabStrip(window).Height;
 
-            // Tabs with the longest titles, in the center at its narrowest, with both side panels shown.
-            foreach ((Key key, RawInputModifiers modifiers) in new[] { (Key.H, RawInputModifiers.Meta | RawInputModifiers.Shift), (Key.I, RawInputModifiers.Meta) })
+            foreach (Document document in documents.Skip(1))
             {
-                await fixture.UiAsync(async () =>
-                {
-                    window.Focus();
-                    window.KeyPress(key, modifiers, key == Key.H ? PhysicalKey.H : PhysicalKey.I, null);
-                    await shell.PendingOperation;
-                });
+                shell.Open(document);
             }
 
-            Assert.Equal(["Hand-over and resume", "Result inbox"], shell.Documents.Select(d => d.Title));
-            await fixture.Ui(() =>
+            SettleLayout(window);
+            Rect strip = VisibleTabStrip(window);
+            Rect[] headers = documents.Select(d => BoundsInWindow(window, TabHeader(window, d))).ToArray();
+            Assert.True(headers.All(h => Math.Abs(h.Top - headers[0].Top) <= 0.5), "The tab headers wrap into separate rows.");
+            Assert.Equal(oneTabHeight, strip.Height, 0.5);
+            var documentHost = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<ContentPresenter>(),
+                p => p.Name == "PART_SelectedContentHost");
+            Rect documentArea = BoundsInWindow(window, documentHost);
+            Assert.True(documentArea.Height >= 24 && documentArea.Top >= strip.Bottom - 0.5,
+                $"The document area {documentArea} has no usable height below the tab strip {strip}.");
+            AssertInWindow(window, documentHost);
+
+            // The selected last tab starts in view. Scroll to both ends by pointer and select their headers.
+            Assert.False(strip.Inflate(0.5).Contains(headers[0]), "The fixture does not overflow the tab strip.");
+            foreach (Document document in new[] { documents[0], documents[^1] })
             {
-                window.UpdateLayout();
-                Rect strip = new Rect(window.DocumentTabs.Bounds.Size).TransformToAABB(window.DocumentTabs.TransformToVisual(window)!.Value);
-                foreach (Document document in shell.Documents)
+                await BringTabIntoViewByPointerAsync(window, document, documents.Length);
+                await ClickAtAsync(window, TabTitle(window, document), TabHeader(window, document));
+                Assert.Same(document, shell.SelectedDocument);
+            }
+
+            var remaining = documents.ToList();
+            foreach (Document document in documents)
+            {
+                await BringTabIntoViewByPointerAsync(window, document, remaining.Count);
+                TabItem tab = TabHeader(window, document);
+                TextBlock title = TabTitle(window, document);
+                Button close = CloseControl(window, document);
+                Rect bounds = BoundsInWindow(window, close);
+                strip = VisibleTabStrip(window);
+                Assert.True(strip.Inflate(0.5).Contains(bounds),
+                    $"The close control for {document.Title} at {bounds} leaves the visible strip {strip}.");
+                Assert.True(BoundsInWindow(window, tab).Inflate(0.5).Contains(bounds), $"The close control leaves the header for {document.Title}.");
+                AssertInWindow(window, close);
+                Assert.True(bounds.Width >= 24 && bounds.Height >= 24, $"{document.Title}: {bounds.Size}");
+                Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
+                Assert.Equal(document.Title, ToolTip.GetTip(title));
+                Assert.Equal(TextTrimming.CharacterEllipsis, title.TextTrimming);
+                Assert.Equal("Close " + document.Title, ControlAutomationPeer.CreatePeerForElement(close).GetName());
+                Assert.NotNull(ToolTip.GetTip(close));
+
+                await ClickAtAsync(window, close, close);
+                Assert.True(remaining.Remove(document));
+                Assert.Equal(remaining, shell.Documents.AsEnumerable());
+                if (remaining.Count > 0)
                 {
-                    Button close = CloseControl(window, document);
-                    Rect bounds = new Rect(close.Bounds.Size).TransformToAABB(close.TransformToVisual(window)!.Value);
-                    Assert.True(bounds.Left >= strip.Left - 0.5 && bounds.Right <= strip.Right + 0.5, $"the close control of {document.Title} at {bounds} leaves the tab strip at {strip}");
-                    AssertInWindow(window, close);
-                    TabItem tab = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>(), t => ReferenceEquals(t.DataContext, document));
-                    Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
+                    Assert.Same(documents[^1], shell.SelectedDocument);
                 }
-            });
-        }
-        finally
+            }
+
+            Assert.Null(shell.SelectedDocument);
+            Assert.True(shell.HomeSelected);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+        });
+
+    [Theory]
+    [InlineData(720, 480)]
+    [InlineData(1200, 800)]
+    public Task OpeningNavigatingAndClosingTabsKeepsTheSelectionInView(int width, int height) =>
+        WithTabsBesideHome(width, height, async (window, shell, documents) =>
         {
-            await fixture.Ui(window.Close);
+            foreach (Document document in documents)
+            {
+                shell.Open(document);
+                SettleLayout(window);
+                AssertSelectedTabInView(window, shell, document);
+            }
+
+            window.KeyPress(Key.D1, RawInputModifiers.Meta, PhysicalKey.Digit1, null);
+            window.KeyPress(Key.D2, RawInputModifiers.Meta, PhysicalKey.Digit2, null);
+            SettleLayout(window);
+            Assert.Same(TabHeader(window, documents[^1]), window.FocusManager?.GetFocusedElement());
+
+            bool reachedAnOffScreenTab = false;
+            for (int index = documents.Length - 2; index >= 0; index--)
+            {
+                Document document = documents[index];
+                reachedAnOffScreenTab |= !VisibleTabStrip(window).Inflate(0.5).Contains(BoundsInWindow(window, TabHeader(window, document)));
+                window.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
+                SettleLayout(window);
+                AssertSelectedTabInView(window, shell, document);
+            }
+
+            Assert.True(reachedAnOffScreenTab, "The arrow keys never had to reach a tab beyond the visible strip.");
+            window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
+            SettleLayout(window);
+            AssertSelectedTabInView(window, shell, documents[1]);
+
+            // Closing the selected tab brings the tab beside it into view and keeps keyboard focus in the strip.
+            window.KeyPress(Key.W, RawInputModifiers.Meta, PhysicalKey.W, null);
+            SettleLayout(window);
+            Assert.DoesNotContain(documents[1], shell.Documents);
+            AssertSelectedTabInView(window, shell, documents[2]);
+            Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+
+            // Closing a background neighbor leaves the selected tab in view.
+            await BringTabIntoViewByPointerAsync(window, documents[0], documents.Length - 1);
+            Button close = CloseControl(window, documents[0]);
+            await ClickAtAsync(window, close, close);
+            Assert.DoesNotContain(documents[0], shell.Documents);
+            AssertSelectedTabInView(window, shell, documents[2]);
+        });
+
+    private async Task WithTabsBesideHome(int width, int height, Func<MainWindow, ShellViewModel, Document[], Task> check)
+    {
+        string root = Seed.Temp("wb-tabs-scroll");
+        Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-scroll-prefs")));
+        // Layout and pointer input must use the same headless application and compositor.
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = width, Height = height };
+            window.Show();
+            try
+            {
+                await shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken);
+                Assert.True(shell.HomeSelected);
+                Assert.True(window.HomePanel.IsEffectivelyVisible && window.LeftPanel.IsEffectivelyVisible && window.RightPanel.IsEffectivelyVisible);
+                Assert.Equal(new Size(width, height), window.ClientSize);
+                Document[] documents =
+                [
+                    new ProgressDocument(),
+                    new ResultInboxDocument([]),
+                    .. Enumerable.Range(1, 10).Select<int, Document>(index => index % 2 == 0
+                        ? new TextDocument($"Readable record {index} from the quarterly service review", "A readable record", "record")
+                        : new ComparisonDocument($"Comparison {index} of revisions from the quarterly service review", "Earlier", "Old text", "Later", "New text")),
+                ];
+                await check(window, shell, documents);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    private static async Task BringTabIntoViewByPointerAsync(MainWindow window, Document document, int tabCount)
+    {
+        for (int step = 0; step <= tabCount; step++)
+        {
+            Rect strip = VisibleTabStrip(window).Inflate(0.5);
+            Rect header = BoundsInWindow(window, TabHeader(window, document));
+            if (strip.Contains(header))
+            {
+                return;
+            }
+
+            Assert.True(header.Top >= strip.Top && header.Bottom <= strip.Bottom,
+                $"The header for {document.Title} at {header} lies outside the strip {strip} vertically.");
+            string buttonName = header.Left < strip.Left ? "PreviousDocumentTab" : "NextDocumentTab";
+            Button scroll = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), b => b.Name == buttonName);
+            await ClickAtAsync(window, scroll, scroll);
+            Assert.NotEqual(header.X, BoundsInWindow(window, TabHeader(window, document)).X);
         }
+
+        Assert.Fail($"The scroll controls could not bring the header for {document.Title} into view.");
+    }
+
+    private static void AssertSelectedTabInView(MainWindow window, ShellViewModel shell, Document document)
+    {
+        Assert.Same(document, shell.SelectedDocument);
+        TabItem tab = TabHeader(window, document);
+        Assert.True(tab.IsSelected);
+        Rect header = BoundsInWindow(window, tab);
+        Rect strip = VisibleTabStrip(window);
+        Assert.True(strip.Inflate(0.5).Contains(header),
+            $"The selected header for {document.Title} at {header} lies outside the visible strip {strip}.");
+    }
+
+    private static TabItem TabHeader(MainWindow window, Document document) =>
+        Assert.IsType<TabItem>(window.DocumentTabs.ContainerFromItem(document));
+
+    private static TextBlock TabTitle(MainWindow window, Document document) =>
+        Assert.Single(TabHeader(window, document).GetVisualDescendants().OfType<TextBlock>(), t => t.Text == document.Title);
+
+    private static Rect VisibleTabStrip(MainWindow window)
+    {
+        ScrollViewer? scroll = window.DocumentTabs.GetVisualDescendants().OfType<ScrollViewer>()
+            .SingleOrDefault(s => s.Name == "DocumentTabScroll");
+        if (scroll is not null)
+        {
+            return BoundsInWindow(window, Assert.Single(scroll.GetVisualDescendants().OfType<ScrollContentPresenter>()));
+        }
+
+        // The wrapping theme has no scroll viewport. Its arranged panel is visible only inside the TabControl.
+        Visual panel = TabHeader(window, (Document)window.DocumentTabs.SelectedItem!).GetVisualParent()!;
+        return BoundsInWindow(window, panel).Intersect(BoundsInWindow(window, window.DocumentTabs));
+    }
+
+    private static async Task ClickAtAsync(MainWindow window, Control position, Control target)
+    {
+        Assert.True(target.IsEffectivelyEnabled && target.IsEffectivelyVisible, target.Name ?? target.GetType().Name);
+        AssertInWindow(window, position);
+        var visual = Assert.IsAssignableFrom<CompositionVisual>(ElementComposition.GetElementVisual(position));
+        await visual.Compositor.RequestCompositionBatchCommitAsync().Rendered.WaitAsync(
+            TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Point point = BoundsInWindow(window, position).Center;
+        var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
+        Assert.Contains(target, hit.GetSelfAndVisualAncestors());
+        window.MouseMove(point, RawInputModifiers.None);
+        window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+    }
+
+    private static void SettleLayout(MainWindow window)
+    {
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
     }
 
     [Fact]
@@ -373,9 +559,12 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         Dispatcher.UIThread.RunJobs();
     }
 
+    private static Rect BoundsInWindow(Window window, Visual control) =>
+        new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(window)!.Value);
+
     private static void AssertInWindow(Window window, Control control)
     {
-        Rect bounds = new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(window)!.Value);
+        Rect bounds = BoundsInWindow(window, control);
         Assert.True(new Rect(window.ClientSize).Inflate(0.5).Contains(bounds),
             $"{(string.IsNullOrEmpty(control.Name) ? control.GetType().Name : control.Name)} at {bounds} is outside the window of {window.ClientSize}.");
     }

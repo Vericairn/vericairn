@@ -254,11 +254,45 @@
               </StackPanel>
             </ScrollViewer>
           </Border>
-          <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" AutomationProperties.Name="Documents">
+          <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}"
+                      AutoScrollToSelectedItem="True" AutomationProperties.Name="Documents">
+            <TabControl.Template>
+              <ControlTemplate TargetType="TabControl">
+                <Grid RowDefinitions="Auto,*">
+                  <!-- The row holds the 36-unit headers and Fluent's two-unit bottom margin. -->
+                  <Grid ColumnDefinitions="24,*,24" Height="38">
+                    <Button Name="PreviousDocumentTab" Content="‹" Click="OnScrollToPreviousTab" IsEnabled="False"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="24" Padding="0"
+                            ToolTip.Tip="Scroll toward the first tab" AutomationProperties.Name="Scroll toward the first tab" />
+                    <ScrollViewer Grid.Column="1" Name="DocumentTabScroll" Focusable="False"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                  ClipToBounds="True" AutomationProperties.Name="Document tab strip">
+                      <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+                    </ScrollViewer>
+                    <Button Grid.Column="2" Name="NextDocumentTab" Content="›" Click="OnScrollToNextTab" IsEnabled="False"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="24" Padding="0"
+                            ToolTip.Tip="Scroll toward the last tab" AutomationProperties.Name="Scroll toward the last tab" />
+                  </Grid>
+                  <Grid Grid.Row="1" ClipToBounds="True">
+                    <ContentPresenter Name="PART_SelectedContentHost" Margin="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                  </Grid>
+                </Grid>
+              </ControlTemplate>
+            </TabControl.Template>
+            <TabControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </TabControl.ItemsPanel>
             <!-- From 0.9.7 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
             <TabControl.ItemContainerTheme>
               <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
                 <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="6,0" />
+                <Setter Property="MaxWidth" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource FindAncestor, AncestorType=ScrollViewer, Tree=Visual}}" />
               </ControlTheme>
             </TabControl.ItemContainerTheme>
             <TabControl.ItemTemplate>
@@ -270,7 +304,7 @@
                           HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0"
                           ToolTip.Tip="Close this tab (Cmd+W on macOS, Ctrl+W on Windows and Linux)"
                           AutomationProperties.Name="{Binding Title, StringFormat='Close {0}'}" />
-                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MinHeight="24" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="180" MinHeight="24" VerticalAlignment="Center" />
                 </DockPanel>
               </DataTemplate>
             </TabControl.ItemTemplate>

@@ -16,7 +16,12 @@ namespace Vericairn.Workbench.Tests;
 public static class TestApp
 {
     /// <summary>Called by the headless session.</summary>
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions
+    {
+        UseHeadlessDrawing = true,
+        // Pointer tests need the hit-test scene on the layout dispatcher.
+        ShouldRenderOnUIThread = true,
+    });
 }
 
 /// <summary>One headless Avalonia session shared by the collection; every test dispatches onto its UI thread.</summary>

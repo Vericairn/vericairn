@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private readonly ShellViewModel shell;
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer updatesTimer = new() { Interval = TimeSpan.FromHours(1) };
+    private ScrollViewer? documentTabScroll;
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
 
@@ -36,6 +37,7 @@ public partial class MainWindow : Window
         this.shell = shell;
         DataContext = shell;
         InitializeComponent();
+        DocumentTabs.TemplateApplied += OnDocumentTabsTemplateApplied;
         // From 0.9.7 (FIX-205) the menus name the key the shortcuts take on this platform: Cmd on macOS, Ctrl elsewhere.
         ShowCommandKey(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
         // Enter on a list or a box acts before the control's own key handling can swallow it.
@@ -833,6 +835,69 @@ public partial class MainWindow : Window
 
     private void OnResetLayout(object? sender, RoutedEventArgs e) => shell.ResetLayout();
 
+    private void OnDocumentTabsTemplateApplied(object? sender, TemplateAppliedEventArgs e)
+    {
+        if (e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
+            e.NameScope.Find<Button>("PreviousDocumentTab") is not Button previous ||
+            e.NameScope.Find<Button>("NextDocumentTab") is not Button next)
+        {
+            return;
+        }
+
+        documentTabScroll = scroll;
+        scroll.AddHandler(PointerWheelChangedEvent, OnDocumentTabWheel, RoutingStrategies.Tunnel);
+        scroll.ScrollChanged += (_, change) =>
+        {
+            previous.IsEnabled = scroll.Offset.X > 0;
+            next.IsEnabled = scroll.Offset.X < scroll.ScrollBarMaximum.X;
+            if (change.ViewportDelta.X != 0)
+            {
+                Dispatcher.UIThread.Post(RevealSelectedDocumentTab, DispatcherPriority.Loaded);
+            }
+        };
+    }
+
+    private void RevealSelectedDocumentTab()
+    {
+        if (DocumentTabs.SelectedIndex >= 0 && DocumentTabs.ContainerFromIndex(DocumentTabs.SelectedIndex) is TabItem tab)
+        {
+            tab.BringIntoView();
+        }
+    }
+
+    private static void OnDocumentTabWheel(object? sender, PointerWheelEventArgs e)
+    {
+        // The scroll viewer handles horizontal trackpad input. A vertical mouse wheel can also move along this row.
+        if (sender is ScrollViewer scroll && scroll.ScrollBarMaximum.X > 0 && e.Delta.X == 0 && e.Delta.Y != 0)
+        {
+            scroll.Offset = new Vector(scroll.Offset.X - e.Delta.Y * 48, 0);
+            e.Handled = true;
+        }
+    }
+
+    private void OnScrollToPreviousTab(object? sender, RoutedEventArgs e) => ScrollDocumentTabs(towardEnd: false);
+
+    private void OnScrollToNextTab(object? sender, RoutedEventArgs e) => ScrollDocumentTabs(towardEnd: true);
+
+    private void ScrollDocumentTabs(bool towardEnd)
+    {
+        if (documentTabScroll is not ScrollViewer scroll)
+        {
+            return;
+        }
+
+        IEnumerable<TabItem> tabs = DocumentTabs.GetRealizedContainers().OfType<TabItem>();
+        foreach (TabItem tab in towardEnd ? tabs : tabs.Reverse())
+        {
+            if (tab.TranslatePoint(default, scroll) is Point start &&
+                (towardEnd ? start.X + tab.Bounds.Width > scroll.Viewport.Width : start.X < 0))
+            {
+                tab.BringIntoView();
+                return;
+            }
+        }
+    }
+
     /// <summary>A tab's own close control closes that tab, whichever tab is open.</summary>
     private void OnCloseTab(object? sender, RoutedEventArgs e)
     {
@@ -862,6 +927,7 @@ public partial class MainWindow : Window
     {
         shell.Close(document);
         FocusRegion(shell.Documents.Count == 0 ? Navigation : DocumentTabs);
+        Dispatcher.UIThread.Post(RevealSelectedDocumentTab, DispatcherPriority.Loaded);
     }
 
     /// <summary>From 0.9.7 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>
