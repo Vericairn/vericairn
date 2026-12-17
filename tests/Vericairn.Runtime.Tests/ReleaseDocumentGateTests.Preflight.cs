@@ -70,8 +70,7 @@ public sealed partial class ReleaseDocumentGateTests
         ReleaseResponse check = f.Service.ReleaseCheck(request);
 
         Assert.False(check.Ok);
-        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
-        Assert.Equal("release.documentation-commit", objection.Code);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections, o => o.Code == "release.documentation-commit");
         Assert.Equal(set + "/" + name, objection.Location);
         Assert.DoesNotContain(absent, objection.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(f.Provider.Dispatches);

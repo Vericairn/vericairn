@@ -123,6 +123,10 @@ internal static partial class ReferenceSet
 
             return Commands.Clean;
         }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("The overview could not be decoded, so its build sentence cannot be judged.");
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return Commands.Fail(exception.Message);
@@ -256,6 +260,10 @@ internal static partial class ReferenceSet
                 return Commands.Clean;
             }
         }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("manifest.json could not be decoded, so the root pointer cannot be checked.");
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return Commands.Fail(exception.Message);
@@ -336,6 +344,10 @@ internal static partial class ReferenceSet
                 ? $"{set.Version}: frozen, {hashes.Count} files indexed by SHA-256 in {ChecksumIndex}"
                 : $"{set.Version}: already frozen; its {hashes.Count} files match {ChecksumIndex}");
             return Commands.Clean;
+        }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("A file needed for the first freeze could not be decoded.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -562,7 +574,10 @@ internal static partial class ReferenceSet
         string path = Path.Combine(directory, "manifest.json");
         if (!File.Exists(path)) return null;
         using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(directory, "manifest.json"));
-        return DocumentationCommits.BuildPin(manifest.RootElement);
+        JsonElement root = manifest.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new JsonException();
+        if (!root.TryGetProperty("commit", out JsonElement commit) || commit.ValueKind == JsonValueKind.Null) return null;
+        return DocumentationCommits.BuildPin(root) ?? throw new InvalidOperationException("manifest.json does not name a full build commit.");
     }
 
     private static bool WriteIfChanged(string directory, string name, byte[] bytes)

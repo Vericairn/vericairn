@@ -934,14 +934,15 @@ public class DocsSetPreparationTests
         Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
         try
         {
-            (string set, string declaration) = GenerateSet(root);
+            (string documentation, string declaration) = GenerateSet(root);
             string version = ReferenceSet.ReleaseVersion;
+            string set = Path.Combine(root, "companion-sets", version);
             string artifacts = Path.Combine(root, "payload");
             Directory.CreateDirectory(artifacts);
             File.WriteAllText(Path.Combine(artifacts, $"vericairn-{version}-sbom.cdx.json"),
                 """{"bomFormat":"CycloneDX","specVersion":"1.6","components":[],"dependencies":[]}""");
             using (ZipArchive package = ZipFile.Open(Path.Combine(artifacts, $"vericairn-{version}-docs.zip"), ZipArchiveMode.Create))
-                package.CreateEntryFromFile(Path.Combine(set, "manifest.json"), $"{version}/manifest.json");
+                package.CreateEntryFromFile(Path.Combine(documentation, "manifest.json"), $"{version}/manifest.json");
             (int code, string output) = Tool(() => ReferenceSet.Generate(set, declaration, json: false, artifacts: artifacts));
             Assert.True(code == 0, output);
 
