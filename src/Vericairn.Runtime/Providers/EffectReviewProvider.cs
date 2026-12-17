@@ -41,8 +41,8 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal const string PreparationHashField = "effectPreparationHash";
     internal const string MaterialHashField = "effectReviewMaterialHash";
     internal const string MaterialBytesField = "effectReviewMaterialBytes";
-    internal const string PredecessorField = "effectPredecessor";
-    internal const string PredecessorHashField = "effectPredecessorHash";
+    internal const string PredecessorField = OutwardExposure.PredecessorField;
+    internal const string PredecessorHashField = OutwardExposure.PredecessorHashField;
     internal const string UnavailableField = "effectReviewUnavailable";
     internal const string InvalidatedField = "effectReviewInvalidated";
     internal const string InvalidatedMessage =

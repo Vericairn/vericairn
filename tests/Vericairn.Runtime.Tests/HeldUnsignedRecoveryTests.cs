@@ -10,6 +10,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
@@ -84,6 +85,57 @@ public sealed class HeldUnsignedRecoveryTests
         Assert.Equal(request.Id, Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held).Subject.Id);
         Assert.Equal(stop.Id, runtime.ChangesPush(recover).Operation?.Id);
         Assert.Equal(former is null ? 1 : 2, runtime.Session.Load().About(stop.Id, "operator-request").Count());
+    }
+
+    [Fact]
+    public void ACurrentOperatorRePreparesAnUnsignedMarkerOnlyHoldForItsOriginalRequester()
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Grant();
+        string producer = fixture.Estate.BuilderId;
+        string current = fixture.Estate.OperatorId;
+        ChangesPushRequest push = fixture.Push with { By = producer };
+        RecordWritten written = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        RecordEnvelope stop = fixture.Service.Session.Load().ById[written.Id];
+        Assert.False(stop.HasSignatures);
+        RecordEnvelope original = Assert.Single(fixture.Service.Session.Load().About(stop.Id, "operator-request"));
+        fixture.Adapter.Outgoing = $"commit {Head}\nThe replacement rendering has a new patch.\n";
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Supersedes == stop.Id))
+                throw new IOException("The invalidation of the unsigned hold could not be stored.");
+        };
+        try { Assert.False(fixture.Service.ChangesPush(push).Ok); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+        Assert.Equal(stop.Reference, fixture.Service.Session.Load().Latest(stop).Reference);
+        EndAuthority(fixture, producer);
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(push).Message, StringComparison.Ordinal);
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = new WritePresenceSigner(fixture.Estate, runtime, "desktop", charterPresence: null);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        OperatorHeldItem held = Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held);
+        ChangeResponse recovered = runtime.ChangesPush(new("", "", "", current) { Recover = stop.Id });
+
+        RecordWritten replaced = Assert.IsType<RecordWritten>(recovered.Operation);
+        Assert.NotEqual(stop.Id, replaced.Id);
+        EstateModel after = runtime.Session.Load();
+        Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));
+        RecordEnvelope replacement = after.ById[replaced.Id];
+        Assert.Equal(current, replacement.By);
+        Assert.Equal(signer.Device, Assert.Single(replacement.Signatures).Device);
+        Assert.Equal(stop.Id, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorField));
+        Assert.False(after.ById[stop.Id].HasSignatures);
+        RecordEnvelope request = Assert.Single(after.About(replacement.Id, "operator-request"));
+        Assert.Equal(producer, EstateModel.BodyString(request, "askedBy"));
+        Assert.Equal(current, request.By);
+        Assert.Equal(current, EstateModel.BodyString(request, "to"));
+        Assert.Equal(signer.Device, Assert.Single(request.Signatures).Device);
+        Assert.Equal(original.Reference, after.Latest(original).Reference);
+        Assert.Equal($"vericairn changes push --recover {stop.Id} --by {current}", held.RecoveryCommand);
+        Assert.Equal(0, fixture.Adapter.Pushes);
     }
 
     internal static RecordEnvelope InterruptFirstRequest(Fixture fixture, ChangesPushRequest push)

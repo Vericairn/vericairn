@@ -132,7 +132,7 @@ public sealed partial class EstateService
         JsonObject draft = JsonSerializer.SerializeToNode(new
         {
             to = addressed,
-            askedBy = intent.By,
+            askedBy = OutwardExposure.Requester(model, intent),
             action = wording,
             why = stopped.Message,
             recommendation = EffectReviewText.Bounded(description?.Recommendation

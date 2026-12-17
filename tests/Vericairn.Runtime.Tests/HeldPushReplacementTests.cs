@@ -169,7 +169,10 @@ public sealed class HeldPushReplacementTests
         Assert.Equal(fixture.Operation.Id, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorField));
         Assert.Equal(fixture.Operation.ComputedHash, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorHashField));
         RecordEnvelope request = Assert.Single(stored.Current("operator-request"), item => item.Subject == replacement.Reference);
+        Assert.Equal(fixture.Push.By, EstateModel.BodyString(request, "askedBy"));
+        Assert.NotEqual(fixture.Push.By, by);
         Assert.Equal(by, request.By);
+        Assert.Equal(signer.Device, Assert.Single(request.Signatures).Device);
         Assert.Equal(by, EstateModel.BodyString(request, "to"));
         Assert.Equal(fixture.Request.Reference, stored.Latest(fixture.Request).Reference);
         OperatorHeldReview preview = Assert.IsType<OperatorHeldReview>((await runtime.OperatorHeldReviewAsync(by, request.Id, token)).ExactReview);
@@ -265,10 +268,15 @@ public sealed class HeldPushReplacementTests
 
         RecordEnvelope request = Assert.Single(stored.About(operation.Id, "operator-request"));
         Assert.Equal(operation.Reference, request.Subject);
+        // The requester stays the original producer through the verified lineage. The recovering operator authors and signs the
+        // request (and, for a marker-only interruption, the replacement) and is its current audience.
+        Assert.Equal(fixture.Push.By, EstateModel.BodyString(request, "askedBy"));
+        Assert.NotEqual(fixture.Push.By, by);
         Assert.Equal(by, request.By);
-        Assert.Equal(operation.By, EstateModel.BodyString(request, "askedBy"));
         Assert.Equal(by, EstateModel.BodyString(request, "to"));
         Assert.Equal(signer.Device, Assert.Single(request.Signatures).Device);
+        Assert.Equal(markerOnly ? by : fixture.Push.By, operation.By);
+        if (markerOnly) Assert.Equal(signer.Device, Assert.Single(operation.Signatures).Device);
         Assert.True(SignatureChecks.IsAuthentic(stored, request));
         Assert.Equal(RunExposure.Text(operation.Body.GetProperty("target"), EffectReviewPolicy.RequestDestinationField),
             EstateModel.BodyString(request, "destination"));

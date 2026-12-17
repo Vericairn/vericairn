@@ -13,10 +13,10 @@ namespace Vericairn.Runtime.Workers;
 
 internal static class EffectStopIdentity
 {
-    internal const string LineageField = "effectLineage";
+    internal const string LineageField = OutwardExposure.LineageField;
     internal const string BaseIdentityField = "effectBaseIdentity";
     private const string Original = "original";
-    private const string ReplacesHold = "replaces-hold";
+    private const string ReplacesHold = OutwardExposure.ReplacesHold;
     private const string AfterSettlement = "after-settlement";
     private const string LegacySeparator = ":exposure:";
 
