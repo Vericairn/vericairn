@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -30,6 +31,7 @@ public sealed class ReleaseDispatchTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         var provider = new TestProvider();
         run.Service.Providers.Register(provider);
+        run.Service.Providers.RegisterReleaseAdmissionIfAbsent(provider.Provider, new SoftwareReleaseAdmission());
         const string repository = "Example/widget";
         string commit = new('a', 40);
         RecordWritten? releaseRepository = null;

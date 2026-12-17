@@ -6,6 +6,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="vericairn" />
+    <InternalsVisibleTo Include="vericairn-docs" />
+    <InternalsVisibleTo Include="Vericairn.Cli.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- DocsTool reads these simple project-relative includes from the exact build commit. -->
     <CompanionSource Include="Companions/*.cs" />
     <CompanionSource Include="../Vericairn.Runtime/Portability/ExportZip.cs" />

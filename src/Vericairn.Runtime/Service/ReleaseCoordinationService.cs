@@ -147,12 +147,15 @@ internal sealed partial class ReleaseCoordinationService(
         if (product is not { Type: "product" } || !model.IsCurrent(product)) objections.Add(new("error", "release.product", "release", "The prepared product revision is no longer current."));
         if ((model.Manifest?.RecordFormat >= 3 || request.Expected is not null) && request.Expected != product?.ComputedHash)
             objections.Add(new("error", "release.expected", "release", "The expected product hash is missing or stale; prepare again from its current revision."));
-        if (commit is not null && !Patterns.Commit.IsMatch(commit) || model.Manifest?.RecordFormat >= 3 && commit is null)
-            objections.Add(new("error", "release.commit", "release", "Supply the prepared exact lower-case forty-digit commit; a branch name or preview verdict cannot authorize a release."));
         objections.AddRange(changed.Select(message => new FindingDto("warning", "document.release-hold", "release-documents", message)));
         CheckBuild(model, request, objections);
-        CheckSources(model, request, commit, provider, destination, assessment, objections);
-        if (releaseCheck is not null) objections.AddRange(releaseCheck.Evaluate(model, request.Version, commit, repositories, Providers));
+        if (releaseCheck is not null)
+        {
+            HashSet<string> reads = assessment.Basis.Repositories.Select(r => r.Identity).Concat(repositories).ToHashSet(StringComparer.Ordinal);
+            foreach (var document in LivingDocuments.AtReleaseCommit(model, request.Product, commit, repositories))
+                if (document.Repository is { } repository) reads.Add(repository);
+            objections.AddRange(releaseCheck.Evaluate(model, request.Version, commit, repositories, reads, Providers));
+        }
         byte[] basis = serializeBasis(assessment, compared, excluded ?? []);
         // From 0.9.4 (FIX-163) a basis past the object limit is retained as a split object, its parts named by a root: what is judged
         // is each object retention would write and the basis's bound, which its reader holds it to, and the evidence names the object
@@ -169,7 +172,7 @@ internal sealed partial class ReleaseCoordinationService(
             JsonObject proposedBody = body.DeepClone().AsObject();
             // The size check measures the format-3 intent including the exposure it will carry.
             setOutwardExposure(model, request.By, proposedBody, new("product", request.Product, null),
-                previous is null ? null : model.ById.GetValueOrDefault(previous), ReleaseEffectInputs(model, provider, destination, commit, request.Version));
+                previous is null ? null : model.ById.GetValueOrDefault(previous), releaseCheck?.EffectInputs(model, session, request.Version, commit, repositories, Providers));
             proposedBody["evidence"]!.AsArray().Add(BasisReference(assessment, retention.Reference));
             AddDocuments(proposedBody, compared);
             objections.AddRange(recordAccess.CheckReleaseRecord(new("operation", request.By, Element(proposedBody), new("product", request.Product, null), previous, now()), model));
@@ -319,55 +322,6 @@ internal sealed partial class ReleaseCoordinationService(
                 string.Equals(value.GetString(), destination, key == "github" ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
             .SelectMany(model.Chain).ToHashSet(StringComparer.Ordinal);
 
-    private OutwardEffectInputs? ReleaseEffectInputs(EstateModel model, ProviderDescriptor provider, string destination, string? commit, string version)
-    {
-        if (commit is null || !Patterns.Commit.IsMatch(commit)) return null;
-        HashSet<string> repositories = ReleaseRepositories(model, provider, destination);
-        IWorkspaceProvider? source = Providers.Workspace("git");
-        if (repositories.Count == 0 && (source is null || model.Manifest?.RecordFormat < 3)) return null;
-        RecordEnvelope[] matched = [.. model.Current("resource").Where(r => repositories.Contains(r.Id))];
-        RecordEnvelope? repository = matched.FirstOrDefault();
-        var clones = new List<(RecordEnvelope Repository, string Path)>();
-        try
-        {
-            var view = RepositoryView.For(model, Providers, session.Manifest.Estate);
-            foreach (RecordEnvelope candidate in matched)
-                if (view.Clone(candidate.Id) is string path) clones.Add((candidate, path));
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-        {
-            // Admission already diagnoses unreadable clone registrations; the exposure inventory remains unknown.
-            clones.Clear();
-        }
-
-        (RecordEnvelope? Repository, string? Clone, WorkspaceHistory? History) At(string head)
-        {
-            if (source is not null)
-                foreach ((RecordEnvelope candidate, string path) in clones)
-                {
-                    WorkspaceHistory history = source.CheckCommitHistory(path, head);
-                    if (history.Problem is null && history.Head == head && RepositoryCommitCoverage.MatchesRepository(candidate, history))
-                        return (candidate, path, history);
-                }
-            return (repository, clones.Count == 0 ? null : clones[0].Path, null);
-        }
-
-        var verified = At(commit);
-        string? clone = verified.Clone;
-        ReleaseNoteExposure.Source? notes = clone is null ? null : ReleaseNoteExposure.ReadCommitted(session.Home, session.Manifest.Estate,
-            Providers.Source("git"), clone, commit, $"docs/releases/{version}/release-notes.md");
-        // The workflow runs against this exact tree, including the files and documentation from which it builds the draft.
-        return new()
-        {
-            Repository = verified.Repository,
-            RepositoryAliases = matched,
-            Commits = [commit],
-            History = verified.History,
-            HistoryOf = head => At(head).History,
-            Notes = notes is null ? [] : [notes],
-        };
-    }
-
     /// <summary>Returns the current release records.</summary>
     internal IReadOnlyList<ReleaseRow> Releases(Func<EstateModel, RecordEnvelope, bool>? canServe = null)
     {
@@ -420,8 +374,10 @@ internal sealed partial class ReleaseCoordinationService(
             setup.Add(new("error", "release.setup", "release", "No release provider is selected. Declare the product's release destination or name a provider."));
         else if (provider is null)
             setup.Add(new("error", "release.setup", "release", $"The release provider '{providerId}' has no implementation on the runtime's machine. Install that provider."));
-        ProviderDescriptor descriptor = provider?.Descriptor ?? new(providerId, "unavailable", "candidate", [], [], Destination: "repository", Locations: ["github"]);
-        IReleaseAdmissionCheck? releaseCheck = Providers.ReleaseAdmission(providerId);
+        // A refused provider override can still report the declared product source's local objections.
+        string sourceProvider = provider is null ? profile.Destination?.Provider ?? providerId : providerId;
+        ProviderDescriptor descriptor = provider?.Descriptor ?? Providers.Release(sourceProvider)?.Descriptor ?? new(providerId, "unavailable", "candidate", [], []);
+        IReleaseAdmissionCheck? releaseCheck = Providers.ReleaseAdmission(sourceProvider);
         var requested = new Dictionary<string, string>(request.Settings ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal);
         AddIfGiven(requested, "repository", request.Repository);
         AddIfGiven(requested, "ref", request.Ref);
@@ -446,7 +402,7 @@ internal sealed partial class ReleaseCoordinationService(
                 [.. objections, .. invalid.Findings.Where(e => !objections.Any(o => o.Code == e.Code && o.Location == e.Location))]));
         }
 
-        string? releaseCommit = request.Commit ?? (settings.TryGetValue("ref", out string? exactRef) && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
+        string? releaseCommit = releaseCheck?.PreparedRevision(request.Commit, settings) ?? request.Commit;
         // Security reports are read before the gate is taken and only here, before any durable claim: their objections are never
         // retained or written into an intent, so no advisory identity reaches a record through a refused or canceled submission.
         IReadOnlyList<FindingDto> security = securityReports(request.By, !checkOnly, request.SecurityReportsUnread, readView is null ? null : prepared);
@@ -466,7 +422,7 @@ internal sealed partial class ReleaseCoordinationService(
             stop["target"]!["priorReleaseIntent"] = model.Chain(original)[0];
             if (releaseCommit is not null) stop["target"]!["commit"] = releaseCommit;
             Problem? exposure = setOutwardExposure(model, request.By, stop, effectSubject, null,
-                ReleaseEffectInputs(model, descriptor, destination, releaseCommit, request.Version));
+                releaseCheck?.EffectInputs(model, session, request.Version, releaseCommit, ReleaseRepositories(model, descriptor, destination), Providers));
             if (exposure is null || stop["exposure"]?["verdict"]?.GetValue<string>() != "stop")
                 return ReleaseProblem(identity, "not-started", exposure ?? new("refused", "The exposure changed before its stop was recorded. Review the original release operation before retrying.", []));
 
@@ -548,7 +504,7 @@ internal sealed partial class ReleaseCoordinationService(
             AddDocuments(claimBody, fresh.Compared);
             EstateModel claimModel = session.Load();
             Problem? exposure = setOutwardExposure(claimModel, request.By, claimBody, effectSubject, current,
-                ReleaseEffectInputs(claimModel, descriptor, destination, releaseCommit, request.Version));
+                releaseCheck?.EffectInputs(claimModel, session, request.Version, releaseCommit, ReleaseRepositories(claimModel, descriptor, destination), Providers));
             bool stopped = exposure is not null && claimBody["exposure"]?["verdict"]?.GetValue<string>() == "stop";
             if (current is not null && exposure?.Code is "operation.exposure" or "operation.exposure-unknown")
             {
@@ -603,7 +559,7 @@ internal sealed partial class ReleaseCoordinationService(
                 fresh.Objections.AddRange(recordAccess.CheckReleaseRecord(cancellation, currentModel).Where(f => f.Code != "release.signature"));
                 JsonObject checkedBody = JsonNode.Parse(previousBody.GetRawText())!.AsObject();
                 Problem? exposure = setOutwardExposure(currentModel, request.By, checkedBody, effectSubject, currentModel.ById[previousId],
-                    ReleaseEffectInputs(currentModel, descriptor, destination, releaseCommit, request.Version));
+                    releaseCheck?.EffectInputs(currentModel, session, request.Version, releaseCommit, ReleaseRepositories(currentModel, descriptor, destination), Providers));
                 bool heldForExposure = exposure?.Code is "operation.exposure" or "operation.exposure-unknown";
                 if (exposure is not null) fresh.Objections.Add(new("error", exposure.Code, identity, exposure.Message));
                 if (!admitted.HasSameInputsAndFindings(fresh.Assessment, [claimRevision]) && !fresh.Objections.Any(f => ReleaseBasisRetention.SizeCodes.Contains(f.Code)))

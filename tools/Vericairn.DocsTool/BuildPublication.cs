@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Cli;
 using Vericairn.Protocol;
-using Vericairn.Records.Types;
+using Vericairn.Packs.Software;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.DocsTool;
@@ -40,10 +41,11 @@ internal static partial class ReferenceSet
     {
         try
         {
-            if (commits.Any(c => !Patterns.Commit.IsMatch(c))) return null;
+            string?[] normalized = [.. commits.Select(DocumentationCommits.NormalizeId)];
+            if (normalized.Any(c => c is null)) return null;
             var publications = new Dictionary<string, CommitPublication>(StringComparer.Ordinal);
             bool? shallow = null;
-            foreach (string commit in commits.Distinct(StringComparer.Ordinal))
+            foreach (string commit in normalized.OfType<string>().Distinct(StringComparer.Ordinal))
             {
                 if (PublicationOverride.Value?.Invoke(commit) is CommitPublication answered)
                 {
@@ -74,8 +76,9 @@ internal static partial class ReferenceSet
     /// </summary>
     internal static string? UnpublishedBuild(string commit)
     {
-        commit = commit.ToLowerInvariant();
-        CommitPublication? publication = BuildPublications([commit]) is { } read && read.Commits.TryGetValue(commit, out CommitPublication held) ? held : null;
+        if (DocumentationCommits.NormalizeId(commit) is not string id) return "The manifest does not name a full build commit.";
+        commit = id;
+        CommitPublication? publication = BuildPublications([commit]) is { } read ? DocumentationCommits.Publication(read, commit) : null;
 
         const string Remedy = "Build from a pushed commit: push the commit, or check out one a pushed branch or tag holds, fetch, build the tooling there and run the command again.";
         return publication switch
@@ -88,14 +91,25 @@ internal static partial class ReferenceSet
         };
     }
 
-    private static List<FindingDto> SetCommitFindings(string directory, IReadOnlyList<string>? also, bool earlierFrozen, string? build, bool publishedBuild,
-        Func<string, string, bool>? verifiedWorkflowAction = null)
+    private static List<FindingDto> SetCommitFindings(string directory, IReadOnlyList<string>? also, bool earlierFrozen, bool publishedBuild,
+        Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction = null)
     {
         // A published version-matched pin identifies the build repository as the primary history for a copy outside a checkout.
         Func<IReadOnlyCollection<string>, CommitPublications?>? history =
             (publishedBuild && !Docs.InRepository(directory)) || InBuildRepository(directory) ? BuildPublications : null;
-        return Docs.Commits(directory, history, also, report: earlierFrozen, requireRepository: !earlierFrozen, primaryBuild: build,
+        return Docs.Commits(directory, history, also, report: earlierFrozen, requireRepository: !earlierFrozen,
             verifiedReference: verifiedWorkflowAction);
+    }
+
+    private static List<FindingDto> VerifyReleaseWorkflowEvidence(string directory, JsonElement manifest,
+        out Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction)
+    {
+        verifiedWorkflowAction = null;
+        if (manifest.ValueKind != JsonValueKind.Object || Str(manifest, "version") != ReleaseVersion
+            || !manifest.TryGetProperty("companions", out JsonElement companions) || companions.ValueKind != JsonValueKind.Object
+            || Str(companions, "scope") != "release")
+            return [];
+        return CompareCompanions(directory, manifest, artifacts: null, out verifiedWorkflowAction);
     }
 
     /// <summary>
@@ -104,7 +118,7 @@ internal static partial class ReferenceSet
     /// </summary>
     internal static List<int> ContradictedBuild(string overview, string build)
     {
-        build = build.ToLowerInvariant();
+        string? normalized = DocumentationCommits.NormalizeId(build);
         var lines = new SortedSet<int>();
         int offset = 0;
         foreach (string sentence in SentenceEnd().Split(overview))
@@ -113,12 +127,9 @@ internal static partial class ReferenceSet
             if (at < 0) at = offset;
             offset = at + sentence.Length;
             if (!BuildWord().IsMatch(sentence)) continue;
-            foreach (Match id in CommitId().Matches(sentence))
-            {
-                string commit = id.Value.ToLowerInvariant();
-                if (!string.Equals(commit, build, StringComparison.Ordinal))
-                    lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
-            }
+            foreach (DocumentationCommits.Occurrence id in DocumentationCommits.Find("README.md", sentence))
+                if (id.Commit != normalized)
+                    lines.Add(1 + overview.AsSpan(0, at + (int)id.Offset).Count('\n'));
         }
 
         return [.. lines];
@@ -140,6 +151,4 @@ internal static partial class ReferenceSet
     [GeneratedRegex(@"\bbuild\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BuildWord();
 
-    [GeneratedRegex("(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
-    private static partial Regex CommitId();
 }

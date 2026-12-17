@@ -5,9 +5,11 @@ using System.CommandLine;
 using System.CommandLine.Help;
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Cli;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -76,7 +78,7 @@ internal static partial class ReferenceSet
             string manifestPath = Path.Combine(output, "manifest.json");
             if (File.Exists(manifestPath))
             {
-                notes = (JsonNode.Parse(File.ReadAllText(manifestPath)) as JsonObject)?["notes"]?.DeepClone();
+                notes = (JsonNode.Parse(DocumentationCommits.Decode(File.ReadAllBytes(manifestPath))) as JsonObject)?["notes"]?.DeepClone();
             }
 
             Directory.CreateDirectory(output);
@@ -144,13 +146,27 @@ internal static partial class ReferenceSet
             return Commands.Fail($"{manifestPath}: missing.");
         }
 
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
-        JsonElement manifest = document.RootElement;
+        JsonElement manifest;
+        try
+        {
+            using JsonDocument document = DocumentationCommits.ReadManifest(File.ReadAllBytes(manifestPath));
+            manifest = document.RootElement.Clone();
+            if (manifest.ValueKind != JsonValueKind.Object) throw new JsonException();
+        }
+        catch (Exception error) when (error is JsonException or DecoderFallbackException)
+        {
+            findings.Add(new("error", "docs.manifest", "manifest.json", "The file could not be read as a JSON manifest for comparison."));
+            string directoryVersion = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+            bool earlier = Docs.Frozen(directory) && Docs.Earlier(directoryVersion, ReleaseVersion);
+            findings.AddRange(SetCommitFindings(directory, also, earlier, publishedBuild: false));
+            return Commands.ReportFindings(new FindingsResponse($"{directory}: differs from this build", findings.Count(f => f.Severity == "error"),
+                findings.Count(f => f.Severity == "warning"), findings), json);
+        }
         string version = Str(manifest, "version") ?? string.Empty;
-        string? build = Str(manifest, "commit");
+        string? build = DocumentationCommits.BuildPin(manifest);
         bool versionMatched = version == ReleaseVersion;
         bool publishedBuild = false;
-        Func<string, string, bool>? verifiedWorkflowAction = null;
+        Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction = null;
         if (!versionMatched)
         {
             findings.Add(new FindingDto("error", "docs.version", "manifest.json", $"The set documents {version}; this build is {ReleaseVersion}. Compare a set with the build of the version it documents."));
@@ -158,7 +174,7 @@ internal static partial class ReferenceSet
         else
         {
             // From 0.9.7 (FIX-208): the build commit the set retains is one the pushed history holds, as where the release workflow compares it.
-            if (build is not null && Patterns.Commit.IsMatch(build.ToLowerInvariant()))
+            if (build is not null)
             {
                 string? unpublished = UnpublishedBuild(build);
                 publishedBuild = unpublished is null;
@@ -194,8 +210,8 @@ internal static partial class ReferenceSet
             try
             {
                 RefuseLinks(directory);
-                findings.AddRange(SetCommitFindings(directory, also, frozen && Docs.Earlier(version, ReleaseVersion), build, publishedBuild,
-                    frozen ? null : verifiedWorkflowAction));
+                findings.AddRange(SetCommitFindings(directory, also, frozen && Docs.Earlier(version, ReleaseVersion), publishedBuild,
+                    verifiedWorkflowAction));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
             {

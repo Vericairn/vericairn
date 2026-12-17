@@ -7,13 +7,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
-using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli;
@@ -210,17 +210,19 @@ internal static partial class Docs
         {
             try
             {
-                using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+                using JsonDocument document = DocumentationCommits.ReadManifest(File.ReadAllBytes(manifestPath));
                 manifest = document.RootElement.Clone();
+                if (manifest.ValueKind != JsonValueKind.Object)
+                    throw new JsonException("The manifest must be a JSON object.");
                 haveManifest = true;
                 if (Str(manifest, "format") != ManifestFormat)
                 {
                     findings.Add(new FindingDto("error", "docs.manifest", "manifest.json", $"Format '{Str(manifest, "format")}' is not {ManifestFormat}."));
                 }
             }
-            catch (JsonException exception)
+            catch (Exception error) when (error is JsonException or DecoderFallbackException)
             {
-                findings.Add(new FindingDto("error", "docs.manifest", "manifest.json", "Not valid JSON: " + exception.Message));
+                findings.Add(new FindingDto("error", "docs.manifest", "manifest.json", "The file could not be read as a JSON manifest."));
             }
         }
 
@@ -292,7 +294,7 @@ internal static partial class Docs
             {
                 if (Str(manifest, "referenceInventory") != ReferenceInventoryFiles.Name)
                     findings.Add(new("error", "docs.reference-inventory", "manifest.json", "The set must name reference-inventory.json."));
-                findings.AddRange(ReferenceInventoryFiles.Check(directory, Str(manifest, "commit"), Strings(manifest, "commands").Select(c => "vericairn " + c), Strings(manifest, "operations"), Strings(manifest, "recordTypes")));
+                findings.AddRange(ReferenceInventoryFiles.Check(directory, DocumentationCommits.BuildPin(manifest), Strings(manifest, "commands").Select(c => "vericairn " + c), Strings(manifest, "operations"), Strings(manifest, "recordTypes")));
             }
             string readme = Path.Combine(directory, "README.md");
             if (File.Exists(readme) && !File.ReadAllText(readme).Contains(version, StringComparison.Ordinal))
@@ -303,8 +305,9 @@ internal static partial class Docs
 
         // A frozen set of an earlier release than this build's own is reported, not refused; any other set, the release's own included,
         // which release preparation freezes before the release workflow checks it, is refused.
-        bool report = haveManifest && Frozen(directory) && Earlier(Str(manifest, "version") ?? string.Empty, BuildVersion);
-        findings.AddRange(Commits(directory, history, also, report, primaryBuild: haveManifest ? Str(manifest, "commit") : null));
+        string setVersion = haveManifest ? Str(manifest, "version") ?? string.Empty : Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        bool report = Frozen(directory) && Earlier(setVersion, BuildVersion);
+        findings.AddRange(Commits(directory, history, also, report));
         int errors = findings.Count(f => f.Severity == "error");
         return context.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: complete" : $"{directory}: incomplete", errors, findings.Count(f => f.Severity == "warning"), findings), json);
     }
@@ -321,58 +324,47 @@ internal static partial class Docs
     /// instead. Every set is refused, the release's own included, and so is one the check cannot judge because its repository's history
     /// cannot be read, or because its shallow clone lacks an id. Only with <paramref name="report"/>, for a frozen set of an earlier
     /// release, is each of these a warning. A set in no repository gets a warning that it was not judged unless the caller
-    /// must <paramref name="requireRepository"/>. The manifest's <paramref name="primaryBuild"/> is judged by the primary
+    /// must <paramref name="requireRepository"/>. The manifest's build pin is judged by the primary
     /// repository alone, even when another repository holds it. A caller may identify a <paramref name="verifiedReference"/>
     /// that another contract has already checked against a different repository's evidence.
     /// </summary>
     internal static List<FindingDto> Commits(string directory, Func<IReadOnlyCollection<string>, CommitPublications?>? history = null, IReadOnlyList<string>? also = null,
-        bool report = false, bool requireRepository = false, string? primaryBuild = null, Func<string, string, bool>? verifiedReference = null)
+        bool report = false, bool requireRepository = false, Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedReference = null)
     {
-        var files = new List<(string Path, byte[] Bytes)>();
-        string? pin = primaryBuild is { Length: 40 } && primaryBuild.All(char.IsAsciiHexDigit) ? primaryBuild.ToLowerInvariant() : null;
-        DocumentationCommits.Occurrence? buildPin = null;
-        foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
-            string relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
-            byte[] bytes = File.ReadAllBytes(path);
-            files.Add((relative, bytes));
-            if (pin is not null && relative == "manifest.json")
-                buildPin = new(relative, BuildPinLine(bytes), pin, null);
-        }
-
-        IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find(files);
-        if (verifiedReference is not null)
-            found = [.. found.Where(o => !verifiedReference(o.File, o.Commit))];
-        IEnumerable<string> commits = found.Select(o => o.Commit);
-        if (buildPin is not null) commits = commits.Append(buildPin.Commit);
-        string[] ids = [.. commits.Distinct(StringComparer.Ordinal)];
-        if (ids.Length == 0) return [];
+        IEnumerable<(string Path, byte[] Bytes)> files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+            .Order(StringComparer.Ordinal).Select(path => (DocumentationCommits.RelativePath(directory, path), File.ReadAllBytes(path)));
+        DocumentationCommits.ReferenceScan scan = DocumentationCommits.Scan(files, verifiedReference);
+        string[] ids = scan.Ids;
         string severity = report ? "warning" : "error";
         string? suffix = report ? "The set is a frozen set of an earlier release, so this is reported, not refused: a frozen set is never changed, and a correction goes into the next set." : null;
+        var findings = DocumentationCommits.Unjudgeable(scan, "docs.commit", string.Empty, severity, suffix);
+        if (ids.Length == 0) return findings;
         string Tail(string message) => suffix is null ? message : message + " " + suffix;
         if (history is null && !InRepository(directory))
         {
-            if (requireRepository)
-                return [new(severity, "docs.commit", "set", Tail("No repository history is available for the set. Check the set in a readable clone of its primary source repository."))];
-            return [new("warning", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids and lies in no repository, so whether a remote-tracking branch or tag reaches each is not judged; check the set in its repository's working tree.")];
+            findings.Add(requireRepository
+                ? new(severity, "docs.commit", "set", Tail("No repository history is available for the set. Check the set in a readable clone of its primary source repository."))
+                : new("warning", "docs.commit", "set", $"The set names {ids.Length} forty-digit commit ids and lies in no repository, so whether a remote-tracking branch or tag reaches each is not judged; check the set in its repository's working tree."));
+            return findings;
         }
         ISourceAdapter? git = CommandProviders.SourceAdapter;
         CommitPublications? publications;
         try { publications = history is null ? git?.Publications(directory, ids) : history(ids); }
         catch (ProviderRefusedException refusal)
         {
-            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and its repository's history could not be read safely, so none is judged; nothing was fetched. {refusal.Message} Check the set in a clone the git adapter reads: not a linked worktree, and not a clone whose object files are hard-linked with another (git clone from a local path makes them; git repack -a -d breaks them)."))];
+            findings.Add(new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and its repository's history could not be read safely, so none is judged; nothing was fetched. {refusal.Message} Check the set in a clone the git adapter reads: not a linked worktree, and not a clone whose object files are hard-linked with another (git clone from a local path makes them; git repack -a -d breaks them).")));
+            return findings;
         }
 
         if (publications is null)
-            return [new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched. Check the set in a readable clone of its primary source repository."))];
+        {
+            findings.Add(new(severity, "docs.commit", "set", Tail($"The set names {ids.Length} forty-digit commit ids, and whether a remote-tracking branch or tag of its repository reaches each could not be read, so none is judged; nothing was fetched. Check the set in a readable clone of its primary source repository.")));
+            return findings;
+        }
 
-        IReadOnlyList<DocumentationCommits.Occurrence> references = buildPin is null ? found
-            : [.. found.Where(o => o.File != buildPin.File || o.Commit != buildPin.Commit)];
-        var findings = new List<FindingDto>();
         var others = new List<CommitPublications>();
-        string[] unresolved = DocumentationCommits.Unresolved(references, publications);
+        string[] unresolved = DocumentationCommits.Unresolved(scan.References, publications);
         foreach (string clone in unresolved.Length == 0 ? [] : also ?? [])
         {
             try
@@ -389,25 +381,8 @@ internal static partial class Docs
             }
         }
 
-        findings.AddRange(DocumentationCommits.Judge(references, publications, "docs.commit", "the repository", string.Empty, severity, others, severity, suffix));
-        if (buildPin is not null)
-            findings.AddRange(DocumentationCommits.Judge([buildPin], publications, "docs.commit", "the primary repository", string.Empty,
-                severity, severity: severity, suffix: suffix, hint: "the manifest must name a published build commit of the primary repository"));
+        findings.AddRange(DocumentationCommits.Judge(scan, publications, "docs.commit", "the repository", string.Empty, severity, others, severity, suffix));
         return findings;
-    }
-
-    // The parsed build pin can contain JSON escapes, so the raw text scan need not see it.
-    private static int BuildPinLine(byte[] manifest)
-    {
-        var reader = new Utf8JsonReader(manifest);
-        int offset = 0;
-        while (reader.Read())
-        {
-            if (reader.CurrentDepth != 1 || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("commit"u8)) continue;
-            if (reader.Read()) offset = (int)reader.TokenStartIndex;
-        }
-
-        return 1 + manifest.AsSpan(0, offset).Count((byte)'\n');
     }
 
     // The version this build documents: its informational version without a prerelease suffix or a commit.
