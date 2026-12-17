@@ -3,7 +3,6 @@
 
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
-using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
@@ -85,9 +84,11 @@ public sealed partial class EstateService
             {
                 return new(EffectAttemptState.PossibleDispatch, Authoritative: true);
             }
-            catch (Exception error) when (HistoryMemory.Unavailable(error) || error is ObjectCorruptedException
-                or InvalidOperationException or KeyNotFoundException or ProviderRefusedException)
+            catch (Exception error) when (error is not OutOfMemoryException)
             {
+                // The reader is the exit's own code and may reach its provider. Any ordinary failure, including a timeout, an
+                // unreachable provider or a canceled request, leaves the exact attempt in reconciliation. It never claims non-dispatch
+                // and never removes the operation from a projection or a locked writer's check.
                 return new(null, Authoritative: true);
             }
         }

@@ -69,6 +69,47 @@ public sealed class EffectEvidenceRoutingTests
         Assert.Equal(OperatorHeldItem.EffectReconcile, Rows(service, by, pressed)[0].Hold);
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("http")]
+    [InlineData("canceled")]
+    public void AnUnavailableAuthoritativeReaderLeavesTheHeldEffectVisibleForReconciliation(string failure)
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        BookEffectReview pack = Install(service);
+        bool unavailable = false;
+        service.Providers.RegisterEffectAttemptEvidence(pack.Action, Distributor, context => unavailable
+            ? throw failure switch
+            {
+                "timeout" => new TimeoutException("The distributor did not answer in time."),
+                "http" => new HttpRequestException("The distributor could not be reached."),
+                _ => new TaskCanceledException("The distributor request was canceled."),
+            }
+            : new(context.Attempt.Reference, EffectAttemptState.NeverDispatched));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Hold(service, by, pack, Distributor, "paperback-distributed", "The first manuscript.");
+        Assert.True(EffectReviewPolicy.RequiresAuthoritativeEvidence(stop));
+        unavailable = true;
+
+        // Every projection keeps the operation and its reason without claiming non-dispatch.
+        OperatorHeldItem held = Assert.Single(Rows(service, by, stop));
+        Assert.Equal(OperatorHeldItem.EffectReconcile, held.Hold);
+        Assert.Contains("Non-dispatch could not be verified", held.Reason, StringComparison.Ordinal);
+        Assert.Single(service.OperatorActItems(by).Held!);
+        Assert.Contains(service.Runs().ExposureStops!, row => row.Operation.Id == stop.Id && row.Availability == "reconciliation");
+        Assert.Contains(stop.Id, service.Status().Text, StringComparison.Ordinal);
+        Assert.Contains(stop.Id, service.OperatorRequests().Json.GetRawText(), StringComparison.Ordinal);
+
+        // The locked writers refuse a replacement and a cancellation while the provider's evidence is unavailable.
+        (RecordEnvelope? replacement, Problem refused) = Prepare(service, by, pack, Distributor, "paperback-distributed",
+            "The second manuscript.", stop);
+        Assert.Null(replacement);
+        Assert.Contains("Non-dispatch could not be verified", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(stop.Reference, service.Session.Load().Latest(stop).Reference);
+    }
+
     private static BookEffectReview Install(EstateService service)
     {
         service.Providers = new();
@@ -79,13 +120,24 @@ public sealed class EffectEvidenceRoutingTests
 
     private static RecordEnvelope Hold(EstateService service, string by, BookEffectReview pack, string provider, string identity, string manuscript)
     {
+        (RecordEnvelope? operation, Problem problem) = Prepare(service, by, pack, provider, identity, manuscript);
+        Assert.True(operation is not null, problem.Message);
+        return operation;
+    }
+
+    private static (RecordEnvelope? Operation, Problem Problem) Prepare(EstateService service, string by, BookEffectReview pack,
+        string provider, string identity, string manuscript, RecordEnvelope? replacing = null)
+    {
         JsonObject intent = BookEffectReview.BookIntent(pack.Action);
         intent["provider"] = provider;
         intent["identity"] = identity;
-        RecordReference charter = service.Session.Load().Latest(service.Session.Load().OfType("estate").Single(record => record.Supersedes is null)).Reference;
-        (RecordEnvelope? operation, Problem problem) = service.RecordHeldEffect(by, null, intent, "Book distribution",
-            new PaperbackEdition(charter, manuscript));
-        return Assert.IsType<RecordEnvelope>(operation);
+        return service.RecordHeldEffect(by, null, intent, "Book distribution", new PaperbackEdition(Charter(service), manuscript), replacing);
+    }
+
+    private static RecordReference Charter(EstateService service)
+    {
+        Records.Estate.EstateModel model = service.Session.Load();
+        return model.Latest(model.OfType("estate").Single(record => record.Supersedes is null)).Reference;
     }
 
     private static OperatorHeldItem[] Rows(EstateService service, string by, params RecordEnvelope[] operations)
