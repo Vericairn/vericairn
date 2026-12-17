@@ -27,6 +27,8 @@ public sealed record EffectAttemptEvidence(RecordReference Attempt, EffectAttemp
 /// <summary>The original attempt and current record being checked by the locked writer or a reader.</summary>
 /// <remarks>Evidence readers use bounded local observations from a fenced journal or reconciliation by the original provider.
 /// They verify the recorded provider, receiver and attempt before returning a proof, and leave absent or mismatched evidence unavailable.
+/// A reader serves only its registered action and provider. Any ordinary reader failure, such as a timeout or an unreachable provider,
+/// leaves the attempt in reconciliation: it never establishes non-dispatch and never removes the operation from a listing.
 /// A cancellation record written in the current clone does not prove non-dispatch.</remarks>
 public sealed class EffectAttemptEvidenceContext
 {

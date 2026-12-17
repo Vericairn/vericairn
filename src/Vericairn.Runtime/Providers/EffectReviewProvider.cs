@@ -217,6 +217,7 @@ public sealed class EffectReviewEvidenceContext
 public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem = null)
 {
     /// <summary>Whether the preparation depends on a local source that recovery must verify again.</summary>
+    /// <remarks>Set it as soon as the source is determined, including when preparation then fails, so recovery verifies the same source.</remarks>
     public bool LocalSourceRequired { get; init; }
 
     /// <summary>The material a judgment must show, as established during preparation.</summary>
@@ -231,7 +232,10 @@ public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem =
 /// current approval for its exact request, operation, provider and receiver. The lock serializes approval use, cancellation, and replacement.
 /// An eligible successor can recover the exact request while the former audience retains its request and closures. A signed hold's
 /// recovery verifies its signature. A counted unsigned hold in a signatures-optional estate stays unsigned: the successor's signed
-/// record pins it exactly, and the runtime must hold independent never-dispatched evidence for that exact record.</remarks>
+/// record pins it exactly, and the runtime must hold independent never-dispatched evidence for that exact record. The requester stays
+/// the author of the first hold in the verified replacement lineage; the recovering operator authors and signs the request and any
+/// replacement and is the request's audience. Recovery discovery and every locked recovery writer share one declaration preflight:
+/// conflicting registrations or a missing declaration for the action withhold recovery and name what to restore.</remarks>
 public interface IEffectReviewProvider
 {
     /// <summary>The exact operation action this provider handles.</summary>
@@ -250,8 +254,10 @@ public interface IEffectReviewProvider
     Problem? ValidateIntent(JsonElement intent) => null;
 
     /// <summary>Checks the same prerequisites for listing and executing interrupted preparation.</summary>
-    /// <remarks>Use the operation's exact pins and read-only checks. A local source stays with the runtime and is never displayed
-    /// or persisted. Request-only repair does not invoke this hook.</remarks>
+    /// <remarks>Use the operation's exact pins and read-only checks, including the exact source the original preparation used: the
+    /// registered source at its recorded state, or the linked source the operation requires. Return guidance when it is unavailable.
+    /// A local source stays with the runtime and is never displayed or persisted. Request-only repair does not invoke this hook and
+    /// needs no live preparation prerequisite.</remarks>
     EffectReviewRecovery CheckRepreparation(Service.EstateService service, EstateModel model, RecordEnvelope operation,
         string? localSource = null) => new(null, "The Domain Pack supplies no route for interrupted preparation.");
 
