@@ -14,9 +14,9 @@
 > arguments before the guard captures them. A native kept hook receives the
 > shim's arguments. Compared with Git's direct native launch, the shell can
 > cut off a quoted argument after about 8,186 bytes with `MSYS=glob` or with
-> `MSYS` unset, expand a bracket pattern matching a file with `MSYS=glob`,
-> or change embedded double quotes with doubled trailing backslashes with
-> `MSYS=noglob`.
+> `MSYS` unset, expand a bracket pattern matching a file with `MSYS=glob`
+> or with `MSYS` unset, or change embedded double quotes with doubled
+> trailing backslashes with `MSYS=noglob`.
 >
 > On Unix the guard tries the temporary directory first, then the hooks
 > directory, for a protected executable snapshot. Each resolved ancestor
@@ -37,7 +37,8 @@
 > that another account can reach and access, including through Linux POSIX
 > ACLs and macOS extended ACLs. On macOS, a grant is treated as possible
 > sharing when access depends on unverified group membership or overlapping
-> principals.
+> principals. A shared checkout root with private administration qualifies
+> only when other accounts cannot replace the administration entry.
 >
 > The hook sees the saved copy's path as its own name. Adapt hooks that depend
 > on their own name or location. Removing the guard restores the original

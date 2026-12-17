@@ -563,8 +563,9 @@ the shim through its bundled shell, whose argument parsing takes place before
 the guard can capture the arguments. A native kept hook receives the shim's
 arguments. Compared with Git's direct native launch, the shell can cut off a
 quoted argument after about 8,186 bytes with `MSYS=glob` or with `MSYS` unset,
-expand a bracket pattern matching a file with `MSYS=glob`, or change embedded
-double quotes with doubled trailing backslashes with `MSYS=noglob`.
+expand a bracket pattern matching a file with `MSYS=glob` or with `MSYS`
+unset, or change embedded double quotes with doubled trailing backslashes
+with `MSYS=noglob`.
 
 On Unix the guard first looks for a protected executable snapshot location
 under the temporary directory, then tries the hooks directory. Each resolved
@@ -620,8 +621,9 @@ directory write permissions, and Git administration or hooks directories
 that another account can reach and access. The access check includes Linux
 POSIX ACLs and macOS extended ACLs. On macOS, a grant is treated as possible
 sharing when access depends on unverified group membership or overlapping
-principals. Restrict access at the checkout root or make the Git administration
-and hooks directories private before installing.
+principals. A shared checkout root with private administration qualifies
+only when other accounts cannot replace the administration entry. Restrict
+write and search access at the checkout root or use a private checkout.
 The clone's own hooks
 directory must be effective. Remove an overriding
 `core.hooksPath` before installing. From Git 2.98, an effective

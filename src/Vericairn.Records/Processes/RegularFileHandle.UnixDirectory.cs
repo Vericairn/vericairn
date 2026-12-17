@@ -43,17 +43,23 @@ internal static partial class RegularFileHandle
         [UnsupportedOSPlatform("windows")]
         internal void RequireProtectedUnixName(uint childOwner)
         {
+            if (!UnixProtectsName(childOwner))
+                throw new IOException("The directory cannot protect the next pathname component.");
+        }
+
+        [UnsupportedOSPlatform("windows")]
+        internal bool UnixProtectsName(uint childOwner)
+        {
             uint user = UnixEffectiveUser();
             (uint owner, UnixFileMode mode) = UnixPermissions();
             const UnixFileMode publicSticky = UnixFileMode.StickyBit | UnixFileMode.OtherWrite;
             bool stickyProtectsChild = (mode & publicSticky) == publicSticky && childOwner == user;
             // Even a sticky directory must be controlled by a trusted owner. The sticky exception
             // constrains mode-bit write access. An explicit Darwin grant may authorize deletion.
-            if ((owner != 0 && owner != user)
-                || (UnixModeGrantsOtherAccountsAccess(mode, UnixFileMode.OtherWrite) && !stickyProtectsChild)
-                || (OperatingSystem.IsMacOS() && (MacAclGrantsAccess(MacDirectoryWrite)
-                    || (UnixFilesystemFlags() & MacIgnoreOwnership) != 0)))
-                throw new IOException("The directory cannot protect the next pathname component.");
+            return (owner == 0 || owner == user)
+                && (stickyProtectsChild || !UnixModeGrantsOtherAccountsAccess(mode, UnixFileMode.OtherWrite))
+                && (!OperatingSystem.IsMacOS() || (!MacAclGrantsAccess(MacDirectoryWrite)
+                    && (UnixFilesystemFlags() & MacIgnoreOwnership) == 0));
         }
 
         [UnsupportedOSPlatform("windows")]

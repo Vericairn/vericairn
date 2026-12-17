@@ -62,7 +62,7 @@ internal static partial class GitPushGuardHooks
         }
     }
 
-    private const string SharedUnixCheckout = "guard.unavailable: this Unix checkout shares its Git administration with other accounts. Use a private checkout for the pre-push guard.";
+    private const string SharedUnixCheckout = "guard.unavailable: this Unix checkout shares its Git administration with other accounts or lets them replace its directory entry. Use a private checkout for the pre-push guard.";
 
     [UnsupportedOSPlatform("windows")]
     private static bool IsSharedUnixCheckout(string root, OpenedDirectory administration, OpenedDirectory? hooks, GitHardening isolated)
@@ -75,15 +75,18 @@ internal static partial class GitPushGuardHooks
             || administration.UnixPermissions().Owner != account
             || (hooks is not null && hooks.UnixPermissions().Owner != account))
             return true;
-        // Another account must be able to search the checkout to reach its Git directories.
         // Keep refusing explicitly shared or writable administration even in a private checkout.
         if (administration.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherWrite)
             || (hooks is not null && hooks.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherWrite)))
             return true;
+        uint checkoutOwner = checkout.UnixPermissions().Owner;
+        if (checkoutOwner != account && checkoutOwner != 0) return true;
+        bool checkoutSearchable = checkout.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherExecute);
+        // Private permissions within .git do not protect its entry in a searchable parent.
+        if (checkoutSearchable && !checkout.UnixProtectsName(account)) return true;
         // A searchable administration already grants access, and a private administration
         // prevents access to the hooks beneath it.
-        if ((checkout.UnixPermissions().Owner != account || checkout.UnixGrantsOtherAccountsAccess(UnixFileMode.OtherExecute))
-            && administration.UnixGrantsOtherAccountsAccess(otherAccess))
+        if ((checkoutOwner != account || checkoutSearchable) && administration.UnixGrantsOtherAccountsAccess(otherAccess))
             return true;
 
         ProcessStartInfo start = GitPushAdapter.Local(root, isolated,

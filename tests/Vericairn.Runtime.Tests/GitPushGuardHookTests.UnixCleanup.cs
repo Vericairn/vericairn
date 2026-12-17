@@ -140,6 +140,61 @@ public sealed partial class GitPushGuardHookTests
         Assert.Equal("missing", report.State);
         Assert.Equal(refusal.Message, report.Detail);
     }
+
+    [Theory]
+    [InlineData("mode")]
+    [InlineData("Darwin ACL")]
+    [InlineData("POSIX ACL")]
+    public void UnixGuardRefusesReplaceableAdministrationInASharedCheckout(string grant)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("This fixture checks Unix checkout entry permissions.");
+            return;
+        }
+        Assert.SkipWhen(grant == "Darwin ACL" && !OperatingSystem.IsMacOS(), "This row uses macOS extended ACLs.");
+        Assert.SkipWhen(grant == "POSIX ACL" && !OperatingSystem.IsLinux(), "This row uses Linux POSIX ACLs.");
+        const string setfacl = "/usr/bin/setfacl";
+        if (grant == "POSIX ACL") Assert.SkipUnless(File.Exists(setfacl), "The Linux setfacl fixture tool is unavailable.");
+
+        using var probe = new RepositoryProgramProbe(RepositoryProgramProbe.Hooks);
+        string launcher = GuardLauncher(probe);
+        GitPushGuardHooks.Location clone = GitPushGuardHooks.Locate(probe.Repository);
+        string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
+        const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        const UnixFileMode searchable = owner | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        File.SetUnixFileMode(clone.Root, searchable);
+        File.SetUnixFileMode(clone.Administration, owner);
+        GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: false);
+        byte[] installed = File.ReadAllBytes(hook);
+
+        if (grant == "mode")
+        {
+            const UnixFileMode writable = searchable | UnixFileMode.OtherWrite;
+            File.SetUnixFileMode(clone.Root, writable | UnixFileMode.StickyBit);
+            Assert.Equal("present", GitPushGuardHooks.Probe(clone.Root, probe.Root, "repository", [launcher], repair: false).State);
+            File.SetUnixFileMode(clone.Root, writable);
+        }
+        else
+        {
+            ProcessResult acl = grant == "Darwin ACL"
+                ? RunUnixFixture(probe, "/bin/chmod", "+a", "everyone allow search,delete_child,add_subdirectory", clone.Root)
+                : RunUnixFixture(probe, setfacl, "-m", "u:65534:rwx", clone.Root);
+            Assert.SkipWhen(acl is { Outcome: ProcessOutcome.Exited, ExitCode: 1 }
+                && acl.StandardError.Contains("Operation not supported", StringComparison.OrdinalIgnoreCase),
+                "The fixture filesystem does not support this access control list.");
+            Assert.True(acl is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, $"The ACL fixture reported {acl.Outcome}/{acl.ExitCode}.");
+        }
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() =>
+            GitPushGuardHooks.Install(clone, probe.Root, "repository", [launcher], keepExisting: false));
+        Assert.Contains("lets them replace its directory entry", refusal.Message, StringComparison.Ordinal);
+        GitPushGuardHooks.Finding report = GitPushGuardHooks.Probe(clone.Root, probe.Root, "repository", [launcher], repair: true);
+        Assert.Equal("missing", report.State);
+        Assert.Equal(refusal.Message, report.Detail);
+        Assert.Equal(installed, File.ReadAllBytes(hook));
+    }
+
     [Fact]
     public async Task UnixDoctorRecoversTheSnapshotAfterAKilledLauncherAndLiveHook()
     {

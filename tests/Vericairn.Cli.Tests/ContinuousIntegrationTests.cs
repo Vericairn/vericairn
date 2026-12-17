@@ -705,6 +705,27 @@ public class ContinuousIntegrationTests
         Assert.Contains("LinuxKeptHooksRunWithANoExecTemporaryRoot", runner, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void HostedLinuxRequiresNativePrePushEventQualification()
+    {
+        string root = RepositoryRoot();
+        string workflow = Read(Path.Combine(root, ".github", "workflows", "ci.yml"));
+        string step = Assert.Single(Steps(Block(workflow, "build-test:", 2)),
+            candidate => candidate.StartsWith("      - name: Qualify the pre-push event switch with Git 2.98\n", StringComparison.Ordinal));
+        Assert.Contains("runner.os == 'Linux' && matrix.share == 1", step, StringComparison.Ordinal);
+        Assert.Contains("git-2.98.0.rc2.tar.xz", step, StringComparison.Ordinal);
+        Assert.Contains("sha256sum --check --strict", step, StringComparison.Ordinal);
+        Assert.Contains("env -i PATH=\"$fixture/install/bin:$PATH\"", step, StringComparison.Ordinal);
+        Assert.DoesNotContain("GITHUB_PATH", step, StringComparison.Ordinal);
+        Assert.Contains("python3 .github/scripts/run-tests.py --git-pre-push-events", step, StringComparison.Ordinal);
+        string runner = Read(Path.Combine(root, ".github", "scripts", "run-tests.py"));
+        Assert.Contains("PersistedPrePushDisablementPreventsEnrollingAClone", runner, StringComparison.Ordinal);
+        Assert.Contains("DoctorHonorsPrePushEventIncludesAndLaterEnablement", runner, StringComparison.Ordinal);
+        Assert.Contains("CheckedHandoffUsesTheLinkedWorktreesPrePushEventSetting", runner, StringComparison.Ordinal);
+        Assert.Contains("\"--minimum-expected-tests\", \"7\", \"--fail-skips\", \"on\"", runner, StringComparison.Ordinal);
+        Assert.Contains("DisabledPrePushEventInvalidatesWorkspaceCoverage", runner, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("ci.yml", "build-test:")]
     [InlineData("release.yml", "verify:")]

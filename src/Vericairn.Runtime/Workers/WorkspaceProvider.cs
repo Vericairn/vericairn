@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Providers;
 
@@ -48,12 +50,12 @@ public sealed record WorkspaceCommits(string Base, string Head);
 /// <param name="CommittedPaths">Paths changed in the run branch's head or any commit since its baseline.</param>
 public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files, string? Problem = null, string? Identity = null, string? GitDirectory = null, IReadOnlyList<string>? CommittedPaths = null)
 {
-    [System.Text.Json.Serialization.JsonInclude]
+    [JsonInclude]
     internal string? InstructionProblem { get; init; }
 
-    [System.Text.Json.Serialization.JsonInclude]
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    internal string? GuardHash { get; init; }
+    /// <summary>Opaque provider fields retained in the local snapshot under their original wire names.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ProviderMetadata { get; init; }
 
     /// <summary>The exact run-branch head inspected by the committed scope audit, local only.</summary>
     public string? Head { get; init; }

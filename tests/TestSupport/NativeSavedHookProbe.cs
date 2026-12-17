@@ -37,6 +37,35 @@ internal static class NativeSavedHookProbe
             return value != NULL && strcmp(value, expected) == 0;
         }
 
+        static int inspect_startup_paths(void) {
+            const char *names[] = { "HOME", "TMPDIR", "TMP", "TEMP" };
+            const wchar_t *wide_names[] = { L"HOME", L"TMPDIR", L"TMP", L"TEMP" };
+            FILE *fixture = fopen(".fixture-startup-paths", "rb");
+            if (fixture == NULL) return environment_failure("fixture-startup-paths");
+            char record[32768], value[32768];
+            wchar_t wide_value[32768];
+            const size_t count = sizeof(names) / sizeof(names[0]);
+            size_t i = 0;
+            for (; i < count; ++i) {
+                if (fgets(record, sizeof(record), fixture) == NULL) break;
+                char *name = strtok(record, "\t");
+                char *native = strtok(NULL, "\t");
+                char *msys = strtok(NULL, "\n");
+                if (name == NULL || strcmp(name, names[i]) != 0 || native == NULL || msys == NULL) break;
+                wide_value[0] = L'\0';
+                DWORD length = GetEnvironmentVariableW(wide_names[i], wide_value,
+                    (DWORD)(sizeof(wide_value) / sizeof(wide_value[0])));
+                if (length >= sizeof(wide_value) / sizeof(wide_value[0])) break;
+                int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_value, -1,
+                    value, sizeof(value), NULL, NULL);
+                if (bytes == 0) break;
+                const char *comparison = strcmp(value, native) == 0 ? "native" : strcmp(value, msys) == 0 ? "msys" : "other";
+                printf("fixture-path-%s-%s-%d\n", names[i], comparison, bytes - 1);
+            }
+            fclose(fixture);
+            return i == count ? 0 : environment_failure("fixture-startup-paths");
+        }
+
         static int inspect_arguments(int argc, char **argv) {
             FILE *file = fopen(".fixture-hook-arguments", "wb");
             if (file == NULL) return 57;
@@ -209,6 +238,8 @@ internal static class NativeSavedHookProbe
                 : marker_matches("_", "/usr/bin/env") ? "fixture-underscore-env"
                 : marker_matches("_", "") ? "fixture-underscore-empty"
                 : getenv("_") == NULL ? "fixture-underscore-absent" : "fixture-underscore-other");
+            int paths = inspect_startup_paths();
+            if (paths != 0) return paths;
         #else
             const char *conversion = getenv("MSYS2_ARG_CONV_EXCL");
             conversion_present = conversion != NULL;

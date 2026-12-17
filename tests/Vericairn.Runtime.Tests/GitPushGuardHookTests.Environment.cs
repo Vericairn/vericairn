@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Runtime.Providers;
 using Vericairn.TestSupport;
@@ -15,6 +16,7 @@ public sealed partial class GitPushGuardHookTests
     private const string OpaqueMarker = "VERICAIRN_TEST_OPAQUE_MARKER";
     private const string ObserveCapture = "VERICAIRN_TEST_OBSERVE_CAPTURE";
     private const string CaptureObservation = "capture-observation";
+    private const string WindowsPathControls = ".fixture-startup-paths";
     private const string StartupSeed = "shell-owned fixture";
     private static readonly string[] BashStartupEntries =
     [
@@ -23,8 +25,9 @@ public sealed partial class GitPushGuardHookTests
         "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
     ];
     private static readonly string[] MsysStartupEntries = ["PWD", "SHLVL", "TERM", "MSYSTEM", "SYSTEMROOT", "WINDIR"];
-    private static readonly string[] MsysConvertedPaths =
-        ["PATH", "ORIGINAL_PATH", "HOME", "SHELL", "LD_LIBRARY_PATH", "TMPDIR", "TMP", "TEMP"];
+    private static readonly string[] MsysPathMarkers = ["PATH", "ORIGINAL_PATH", "SHELL", "LD_LIBRARY_PATH"];
+    private static readonly string[] WindowsFixturePaths = ["HOME", "TMPDIR", "TMP", "TEMP"];
+    private static readonly string[] WindowsPathComparisons = ["native", "msys", "other"];
     private static readonly string[] NativeNamesNormalizedByMsys =
         ["COMMONPROGRAMFILES", "COMSPEC", "MSYSTEM", "PATH", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"];
     private const string FirstInterpreterUnderscore = """
@@ -81,11 +84,20 @@ public sealed partial class GitPushGuardHookTests
             }
             for my $name (qw(__MSYS_PATHS__)) {
                 my $value = $ENV{$name} // "";
-                my $marker = $name eq "SHELL" ? "vericairn-fixture-shell.exe"
-                    : $name eq "PATH" || $name eq "ORIGINAL_PATH" || $name eq "LD_LIBRARY_PATH" ? "vericairn-fixture-a"
-                    : "vericairn-startup";
+                my $marker = $name eq "SHELL" ? "vericairn-fixture-shell.exe" : "vericairn-fixture-a";
                 my $matched = $value =~ m{(?:^|:)/[a-z]/[^:]*\Q$marker\E(?:$|:)}i;
                 print "fixture-msys-path-$name-", $matched ? "posix\n" : "other\n";
+            }
+            open my $controls, "<:raw", ".fixture-startup-paths" or fail("fixture-startup-paths");
+            for my $name (qw(__WINDOWS_PATHS__)) {
+                my $record = <$controls>;
+                fail("fixture-startup-paths") unless defined $record;
+                chomp $record;
+                my ($control, $native, $msys) = split /\t/, $record;
+                fail("fixture-startup-paths") unless $control eq $name && defined $msys;
+                my $value = $ENV{$name} // "";
+                my $comparison = $value eq $native ? "native" : $value eq $msys ? "msys" : "other";
+                print "fixture-path-$name-$comparison-", length($value), "\n";
             }
             print (($ENV{"!X:"} // "") eq "X:\\fixture-drive"
                 ? "fixture-drive-entry-matches\n" : "fixture-drive-entry-other\n");
@@ -94,7 +106,8 @@ public sealed partial class GitPushGuardHookTests
         """
         .Replace("__BASH_ENTRIES__", string.Join(' ', BashStartupEntries), StringComparison.Ordinal)
         .Replace("__STARTUP_SEED__", StartupSeed, StringComparison.Ordinal)
-        .Replace("__MSYS_PATHS__", string.Join(' ', MsysConvertedPaths), StringComparison.Ordinal);
+        .Replace("__MSYS_PATHS__", string.Join(' ', MsysPathMarkers), StringComparison.Ordinal)
+        .Replace("__WINDOWS_PATHS__", string.Join(' ', WindowsFixturePaths), StringComparison.Ordinal);
 
     [Theory]
     [InlineData("native", false)]
@@ -110,6 +123,7 @@ public sealed partial class GitPushGuardHookTests
         string hook = Path.Combine(clone.Hooks, GitPushGuardShim.Hook);
         bool windows = OperatingSystem.IsWindows();
         bool native = interpreter == "native";
+        if (windows) WriteWindowsPathControls(probe);
         string nativePath = windows ? hook + ".exe" : hook;
         string observer = Path.Combine(probe.Root, windows ? "observe entry.exe" : "observe entry");
         NativeSavedHookProbe.Write(observer);
@@ -156,7 +170,7 @@ public sealed partial class GitPushGuardHookTests
             string captured = File.ReadAllText(Path.Combine(probe.Root, CaptureObservation));
             ReportStartupMarkers("production shim capture", chained, captured);
             AssertEnvironmentNames(entry.StandardError, captured);
-            AssertWindowsStartupEntries(baseline.StandardError, entry.StandardError, captured,
+            AssertWindowsStartupEntries(probe.Repository, baseline.StandardError, entry.StandardError, captured,
                 direct.StandardError, output, native);
             string capturedUnderscore = Assert.Single(EnvironmentNames(captured), IsUnderscoreObservation);
             Assert.True(capturedUnderscore is "fixture-underscore-seed" or "fixture-underscore-env",
@@ -399,14 +413,20 @@ public sealed partial class GitPushGuardHookTests
         || IsUnderscoreObservation(name)
         || BashStartupEntries.Any(entry => name == $"fixture-shell-entry-{entry}-absent"
             || name == $"fixture-shell-entry-{entry}-seed" || name == $"fixture-shell-entry-{entry}-initialized")
-        || MsysConvertedPaths.Any(entry => name == $"fixture-msys-path-{entry}-posix"
+        || MsysPathMarkers.Any(entry => name == $"fixture-msys-path-{entry}-posix"
             || name == $"fixture-msys-path-{entry}-other")
+        || WindowsFixturePaths.Any(entry => WindowsPathComparisons
+            .Any(kind => IsPathObservation(name, $"fixture-path-{entry}-{kind}-")))
         || DashStartupEntries.Any(entry => name == $"fixture-unix-entry-{entry}-absent"
             || name == $"fixture-unix-entry-{entry}-seed" || name == $"fixture-unix-entry-{entry}-initialized");
 
     private static bool IsUnderscoreObservation(string name) => name is
         "fixture-underscore-seed" or "fixture-underscore-env" or "fixture-underscore-absent"
         or "fixture-underscore-empty" or "fixture-underscore-other";
+
+    private static bool IsPathObservation(string name, string prefix) =>
+        name.Length > prefix.Length && name.StartsWith(prefix, StringComparison.Ordinal)
+        && name[prefix.Length..].All(char.IsAsciiDigit);
 
     private static void ObserveWindowsCapture(string root, GitPushGuardInput.WindowsInput input)
     {
@@ -421,10 +441,17 @@ public sealed partial class GitPushGuardHookTests
             null => "fixture-underscore-absent",
             _ => "fixture-underscore-other",
         };
-        File.WriteAllLines(Path.Combine(root, CaptureObservation), names.Append(underscore));
+        var paths = ReadWindowsPathControls(Path.Combine(root, "repository")).Select(control =>
+        {
+            string prefix = control.Name + "=";
+            string value = entries.SingleOrDefault(entry => entry.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..] ?? "";
+            string comparison = value == control.Native ? "native" : value == control.Msys ? "msys" : "other";
+            return WindowsPathObservation(control.Name, comparison, value);
+        });
+        File.WriteAllLines(Path.Combine(root, CaptureObservation), names.Append(underscore).Concat(paths));
     }
 
-    private static void AssertWindowsStartupEntries(string native, string shim, string captured, string direct,
+    private static void AssertWindowsStartupEntries(string repository, string native, string shim, string captured, string direct,
         string kept, bool nativeHook)
     {
         string[] nativeNames = ExportNames(native);
@@ -449,12 +476,21 @@ public sealed partial class GitPushGuardHookTests
         Assert.Contains("!X:", captureNames);
         Assert.Contains("!X:", keptNames);
         AssertStartupMarkers(shim, "fixture-drive-entry-matches");
-        foreach (string name in MsysConvertedPaths)
+        foreach (string name in MsysPathMarkers)
         {
             AssertStartupMarkers(shim, $"fixture-msys-path-{name}-posix");
             if (nativeHook) continue;
             AssertStartupMarkers(direct, $"fixture-msys-path-{name}-posix");
             AssertStartupMarkers(kept, $"fixture-msys-path-{name}-posix");
+        }
+        foreach (var path in ReadWindowsPathControls(repository))
+        {
+            AssertStartupMarkers(native, WindowsPathObservation(path.Name, "native", path.Native));
+            string msys = WindowsPathObservation(path.Name, "msys", path.Msys);
+            AssertStartupMarkers(shim, msys);
+            AssertStartupMarkers(captured, msys);
+            if (!nativeHook) AssertStartupMarkers(direct, msys);
+            AssertStartupMarkers(kept, msys);
         }
         foreach (string name in BashStartupEntries)
         {
@@ -468,9 +504,43 @@ public sealed partial class GitPushGuardHookTests
         }
     }
 
+    private static string WindowsPathObservation(string name, string comparison, string value) =>
+        $"fixture-path-{name}-{comparison}-{Encoding.UTF8.GetByteCount(value)}";
+
+    private static IEnumerable<(string Name, string Native, string Msys)> ReadWindowsPathControls(string repository)
+    {
+        foreach (string line in File.ReadLines(Path.Combine(repository, WindowsPathControls)))
+        {
+            string[] fields = line.Split('\t');
+            yield return (fields[0], fields[1], fields[2]);
+        }
+    }
+
+    private static void WriteWindowsPathControls(RepositoryProgramProbe probe)
+    {
+        // Ask Git's bundled MSYS runtime how it maps each inert Win32 path. A mount
+        // can supply the POSIX prefix, so a drive-letter regex does not establish parity.
+        string converter = Path.Combine(Path.GetDirectoryName(SavedHookShell(probe))!, "cygpath.exe");
+        var controls = new List<string>();
+        foreach (string name in WindowsFixturePaths)
+        {
+            string native = Directory.CreateDirectory(Path.Combine(probe.Root, "vericairn-startup-" + name)).FullName;
+            ProcessStartInfo start = PipeProbeStart(probe, converter, opaqueMarker: false);
+            foreach (string argument in new[] { "-u", "--", native }) start.ArgumentList.Add(argument);
+            ProcessResult result = BoundedProcess.Run(start, TestTiming.HangTimeout, cancellationToken: TestContext.Current.CancellationToken);
+            TestContext.Current.TestOutputHelper?.WriteLine($"MSYS path control {name}: {PipeProbeFailure(result)}");
+            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, PipeProbeFailure(result));
+            string msys = result.StandardOutput.TrimEnd('\r', '\n');
+            Assert.True(msys.StartsWith('/') && !msys.Contains('\r') && !msys.Contains('\n') && !msys.Contains('\t'),
+                $"The MSYS control did not produce a single POSIX path for {name}.");
+            controls.Add($"{name}\t{native}\t{msys}\n");
+        }
+        File.WriteAllText(Path.Combine(probe.Repository, WindowsPathControls), string.Concat(controls));
+    }
+
     private static void SeedWindowsStartupEntries(RepositoryProgramProbe probe, ProcessStartInfo start)
     {
-        string fixture = Directory.CreateDirectory(Path.Combine(probe.Root, "vericairn-startup")).FullName;
+        foreach (var path in ReadWindowsPathControls(probe.Repository)) start.Environment[path.Name] = path.Native;
         foreach (string name in BashStartupEntries.Where(name => name != "POSIXLY_CORRECT"))
             start.Environment[name] = StartupSeed;
         start.Environment["BASHOPTS"] = "";
@@ -481,8 +551,6 @@ public sealed partial class GitPushGuardHookTests
         start.Environment["LD_LIBRARY_PATH"] = start.Environment["ORIGINAL_PATH"];
         start.Environment["SHELL"] = @"C:\vericairn-fixture-shell.exe";
         start.Environment["PATH"] += @";C:\vericairn-fixture-a";
-        start.Environment["HOME"] = fixture;
-        start.Environment["TMPDIR"] = fixture;
         start.Environment["=X:"] = @"X:\fixture-drive";
         // Git supplies PATH and MSYSTEM when starting outside its shell. Preserve
         // those lookup semantics while exercising the casing of the other names.
@@ -491,7 +559,7 @@ public sealed partial class GitPushGuardHookTests
             string? value = name switch
             {
                 "COMSPEC" => "command fixture",
-                "TEMP" or "TMP" or "COMMONPROGRAMFILES" or "PROGRAMFILES" => fixture,
+                "COMMONPROGRAMFILES" or "PROGRAMFILES" => probe.Root,
                 "SYSTEMDRIVE" => Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\'),
                 _ => start.Environment.TryGetValue(name, out string? inherited) ? inherited
                     : Path.GetDirectoryName(Environment.SystemDirectory),

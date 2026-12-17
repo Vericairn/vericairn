@@ -22,6 +22,17 @@ namespace Vericairn.Adapters.Git;
 /// <summary>A scope observation, not a sandbox or an attribution of who made a concurrent edit.</summary>
 internal static class WorkspaceScopeAudit
 {
+    // Keep the existing wire field so an already captured observation remains readable.
+    private const string GuardFingerprintField = "GuardHash";
+
+    internal static string? GuardFingerprint(WorkspaceSnapshot snapshot)
+    {
+        if (snapshot.ProviderMetadata is not { } metadata) return null;
+        if (!metadata.TryGetValue(GuardFingerprintField, out JsonElement fingerprint)
+            && !metadata.TryGetValue("guardHash", out fingerprint)) return null;
+        return fingerprint.ValueKind == JsonValueKind.String ? fingerprint.GetString() : null;
+    }
+
     internal static TimeSpan Deadline { get; } = TimeSpan.FromSeconds(30);
 
     public static WorkspaceSnapshot Capture(string workspace) => WorkspaceScopeProbe.Capture(workspace, Deadline);
@@ -33,7 +44,7 @@ internal static class WorkspaceScopeAudit
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
         string? instructionProblem = null;
-        string? guardHash = null;
+        string? guardFingerprint = null;
         string? boundary = null;
         string? identity = null;
         string? head = null;
@@ -50,7 +61,7 @@ internal static class WorkspaceScopeAudit
 
             identity = DirectoryIdentity(workspace);
             if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
-            if (branch is not null) guardHash = GitWorktreeWorkspaces.WorkspaceGuardFingerprint(workspace, deadline - watch.Elapsed);
+            if (branch is not null) guardFingerprint = GitWorktreeWorkspaces.WorkspaceGuardFingerprint(workspace, deadline - watch.Elapsed);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);
@@ -111,7 +122,8 @@ internal static class WorkspaceScopeAudit
         return new WorkspaceSnapshot(files, problem, identity, gitDirectory, committed.Order(StringComparer.Ordinal).ToArray())
         {
             InstructionProblem = instructionProblem, Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
-            IgnoreChanges = branch is null ? null : exclusions?.Changed, GuardHash = guardHash,
+            IgnoreChanges = branch is null ? null : exclusions?.Changed,
+            ProviderMetadata = guardFingerprint is null ? null : new() { [GuardFingerprintField] = JsonSerializer.SerializeToElement(guardFingerprint) },
         };
 
         // A names-only search of excluded output, bounded like the inventory; links are not followed.

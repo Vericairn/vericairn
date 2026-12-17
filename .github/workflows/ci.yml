@@ -344,6 +344,29 @@ jobs:
           env -i PATH="$PATH" HOME="$fixture/home" DOTNET_ROOT="${DOTNET_ROOT:-}" TMPDIR="$fixture/noexec" \
             GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" VERICAIRN_TEST_NOEXEC_EXECUTABLE_ROOT="$fixture" \
             python3 .github/scripts/run-tests.py --linux-noexec --reports artifacts/test-reports/noexec
+      - name: Qualify the pre-push event switch with Git 2.98
+        if: runner.os == 'Linux' && matrix.share == 1
+        timeout-minutes: 10
+        shell: bash
+        # Build the native release candidate that applies the event switch to hookdir hooks.
+        # Its prefix is visible only to the seven focused rows. The ordinary share uses runner Git.
+        run: |
+          set -eu
+          sudo apt-get install -y -q --no-install-recommends zlib1g-dev
+          fixture=$(mktemp -d "$RUNNER_TEMP/vericairn-git-event.XXXXXX")
+          cleanup() { rm -rf -- "$fixture"; }
+          trap cleanup EXIT
+          mkdir "$fixture/source" "$fixture/home" "$fixture/tmp"
+          archive=git-2.98.0.rc2.tar.xz
+          # From kernel.org's signed git/testing/sha256sums.asc.
+          curl --disable -fsSL --retry 3 -o "$fixture/$archive" "https://www.kernel.org/pub/software/scm/git/testing/$archive"
+          printf '%s  %s\n' dd3a66ced921da1ee4aa09714efdd14749f2722dbc882b7327f185c2cf5a3360 "$fixture/$archive" | sha256sum --check --strict
+          tar -xJf "$fixture/$archive" --strip-components=1 -C "$fixture/source"
+          env -i PATH=/usr/bin:/bin HOME="$fixture/home" TMPDIR="$fixture/tmp" LC_ALL=C \
+            make -s -j4 -C "$fixture/source" prefix="$fixture/install" NO_CURL=1 NO_OPENSSL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_PERL=1 NO_TCLTK=1 all install
+          env -i PATH="$fixture/install/bin:$PATH" HOME="$fixture/home" TMPDIR="$fixture/tmp" \
+            DOTNET_ROOT="${DOTNET_ROOT:-}" DOTNET_CLI_HOME="$fixture/home" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
+            python3 .github/scripts/run-tests.py --git-pre-push-events --reports artifacts/test-reports/git-pre-push-events
       - name: Keep the test reports
         # Each test's time in its share, for shard-durations.py to rebalance the shares from (README.md beside this file).
         if: ${{ !cancelled() }}

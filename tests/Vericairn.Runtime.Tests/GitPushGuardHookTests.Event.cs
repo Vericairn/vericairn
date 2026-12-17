@@ -95,7 +95,8 @@ internal static class TraditionalPrePushEvent
         {
             Assert.Equal(42, Observe("true"));
             int? disabled = Observe("false");
-            Assert.SkipWhen(disabled == 42, "This Git still runs traditional pre-push hooks with the event switch disabled.");
+            Assert.SkipWhen(disabled == 42,
+                "This Git still runs traditional pre-push hooks with the event switch disabled. Use Git 2.98.0-rc2 to qualify traditional-hook event switching.");
             Assert.Equal(0, disabled);
         }
         finally { File.Delete(hook); }

@@ -162,7 +162,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         WorkspaceSnapshot after = WorkspaceScopeProbe.Capture(workspace.Path, WorkspaceScopeAudit.Deadline, auditCommand, workspace.Branch, workspace.Commit, baseline.GitDirectory,
             startExclude: baseline.ExcludeHash);
         reviews.TryGetValue(workspace, out Review? review);
-        if (review is not null) review.GuardChanged = after.GuardHash != review.GuardHash;
+        if (review is not null) review.GuardChanged = WorkspaceScopeAudit.GuardFingerprint(after) != review.GuardHash;
         RunScope scope = WorkspaceScopeAudit.Compare(baseline, after, permitted, excluded);
         // A replaced or shallow administration refuses the audit and its retention, and the physical walk still names every file
         // outside scope.

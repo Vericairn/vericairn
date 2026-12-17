@@ -11,6 +11,9 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>Runs production inventory admission and launchers against native-protocol stand-ins only.</summary>
 internal sealed class NativeRun : IDisposable
 {
+    internal const string EstateCleanupFailure = "native-run-estate-cleanup";
+    internal const string ProbeCleanupFailure = "native-run-probe-cleanup";
+
     public NativeRun(string harness, Action<NativeProbe, LaunchContext>? beforeDispatch = null, string? budget = null, bool keepOperatorKey = false,
         bool newer = false, bool qualify = false, Action? afterProbe = null, long recordFormat = 2, string? brief = null, bool retrieval = false, string? setupToken = null, Action<NativeProbe>? beforeInspection = null)
     {
@@ -23,11 +26,14 @@ internal sealed class NativeRun : IDisposable
             beforeInspection?.Invoke(Probe);
             Qualification = Configure(harness, beforeDispatch, keepOperatorKey, newer, qualify, afterProbe, retrieval);
         }
-        catch
+        catch (Exception original)
         {
             // A refused probe or qualification can leave test keys in the class home before callers own this fixture.
+            // Preserve the first failure and retain both cleanup failures for the test to diagnose.
             try { run?.Dispose(); }
-            finally { Probe.Dispose(); }
+            catch (Exception cleanup) { original.Data[EstateCleanupFailure] = cleanup; }
+            try { Probe.Dispose(); }
+            catch (Exception cleanup) { original.Data[ProbeCleanupFailure] = cleanup; }
             throw;
         }
     }

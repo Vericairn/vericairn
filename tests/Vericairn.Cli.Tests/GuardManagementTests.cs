@@ -131,7 +131,7 @@ public sealed partial class GuardManagementTests
     {
         string help = System.Text.RegularExpressions.Regex.Replace(CliHarness.Ok(family, command, "--help").Out, @"\s+", " ");
         Assert.Contains("quoted argument after about 8,186 bytes with MSYS=glob or MSYS unset", help, StringComparison.Ordinal);
-        Assert.Contains("bracket pattern matching a file with MSYS=glob", help, StringComparison.Ordinal);
+        Assert.Contains("bracket pattern matching a file with MSYS=glob or MSYS unset", help, StringComparison.Ordinal);
         Assert.Contains("embedded double quotes with doubled trailing backslashes with MSYS=noglob", help, StringComparison.Ordinal);
         Assert.Contains("the clone's hooks directory and the current temporary root", help, StringComparison.Ordinal);
         Assert.Contains("a different temporary root when that root is used again", help, StringComparison.Ordinal);
@@ -313,13 +313,18 @@ public sealed partial class GuardManagementTests
             string caseSensitive = Directory.CreateDirectory(Path.Combine(probe.Root, "sensitive")).FullName;
             var start = new ProcessStartInfo("fsutil")
             {
-                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = probe.Root, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
             };
+            const string unlistedMarker = "VERICAIRN_TEST_FSUTIL_UNLISTED";
+            start.Environment[unlistedMarker] = "fixture";
+            RepositoryProgramProbe.Allowlist(start);
+            Assert.False(start.Environment.ContainsKey(unlistedMarker), "The helper retained an unlisted fixture marker.");
             foreach (string argument in new[] { "file", "setCaseSensitiveInfo", caseSensitive, "enable" })
                 start.ArgumentList.Add(argument);
             ProcessResult flag = BoundedProcess.Run(start, TestTiming.HangTimeout,
                 cancellationToken: TestContext.Current.CancellationToken);
-            Assert.True(flag.ExitCode == 0, flag.StandardError + flag.StandardOutput);
+            Assert.True(flag is { Outcome: ProcessOutcome.Exited, ExitCode: 0 },
+                $"The case-sensitivity helper reported {flag.Outcome}/{flag.ExitCode}.");
 
             string resource = Adopt(estate, probe.Repository);
             string upper = Path.Combine(caseSensitive, "Clone");
