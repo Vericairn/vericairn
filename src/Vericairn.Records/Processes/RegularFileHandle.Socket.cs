@@ -15,6 +15,10 @@ internal static partial class RegularFileHandle
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         bool windows = OperatingSystem.IsWindows();
+        // Unix bind uses the literal address. Refuse paths whose kernel traversal could differ
+        // from the directory walk, for example when a ".." would traverse out of a symlink target.
+        if (!windows && full != Path.TrimEndingDirectorySeparator(path))
+            throw new IOException("the daemon launch directory path is not absolute and normalized.");
         if (create) CreatePrivateDirectory(full, windows);
         OpenedDirectory directory = OpenUnredirectedRoot(full, windowsRelativeEntries: windows);
         try

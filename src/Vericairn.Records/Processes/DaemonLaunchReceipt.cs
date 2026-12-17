@@ -48,7 +48,7 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
     private static string SocketName(Guid instanceId) => System.Buffers.Text.Base64Url.EncodeToString(instanceId.ToByteArray());
 
     private static bool IsLaunchSocket(string path, Guid instanceId) => Path.IsPathFullyQualified(path)
-        && !path.Contains('\0') && Path.GetFileName(path) == SocketName(instanceId);
+        && !path.Contains('\0') && Path.GetFullPath(path) == path && Path.GetFileName(path) == SocketName(instanceId);
 
     internal static void Publish(string path, Process process, Guid instanceId) =>
         new DaemonLaunchReceipt(process.Id, ReadCreationMarker(process), instanceId).Publish(path);

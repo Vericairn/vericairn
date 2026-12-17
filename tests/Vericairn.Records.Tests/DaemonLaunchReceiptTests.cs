@@ -55,6 +55,25 @@ public sealed class DaemonLaunchReceiptTests
     }
 
     [Fact]
+    public void UnixLaunchEvidenceRefusesAPathWhoseDirectoryWalkWouldNormalizeIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix bind uses the supplied pathname.");
+        using var scratch = new Scratch();
+        string linkedDirectory = Path.Combine(scratch.Root, "redirect");
+        string alternateDirectory = Directory.CreateDirectory(Path.Combine(scratch.PrivateDirectory("alternate"), "nested")).FullName;
+        Directory.CreateSymbolicLink(linkedDirectory, alternateDirectory);
+        string indirectRuntime = Path.Combine(linkedDirectory, "..", Path.GetFileName(scratch.Runtime));
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+
+        var log = new List<string>();
+        Assert.Null(DaemonLaunchReceipt.ReadIn(indirectRuntime, receipt.InstanceId));
+        DaemonLaunchReceipt.ReclaimStale(indirectRuntime, trustedSocketDirectory: null, log.Add);
+        Assert.True(File.Exists(path));
+        Assert.Contains(log, line => line.Contains("path is not absolute and normalized", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task MacLaunchEvidenceRefusesAnExtendedDirectoryAclDespitePrivateModeBits()
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS(), "This fixture exercises macOS extended directory permissions.");

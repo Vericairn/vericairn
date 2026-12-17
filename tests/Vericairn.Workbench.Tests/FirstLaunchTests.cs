@@ -236,6 +236,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     [InlineData("wrong creation marker")]
     [InlineData("wrong launch")]
     [InlineData("wrong socket")]
+    [InlineData("non-normalized socket")]
     [InlineData("directory")]
     [InlineData("FIFO")]
     [InlineData("link to FIFO")]
@@ -251,11 +252,15 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         string path = DaemonLaunchReceipt.PathFor(estate.Root, launch.InstanceId);
         string? fifo = null;
         var damaged = TestTiming.Signal();
-        var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }, DamageReceipt);
         DaemonEndpoint publication = PublishedEndpoint(estate.Root, launch);
-        if (fault == "wrong socket")
-            publication = publication with { Kind = "unix", Address = Path.Combine(estate.Root, "daemon.sock") };
+        if (fault is "wrong socket" or "non-normalized socket")
+        {
+            string address = fault == "wrong socket" ? Path.Combine(estate.Root, "daemon.sock")
+                : Path.Combine(preferences, "..", Path.GetFileName(preferences), "daemon.sock");
+            publication = publication with { Kind = "unix", Address = address };
+        }
 
+        var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }, DamageReceipt);
         int discoveriesAfterStart = 0;
         int connectionAttempts = 0;
         using var connection = new DaemonConnection(estate.Root, _ =>
@@ -331,6 +336,9 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
                 case "wrong socket":
                     string otherSocket = DaemonLaunchReceipt.LaunchAddress("unix", Path.Combine(preferences, "daemon.sock"), launch.InstanceId)!;
                     ReplaceReceipt(receipt with { SocketPath = otherSocket });
+                    break;
+                case "non-normalized socket":
+                    ReplaceReceipt(receipt with { SocketPath = DaemonLaunchReceipt.LaunchAddress("unix", publication.Address, launch.InstanceId) });
                     break;
                 case "directory":
                     File.Delete(path);
