@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Vericairn.Records.Processes;
 
@@ -53,7 +54,7 @@ internal static partial class RegularFileHandle
             if (OperatingSystem.IsWindows()) return;
 
             byte[] stat = new byte[256];
-            int result = MacIntel ? FstatMac(DirectoryHandle, stat) : fstat(DirectoryHandle, stat);
+            int result = OperatingSystem.IsMacOS() ? StatMacPrivateDirectory(stat) : fstat(DirectoryHandle, stat);
             if (result != 0) throw NativeFailure("the daemon launch directory could not be verified.");
 
             int ownerOffset = OperatingSystem.IsMacOS() ? 16
@@ -63,6 +64,27 @@ internal static partial class RegularFileHandle
                 || BitConverter.ToUInt32(stat, ownerOffset) != geteuid())
             {
                 throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
+            }
+        }
+
+        private int StatMacPrivateDirectory(byte[] stat)
+        {
+            const int aclProperty = 5; // FILESEC_ACL
+            nint security = filesec_init();
+            if (security == 0) throw NativeFailure("the daemon launch directory permissions could not be read.");
+            try
+            {
+                int result = MacIntel ? FstatxMac(DirectoryHandle, stat, security) : fstatx_np(DirectoryHandle, stat, security);
+                if (result != 0) throw NativeFailure("the daemon launch directory permissions could not be read.");
+                if (filesec_query_property(security, aclProperty, out int hasAcl) != 0)
+                    throw NativeFailure("the daemon launch directory's extended permissions could not be verified.");
+                if (hasAcl != 0)
+                    throw new IOException("the daemon launch directory has an extended access control list.");
+                return result;
+            }
+            finally
+            {
+                filesec_free(security);
             }
         }
 
@@ -100,6 +122,14 @@ internal static partial class RegularFileHandle
                 throw NativeFailure("the verified launch socket could not be removed.");
         }
     }
+
+    [DllImport("libc", SetLastError = true)] private static extern nint filesec_init();
+    [DllImport("libc")] private static extern void filesec_free(nint security);
+    [DllImport("libc", SetLastError = true)] private static extern int filesec_query_property(nint security, int property, out int present);
+    [DllImport("libc", SetLastError = true)] private static extern int fstatx_np(
+        SafeFileHandle file, [Out] byte[] stat, nint security);
+    [DllImport("libc", EntryPoint = "fstatx_np$INODE64", SetLastError = true)] private static extern int FstatxMac(
+        SafeFileHandle file, [Out] byte[] stat, nint security);
 
     [DllImport("libc")]
     private static extern uint geteuid();

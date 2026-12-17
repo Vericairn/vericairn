@@ -55,6 +55,34 @@ public sealed class DaemonLaunchReceiptTests
     }
 
     [Fact]
+    public async Task MacLaunchEvidenceRefusesAnExtendedDirectoryAclDespitePrivateModeBits()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "This fixture exercises macOS extended directory permissions.");
+        using var scratch = new Scratch();
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+        string directory = Path.GetDirectoryName(path)!;
+        var start = new ProcessStartInfo("/bin/chmod") { UseShellExecute = false };
+        start.ArgumentList.Add("+a");
+        start.ArgumentList.Add("everyone allow add_file,search");
+        start.ArgumentList.Add(directory);
+        start.Environment.Clear();
+        start.Environment["VERICAIRN_TEST_MARKER"] = "launch directory permissions";
+        using Process chmod = Assert.IsType<Process>(Process.Start(start));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TestTiming.HangTimeout);
+        await chmod.WaitForExitAsync(deadline.Token);
+        Assert.Equal(0, chmod.ExitCode);
+        if (!OperatingSystem.IsWindows()) Assert.Equal(RegularFileHandle.PrivateDirectoryMode, File.GetUnixFileMode(directory));
+
+        var log = new List<string>();
+        Assert.Null(DaemonLaunchReceipt.ReadIn(scratch.Runtime, receipt.InstanceId));
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, trustedSocketDirectory: null, log.Add);
+        Assert.True(File.Exists(path));
+        Assert.Contains(log, line => line.Contains("extended access control list", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void StaleRecoveryRemovesTheProvenSocketAndItsReceipt()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows launches use named pipes.");
