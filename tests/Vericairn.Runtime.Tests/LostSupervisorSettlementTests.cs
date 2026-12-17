@@ -152,8 +152,18 @@ public sealed class LostSupervisorSettlementTests
         Assert.Equal(2, expected.Length);
         Assert.Equal("unresolved", stopped.Problem?.Code);
         Assert.Equal(expected, stopped.Problem!.Findings.OrderBy(finding => finding.Location, StringComparer.Ordinal));
+        Assert.Equal(expected, run.Row(lost.Run).SettlementProblem!.Findings.OrderBy(finding => finding.Location, StringComparer.Ordinal));
         EstateModel model = run.Estate.Load();
         Assert.DoesNotContain(batch, record => model.ById.ContainsKey(record.Envelope.Id));
+    }
+
+    [Fact]
+    public void TheReleasedTwoParameterSettledMethodIsStillPublic()
+    {
+        var method = typeof(RunSupervisor).GetMethod(nameof(RunSupervisor.Settled), [typeof(string), typeof(string)]);
+        Assert.NotNull(method);
+        Assert.False(method.IsStatic);
+        Assert.Equal(typeof(void), method.ReturnType);
     }
 
     [Fact]

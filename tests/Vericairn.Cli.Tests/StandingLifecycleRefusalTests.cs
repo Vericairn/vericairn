@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
+
+namespace Vericairn.Cli.Tests;
+
+[Collection("cli")]
+public sealed class StandingLifecycleRefusalTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefusedStandingPausesReportEachGoalsFindings(bool json)
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(3);
+        TemplateDefinition flow = FlowFixture.Install(estate, StandingFlows.Researcher());
+        string[] goals = [AddStanding(estate, flow, "RES-1", "the book"), AddStanding(estate, flow, "RES-2", "the album")];
+        using EstateService service = EstateService.Open(estate.Root);
+        Assert.Equal(0, service.Check().Errors);
+        string path = string.Join('/', "", "Users", "example", "notes");
+        string note = "See " + path + ". " + new string('a', 4001);
+        string[] command = ["--estate", estate.Root, "goal", "pause", "--standing", "--by", estate.OperatorId, "--note", note];
+
+        CliHarness.Outcome refusal = CliHarness.RunWithApi(service, null, json ? [.. command, "--json"] : command);
+
+        Assert.Equal(CommandContext.Clean, refusal.Code);
+        Assert.All(service.Goals(), goal => Assert.Equal("active", goal.Status));
+        Assert.Equal(2, estate.Load().OfType("goal-status").Count());
+
+        if (json)
+        {
+            JsonElement[] receipts = refusal.Json.GetProperty("standing").EnumerateArray().ToArray();
+            Assert.Equal(goals.Order(StringComparer.Ordinal), receipts.Select(row => row.GetProperty("goal").GetString()!).Order(StringComparer.Ordinal));
+            foreach (JsonElement receipt in receipts)
+            {
+                Assert.False(receipt.GetProperty("paused").GetBoolean());
+                Assert.Equal(JsonValueKind.Null, receipt.GetProperty("record").ValueKind);
+                Problem problem = receipt.GetProperty("problem").Deserialize<Problem>(ProtocolJson.Options)!;
+                Assert.Equal("rejected", problem.Code);
+                Assert.Equal(2, problem.Findings.Count);
+                Assert.Contains(problem.Findings, f => f.Code == "body.length" && f.Message == "'note' must be 1 to 4000 characters."
+                    && f.Location.StartsWith("records/goal-status/", StringComparison.Ordinal) && f.Location.EndsWith("#body.note", StringComparison.Ordinal));
+                Assert.Contains(problem.Findings, f => f.Code == "portability.absolute-path" && f.Message.StartsWith("Machine-specific absolute path.", StringComparison.Ordinal)
+                    && f.Location.StartsWith("records/goal-status/", StringComparison.Ordinal));
+            }
+        }
+        else
+        {
+            string[] rows = refusal.Out.Split("not paused  ", StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, rows.Length);
+            foreach (string goal in goals)
+            {
+                string row = Assert.Single(rows, line => line.StartsWith(goal, StringComparison.Ordinal));
+                Assert.Matches(@"ERROR body\.length records/goal-status/[^ ]+#body\.note: 'note' must be 1 to 4000 characters\.", row);
+                Assert.Matches(@"ERROR portability\.absolute-path records/goal-status/[^ ]+: Machine-specific absolute path\.", row);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StandingStopKeepsItsReceiptAndEveryRefusedRetirementFinding(bool json)
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(3);
+        TemplateDefinition flow = FlowFixture.Install(estate, StandingFlows.Researcher());
+        string goal = AddStanding(estate, flow, "RES-1", "the book");
+        using EstateService service = EstateService.Open(estate.Root);
+        Assert.Equal(0, service.Check().Errors);
+        string[] journalIds = [Ulid.NewUlid().Value, Ulid.NewUlid().Value];
+        string journals = Directory.CreateDirectory(BatchJournal.Directory(service.Session)).FullName;
+        string[] files = [.. journalIds.Select(id => Path.Combine(journals, id + ".json"))];
+        // Introduce the local journal problem after the goal-status has passed its journal check.
+        service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "goal-status"))
+                foreach (string file in files) File.WriteAllText(file, "{");
+        };
+        string[] command = ["--estate", estate.Root, "goal", "stop", goal, "--by", estate.OperatorId];
+
+        CliHarness.Outcome stop;
+        try
+        {
+            stop = CliHarness.RunWithApi(service, null, json ? [.. command, "--json"] : command);
+        }
+        finally
+        {
+            foreach (string file in files) File.Delete(file);
+        }
+
+        Assert.Equal(CommandContext.Clean, stop.Code);
+        RecordEnvelope stored = Assert.Single(estate.Load().OfType("goal-status"), record => EstateModel.BodyString(record, "status") == "abandoned");
+        Assert.Equal(goal, stored.Subject!.Id);
+        Assert.Empty(estate.Load().OfType("work-status"));
+        Assert.Contains("Work order RES-1 was not retired", stop.Err, StringComparison.Ordinal);
+        const string journalMessage = "The journal contains malformed or truncated JSON.";
+        if (json)
+        {
+            Assert.Equal(stored.Id, stop.Id);
+            Assert.Equal(stored.ComputedHash, stop.Hash);
+            Problem problem = stop.Json.GetProperty("retirementProblem").Deserialize<Problem>(ProtocolJson.Options)!;
+            Assert.Equal("reconcile-required", problem.Code);
+            Assert.Equal(2, problem.Findings.Count);
+            foreach (string id in journalIds)
+            {
+                FindingDto finding = Assert.Single(problem.Findings, finding => finding.Location == "batch-journal:" + id);
+                Assert.Equal("batch.unreadable", finding.Code);
+                Assert.StartsWith(journalMessage, finding.Message, StringComparison.Ordinal);
+            }
+        }
+        else
+        {
+            Assert.Contains(stored.Id, stop.Out, StringComparison.Ordinal);
+            Assert.Contains(stored.ComputedHash, stop.Out, StringComparison.Ordinal);
+            foreach (string id in journalIds)
+                Assert.Contains($"WARNING batch.unreadable batch-journal:{id}: {journalMessage}", stop.Out, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void OpenApiDescribesTheTypedRetirementRefusal()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement writeOutcome = document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("WriteOutcome");
+        Assert.Equal("#/components/schemas/Problem", writeOutcome.GetProperty("properties").GetProperty("retirementProblem").GetProperty("$ref").GetString());
+        if (writeOutcome.TryGetProperty("required", out JsonElement required))
+            Assert.DoesNotContain(required.EnumerateArray(), name => name.GetString() == "retirementProblem");
+    }
+
+    private static string AddStanding(TestEstate estate, TemplateDefinition flow, string key, string topic)
+    {
+        string op = estate.OperatorId;
+        string work = estate.Add("work-order", op, $$"""
+            {"key":"{{key}}","kind":"ordinary","title":"Research the subject","intent":"Keep researching the subject.",
+             "scope":["path:research/"],"exitQuestion":"Is each occurrence researched?","inputs":[],"deliverables":["Findings"]}
+            """).Id;
+        var body = new JsonObject
+        {
+            ["title"] = "Research " + topic, ["objective"] = "Keep researching " + topic + ".",
+            ["completion"] = new JsonArray(new JsonObject { ["record"] = FlowFixture.Marker("RESEARCHED") }),
+            ["constraints"] = new JsonArray(), ["kind"] = "stewardship", ["sponsor"] = op,
+            ["budget"] = new JsonObject { ["wallMinutes"] = 30, ["attemptsPerStep"] = 2 },
+            ["roles"] = new JsonArray(FlowFixture.Role("researcher", estate.BuilderId)),
+            ["plan"] = new JsonObject
+            {
+                ["policy"] = "given", ["approval"] = "sponsor-approves", ["workOrders"] = new JsonArray(work),
+                ["standing"] = new JsonObject
+                {
+                    ["pin"] = FlowFixture.Pin(flow), ["subject"] = new JsonObject { ["topic"] = topic },
+                    ["triggers"] = new JsonArray(StandingFlows.Monthly()),
+                    ["period"] = new JsonObject { ["unit"] = "months", ["runs"] = 4, ["wallMinutes"] = 120 },
+                    ["until"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow.AddYears(1)),
+                },
+            },
+            ["inputs"] = new JsonArray(),
+        };
+        RecordEnvelope goal = estate.Add("goal", op, body.ToJsonString());
+        estate.Add("goal-status", op, """{"status":"active","note":"Activated for the test."}""", subject: goal.Reference);
+        return goal.Id;
+    }
+}

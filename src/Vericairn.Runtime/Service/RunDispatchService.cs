@@ -238,9 +238,16 @@ internal sealed partial class RunDispatchService(
                 // machine bindings to its records. The provider's refusal is path-free.
                 signals = [.. signals ?? [], new RunSignal("audit-unverified", "warning", observed.ExitedAt ?? run.Latest.At, problem)];
             }
+            Problem? settlementProblem = run.InFlight ? observed?.SettlementProblem : null;
             if (includeLocalObservations)
             {
-                if (settlementProblems.TryGetValue(run.Id, out string? unresolved)) unavailable.Add(unresolved);
+                if (settlementProblems.TryGetValue(run.Id, out var unresolved))
+                {
+                    unavailable.Add(unresolved.Summary);
+                    if (unresolved.Problem is { Findings.Count: > 0 } refusal)
+                        settlementProblem = settlementProblem is null ? refusal
+                            : refusal with { Findings = refusal.Findings.Concat(settlementProblem.Findings).Distinct().ToArray() };
+                }
                 else if (run.InFlight && observed is { ExitedAt: not null, Settled: null, Problem: not null })
                     unavailable.Add("The run exited but its settlement is unrecorded. Request worker settle to retry from the retained observation.");
             }
@@ -281,7 +288,7 @@ internal sealed partial class RunDispatchService(
                 RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
                 OperationHash = includeLocalObservations ? run.Latest.ComputedHash : null,
                 OperationRevision = includeLocalObservations ? run.Latest.Id : null,
-                SettlementProblem = run.InFlight ? observed?.SettlementProblem : null,
+                SettlementProblem = settlementProblem,
             });
         }
 
@@ -779,6 +786,7 @@ internal sealed partial class RunDispatchService(
                 {
                     transferProblem = "The run settled, but its workspace branch could not be retained in the registered clone. Preserve the workspace for review.";
                 }
+                settlementProblems.Remove(run);
                 supervisor.Settled(status, transferProblem);
                 EstateModel model = session.Load();
                 if (AgentRuns.GoalAt(model, goalId) is RecordEnvelope goal && RunAdmissionService.Crossed(AgentRuns.Of(model, goal)) is { Count: > 0 } crossed)

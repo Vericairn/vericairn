@@ -511,7 +511,7 @@ internal sealed class GoalOperations(CommandContext context)
                 WriteOutcome outcome = api.GoalPause(row.Id, new GoalActionRequest(by, note) { StopRuns = stopRuns });
                 if (json)
                 {
-                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message }, ProtocolJson.Options)!.AsObject();
+                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem }, ProtocolJson.Options)!.AsObject();
                     if (outcome.RunStops is { } stops) receipt["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                     paused.Add(receipt);
                 }
@@ -519,6 +519,7 @@ internal sealed class GoalOperations(CommandContext context)
                 {
                     context.Output.WriteLine(outcome.Ok ? $"paused  {row.Id}  {row.Title}  goal-status {outcome.Written!.Id}" : $"not paused  {row.Id}  {row.Title}: {outcome.Problem?.Message}");
                     foreach (string notice in outcome.Notices ?? []) context.Output.WriteLine("  " + notice);
+                    context.ReportRuntimeFindings(outcome.Problem);
                     context.ReportRunStopFindings(outcome.RunStops);
                 }
             }
@@ -656,10 +657,13 @@ internal sealed class GoalOperations(CommandContext context)
 
             // From 0.9.4 (CODE-73): the overlaps the step's assignment has, and any after routing recorded, beside the step's output.
             foreach (string notice in (step.Notices ?? []).Concat(step.Run?.Notices ?? [])) context.Error.WriteLine(notice);
-            RunRow? row = step.Outcome == "run" && !options.Detach ? RunConsole.Follow(context, api, step.Run!.Run, options.By) : null;
+            Problem? missingRowProblem = null;
+            RunRow? row = step.Outcome == "run" && !options.Detach ? RunConsole.Follow(context, api, step.Run!.Run, options.By, out missingRowProblem) : null;
             if (json)
             {
-                context.Output.WriteLine(JsonSerializer.Serialize(new { step, settled = row }, ProtocolJson.Options));
+                context.Output.WriteLine(missingRowProblem is null
+                    ? JsonSerializer.Serialize(new { step, settled = row }, ProtocolJson.Options)
+                    : JsonSerializer.Serialize(new { step, settled = row, settlementProblem = missingRowProblem }, ProtocolJson.Options));
             }
             else
             {
@@ -667,7 +671,7 @@ internal sealed class GoalOperations(CommandContext context)
                 context.Output.WriteLine("  " + step.Message);
                 if (options.Check) PrintGoalStepCheck(step);
 
-                RunConsole.PrintSettled(context, row);
+                RunConsole.PrintSettled(context, row, missingRowProblem);
             }
 
             return step.Outcome != "run" || options.Detach || row?.Status == "observed-success" ? Clean : HasErrors;

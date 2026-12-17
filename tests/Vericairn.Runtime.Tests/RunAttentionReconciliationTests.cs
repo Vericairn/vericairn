@@ -172,10 +172,29 @@ public sealed class RunAttentionReconciliationTests
     }
 }
 
-internal sealed class RunAttentionFixture : IDisposable
+public sealed class RunAttentionFixture : IDisposable
 {
-    internal TestEstate Estate { get; }
+    public TestEstate Estate { get; }
     private readonly RecordEnvelope assignment;
+
+    public static RunAttentionFixture WithUnwithdrawableWarnings()
+    {
+        var fixture = new RunAttentionFixture();
+        try
+        {
+            RecordEnvelope run = fixture.Run();
+            string localPath = string.Join('/', "", "Users", "example", "notes");
+            foreach (string code in new[] { "loop", "scope-read" })
+                fixture.Ask(run, $"Run {run.Id} [{code}/warning] needs attention at {run.At}: Inspect {localPath} from the legacy observation. Inspect the run?");
+            fixture.End(run, "known-failure");
+            return fixture;
+        }
+        catch
+        {
+            fixture.Dispose();
+            throw;
+        }
+    }
 
     internal RunAttentionFixture(long format = 2)
     {

@@ -87,6 +87,10 @@ public sealed record WriteOutcome(RecordWritten? Written, Problem? Problem)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RunStopResponse>? RunStops { get; init; }
 
+    /// <summary>A refused work retirement after a standing goal's stop was recorded.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Problem? RetirementProblem { get; init; }
+
     /// <summary>A written outcome.</summary>
     public static WriteOutcome Success(RecordWritten written) => new(written, null);
 
@@ -1103,7 +1107,7 @@ public sealed record RunRow(string Run, string Identity, string Launcher, string
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? RetainedSourcePins { get; init; }
 
-    /// <summary>The batch findings from this worker's unrecorded settlement, for a local observation.</summary>
+    /// <summary>Local batch findings from an unrecorded settlement or reconciliation of a settled run.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Problem? SettlementProblem { get; init; }
 }

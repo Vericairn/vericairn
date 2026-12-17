@@ -313,12 +313,13 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         if (outcome.Written is RecordWritten written)
         {
-            if (json && (outcome.RevocationReach is not null || outcome.RunStops is not null))
+            if (json && (outcome.RevocationReach is not null || outcome.RunStops is not null || outcome.RetirementProblem is not null))
             {
                 var result = new JsonObject { ["path"] = written.Path, ["id"] = written.Id, ["hash"] = written.Hash };
                 if (outcome.Checkpoint is { } checkpoint) result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, ProtocolJson.Options);
                 if (outcome.RevocationReach is { } revocationReach) result["revocationReach"] = JsonSerializer.SerializeToNode(revocationReach, ProtocolJson.Options);
                 if (outcome.RunStops is { } stops) result["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
+                if (outcome.RetirementProblem is { } retirement) result["retirementProblem"] = JsonSerializer.SerializeToNode(retirement, ProtocolJson.Options);
                 Output.WriteLine(result.ToJsonString(ProtocolJson.Options));
             }
             else if (json && outcome.Checkpoint is { } triggered)
@@ -334,7 +335,11 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             else if (outcome.Checkpoint?.Skipped is { } skipped) Error.WriteLine("warning: " + skipped);
             // From 0.9.4 (CODE-73): the overlaps a recorded assignment has and the write boundary's warnings, beside the record, never in its output.
             foreach (string notice in outcome.Notices ?? []) Error.WriteLine(notice);
-            if (!json) ReportRunStopFindings(outcome.RunStops);
+            if (!json)
+            {
+                ReportRuntimeFindings(outcome.RetirementProblem);
+                ReportRunStopFindings(outcome.RunStops);
+            }
             if (outcome.Problem is { } interrupted) return runtimeProblem ? Runtime(interrupted.Message) : Fail(interrupted.Message);
             return Clean;
         }

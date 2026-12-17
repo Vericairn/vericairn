@@ -178,14 +178,16 @@ internal sealed class WorkerOperations(CommandContext context)
                 return Clean;
             }
 
-            RunRow? row = RunConsole.Follow(context, api, started.Run, options.By);
+            RunRow? row = RunConsole.Follow(context, api, started.Run, options.By, out Problem? missingRowProblem);
             if (json)
             {
-                context.Output.WriteLine(JsonSerializer.Serialize(row, ProtocolJson.Options));
+                context.Output.WriteLine(missingRowProblem is null
+                    ? JsonSerializer.Serialize(row, ProtocolJson.Options)
+                    : JsonSerializer.Serialize(new { settlementProblem = missingRowProblem }, ProtocolJson.Options));
             }
             else
             {
-                RunConsole.PrintSettled(context, row);
+                RunConsole.PrintSettled(context, row, missingRowProblem);
             }
 
             return row?.Status == "observed-success" ? Clean : HasErrors;

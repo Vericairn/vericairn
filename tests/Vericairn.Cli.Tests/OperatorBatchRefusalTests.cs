@@ -4,6 +4,8 @@
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Tests;
 
@@ -17,7 +19,8 @@ public sealed class OperatorBatchRefusalTests
     [InlineData("close", "acceptance")]
     public void BatchAndListingRefusalsPrintAllFindings(string command, string recordType)
     {
-        using var fixture = new OperatorCloseFixture();
+        using var fixture = new OperatorCloseFixture(device: false);
+        AdmitSigner(fixture);
         if (command == "answer")
         {
             OperatorAnswerTests.Ask(fixture, "First question?", "Take the first action.");
@@ -57,6 +60,41 @@ public sealed class OperatorBatchRefusalTests
 
         CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(fixture.Api, null,
             ["--estate", fixture.Estate.Root, "operator", command, .. args]);
+    }
+
+    [Fact]
+    public void ACountingDismissalRefusesAnotherBeforeSigningAndPrintsTheFinding()
+    {
+        using var fixture = new OperatorCloseFixture(device: false);
+        AdmitSigner(fixture);
+        RecordEnvelope request = OperatorRequestTests.Request(fixture);
+        CliHarness.Outcome written = Run("--json");
+        Assert.Equal(CommandContext.Clean, written.Code);
+        string path = written.Json.GetProperty("path").GetString()!;
+        fixture.Api.KeyStores = [];
+
+        CliHarness.Outcome refused = Run("--json");
+        Assert.Equal(CommandContext.Failed, refused.Code);
+        JsonElement problem = refused.Json.GetProperty("problem");
+        Assert.Equal("conflict", problem.GetProperty("code").GetString());
+        var finding = Assert.Single(problem.GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!);
+        Assert.Equal(new FindingDto("error", "operator-request.closed", path,
+            "The request already has an outcome; a second close is refused."), finding);
+        CliHarness.Outcome text = Run();
+        Assert.Equal(CommandContext.Failed, text.Code);
+        Assert.Contains($"{finding.Code} {finding.Location}: {finding.Message}", text.Out, StringComparison.Ordinal);
+        Assert.Single(fixture.Estate.Load().OfType("operator-request-close"));
+
+        CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(fixture.Api, null,
+            ["--estate", fixture.Estate.Root, "operator", "dismiss", request.Id, "--by", fixture.Estate.OperatorId,
+             "--expected", request.ComputedHash, "--reason", "No longer needed.", .. args]);
+    }
+
+    private static void AdmitSigner(OperatorCloseFixture fixture)
+    {
+        StoreSigner signer = fixture.Estate.AdmitFileSigner();
+        fixture.Estate.NameFirstAuthority(Assert.Single(fixture.Estate.Load().OfType("admission")).Id);
+        fixture.Api.KeyStores = [signer.Store];
     }
 
     private static FindingDto[] Findings(CliHarness.Outcome refused)

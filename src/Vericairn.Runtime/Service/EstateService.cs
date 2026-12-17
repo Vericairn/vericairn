@@ -1838,8 +1838,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// Records a goal's next status: activate a proposed goal; pause an active one; resume a paused, budget-limited or blocked one;
     /// stop one that has not ended, a goal whose run was closed among them, which is otherwise neither activated, paused nor resumed.
     /// Activation and resumption are its sponsor's, a person within the authority to spend, or an
-    /// operator's for a goal an agent sponsors; pausing and stopping are the sponsor's or that operator's. Every refusal comes before
-    /// anything is written.
+    /// operator's for a goal an agent sponsors; pausing and stopping are the sponsor's or that operator's. Follow-on refusals
+    /// accompany the recorded transition.
     /// </summary>
     private WriteOutcome GoalTransition(string goal, GoalActionRequest request, string action)
     {
@@ -1851,6 +1851,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         WriteOutcome outcome;
+        Problem? retirementProblem = null;
         List<string> flying = [];
         var notices = new List<string>();
         lock (gate)
@@ -1935,6 +1936,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 var retiring = new JsonObject { ["status"] = "retired", ["note"] = $"Retired with standing agent {current.Id}, which its sponsor stopped: no occurrence of it is carried again." };
                 using JsonDocument retired = JsonDocument.Parse(retiring.ToJsonString());
                 WriteOutcome retirement = WriteLocked(new RecordDraft("work-status", request.By, retired.RootElement, order.Reference), session.Load());
+                retirementProblem = retirement.Problem;
                 notices.Add(retirement.Ok ? $"Work order {EstateModel.BodyString(order, "key") ?? order.Id} is retired (work-status {retirement.Written!.Id})." : $"Work order {EstateModel.BodyString(order, "key") ?? order.Id} was not retired: {retirement.Problem!.Message}");
             }
 
@@ -1959,6 +1961,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             Notices = [.. outcome.Notices ?? [], .. notices],
             RunStops = stopsWithFindings.Count > 0 ? stopsWithFindings : null,
+            RetirementProblem = retirementProblem,
         };
     }
 
