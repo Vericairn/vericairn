@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 
@@ -396,8 +397,8 @@ internal static partial class ReferenceSet
 
     /// <summary>
     /// Prepares a set for a version in one command: assemble, the notes from the estate's records when the set has none, the
-    /// approved section, the comparison with this build, the freeze and the release index's paragraph. A frozen set is only
-    /// confirmed against its index and described; a step that refuses stops the rest.
+    /// approved section, the comparison with this build, the freeze and the release index's paragraph. A frozen set's checksums and
+    /// commit references are checked before it is described. A step that refuses stops the rest.
     /// </summary>
     public static int Prepare(string output, string declaration, bool json, string? estate = null, string? from = null, string? since = null, string? overview = null,
         string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false, IReadOnlyList<string>? also = null)
@@ -416,8 +417,8 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        // From 0.9.7 (FIX-208): before any file is written, the set's build commit, this build's or the one a kept or frozen set retains,
-        // must be one a remote-tracking branch or tag reaches.
+        // From 0.9.7 (FIX-208): require a published build pin before any writes. For earlier frozen sets the file scan reports
+        // reachability warnings, including for the manifest.
         string? build;
         try { build = frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
@@ -425,12 +426,27 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        if (build is not null && UnpublishedBuild(build) is string unpublished) return Commands.Fail(unpublished);
+        if ((!frozen || !Docs.Earlier(set.Version, ReleaseVersion)) && build is not null && UnpublishedBuild(build) is string unpublished)
+            return Commands.Fail(unpublished);
 
         if (frozen)
         {
             int confirmed = Freeze(set.Set, json, declaration);
             if (confirmed != Commands.Clean) return confirmed;
+            try
+            {
+                List<FindingDto> findings = FrozenCommitFindings(set.Set, set.Version, others);
+                if (findings.Count > 0)
+                {
+                    int errors = findings.Count(f => f.Severity == "error");
+                    int check = Commands.ReportFindings(new FindingsResponse($"{set.Set}: frozen set commit references", errors, findings.Count - errors, findings), json);
+                    if (check != Commands.Clean) return check;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return Commands.Fail(exception.Message);
+            }
         }
         else
         {

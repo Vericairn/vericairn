@@ -378,7 +378,7 @@ internal static partial class Docs
 
     // Whether a set's version, such as 0.9.4 or 1.0.0-rc.1, comes before the build's own: by its numbers, then a prerelease before
     // its release. A version that cannot be read is never earlier, so its set is refused.
-    private static bool Earlier(string version, string build)
+    internal static bool Earlier(string version, string build)
     {
         string[] parts = version.Split('-', 2);
         if (!Version.TryParse(parts[0], out Version? numbers) || !Version.TryParse(build, out Version? own)) return false;
@@ -387,7 +387,7 @@ internal static partial class Docs
     }
 
     // Whether the checksum index beside the set lists it: a frozen set.
-    private static bool Frozen(string directory)
+    internal static bool Frozen(string directory)
     {
         try
         {

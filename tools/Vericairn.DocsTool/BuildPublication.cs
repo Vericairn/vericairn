@@ -3,6 +3,8 @@
 
 using System.Text;
 using System.Text.RegularExpressions;
+using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -72,6 +74,7 @@ internal static partial class ReferenceSet
     /// </summary>
     internal static string? UnpublishedBuild(string commit)
     {
+        commit = commit.ToLowerInvariant();
         CommitPublication? publication = BuildPublications([commit]) is { } read && read.Commits.TryGetValue(commit, out CommitPublication held) ? held : null;
 
         const string Remedy = "Build from a pushed commit: push the commit, or check out one a pushed branch or tag holds, fetch, build the tooling there and run the command again.";
@@ -85,12 +88,16 @@ internal static partial class ReferenceSet
         };
     }
 
+    private static List<FindingDto> FrozenCommitFindings(string directory, string version, IReadOnlyList<string>? also)
+        => Docs.Commits(directory, InBuildRepository(directory) ? BuildPublications : null, also, Docs.Earlier(version, ReleaseVersion));
+
     /// <summary>
     /// The lines of a set's overview that name a forty-digit id, in a sentence about the build, other than the build commit the manifest
     /// records: the overview's build sentence contradicts the manifest. Empty when every such sentence names the build commit.
     /// </summary>
     internal static List<int> ContradictedBuild(string overview, string build)
     {
+        build = build.ToLowerInvariant();
         var lines = new SortedSet<int>();
         int offset = 0;
         foreach (string sentence in SentenceEnd().Split(overview))
@@ -100,7 +107,7 @@ internal static partial class ReferenceSet
             offset = at + sentence.Length;
             if (!BuildWord().IsMatch(sentence)) continue;
             foreach (Match id in CommitId().Matches(sentence))
-                if (id.Value != build) lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
+                if (id.Value.ToLowerInvariant() != build) lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
         }
 
         return [.. lines];
@@ -122,6 +129,6 @@ internal static partial class ReferenceSet
     [GeneratedRegex(@"\bbuild\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BuildWord();
 
-    [GeneratedRegex("(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
     private static partial Regex CommitId();
 }

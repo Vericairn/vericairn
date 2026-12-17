@@ -647,6 +647,111 @@ public class DocsSetPreparationTests
         finally { CliHarness.Delete(root, scratch); }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void FrozenPrepareAndCompareJudgeHandKeptCommitsBeforeDescribingTheSet(bool prepare, bool older)
+    {
+        // Keep the fixture beneath the build root so the tool reads its own history, with test answers for the commits below.
+        string root = Path.Combine(AppContext.BaseDirectory, "frozen-history-" + Guid.NewGuid().ToString("N"));
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            string version = older ? "0.7.9" : ReferenceSet.ReleaseVersion;
+            string releases = Path.Combine(root, "docs", "releases"), set = Path.Combine(releases, version);
+            Directory.CreateDirectory(Path.Combine(set, "guides"));
+            string published = new('c', 40), unpublished = new('d', 40);
+            ReferenceSet.PublicationForTests = id => id == unpublished ? CommitPublication.Unpublished : CommitPublication.Published;
+
+            string[] declared = ["README.md", "guides/guide.md"];
+            string declaration = CliHarness.WriteJson(releases, "documents.json", JsonSerializer.Serialize(declared));
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version, commit = published, documents = declared }));
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\nThis file still names `{unpublished}`.\n");
+            File.WriteAllText(Path.Combine(set, "guides", "guide.md"), $"# Guide\n\nThis file also names `{unpublished}`.\n");
+            var hashes = declared.Append("manifest.json").ToDictionary(file => file, file => ContentHash.Sha256File(Path.Combine(set, file)), StringComparer.Ordinal);
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), JsonSerializer.Serialize(new
+            {
+                format = "vericairn.frozen-docs/1",
+                sets = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal) { [version] = hashes },
+            }));
+            string releaseIndex = CliHarness.WriteJson(releases, "README.md", "# Release documentation sets\n\n## Documentation sets\n");
+            string description = $"The [{version} set]({version}/README.md) is prepared.\n";
+            string paragraph = CliHarness.WriteJson(root, "paragraph.md", description);
+            Dictionary<string, byte[]> before = Snapshot(root);
+            Dictionary<string, byte[]> frozen = Snapshot(set);
+
+            (int code, string output) = prepare
+                ? Tool(() => ReferenceSet.Prepare(set, declaration, json: false, paragraph: paragraph))
+                : Tool(() => ReferenceSet.CompareWithBuild(set, json: false));
+
+            string severity = older ? "WARNING" : "ERROR";
+            Assert.Contains($"{severity} docs.commit README.md: Line 3 names commit {unpublished}", output, StringComparison.Ordinal);
+            Assert.Contains($"{severity} docs.commit guides/guide.md: Line 3 names commit {unpublished}", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("docs.build-commit manifest.json", output, StringComparison.Ordinal);
+            if (prepare && older)
+            {
+                Assert.Equal(0, code);
+                Assert.Contains(description, File.ReadAllText(releaseIndex), StringComparison.Ordinal);
+                AssertSame(frozen, Snapshot(set));
+            }
+            else
+            {
+                Assert.Equal(1, code);
+                if (older) Assert.Contains("ERROR docs.version manifest.json:", output, StringComparison.Ordinal);
+                AssertSame(before, Snapshot(root));
+            }
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparationChecksReadmeBuildIdsRegardlessOfLetterCase(bool mixed)
+    {
+        string root = CliHarness.TempDirectory("docs-build-letter-case");
+        try
+        {
+            const string Version = "0.7.9";
+            string docs = Path.Combine(root, "docs"), releases = Path.Combine(docs, "releases"), set = Path.Combine(releases, Version);
+            Directory.CreateDirectory(set);
+            string kept = new string('c', 20) + new string('d', 20);
+            string other = new string('a', 20) + new string('b', 20);
+            string[] declared = ["README.md", "install.md"];
+            File.WriteAllText(Path.Combine(docs, "install.md"), $"# Install {Version}\n");
+            string declaration = CliHarness.WriteJson(releases, "documents.json", JsonSerializer.Serialize(declared));
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = Version, commit = kept, documents = declared }));
+            string readme = Path.Combine(set, "README.md");
+            File.WriteAllText(readme, Overview(other));
+            Dictionary<string, byte[]> before = Snapshot(releases);
+
+            (int code, string output) = Tool(() => ReferenceSet.Assemble(set, declaration, json: false, keepReferences: true));
+            Assert.Equal(2, code);
+            Assert.Contains($"at line 3, a build other than {kept}", output, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(releases));
+
+            string matching = Overview(kept);
+            File.WriteAllText(readme, matching);
+            (code, output) = Tool(() => ReferenceSet.Assemble(set, declaration, json: false, keepReferences: true));
+            Assert.True(code == 0, output);
+            Assert.Equal(matching, File.ReadAllText(readme));
+        }
+        finally { CliHarness.Delete(root); }
+
+        string Overview(string commit)
+        {
+            string cased = mixed ? commit[..20].ToUpperInvariant() + commit[20..] : commit.ToUpperInvariant();
+            return $"# Vericairn 0.7.9\n\nThe Release build of `{cased}` generated the references.\n";
+        }
+    }
+
     private static string Repository()
     {
         string? root = AppContext.BaseDirectory;

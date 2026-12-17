@@ -27,7 +27,7 @@ internal static partial class DocumentationCommits
     /// <summary>One id in one file of a set.</summary>
     /// <param name="File">The file's path within the set, with '/' separators.</param>
     /// <param name="Line">The line the id is on, from 1.</param>
-    /// <param name="Commit">The id.</param>
+    /// <param name="Commit">The id in lowercase.</param>
     /// <param name="Link">When the id is inside a link, the link's text from after its scheme's "://" up to the id, such as
     /// <c>github.com/owner/name/tree/</c>, read back over the characters a URL holds; otherwise null.</param>
     internal sealed record Occurrence(string File, int Line, string Commit, string? Link);
@@ -44,7 +44,7 @@ internal static partial class DocumentationCommits
         return found;
     }
 
-    /// <summary>Every id in one file's text: forty lower-case hexadecimal digits with no letter or digit on either side.</summary>
+    /// <summary>Every id in one file's text: forty hexadecimal digits in any letter case with no letter or digit on either side.</summary>
     internal static IReadOnlyList<Occurrence> Find(string file, string text)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -60,7 +60,7 @@ internal static partial class DocumentationCommits
             while (start > limit && UrlCharacter(text[start - 1])) start--;
             string before = text[start..match.Index];
             int scheme = before.LastIndexOf("://", StringComparison.Ordinal);
-            found.Add(new Occurrence(file, line, match.Value, scheme < 0 ? null : before[(scheme + 3)..]));
+            found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), scheme < 0 ? null : before[(scheme + 3)..]));
         }
 
         return found;
@@ -243,7 +243,7 @@ internal static partial class DocumentationCommits
         return at >= 0 && (slash < 0 || at < slash) ? address[(at + 1)..] : address;
     }
 
-    [GeneratedRegex("(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
     private static partial Regex CommitId();
 
     [GeneratedRegex(@"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$", RegexOptions.CultureInvariant)]

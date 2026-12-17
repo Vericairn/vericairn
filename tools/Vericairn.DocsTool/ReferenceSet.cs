@@ -135,7 +135,7 @@ internal static partial class ReferenceSet
     }
 
     /// <summary>Refuses a set whose manifest does not match this build: a command, an operation or a record type the build has and the set lacks, or the reverse; every difference at once.</summary>
-    public static int CompareWithBuild(string directory, bool json, string? artifacts = null)
+    public static int CompareWithBuild(string directory, bool json, string? artifacts = null, IReadOnlyList<string>? also = null)
     {
         var findings = new List<FindingDto>();
         string manifestPath = Path.Combine(directory, "manifest.json");
@@ -154,7 +154,7 @@ internal static partial class ReferenceSet
         else
         {
             // From 0.9.7 (FIX-208): the build commit the set retains is one the pushed history holds, as where the release workflow compares it.
-            if (Str(manifest, "commit") is string build && Patterns.Commit.IsMatch(build) && UnpublishedBuild(build) is string unpublished)
+            if (Str(manifest, "commit") is string build && Patterns.Commit.IsMatch(build.ToLowerInvariant()) && UnpublishedBuild(build) is string unpublished)
                 findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
             Compare(Walk(CliApp.Build(), string.Empty).Select(c => c.Path).ToList(), Strings(manifest, "commands"), "command", "cli-reference.md", c => $"vericairn {c}", findings);
             using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
@@ -179,8 +179,22 @@ internal static partial class ReferenceSet
             }
         }
 
+        if (Docs.Frozen(directory))
+        {
+            try
+            {
+                RefuseLinks(directory);
+                findings.AddRange(FrozenCommitFindings(directory, version, also));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                findings.Add(new("error", "docs.commit", "set", exception.Message));
+            }
+        }
+
         int errors = findings.Count(f => f.Severity == "error");
-        return Commands.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: matches this build" : $"{directory}: differs from this build", errors, 0, findings), json);
+        return Commands.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: matches this build" : $"{directory}: differs from this build", errors,
+            findings.Count(f => f.Severity == "warning"), findings), json);
     }
 
     /// <summary>The record formats this build reads and writes, as a set's manifest states them for the release it documents.</summary>
