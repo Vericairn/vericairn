@@ -222,10 +222,15 @@ public sealed class PresenceSessionCommandTests
         _ = CliHarness.TempDirectory("presence-problem");
         using var f = new OperatorCloseFixture();
         f.Add("STEP-1");
-        CliHarness.Outcome refused = CliHarness.RunWithApi(f.Api, null, "--estate", f.Estate.Root, "operator", "close", "--all", "--by", f.Estate.BuilderId);
+        int count = f.Estate.Load().Records.Count;
+        CliHarness.Outcome refused = CliHarness.RunWithApi(f.Api, null, "--estate", f.Estate.Root, "operator", "close",
+            "--select", "STEP-1", "--by", f.Estate.BuilderId);
+
         Assert.Equal(1, refused.Code);
-        Assert.NotEmpty(refused.Err.Trim());
-        Assert.All(refused.Err.TrimEnd('\n').Split('\n'), row => Assert.StartsWith("runtime: ", row, StringComparison.Ordinal));
+        Assert.StartsWith("runtime: Only an operator can close finished steps.\n", refused.Err, StringComparison.Ordinal);
+        Assert.Contains("\nChoose an eligible operator with --by", refused.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain(" --select ", refused.Err, StringComparison.Ordinal);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
     }
 
     // Text as a terminal of this many columns shows it: each line, and each further row its soft wrap starts.

@@ -212,8 +212,9 @@ From 0.9.7 (FIX-202), the listing shows apart, under **Held** (`held` in the JSO
 not accepted and not offered, so that no step leaves it without a word. Each held step shows the id `operator act` would give it
 (`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
 exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
-what clears it, one way per line. A review template pins the exact subject and any review to supersede, and tells you which inputs
-to supply before running it. A held step is never offered, and a further passing review beside one with findings does not clear it.
+what clears it, one way per line. A review template pins the exact subject and any review to supersede, and tells you which
+inputs to supply. Run the filled-in template from the estate root, including when you obtained it with `--estate` from another
+directory. A further passing review beside one with findings leaves the step held.
 The display escapes control characters in words from records, such as titles. The listing ends with the command that closes its
 first step as the root operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does. A refusal prints
 a corrected command when it can carry your input. If the named signer is ineligible, the refusal asks you for an operator's principal
@@ -223,7 +224,7 @@ prints the read-only listing command. Run in the estate's folder:
 ```text
 $ vericairn operator close --select W-9 --select W-1 --by <operator-id>
 W-9 is held, not offered (close:W-9). Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
-A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. Prepare the review body and replace the body path in this template — vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body "<review.json>"
+A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. Prepare the review body and replace the body path in this template. Run it from the estate root — vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body "<review.json>"
 A corrected result that supersedes this one clears it too, once every current review of it passes.
 Ready to close: W-1. Nothing was written.
 No ready step is named by W-9, so only the listing is printed and nothing is closed.
@@ -236,7 +237,8 @@ A review is a judgment of an exact result, and `operator close` and `operator ac
 review of it passes. Record a review whose remarks need nothing more before acceptance as `pass`, with the remarks as `info`
 findings; `findings` and `fail` hold the result. To correct a review already recorded, its reviewer supersedes it with a passing
 revision that keeps the remarks as `info` findings. The held entry fills in the exact pins in its template. Prepare the review body
-and supply its path with `--body`. Use `--expected` for the hash of the review you supersede and `--subject` for the exact result.
+and supply its path with `--body`. Run the template from the estate root. Use `--expected` for the hash of the review you
+supersede and `--subject` for the exact result.
 
 ```sh
 vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body review.json
@@ -297,11 +299,12 @@ and complete passing-review pins with the current records. It refuses the entire
 any pin changed, a newer result arrived, a passing review is missing or replaced, an acceptance
 already arrived, or the actor is not an operator. `--all` also requires the complete eligible
 membership to remain unchanged. A partial selection is unaffected by changes to unselected steps.
-Refresh the listing and inspect the changed evidence before selecting again. If a saved listing is missing or unreadable, the
-command offers a live refresh when it can read the estate. A PowerShell 5.1 listing saved by shell redirection may be UTF-16.
-Refresh it with `--json --out` for UTF-8. Use a writable path for the refresh, or supply the original UTF-8 listing if the live
-listing is unavailable. A printed retry that needs a listing formerly supplied on standard input gives you a file to save and
-read before signing.
+Refresh the listing and inspect the changed evidence before selecting again. When the saved membership no longer supports the
+selection, the CLI offers a read-only save so you can choose from the new listing. If a saved listing is missing or unreadable,
+including a UTF-16 listing saved using Windows PowerShell 5.1 redirection, the CLI offers a live refresh when it can read the
+estate. Supply the original readable UTF-8 listing if the live listing is unavailable. A retry that needs a listing previously
+supplied on standard input gives you a file to save and read before signing. Printed commands keep the supplied `--estate`
+and `--embedded` options. The destination and shell rules apply to both commands. [Saving and replaying operator listings](#sign-every-ready-item-in-one-reviewed-act-094)
 
 The command uses the same admitted-device signing path as `operator record`, requiring a signature
 even in an estate that permits unsigned records. The installed custody interface signs one record
@@ -411,27 +414,36 @@ error: operator act needs --ready: it lists the operator items whose command is 
 Run: vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
 ```
 
-An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
-A retry that needs a listing supplied through `--from -` also uses a saved file. Review the refreshed listing before running the
-follow-up. An unreadable listing can be refreshed with `--json --out` if the estate is readable.
+An act with no terminal to confirm in and no `--from` can print the listing to save and then the act from it (`Run:`, then
+`then:`). A retry that needs a listing supplied through `--from -` also uses a saved file. If the items can still be resolved
+from the original listing and their evidence changed, the CLI can offer a save-and-read pair using the exact item IDs. Inspect
+the refreshed listing before running the follow-up. If membership changed and the CLI cannot carry the selection, it offers a
+read-only save. An item now held by the live runtime is identified by its hold and current review. An unreadable listing can
+be refreshed with `--json --out` when the estate is readable.
+
+Both commands save UTF-8 directly to `--out`. Generated filenames use a fresh destination if the default is occupied. Use
+a writable filename in an existing directory. A save can refresh an existing operator listing for the same command. If the
+destination is a directory or contains unrelated data, the CLI asks for a different filename. Printed read-only and signing
+commands keep the supplied `--estate` and `--embedded` options.
 
 Printed Windows commands use double quotes for ordinary quoted arguments and support Windows PowerShell 5.1, PowerShell 7 and
 cmd. Elsewhere they use POSIX shell quoting, with a literal single quote written as `'\''`. Some values, including those with
 control or format characters, travel as printable `utf8:` arguments. Copy the complete command, including `--encoded-args`
-whenever it appears, so Vericairn recovers the original values. If the Windows command would exceed cmd's 8,191-character
-limit, the refusal asks for the input needed to retry.
+whenever it appears, so Vericairn recovers the original values. The CLI checks the rendered Windows line against cmd's
+8,191-character limit. On POSIX it checks the rendered bytes per argument and in total, using the system's launch limits and
+allowing for the environment. If the line cannot launch or the input contains invalid Unicode, the CLI asks for input you
+can supply directly and offers a read-only listing when it can. [Linux execve(2)](https://man7.org/linux/man-pages/man2/execve.2.html#DESCRIPTION)
+[Darwin sysconf](https://github.com/apple-oss-distributions/Libc/blob/main/gen/FreeBSD/sysconf.c)
+[Darwin ARG_MAX](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/syslimits.h)
 
-Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
-root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
-first. A malformed dismissal or one with no reason asks you to supply the item or its reason and offers a read-only listing. A
-name in `--select`, `--skip` or `--dismiss` that names no ready item, or a `--skip` or `--dismiss` that names more than one,
-refuses the whole act. The refusal gives the name that failed, the exact IDs of the ready items, any reason the item is held,
-and the read-only listing command. A `--select` key that names
-more than one ready item is refused with each exact id and one command for each, each signing one item the key names. A ready item's
-id without its kind, such as an ask's id, is refused too, and the printed command names the id it means. A dismissal of an item that is not a request gets the command that leaves
-it waiting instead, and an act whose saved listing changed gets the command that saves it again, then the act from it. Every word
-that comes from the records or from a saved listing, such as a title or a held item's reason, is shown with its control characters
-escaped.
+A signing correction resolves the item names against the same listing your selection used and checks them against the live
+runtime. It names an eligible signer, or asks for one if it cannot use the requested signer. When `--by` is missing, the root
+operator can be used for the root operator's listing. If a dismissal lacks an item or reason, the CLI asks for it. Supply a
+nonblank reason of at most 4,000 UTF-16 code units. If two dismissal entries resolve to the same item, give that item once with
+the reason you intend. An unresolved `--select`, `--skip` or `--dismiss` refuses the whole act and identifies the name that failed,
+the ready item IDs and any current hold. When a `--select` key names more than one ready item, the CLI can offer one command for
+each exact ID while preserving the other choices. A correction for an ID written without its kind can supply an exact ID when
+the meaning is unique. Only requests can be dismissed. The display escapes control characters in words from records or listings.
 
 Without a choice the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
 revision, the exact basis it rests on and, for an acceptance, every review it rests on: who reviewed, the outcome, the independence

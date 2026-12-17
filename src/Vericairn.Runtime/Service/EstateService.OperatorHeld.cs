@@ -24,10 +24,11 @@ public sealed partial class EstateService
         RecordEnvelope[] reviews, string? accept, bool needsRenderedReview = false)
     {
         string what = subject.Type switch { "release" => "release candidate", "work-order" => "milestone", _ => subject.Type };
+        const string runFromEstateRoot = "Run it from the estate root — ";
         string pin = $"{subject.Type}:{subject.Id}:{subject.ComputedHash}";
         // A revision's expected hash is the hash of the review it supersedes, as records new checks it; a first review's is the subject's.
         string Revise(RecordEnvelope review) =>
-            "Prepare the review body and replace the body path in this template — "
+            "Prepare the review body and replace the body path in this template. " + runFromEstateRoot
             + $"vericairn records new review --by {review.By} --subject {pin} --supersedes {review.Id} --expected {review.ComputedHash} --body \"<review.json>\"";
         string reason = hold switch
         {
@@ -42,19 +43,19 @@ public sealed partial class EstateService
             "outcome" => ["A completed result of a later attempt is offered once every current review of it passes."],
             "unreviewed" when needsRenderedReview =>
             [
-                "A passing review of the runtime's rendering clears this hold. Prepare the review body, choose an operator who can sign with verified presence and fill in this template — "
+                "A passing review of the runtime's rendering clears this hold. Prepare the review body, choose an operator who can sign with verified presence and fill in this template. " + runFromEstateRoot
                 + $"vericairn --embedded records new review --by \"<operator-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"",
             ],
             "unreviewed" =>
             [
-                "A passing review of it clears it. Prepare the review body, choose an eligible reviewer and fill in this template — "
+                "A passing review of it clears it. Prepare the review body, choose an eligible reviewer and fill in this template. " + runFromEstateRoot
                 + $"vericairn records new review --by \"<reviewer-id>\" --subject {pin} --expected {subject.ComputedHash} --body \"<review.json>\"",
             ],
             _ when reviews.Length == 1 => [$"A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. {Revise(reviews[0])}"],
             _ => [.. reviews.Select(r => $"A passing revision of review {r.Id} that supersedes it, with any remaining remarks as info findings, clears its hold. {Revise(r)}")],
         };
         if (hold == "review") clears.Add($"A corrected {what} that supersedes this one clears it too, once every current review of it passes.");
-        if (accept is not null) clears.Add($"Or accept it, if you do, with its own command from operator list, your statement in the body it reads from standard input: {accept}");
+        if (accept is not null) clears.Add($"To accept it using its command from operator list, supply the acceptance body with your statement on standard input. {runFromEstateRoot}{accept}");
         return new(id, kind, key, title, subject.Type, new(subject.Id, subject.ComputedHash), hold, reason, string.Join('\n', clears), [.. reviews.Select(ReviewOf)]);
 
         static string Describe(RecordEnvelope[] reviews) => reviews.Length == 1

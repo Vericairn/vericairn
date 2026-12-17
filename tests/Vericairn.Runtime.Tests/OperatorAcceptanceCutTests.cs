@@ -163,7 +163,7 @@ public sealed class OperatorAcceptanceCutTests
         OperatorHeldItem closeHold = Assert.Single(close.Held);
         Assert.Contains("rendered review", actHold.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(actHold.Reason, closeHold.Reason);
-        Assert.Contains("Prepare the review body, choose an operator who can sign with verified presence and fill in this template", closeHold.Clears, StringComparison.Ordinal);
+        Assert.Contains("Prepare the review body, choose an operator who can sign with verified presence and fill in this template. Run it from the estate root", closeHold.Clears, StringComparison.Ordinal);
         Assert.EndsWith($"vericairn --embedded records new review --by \"<operator-id>\" --subject result:{result.Id}:{result.ComputedHash} --expected {result.ComputedHash} --body \"<review.json>\"",
             closeHold.Clears, StringComparison.Ordinal);
         Assert.Equal(closeHold.Clears, actHold.Clears);

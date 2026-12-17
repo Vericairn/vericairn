@@ -48,7 +48,7 @@ public sealed class OperatorHeldTests
         Assert.Equal($"Every current review of this exact result must pass, and review {findings.Review.Id} by {findings.Review.By} has outcome findings.", held.Reason);
         // The revision template tells the current reviewer which input to supply and retains both exact pins.
         Assert.Equal("A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. "
-            + "Prepare the review body and replace the body path in this template — "
+            + "Prepare the review body and replace the body path in this template. Run it from the estate root — "
             + $"vericairn records new review --by {findings.Review.By} --subject {result} --supersedes {findings.Review.Id} --expected {findings.Review.ComputedHash} --body \"<review.json>\"\n"
             + "A corrected result that supersedes this one clears it too, once every current review of it passes.", held.Clears);
         // Only the review that does not pass holds a step; a passing one beside it is not named.
@@ -59,7 +59,7 @@ public sealed class OperatorHeldTests
         Assert.Empty(notCompleted.Reviews);
         OperatorHeldItem waiting = listed.Held.Single(h => h.Key == "UNREVIEWED");
         Assert.Equal(new(corrected.Id, corrected.ComputedHash), waiting.Subject);
-        Assert.Equal("A passing review of it clears it. Prepare the review body, choose an eligible reviewer and fill in this template — "
+        Assert.Equal("A passing review of it clears it. Prepare the review body, choose an eligible reviewer and fill in this template. Run it from the estate root — "
             + $"vericairn records new review --by \"<reviewer-id>\" --subject result:{corrected.Id}:{corrected.ComputedHash} --expected {corrected.ComputedHash} --body \"<review.json>\"", waiting.Clears);
         // Listing signs nothing, and the response carries the held steps through JSON.
         Assert.Equal(count, f.Estate.Load().Records.Count);
@@ -124,7 +124,7 @@ public sealed class OperatorHeldTests
         // A revision's expected hash is the hash of the review it supersedes, which records new checks.
         Assert.Contains($"--subject release:{candidate.Id}:{candidate.ComputedHash} --supersedes {candidateReview.Id} --expected {candidateReview.ComputedHash} --body \"<review.json>\"", release.Clears, StringComparison.Ordinal);
         // The candidate's own acceptance command from operator list stays its way to be accepted.
-        Assert.EndsWith($"\nOr accept it, if you do, with its own command from operator list, your statement in the body it reads from standard input: vericairn records new acceptance --by {f.Estate.OperatorId} --subject release:{candidate.Id}:{candidate.ComputedHash} --body -", release.Clears, StringComparison.Ordinal);
+        Assert.EndsWith($"\nTo accept it using its command from operator list, supply the acceptance body with your statement on standard input. Run it from the estate root — vericairn records new acceptance --by {f.Estate.OperatorId} --subject release:{candidate.Id}:{candidate.ComputedHash} --body -", release.Clears, StringComparison.Ordinal);
         // Each item names the work-order key it is about, a step's or a milestone's; a release candidate has none.
         Assert.Equal("STEP-1", listed.Items[0].Key);
         Assert.Equal(["FINDINGS", "MS-1", null], listed.Held.Select(h => h.Key));

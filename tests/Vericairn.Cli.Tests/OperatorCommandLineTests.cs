@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Cli;
+using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Tests;
 
@@ -78,7 +81,7 @@ public sealed class OperatorCommandLineTests
         if (form == "held") Assert.Contains($"Ready items: close:STEP-1, request:{request.Id}. Nothing was written.", refused.Err, StringComparison.Ordinal);
         Assert.DoesNotContain("<operator-id>", refused.Err, StringComparison.Ordinal);
         Assert.Equal(before, f.Estate.Load().Records.Count);
-        CliHarness.Outcome ran = Execute(f, run);
+        CliHarness.Outcome ran = Execute(run);
         Assert.True(ran.Code == 0, ran.Out + ran.Err);
         Assert.Equal(accepted, f.Estate.Load().OfType("acceptance").Count(a => a.Subject?.Id == step.Result.Id));
         Assert.DoesNotContain(f.Estate.Load().OfType("acceptance"), a => a.Subject?.Id == held.Result.Id);
@@ -108,11 +111,11 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(!heldMilestone, refused.Err.Contains("\n or: " + act + " --select " + item, StringComparison.Ordinal));
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
         // close:MS-1 names only the close item, and each printed command signs the one item it names.
-        Assert.Equal(0, Execute(f, FirstRun(refused.Err)).Code);
+        Assert.Equal(0, Execute(FirstRun(refused.Err)).Code);
         Assert.Equal(milestone.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
         if (!heldMilestone)
         {
-            Assert.Equal(0, Execute(f, act + " --select " + item).Code);
+            Assert.Equal(0, Execute(act + " --select " + item).Code);
             Assert.Contains(f.Estate.Load().OfType("acceptance"), a => a.Subject?.Id == milestone.Order.Id);
         }
     }
@@ -123,7 +126,7 @@ public sealed class OperatorCommandLineTests
     [InlineData("release-review")]
     [InlineData("release-accept")]
     [InlineData("milestone-review")]
-    public void EachHeldItemsGuidanceClearsTheHoldAfterTheRequestedInputIsSupplied(string form)
+    public async Task EachHeldItemsGuidanceClearsTheHoldAfterTheRequestedInputIsSupplied(string form)
     {
         using var f = new OperatorCloseFixture();
         string op = f.Estate.OperatorId;
@@ -142,11 +145,16 @@ public sealed class OperatorCommandLineTests
             ? JsonSerializer.Serialize(new { statement = "I accept the exact candidate.", basis = Array.Empty<string>(), self = true })
             : JsonSerializer.Serialize(new { independence, outcome = "pass", summary = "Re-read the exact subject; the remarks need no change.",
                 findings = new[] { new { severity = "info", summary = "A remark kept for the record." } } }));
-        JsonElement held = Assert.Single(Act(f, "--ready", "--by", op, "--json").Json.GetProperty("held").EnumerateArray(), h => h.GetProperty("id").GetString() == id);
+        // The native CLI starts in its own scratch directory. Only --estate points it to this estate.
+        string listing = form == "step-review" ? "operator close --json" : $"operator act --ready --by {op} --json";
+        CliHarness.Outcome listed = await OperatorNativeCommandLineTests.RunPrinted($"{Prefix(f)} {listing}");
+        Assert.True(listed.Code == 0, listed.Out + listed.Err);
+        JsonElement held = Assert.Single(listed.Json.GetProperty("held").EnumerateArray(), h => h.GetProperty("id").GetString() == id);
         string[] guidance = held.GetProperty("clears").GetString()!.Split('\n');
         string line = Assert.Single(guidance, l => l.Contains("vericairn ", StringComparison.Ordinal)
             && l.Contains(form == "release-accept" ? " acceptance " : " review ", StringComparison.Ordinal));
         string command = line[line.IndexOf("vericairn ", StringComparison.Ordinal)..];
+        Assert.Contains("Run it from the estate root", line, StringComparison.Ordinal);
         Assert.DoesNotContain("<operator-id>", command, StringComparison.Ordinal);
 
         if (form != "release-accept")
@@ -161,10 +169,12 @@ public sealed class OperatorCommandLineTests
             }
         }
 
-        // The estate is supplied with --estate. The review body and the acceptance statement come from a file here.
-        CliHarness.Outcome ran = Execute(f, command.Replace("\"<review.json>\"", Quote(body), StringComparison.Ordinal)
-            .Replace("\"<reviewer-id>\"", Quote(reviewer), StringComparison.Ordinal)
-            .Replace(" --body -", " --body " + Quote(body), StringComparison.Ordinal), estate: true);
+        // Follow the working-directory instruction. The body and acceptance statement come from a file here.
+        CliHarness.Outcome ran = await OperatorNativeCommandLineTests.RunPrinted(
+            command.Replace("\"<review.json>\"", Quote(body), StringComparison.Ordinal)
+                .Replace("\"<reviewer-id>\"", Quote(reviewer), StringComparison.Ordinal)
+                .Replace(" --body -", " --body " + Quote(body), StringComparison.Ordinal),
+            workingDirectory: f.Estate.Root);
 
         Assert.True(ran.Code == 0, ran.Out + ran.Err);
         JsonElement after = Act(f, "--ready", "--by", op, "--json").Json;
@@ -421,6 +431,63 @@ public sealed class OperatorCommandLineTests
     }
 
     [Fact]
+    public void APosixReplayWithTooManyValidDismissalReasonsOnlyOffersTheListing()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "This case checks the aggregate POSIX argument budget.");
+        using var fixture = new OperatorCloseFixture();
+        OperatorActTests.Request(fixture, "action");
+        OperatorActListResponse sample = fixture.Api.OperatorActItems(fixture.Estate.OperatorId);
+        OperatorActItem request = Assert.Single(sample.Items);
+        // Each encoded reason fits by itself. Together the arguments exceed even Linux's 6 MiB ceiling.
+        OperatorActItem[] items = [.. Enumerable.Range(0, 401).Select(_ =>
+        {
+            string id = Ulid.NewUlid().Value;
+            return request with { Id = "request:" + id, Subject = request.Subject with { Id = id } };
+        })];
+        IEstateApi api = DispatchProxy.Create<IEstateApi, DismissalListingApi>();
+        ((DismissalListingApi)api).Response = sample with { Items = items };
+        string reason = new string('文', 3999) + "\u202E";
+        string[] dismissals = [.. items.SelectMany(item => new[] { "--dismiss", item.Id + "=" + reason })];
+
+        CliHarness.Outcome refused = CliHarness.RunWithApi(api, null, ["--estate", fixture.Estate.Root, "operator", "act",
+            "--by", fixture.Estate.OperatorId, .. dismissals]);
+
+        Assert.Equal(2, refused.Code);
+        Assert.True(refused.Err.Contains("argument size limit", StringComparison.Ordinal),
+            "The CLI should ask for manual input when a POSIX replay cannot launch.");
+        AssertListingOnly(fixture, refused, $"{Prefix(fixture)} operator act --ready --by {fixture.Estate.OperatorId}",
+            "supply the full original values manually");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADismissalWithAnUnpairedSurrogateAsksForValidUnicodeInput(bool encode)
+    {
+        using var fixture = new OperatorCloseFixture();
+        RecordEnvelope request = OperatorActTests.Request(fixture, "action");
+        string reason = "A reason " + (char)0xd800 + (encode ? "\u202E" : string.Empty);
+        int count = fixture.Estate.Load().Records.Count;
+
+        CliHarness.Outcome refused = Act(fixture, "--by", fixture.Estate.OperatorId, "--dismiss", $"request:{request.Id}={reason}");
+
+        AssertListingOnly(fixture, refused, $"{Prefix(fixture)} operator act --ready --by {fixture.Estate.OperatorId}", "valid Unicode text");
+        Assert.Equal(count, fixture.Estate.Load().Records.Count);
+    }
+
+    public class DismissalListingApi : DispatchProxy
+    {
+        public OperatorActListResponse Response { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
+        {
+            nameof(IEstateApi.OperatorActItems) => Response,
+            nameof(IEstateApi.OperatorActItemsAsync) => Task.FromResult(Response),
+            _ => throw new InvalidOperationException("The refusal must only read the listing."),
+        };
+    }
+
+    [Fact]
     public void ANameWithFromThatNamesNoReadyItemGetsOnlyTheListingNeverAnotherItemsCommand()
     {
         // The review of round 2: a typo given with --from, and a key the runtime refuses as changed, print the listing alone, never a
@@ -503,7 +570,7 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(1, denied.Code);
         Assert.Contains("Only an operator performs an operator's act.", CliHarness.Unfold(denied.Err), StringComparison.Ordinal);
         Assert.Equal($"{Prefix(f)} operator act --ready --by {f.Estate.OperatorId}", FirstRun(denied.Err));
-        CliHarness.Outcome listed = Execute(f, FirstRun(denied.Err));
+        CliHarness.Outcome listed = Execute(FirstRun(denied.Err));
         Assert.Equal(0, listed.Code);
         Assert.Contains("close:STEP-1  [close] STEP-1 result", listed.Out, StringComparison.Ordinal);
     }
@@ -524,7 +591,7 @@ public sealed class OperatorCommandLineTests
         Assert.Contains($"  Subject: result {held.Result.Id} at {held.Result.ComputedHash}\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  Held by review {held.Review.Id} at {held.Review.ComputedHash} by {held.Review.By}: findings, operator, of {held.Result.ComputedHash}\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  Why: Every current review of this exact result must pass, and review {held.Review.Id} by {held.Review.By} has outcome findings.\n", human.Out, StringComparison.Ordinal);
-        Assert.Contains($"  Clears: A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. Prepare the review body and replace the body path in this template — vericairn records new review --by {held.Review.By} --subject result:{held.Result.Id}:{held.Result.ComputedHash} --supersedes {held.Review.Id} --expected {held.Review.ComputedHash} --body \"<review.json>\"\n"
+        Assert.Contains($"  Clears: A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it. Prepare the review body and replace the body path in this template. Run it from the estate root — vericairn records new review --by {held.Review.By} --subject result:{held.Result.Id}:{held.Result.ComputedHash} --supersedes {held.Review.Id} --expected {held.Review.ComputedHash} --body \"<review.json>\"\n"
             + "          A corrected result that supersedes this one clears it too, once every current review of it passes.\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"Sign from this listing: {Prefix(f)} operator act --ready --by {op} --json --out listing.json\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  then: {Prefix(f)} operator act --ready --by {op} --from listing.json --select close:STEP-1\n", human.Out, StringComparison.Ordinal);
@@ -554,17 +621,17 @@ public sealed class OperatorCommandLineTests
         Assert.Contains($"\nRun: {save}\nthen: {then}", refused.Err, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
         // Both commands, in order, carry out the act on the listing read again.
-        CliHarness.Outcome read = Execute(f, save);
+        CliHarness.Outcome read = Execute(save);
         Assert.Equal(0, read.Code);
         Assert.Empty(read.Out);
-        Assert.Equal(0, Execute(f, then).Code);
+        Assert.Equal(0, Execute(then).Code);
         Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
     }
 
     [Theory]
     [InlineData("act")]
     [InlineData("close")]
-    public void ACorrectionForAListingReadFromStandardInputCarriesItsReplacement(string verb)
+    public async Task ACorrectionForAListingReadFromStandardInputCarriesItsReplacement(string verb)
     {
         using var f = new OperatorCloseFixture();
         f.Add("STEP-1");
@@ -573,8 +640,8 @@ public sealed class OperatorCommandLineTests
         string listing = act ? File.ReadAllText(Save(f)) : Close(f, "--json").Out;
         string[] args = act ? ["--select", "STEP-1"] : ["--select", "STEP-1", "--select", "close:step-1"];
 
-        CliHarness.Outcome refused = CliHarness.RunWithApi(f.Api, listing,
-            ["--estate", f.Estate.Root, "operator", verb, .. args, "--by", op, "--from", "-"]);
+        CliHarness.Outcome refused = await OperatorNativeCommandLineTests.RunCli(f.Estate.Root,
+            ["--estate", f.Estate.Root, "operator", verb, .. args, "--by", op, "--from", "-"], listing);
 
         Assert.Equal(2, refused.Code);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
@@ -588,6 +655,30 @@ public sealed class OperatorCommandLineTests
             : $"{command} --from {file} --select STEP-1 --by {op}";
         Assert.Contains("\nthen: " + follow, refused.Err, StringComparison.Ordinal);
         Assert.DoesNotContain(" --from -", refused.Err, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("act")]
+    [InlineData("close")]
+    public async Task AnEmbeddedOptionRefusalKeepsItsRuntimeInBothReplayLines(string verb)
+    {
+        using var fixture = new OperatorCloseFixture();
+        fixture.Add("STEP-1");
+        string by = fixture.Estate.OperatorId;
+        bool act = verb == "act";
+        string listing = act ? Act(fixture, "--ready", "--by", by, "--json").Out : Close(fixture, "--json").Out;
+        string[] actor = act ? ["--by", by] : [];
+
+        CliHarness.Outcome refused = await OperatorNativeCommandLineTests.RunCli(fixture.Estate.Root,
+            ["--embedded", "--estate", fixture.Estate.Root, "operator", verb, "--select", "STEP-1", "--from", "-", .. actor], listing);
+
+        Assert.Equal(2, refused.Code);
+        Assert.Contains(" --embedded", FirstRun(refused.Err), StringComparison.Ordinal);
+        string[] lines = refused.Err.ReplaceLineEndings("\n").Split('\n');
+        string replay = Assert.Single(lines, line => line.StartsWith("then: ", StringComparison.Ordinal));
+        Assert.Contains(" --embedded", replay, StringComparison.Ordinal);
+        Assert.DoesNotContain(" --from -", replay, StringComparison.Ordinal);
+        Assert.Empty(fixture.Estate.Load().OfType("acceptance"));
     }
 
     [Fact]
@@ -634,7 +725,7 @@ public sealed class OperatorCommandLineTests
         Assert.StartsWith(save, run, StringComparison.Ordinal);
         Assert.EndsWith(".json", run[save.Length..], StringComparison.Ordinal);
         Assert.DoesNotContain(Quote(path), run, StringComparison.Ordinal);
-        AssertListingOnly(f, refused, run, "Choose a different writable path for --out");
+        AssertListingOnly(f, refused, run, "Supply a readable UTF-8 JSON listing with --from");
         Assert.Equal(original, File.Exists(path) ? File.ReadAllBytes(path) : null);
         Assert.Equal(before, f.Estate.Load().Records.Count);
     }
@@ -700,7 +791,7 @@ public sealed class OperatorCommandLineTests
         Assert.DoesNotContain("<operator-id>", repeated.Err + anonymous.Err + listed.Out, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
 
-        Assert.Equal(0, Execute(f, run).Code);
+        Assert.Equal(0, Execute(run).Code);
         Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
     }
 
@@ -715,10 +806,9 @@ public sealed class OperatorCommandLineTests
         return line["Run: ".Length..];
     }
 
-    private static CliHarness.Outcome Execute(OperatorCloseFixture f, string command, bool estate = false)
+    private static CliHarness.Outcome Execute(string command)
     {
         Assert.StartsWith("vericairn ", command, StringComparison.Ordinal);
-        if (estate) command = Prefix(f) + " " + command["vericairn ".Length..];
         return OperatorNativeCommandLineTests.RunPrinted(command).GetAwaiter().GetResult();
     }
 
