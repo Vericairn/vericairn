@@ -926,8 +926,16 @@ public partial class MainWindow : Window
     private void CloseTab(Document document)
     {
         shell.Close(document);
-        FocusRegion(shell.Documents.Count == 0 ? Navigation : DocumentTabs);
-        Dispatcher.UIThread.Post(RevealSelectedDocumentTab, DispatcherPriority.Loaded);
+        if (shell.Documents.Count == 0)
+        {
+            FocusRegion(Navigation);
+            return;
+        }
+
+        // Closing can move every following header. Lay out the remaining tabs before scrolling to the selection.
+        DocumentTabs.UpdateLayout();
+        FocusRegion(DocumentTabs);
+        RevealSelectedDocumentTab();
     }
 
     /// <summary>From 0.9.7 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>

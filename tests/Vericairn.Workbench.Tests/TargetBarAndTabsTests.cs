@@ -11,7 +11,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
-using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -267,7 +266,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
     [InlineData(720, 480)]
     [InlineData(1200, 800)]
     public Task ManyCenterTabsFitInOneRowAndEveryTabClosesByPointer(int width, int height) =>
-        WithTabsBesideHome(width, height, async (window, shell, documents) =>
+        WithTabsBesideHome(width, height, (window, shell, documents) =>
         {
             shell.Open(documents[0]);
             SettleLayout(window);
@@ -294,15 +293,15 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             Assert.False(strip.Inflate(0.5).Contains(headers[0]), "The fixture does not overflow the tab strip.");
             foreach (Document document in new[] { documents[0], documents[^1] })
             {
-                await BringTabIntoViewByPointerAsync(window, document, documents.Length);
-                await ClickAtAsync(window, TabTitle(window, document), TabHeader(window, document));
+                BringTabIntoViewByPointer(window, document, documents.Length);
+                ClickAt(window, TabTitle(window, document), TabHeader(window, document));
                 Assert.Same(document, shell.SelectedDocument);
             }
 
             var remaining = documents.ToList();
             foreach (Document document in documents)
             {
-                await BringTabIntoViewByPointerAsync(window, document, remaining.Count);
+                BringTabIntoViewByPointer(window, document, remaining.Count);
                 TabItem tab = TabHeader(window, document);
                 TextBlock title = TabTitle(window, document);
                 Button close = CloseControl(window, document);
@@ -319,7 +318,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 Assert.Equal("Close " + document.Title, ControlAutomationPeer.CreatePeerForElement(close).GetName());
                 Assert.NotNull(ToolTip.GetTip(close));
 
-                await ClickAtAsync(window, close, close);
+                ClickAt(window, close, close);
                 Assert.True(remaining.Remove(document));
                 Assert.Equal(remaining, shell.Documents.AsEnumerable());
                 if (remaining.Count > 0)
@@ -337,7 +336,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
     [InlineData(720, 480)]
     [InlineData(1200, 800)]
     public Task OpeningNavigatingAndClosingTabsKeepsTheSelectionInView(int width, int height) =>
-        WithTabsBesideHome(width, height, async (window, shell, documents) =>
+        WithTabsBesideHome(width, height, (window, shell, documents) =>
         {
             foreach (Document document in documents)
             {
@@ -374,14 +373,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
 
             // Closing a background neighbor leaves the selected tab in view.
-            await BringTabIntoViewByPointerAsync(window, documents[0], documents.Length - 1);
+            BringTabIntoViewByPointer(window, documents[0], documents.Length - 1);
             Button close = CloseControl(window, documents[0]);
-            await ClickAtAsync(window, close, close);
+            ClickAt(window, close, close);
             Assert.DoesNotContain(documents[0], shell.Documents);
             AssertSelectedTabInView(window, shell, documents[2]);
         });
 
-    private async Task WithTabsBesideHome(int width, int height, Func<MainWindow, ShellViewModel, Document[], Task> check)
+    private async Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check)
     {
         string root = Seed.Temp("wb-tabs-scroll");
         Seed.Init(root);
@@ -405,7 +404,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                         ? new TextDocument($"Readable record {index} from the quarterly service review", "A readable record", "record")
                         : new ComparisonDocument($"Comparison {index} of revisions from the quarterly service review", "Earlier", "Old text", "Later", "New text")),
                 ];
-                await check(window, shell, documents);
+                check(window, shell, documents);
             }
             finally
             {
@@ -414,7 +413,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         });
     }
 
-    private static async Task BringTabIntoViewByPointerAsync(MainWindow window, Document document, int tabCount)
+    private static void BringTabIntoViewByPointer(MainWindow window, Document document, int tabCount)
     {
         for (int step = 0; step <= tabCount; step++)
         {
@@ -429,7 +428,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 $"The header for {document.Title} at {header} lies outside the strip {strip} vertically.");
             string buttonName = header.Left < strip.Left ? "PreviousDocumentTab" : "NextDocumentTab";
             Button scroll = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), b => b.Name == buttonName);
-            await ClickAtAsync(window, scroll, scroll);
+            ClickAt(window, scroll, scroll);
             Assert.NotEqual(header.X, BoundsInWindow(window, TabHeader(window, document)).X);
         }
 
@@ -467,17 +466,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         return BoundsInWindow(window, panel).Intersect(BoundsInWindow(window, window.DocumentTabs));
     }
 
-    private static async Task ClickAtAsync(MainWindow window, Control position, Control target)
+    private static void ClickAt(MainWindow window, Control position, Control target)
     {
         Assert.True(target.IsEffectivelyEnabled && target.IsEffectivelyVisible, target.Name ?? target.GetType().Name);
         AssertInWindow(window, position);
-        var visual = Assert.IsAssignableFrom<CompositionVisual>(ElementComposition.GetElementVisual(position));
-        await visual.Compositor.RequestCompositionBatchCommitAsync().Rendered.WaitAsync(
-            TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Point point = BoundsInWindow(window, position).Center;
+        window.MouseMove(point, RawInputModifiers.None);
         var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
         Assert.Contains(target, hit.GetSelfAndVisualAncestors());
-        window.MouseMove(point, RawInputModifiers.None);
         window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
         window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
         SettleLayout(window);

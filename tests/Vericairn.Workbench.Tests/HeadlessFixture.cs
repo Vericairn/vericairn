@@ -19,7 +19,6 @@ public static class TestApp
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UseHeadless(new AvaloniaHeadlessPlatformOptions
     {
         UseHeadlessDrawing = true,
-        // Pointer tests need the hit-test scene on the layout dispatcher.
         ShouldRenderOnUIThread = true,
     });
 }
@@ -39,8 +38,8 @@ public sealed class HeadlessFixture : IDisposable
         TestPrerequisites.RequireGit();
     }
 
-    /// <summary>The session.</summary>
-    public HeadlessUnitTestSession Session { get; } = HeadlessUnitTestSession.StartNew(typeof(TestApp));
+    /// <summary>The session shares the application and compositor across dispatches.</summary>
+    public HeadlessUnitTestSession Session { get; } = HeadlessUnitTestSession.StartNew(typeof(TestApp), AvaloniaTestIsolationLevel.PerAssembly);
 
     /// <summary>Runs an action on the UI thread and drains the dispatcher so layout and input have settled.</summary>
     public Task Ui(Action action) => Session.Dispatch(() => { action(); Dispatcher.UIThread.RunJobs(); }, TestContext.Current.CancellationToken);
