@@ -24,6 +24,7 @@ public sealed class HeldUnsignedRecoveryTests
 
     [Theory]
     [InlineData("first-request")]
+    [InlineData("replacement-request")]
     [InlineData("former-audience")]
     [InlineData("fence-missing")]
     public void ACurrentOperatorRecoversACountedUnsignedHoldAfterTheProducersAuthorityEnds(string boundary)
@@ -33,7 +34,7 @@ public sealed class HeldUnsignedRecoveryTests
         string producer = fixture.Estate.BuilderId;
         string current = fixture.Estate.OperatorId;
         ChangesPushRequest push = fixture.Push with { By = producer };
-        RecordEnvelope stop = InterruptFirstRequest(fixture, push);
+        RecordEnvelope stop = boundary == "replacement-request" ? InterruptReplacementRequest(fixture, push) : InterruptFirstRequest(fixture, push);
         RecordEnvelope? former = boundary == "former-audience" ? AddressFormerDelegate(fixture, stop) : null;
         if (boundary == "fence-missing") DeleteFence(fixture, stop);
         EndAuthority(fixture, producer);
@@ -138,6 +139,50 @@ public sealed class HeldUnsignedRecoveryTests
         Assert.Equal(0, fixture.Adapter.Pushes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACurrentOperatorCancelsACountedUnsignedHoldAfterTheProducersAuthorityEnds(bool requestInterrupted)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Grant();
+        string producer = fixture.Estate.BuilderId;
+        string current = fixture.Estate.OperatorId;
+        ChangesPushRequest push = fixture.Push with { By = producer };
+        RecordEnvelope stop = requestInterrupted ? InterruptFirstRequest(fixture, push) : Held(fixture, push);
+        Assert.False(stop.HasSignatures);
+        EndAuthority(fixture, producer);
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(push).Message, StringComparison.Ordinal);
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = new WritePresenceSigner(fixture.Estate, runtime, "desktop", charterPresence: null);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        OperatorHeldItem held = Assert.Single(runtime.OperatorActItems(current, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes observe --operation {stop.Id} --by {current} --cancel <reason>", held.Clears);
+
+        ChangeResponse canceled = runtime.ChangesObserve(new(stop.Id, current, "The producer no longer has authority."));
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Equal("canceled", canceled.Status);
+        EstateModel after = runtime.Session.Load();
+        Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));
+        RecordEnvelope cancellation = after.Latest(stop);
+        Assert.Equal(current, cancellation.By);
+        Assert.Equal(signer.Device, Assert.Single(cancellation.Signatures).Device);
+        Assert.False(after.ById[stop.Id].HasSignatures);
+        Assert.Empty(runtime.OperatorActItems(current, heldCommands: true).Held);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    private static RecordEnvelope Held(Fixture fixture, ChangesPushRequest push)
+    {
+        RecordWritten written = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.Single(model.About(written.Id, "operator-request"));
+        return model.ById[written.Id];
+    }
+
     internal static RecordEnvelope InterruptFirstRequest(Fixture fixture, ChangesPushRequest push)
     {
         fixture.Service.BeforeValidatingRecords = records =>
@@ -154,6 +199,18 @@ public sealed class HeldUnsignedRecoveryTests
         Assert.False(stop.HasSignatures);
         Assert.Empty(interrupted.About(stop.Id, "operator-request"));
         return stop;
+    }
+
+    // The first hold's request is stored; the replacement's own request write is interrupted.
+    private static RecordEnvelope InterruptReplacementRequest(Fixture fixture, ChangesPushRequest push)
+    {
+        RecordWritten first = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        Assert.Single(fixture.Service.Session.Load().About(first.Id, "operator-request"));
+        fixture.Adapter.Outgoing = $"commit {Head}\nThe replacement rendering has a new patch.\n";
+        RecordEnvelope replacement = InterruptFirstRequest(fixture, push);
+        Assert.NotEqual(first.Id, replacement.Id);
+        Assert.Equal(first.Id, RunExposure.Text(replacement.Body.GetProperty("target"), EffectReviewPolicy.PredecessorField));
+        return replacement;
     }
 
     // A counted unsigned request to a delegated operator whose role later ends.
