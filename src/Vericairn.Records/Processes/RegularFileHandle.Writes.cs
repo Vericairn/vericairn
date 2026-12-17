@@ -10,13 +10,13 @@ internal static partial class RegularFileHandle
 {
     internal sealed partial class OpenedDirectory
     {
-        internal OpenedDirectory OpenOrCreateDirectory(string leaf, UnixFileMode mode = (UnixFileMode)0x1ff, bool retainParent = false)
+        internal OpenedDirectory OpenOrCreateDirectory(string leaf, UnixFileMode mode = (UnixFileMode)0x1ff)
         {
-            try { return OpenDirectory(leaf, retainParent); }
+            try { return OpenDirectory(leaf); }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
                 string full = Path.Combine(FullPath, leaf);
-                if (WindowsRelativeEntries) return CreateWindowsRelativeDirectory(leaf, full, retainParent);
+                if (WindowsRelativeEntries) return CreateWindowsRelativeDirectory(leaf, full);
                 bool created = OperatingSystem.IsWindows()
                     ? CreateDirectoryW(ExtendedWindowsPath(full), 0)
                     : mkdirat(Descriptor, leaf, (int)mode) == 0;
@@ -24,7 +24,7 @@ internal static partial class RegularFileHandle
                 if (!created && code != (OperatingSystem.IsWindows() ? 183 : 17)) // ERROR_ALREADY_EXISTS / EEXIST
                     throw OpenFailure(code, full, "the directory could not be created safely.");
                 // Another process can create the name too. OpenDirectory still refuses a redirected name.
-                return OpenDirectory(leaf, retainParent);
+                return OpenDirectory(leaf);
             }
         }
 

@@ -10,6 +10,39 @@ internal static partial class RegularFileHandle
     internal const UnixFileMode PrivateDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
+    internal static OpenedDirectory OpenPrivateDirectory(string path, bool create = false)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        bool windows = OperatingSystem.IsWindows();
+        if (create) CreatePrivateDirectory(full, windows);
+        OpenedDirectory directory = OpenUnredirectedRoot(full, windowsRelativeEntries: windows);
+        try
+        {
+            directory.RequirePrivateUnixDirectory();
+            return directory;
+        }
+        catch
+        {
+            directory.Dispose();
+            throw;
+        }
+    }
+
+    private static void CreatePrivateDirectory(string path, bool windows)
+    {
+        try
+        {
+            using OpenedDirectory existing = OpenUnredirectedRoot(path, windowsRelativeEntries: windows);
+        }
+        catch (Exception error) when ((error is FileNotFoundException or DirectoryNotFoundException)
+            && Path.GetDirectoryName(path) is { } parent)
+        {
+            CreatePrivateDirectory(parent, windows);
+            using OpenedDirectory directory = OpenUnredirectedRoot(parent, windowsRelativeEntries: windows);
+            using OpenedDirectory created = directory.OpenOrCreateDirectory(Path.GetFileName(path), PrivateDirectoryMode);
+        }
+    }
+
     // Change time distinguishes a newly created socket even if the filesystem reuses its inode.
     internal readonly record struct SocketIdentity(ulong Device, ulong Inode, long ChangedSeconds, long ChangedNanoseconds);
 
@@ -37,16 +70,16 @@ internal static partial class RegularFileHandle
         {
             const int socketMode = 0xc000;
             byte[] stat = new byte[256];
-            string full = Path.Combine(FullPath, leaf);
-            try
+            const int noEntry = 2;
+            int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
+            int result = MacIntel ? FstatAtMac(Descriptor, leaf, stat, flags) : fstatat(Descriptor, leaf, stat, flags);
+            if (result != 0)
             {
-                if (ClassifyUnix(Descriptor, leaf, full, stat).Type != socketMode)
-                    throw new IOException("the launch entry is not a Unix socket.");
+                if (Marshal.GetLastPInvokeError() == noEntry) return null;
+                throw NativeFailure("the launch entry could not be classified without following links.");
             }
-            catch (FileNotFoundException)
-            {
-                return null;
-            }
+
+            if (Stat(stat).Type != socketMode) throw new IOException("the launch entry is not a Unix socket.");
 
             bool mac = OperatingSystem.IsMacOS();
             ulong device = mac ? BitConverter.ToUInt32(stat, 0) : BitConverter.ToUInt64(stat, 0);

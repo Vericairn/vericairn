@@ -278,8 +278,7 @@ public sealed class DaemonHost : IAsyncDisposable
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(candidate);
             else
             {
-                using var directory = RegularFileHandle.OpenUnredirectedRoot(candidate, createPrivate: true);
-                directory.RequirePrivateUnixDirectory();
+                using var directory = RegularFileHandle.OpenPrivateDirectory(candidate, create: true);
             }
 
             return candidate;
@@ -291,8 +290,7 @@ public sealed class DaemonHost : IAsyncDisposable
     private static Socket BindLaunchSocket(UnixDomainSocketEndPoint endpoint, string runtimeDirectory,
         string socketDirectory, DaemonLaunchReceipt launch)
     {
-        using var sockets = RegularFileHandle.OpenUnredirectedRoot(socketDirectory);
-        sockets.RequirePrivateUnixDirectory();
+        using var sockets = RegularFileHandle.OpenPrivateDirectory(socketDirectory);
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
         {

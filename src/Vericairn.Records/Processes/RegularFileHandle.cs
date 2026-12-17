@@ -19,7 +19,7 @@ internal static partial class RegularFileHandle
         && name.IndexOfAny(['/', '\\', ':', '\0', '\ufffd']) < 0
         && (!OperatingSystem.IsWindows() || name[^1] is not ('.' or ' '));
 
-    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false, bool createPrivate = false)
+    internal static OpenedDirectory OpenUnredirectedRoot(string root, bool windowsRelativeEntries = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (OperatingSystem.IsMacOS()) full = ResolveMacSystemAlias(full);
@@ -35,9 +35,7 @@ internal static partial class RegularFileHandle
             // The caller has already resolved its boundary. Reject a replacement anywhere along its ancestry.
             foreach (string component in full[filesystem.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
             {
-                OpenedDirectory child = createPrivate
-                    ? current.OpenOrCreateDirectory(component, PrivateDirectoryMode, retainParent: windows)
-                    : current.OpenDirectory(component, retainParent: windows);
+                OpenedDirectory child = current.OpenDirectory(component, retainParent: windows);
                 if (!windows) current.Dispose();
                 current = child;
             }
@@ -262,9 +260,9 @@ internal static partial class RegularFileHandle
         return epoch + seconds * TimeSpan.TicksPerSecond + nanoseconds / 100;
     }
 
-    private static Entry ClassifyUnix(int parent, string name, string full, byte[]? stat = null)
+    private static Entry ClassifyUnix(int parent, string name, string full)
     {
-        stat ??= new byte[256];
+        byte[] stat = new byte[256];
         int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
         int result = MacIntel ? FstatAtMac(parent, name, stat, flags) : fstatat(parent, name, stat, flags);
         if (result != 0) throw OpenFailure(Marshal.GetLastPInvokeError(), full, "the file could not be classified without following links.");

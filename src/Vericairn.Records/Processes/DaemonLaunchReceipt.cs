@@ -78,21 +78,8 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         finally { directory.Remove(temporary); }
     }
 
-    private static OpenedDirectory OpenReceiptDirectory(string runtimeDirectory, bool create = false)
-    {
-        OpenedDirectory directory = OpenUnredirectedRoot(DirectoryIn(runtimeDirectory),
-            windowsRelativeEntries: OperatingSystem.IsWindows(), createPrivate: create);
-        try
-        {
-            directory.RequirePrivateUnixDirectory();
-            return directory;
-        }
-        catch
-        {
-            directory.Dispose();
-            throw;
-        }
-    }
+    private static OpenedDirectory OpenReceiptDirectory(string runtimeDirectory, bool create = false) =>
+        OpenPrivateDirectory(DirectoryIn(runtimeDirectory), create);
 
     internal static DaemonLaunchReceipt? ReadFor(string root, Guid id) => ReadIn(RuntimeDirectoryFor(root), id);
 
@@ -199,8 +186,7 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
                     Path.TrimEndingDirectorySeparator(trustedSocketDirectory), StringComparison.Ordinal))
                 throw new IOException("the socket is outside the expected private runtime directory.");
 
-            using OpenedDirectory sockets = OpenUnredirectedRoot(trustedSocketDirectory);
-            sockets.RequirePrivateUnixDirectory();
+            using OpenedDirectory sockets = OpenPrivateDirectory(trustedSocketDirectory);
             SocketIdentity? proof = ReadSocketProof(receipts);
             sockets.RemoveSocket(SocketName(InstanceId), proof);
             if (proof is not null) receipts.Remove(ProofName);

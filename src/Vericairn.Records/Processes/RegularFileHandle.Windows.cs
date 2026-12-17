@@ -63,19 +63,19 @@ internal static partial class RegularFileHandle
             }
         }
 
-        private OpenedDirectory CreateWindowsRelativeDirectory(string leaf, string full, bool retainParent)
+        private OpenedDirectory CreateWindowsRelativeDirectory(string leaf, string full)
         {
             try
             {
                 SafeFileHandle child = OpenWindowsRelativeEntry(DirectoryHandle, leaf, full,
                     WindowsListDirectory | WindowsReadAttributes, share: 3, WindowsCreateNew, WindowsDirectoryFile,
                     "the directory could not be created safely.");
-                return new OpenedDirectory(full, child, retainParent ? this : null, windowsRelativeEntries: true, windowsRelativeFileShare);
+                return new OpenedDirectory(full, child, windowsRelativeEntries: true);
             }
             catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 183 })
             {
                 // Another process created the entry first. The regular directory open still refuses a link.
-                return OpenDirectory(leaf, retainParent);
+                return OpenDirectory(leaf);
             }
         }
 
