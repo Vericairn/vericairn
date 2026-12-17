@@ -25,6 +25,11 @@ namespace Vericairn.Workbench.Tests;
 /// menus and the Workbench guide name Cmd for every shortcut on macOS.
 /// </summary>
 [Collection("workbench")]
+// A concurrent headless dispatch can replace the platform render timer while a pointer check is waiting for its scene.
+[CollectionDefinition(nameof(TargetBarAndTabsTests), DisableParallelization = true)]
+public sealed class TargetBarAndTabsTestGroup;
+
+[Collection(nameof(TargetBarAndTabsTests))]
 public class TargetBarAndTabsTests(HeadlessFixture fixture)
 {
     [Theory]
