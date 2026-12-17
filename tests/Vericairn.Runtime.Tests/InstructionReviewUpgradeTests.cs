@@ -53,7 +53,7 @@ public sealed class InstructionReviewUpgradeTests
         Assert.Empty(queue.Open);
         Assert.Equal("settled", Assert.Single(queue.Withdrawn).State);
         RunEstate.Ok(service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)));
-        Assert.Empty(OperatorRequests.WaitingOf(run.Estate.Load(), run.Estate.OperatorId, DateTimeOffset.UtcNow).Withdrawn);
+        Assert.Empty(OperatorRequests.WaitingOf(service.Session.Load(), run.Estate.OperatorId, DateTimeOffset.UtcNow).Withdrawn);
 
         var (again, repeated) = service.Upgrade(new(release, run.Estate.OperatorId, false) { OneWay = true });
         Assert.Null(repeated);
