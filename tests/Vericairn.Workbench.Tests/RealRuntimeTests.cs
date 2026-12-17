@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 using Vericairn.Sdk;
@@ -50,11 +51,13 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             Assert.False(child.HasExited);
 
             // A live PID on its own is insufficient to authorize a signal.
-            File.WriteAllText(receiptPath, FormattableString.Invariant($"{receipt.ProcessId} {receipt.CreationMarker ^ 1} {instanceId:N}"));
+            File.Delete(receiptPath);
+            (receipt with { CreationMarker = receipt.CreationMarker + 1 }).Publish(receiptPath);
             Assert.False(await ReapRecordedDaemonAsync(root));
             Assert.False(child.HasExited);
 
-            DaemonLaunchReceipt.Publish(receiptPath, child, instanceId);
+            File.Delete(receiptPath);
+            receipt.Publish(receiptPath);
             using var held = DaemonLaunchProcess.Open(receipt);
             Assert.NotNull(held);
             File.Delete(receiptPath);
@@ -68,6 +71,69 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             if (!child.HasExited) child.Kill();
             using var exit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await child.WaitForExitAsync(exit.Token);
+        }
+    }
+
+    [Fact]
+    public async Task NextUnixLaunchReclaimsTheExactSocketOfAHardKilledDaemon()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows releases named pipes with the last process handle.");
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+
+        string root = Seed.Temp("wb-stale-launch");
+        Seed.Init(root);
+        CliRuntimeManager runtime = CreateRuntimeManager();
+        string directory = Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!;
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        startup.CancelAfter(TestTiming.HangTimeout);
+        try
+        {
+            DaemonLaunchReceipt first = await StartAndReadReceiptAsync();
+            string firstSocket = Assert.IsType<string>(first.SocketPath);
+            string firstReceipt = DaemonLaunchReceipt.PathIn(directory, first.InstanceId);
+            using DaemonLaunchProcess? process = DaemonLaunchProcess.Open(first);
+            Assert.NotNull(process);
+            Assert.True(File.Exists(firstSocket));
+            Assert.True(await ReapAsync(process), "The first daemon must be hard-killed after it binds its own socket.");
+            Assert.True(File.Exists(firstSocket), "A hard kill must leave the socket for the successor to reclaim.");
+            Assert.True(File.Exists(firstReceipt));
+
+            DaemonLaunchReceipt successor = await StartAndReadReceiptAsync();
+            string successorSocket = Assert.IsType<string>(successor.SocketPath);
+            Assert.NotEqual(firstSocket, successorSocket);
+            Assert.False(File.Exists(firstSocket));
+            Assert.False(File.Exists(firstReceipt));
+            Assert.True(File.Exists(successorSocket));
+        }
+        finally
+        {
+            try
+            {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await runtime.StopAsync(root, stop.Token);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                // Clean both attempted launches, including a failed successor with no publication.
+                foreach (string path in LaunchReceiptPaths(root).ToArray())
+                {
+                    if (DaemonLaunchReceipt.Read(path) is not { } receipt) continue;
+                    using DaemonLaunchProcess? process = DaemonLaunchProcess.Open(receipt);
+                    if ((process is not null && await ReapAsync(process)) || DaemonLaunchProcess.IsProvenDead(receipt))
+                        DaemonLaunchReceipt.RemoveArtifacts(directory, receipt.InstanceId, receipt.SocketPath);
+                }
+            }
+        }
+
+        async Task<DaemonLaunchReceipt> StartAndReadReceiptAsync()
+        {
+            RuntimeOutcome outcome = await runtime.StartAsync(root, startup.Token);
+            Assert.True(outcome.Ok, outcome.Output);
+            DaemonInstance launch = Assert.IsType<DaemonInstance>(outcome.Launch);
+            return Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathIn(directory, launch.InstanceId)));
         }
     }
 
@@ -106,12 +172,13 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             Assert.True(daemon is { IsAlive: true }, "The CLI receipt must identify the live daemon across processes.");
             Assert.NotNull(missedEndpoint);
             Assert.Equal(receipt.ProcessId, missedEndpoint.ProcessId);
-            Assert.Equal(receipt.InstanceId, missedEndpoint.InstanceId);
+            using JsonDocument publication = JsonDocument.Parse(File.ReadAllText(DaemonDiscovery.EndpointFilePath(root)));
+            Assert.False(publication.RootElement.TryGetProperty("instanceId", out _));
             IEstateApi? accepted = connection.Api;
             Assert.NotNull(accepted);
             HealthResponse health = await accepted.HealthAsync(TestContext.Current.CancellationToken);
             Assert.Equal(receipt.ProcessId, health.ProcessId);
-            Assert.Equal(missedEndpoint.ForLaunch()?.Address, connectedEndpoint?.Address);
+            Assert.Equal(DaemonLaunchReceipt.LaunchAddress(missedEndpoint.Kind, missedEndpoint.Address, receipt.InstanceId), connectedEndpoint?.Address);
             Assert.NotEqual(missedEndpoint.Address, connectedEndpoint?.Address);
             Assert.Contains($"process {receipt.ProcessId},", shell.RuntimeWhere, StringComparison.Ordinal);
             Assert.Equal("Example Estate", shell.EstateName);
@@ -151,7 +218,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
                 using (daemon)
                 {
                     if (daemon is null) await ReapRecordedDaemonAsync(root);
-                    else await ReapAsync(daemon);
+                    else if (await ReapAsync(daemon)) RemoveLaunchArtifacts(root, daemon.Receipt);
                 }
             }
         }
@@ -199,7 +266,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     {
         string publication = DaemonDiscovery.EndpointFilePath(root);
         string hidden = publication + ".test-hidden";
-        DaemonEndpoint? launchEndpoint = DaemonDiscovery.Discover(root)?.ForLaunch();
+        bool reaped = false;
         File.Move(publication, hidden);
         try
         {
@@ -208,16 +275,17 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             Assert.True(result.Ok, result.Output);
             Assert.Contains("no daemon is serving this estate", result.Output, StringComparison.Ordinal);
             Assert.True(daemon.IsAlive, "The discovery miss must leave the recorded child live before fallback.");
-            Assert.True(await ReapAsync(daemon), "Fallback must reap the child recorded by the launcher.");
+            reaped = await ReapAsync(daemon);
+            Assert.True(reaped, "Fallback must reap the child recorded by the launcher.");
             Assert.False(daemon.IsAlive);
         }
         finally
         {
             // If an assertion failed, restore discovery so the outer cleanup can also try normal shutdown.
-            if (!daemon.IsAlive)
+            if (reaped || DaemonLaunchProcess.IsProvenDead(daemon.Receipt))
             {
+                RemoveLaunchArtifacts(root, daemon.Receipt);
                 File.Delete(hidden);
-                if (launchEndpoint is { Kind: "unix" } launch) File.Delete(launch.Address);
             }
             else File.Move(hidden, publication);
         }
@@ -226,12 +294,20 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     // This isolated test estate starts at most one daemon. A failed opening may have only its receipt.
     private static DaemonLaunchReceipt? ReadOnlyTestLaunch(string root)
     {
-        string directory = DaemonLaunchReceipt.DirectoryFor(root);
-        if (!Directory.Exists(directory)) return null;
-        string? path = Directory.EnumerateFiles(directory)
-            .SingleOrDefault(file => Guid.TryParseExact(Path.GetFileName(file), "N", out _));
+        string? path = LaunchReceiptPaths(root).SingleOrDefault();
         return path is null ? null : DaemonLaunchReceipt.Read(path);
     }
+
+    private static IEnumerable<string> LaunchReceiptPaths(string root)
+    {
+        string directory = DaemonLaunchReceipt.DirectoryFor(root);
+        return Directory.Exists(directory) ? Directory.EnumerateFiles(directory)
+            .Where(file => Guid.TryParseExact(Path.GetFileName(file), "N", out _)) : [];
+    }
+
+    private static void RemoveLaunchArtifacts(string root, DaemonLaunchReceipt receipt) =>
+        DaemonLaunchReceipt.RemoveArtifacts(Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!,
+            receipt.InstanceId, receipt.SocketPath);
 
     private static async Task<bool> ReapRecordedDaemonAsync(string root)
     {
@@ -239,7 +315,9 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         if (receipt is null) return false;
 
         using DaemonLaunchProcess? daemon = DaemonLaunchProcess.Open(receipt);
-        return daemon is not null && await ReapAsync(daemon);
+        if (daemon is null || !await ReapAsync(daemon)) return false;
+        RemoveLaunchArtifacts(root, receipt);
+        return true;
     }
 
     private static async Task<bool> ReapAsync(DaemonLaunchProcess daemon)

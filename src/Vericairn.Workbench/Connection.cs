@@ -54,6 +54,8 @@ public interface IEstateConnection : IDisposable
 /// <summary>The production connection: discovers the daemon's endpoint file and connects to its local socket.</summary>
 public sealed class DaemonConnection : IEstateConnection
 {
+    internal const string LaunchReceiptRefusal = "The local launch receipt is missing, unreadable, or does not identify the requested daemon";
+
     private VericairnClient? client;
     private readonly Func<string, DaemonEndpoint?> discover;
     private readonly Func<DaemonEndpoint, VericairnClient> connect;
@@ -97,6 +99,9 @@ public sealed class DaemonConnection : IEstateConnection
         Dispose();
         try
         {
+            using DaemonLaunchProcess? process = launch is { } expected ? OpenLaunch(expected) : null;
+            if (launch.HasValue && process is null) return RefuseLaunchReceipt();
+
             DaemonEndpoint? endpoint = discover(Root);
             if (endpoint is null)
             {
@@ -105,28 +110,20 @@ public sealed class DaemonConnection : IEstateConnection
             }
 
             DaemonEndpoint address = endpoint;
-            if (launch is { } expected)
+            if (process is not null)
             {
-                if (!MatchesLaunch(endpoint, expected))
+                DaemonLaunchReceipt receipt = process.Receipt;
+                if (endpoint.ProcessId != receipt.ProcessId)
                 {
-                    Where = $"The published endpoint names process {endpoint.ProcessId}, instance {endpoint.InstanceId?.ToString() ?? "unreported"}";
+                    Where = $"The published endpoint names process {endpoint.ProcessId}";
                     return (LaunchReconnect.Mismatch, null);
                 }
 
-                if (endpoint.ForLaunch() is not { } launchAddress)
-                {
-                    Where = "The published endpoint has no launch address";
-                    return (LaunchReconnect.Mismatch, null);
-                }
+                string? launchAddress = DaemonLaunchReceipt.LaunchAddress(endpoint.Kind, endpoint.Address, receipt.InstanceId);
+                if (launchAddress is null || receipt.SocketPath != (endpoint.Kind == "unix" ? launchAddress : null))
+                    return RefuseLaunchReceipt();
 
-                address = launchAddress;
-            }
-
-            using DaemonLaunchProcess? process = launch.HasValue ? OpenLaunch(launch.Value) : null;
-            if (launch.HasValue && process?.IsAlive != true)
-            {
-                Where = "The launch receipt does not identify a live process";
-                return (LaunchReconnect.Mismatch, null);
+                address = endpoint with { Address = launchAddress };
             }
 
             Where = $"waiting for health at the {endpoint.Kind} endpoint for process {endpoint.ProcessId}";
@@ -155,13 +152,15 @@ public sealed class DaemonConnection : IEstateConnection
                 }
 
                 StatusResponse? status = null;
-                if (launch is { } verified)
+                if (process is not null)
                 {
                     // The launch address keeps transport retries within this instance. Accept no view until the
                     // first status read finishes and the same launch is still live and published.
                     status = await probe.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-                    if (process?.IsAlive != true || discover(Root)?.ForLaunch() is not { } published
-                        || !MatchesLaunch(published, verified) || published.Kind != address.Kind || published.Address != address.Address)
+                    if (ReadLaunch(process.Receipt.InstanceId) != process.Receipt) return RefuseLaunchReceipt();
+
+                    if (!process.IsAlive || discover(Root) is not { } published || published.ProcessId != endpoint.ProcessId
+                        || published.StartedAt != endpoint.StartedAt || published.Kind != endpoint.Kind || published.Address != endpoint.Address)
                     {
                         Where = "The launched daemon could not be confirmed after the first status read";
                         return (LaunchReconnect.Mismatch, null);
@@ -188,14 +187,28 @@ public sealed class DaemonConnection : IEstateConnection
         }
     }
 
-    private static bool MatchesLaunch(DaemonEndpoint endpoint, DaemonInstance launch) =>
-        endpoint.ProcessId == launch.ProcessId && endpoint.InstanceId == launch.InstanceId;
+    private (LaunchReconnect, StatusResponse?) RefuseLaunchReceipt()
+    {
+        Where = LaunchReceiptRefusal;
+        return (LaunchReconnect.Mismatch, null);
+    }
+
+    private DaemonLaunchReceipt? ReadLaunch(Guid instanceId) =>
+        DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(Root, instanceId));
 
     private DaemonLaunchProcess? OpenLaunch(DaemonInstance launch)
     {
-        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(Root, launch.InstanceId));
-        return receipt is not null && receipt.ProcessId == launch.ProcessId && receipt.InstanceId == launch.InstanceId
-            ? DaemonLaunchProcess.Open(receipt) : null;
+        try
+        {
+            DaemonLaunchReceipt? receipt = ReadLaunch(launch.InstanceId);
+            return receipt is not null && receipt.ProcessId == launch.ProcessId && receipt.InstanceId == launch.InstanceId
+                ? DaemonLaunchProcess.Open(receipt) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc />

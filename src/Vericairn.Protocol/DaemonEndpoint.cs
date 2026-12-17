@@ -32,27 +32,6 @@ public sealed record LocalNetworkEndpoint(string Host, int Port, string Identity
 /// <param name="LocalNetwork">The local-network profile, when the operator configured an address; from 0.6.0.</param>
 public sealed record DaemonEndpoint(string Kind, string Address, int ProcessId, string StartedAt, string Root, string Api, LoopbackEndpoint? Loopback = null, LocalNetworkEndpoint? LocalNetwork = null)
 {
-    /// <summary>The local launch identifier, when the runtime was started by the CLI.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Guid? InstanceId { get; init; }
-
-    // A different launch never binds this address. Keep the entire GUID and leave the ordinary discovery address in the record.
-    internal DaemonEndpoint? ForLaunch() => LaunchAddress(Kind, Address, InstanceId) is string launch
-        ? this with { Address = launch } : null;
-
-    internal static string? LaunchAddress(string kind, string address, Guid? instanceId)
-    {
-        if (instanceId is not { } id || id == Guid.Empty) return null;
-        return kind switch
-        {
-            "pipe" => "vericairn-launch-" + id.ToString("N"),
-            // 22 ASCII bytes for a GUID, short enough even in an 80-byte directory on macOS.
-            "unix" when Path.GetDirectoryName(address) is { Length: > 0 } directory =>
-                Path.Combine(directory, System.Buffers.Text.Base64Url.EncodeToString(id.ToByteArray())),
-            _ => null,
-        };
-    }
-
     /// <summary>
     /// From 0.9.2 (MCP-03): the path at which the daemon serves network MCP over Streamable HTTP on its loopback and local-network
     /// listeners, /mcp, when the operator turned it on; null when it is off. Older daemons omit it.

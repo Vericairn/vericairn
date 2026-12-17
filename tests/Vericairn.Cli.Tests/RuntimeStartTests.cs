@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -34,12 +35,10 @@ public class RuntimeStartTests
         using var output = new StringWriter();
         using var error = new StringWriter();
         var lifecycle = new DaemonLifecycle(new CommandContext(output, error, TestContext.Current.CancellationToken));
-        Guid instanceId = Guid.NewGuid();
         var endpoint = new DaemonEndpoint(OperatingSystem.IsWindows() ? "pipe" : "unix", "fixture-address",
             12345, "2026-12-05T18:00:00Z", estate.Root, ApiVersion.Current)
         {
             VericairnHome = VericairnHome.Path(),
-            InstanceId = instanceId,
         };
         var health = new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
             estate.RecordFormat, endpoint.StartedAt, endpoint.ProcessId);
@@ -62,9 +61,45 @@ public class RuntimeStartTests
         Assert.Empty(error.ToString());
         using JsonDocument result = JsonDocument.Parse(output.ToString());
         Assert.Equal("daemon", result.RootElement.GetProperty("mode").GetString());
-        JsonElement launch = result.RootElement.GetProperty("launch");
-        Assert.Equal(endpoint.ProcessId, launch.GetProperty("processId").GetInt32());
-        Assert.Equal(instanceId, launch.GetProperty("instanceId").GetGuid());
+        Assert.Equal(endpoint.ProcessId, result.RootElement.GetProperty("daemon").GetProperty("processId").GetInt32());
+        Assert.False(result.RootElement.TryGetProperty("launch", out _));
+    }
+
+    [Theory]
+    [InlineData(false, false, "endpoint published")]
+    [InlineData(true, false, "pipe accepting")]
+    [InlineData(true, true, "first status read (daemon health)")]
+    public void AReadinessTimeoutReportsTheStageThatWasWaiting(bool published, bool accepting, string stage)
+    {
+        using var timeout = new CancellationTokenSource();
+        using var process = Process.GetCurrentProcess();
+        using var launch = DaemonLaunchProcess.Capture(process, Guid.NewGuid());
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var lifecycle = new DaemonLifecycle(new CommandContext(output, error, TestContext.Current.CancellationToken));
+        var publication = new DaemonEndpoint("pipe", "ordinary", process.Id, "2026-12-05T18:00:00Z",
+            "fixture", ApiVersion.Current);
+
+        Assert.Throws<ClientTimeoutException>(() => lifecycle.WaitForLaunch(launch, "ordinary", "pipe", "launch-only",
+            () =>
+            {
+                if (published) return publication;
+                timeout.Cancel();
+                return null;
+            },
+            (endpoint, _) =>
+            {
+                Assert.Equal("launch-only", endpoint.Address);
+                if (!accepting) timeout.Cancel();
+                return accepting;
+            },
+            (_, _) =>
+            {
+                timeout.Cancel();
+                return null;
+            }, () => null, out _, timeout.Token));
+
+        Assert.Contains($"startup timed out at the {stage} stage", error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -123,7 +158,7 @@ public class RuntimeStartTests
                 info.ArgumentList.Add(argument);
             }
 
-            CliChildCustody.Isolate(info);
+            IsolateRuntimeChild(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -131,9 +166,10 @@ public class RuntimeStartTests
             bool finished = await TestTiming.CompletesAsync(both, TestContext.Current.CancellationToken);
             try
             {
-                Assert.True(finished, "The output of 'runtime start' did not end before the hang guard: the daemon holds the caller's output open.");
+                Assert.True(finished, "The output of 'runtime start' did not end before the hang guard."
+                    + (error.IsCompletedSuccessfully ? Environment.NewLine + await error : " The diagnostic stream is still open."));
                 await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
-                Assert.True(process.ExitCode == 0, await output + await error);
+                Assert.True(process.ExitCode == 0, $"runtime start exited {process.ExitCode}.{Environment.NewLine}{await error}{await output}");
                 Assert.Contains("serves", await output, StringComparison.Ordinal);
                 Assert.Contains("daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
             }
@@ -200,14 +236,7 @@ public class RuntimeStartTests
         foreach (string argument in new[] { "--estate", estate.Root, "runtime", "start" })
             info.ArgumentList.Add(argument);
 
-        info.Environment.Clear();
-        foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "DOTNET_ROOT", "VERICAIRN_HOME" })
-        {
-            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
-        }
-
-        info.Environment["VERICAIRN_TEST_MARKER"] = "runtime-start-receipt";
-        CliChildCustody.Isolate(info);
+        IsolateRuntimeChild(info);
         using Process process = Process.Start(info)!;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -219,7 +248,16 @@ public class RuntimeStartTests
 
             Assert.NotEqual(0, process.ExitCode);
             Assert.Contains("Could not record daemon ", diagnostic, StringComparison.Ordinal);
-            Assert.Contains("'s launch:", diagnostic, StringComparison.Ordinal);
+            const string prefix = "Could not record daemon ";
+            int marker = diagnostic.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length;
+            int end = diagnostic.IndexOf("'s launch:", marker, StringComparison.Ordinal);
+            Assert.True(end > marker, diagnostic);
+            int childId = int.Parse(diagnostic.AsSpan(marker, end - marker), CultureInfo.InvariantCulture);
+            Process? rejected;
+            try { rejected = Process.GetProcessById(childId); }
+            catch (ArgumentException) { rejected = null; }
+            using (rejected)
+                Assert.True(rejected is null || rejected.HasExited, $"The unrecorded daemon process {childId} was still live.");
             Assert.Null(ServingRuntime.Read(estate.Root, cancellationToken));
         }
         finally
@@ -255,7 +293,7 @@ public class RuntimeStartTests
                 info.ArgumentList.Add(argument);
             }
 
-            CliChildCustody.Isolate(info);
+            IsolateRuntimeChild(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -287,4 +325,17 @@ public class RuntimeStartTests
             CliHarness.Delete(root);
         }
     }
+
+    private static void IsolateRuntimeChild(ProcessStartInfo info)
+    {
+            info.Environment.Clear();
+            foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "DOTNET_ROOT", "VERICAIRN_HOME" })
+            {
+                if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+            }
+
+            info.Environment["VERICAIRN_TEST_MARKER"] = "runtime-start";
+            CliChildCustody.Isolate(info);
+    }
+
 }

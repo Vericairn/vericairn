@@ -704,6 +704,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         {
             { Ok: false } => ("The start command failed.", null),
             { Launch: DaemonInstance launch } => await ReconnectLaunchedRuntimeAsync(connection, launch, cancellationToken).ConfigureAwait(true),
+            { LaunchReceiptUnavailable: true } => (DaemonConnection.LaunchReceiptRefusal + ".", null),
             _ => ("The start command did not identify a newly launched daemon.", null),
         };
 
@@ -724,7 +725,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         TimeSpan wait = TimeSpan.FromSeconds(10);
         using var deadline = new CancellationTokenSource(wait, Clock);
         using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        string instance = $"process {launch.ProcessId}, instance {launch.InstanceId}";
+        string instance = $"process {launch.ProcessId}";
         string? lastCheck = null;
         try
         {

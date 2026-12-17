@@ -62,7 +62,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             Assert.Null(connection.Api);
             Assert.Equal("unavailable", shell.RuntimeMode);
             Assert.Contains("A different daemon answered", shell.Status, StringComparison.Ordinal);
-            Assert.Contains($"Expected process {launch.ProcessId}, instance {launch.InstanceId}", shell.Status, StringComparison.Ordinal);
+            Assert.Contains($"Expected process {launch.ProcessId}", shell.Status, StringComparison.Ordinal);
             Assert.Contains($"answered health from process {foreignProcess}", shell.Status, StringComparison.Ordinal);
         }
         finally
@@ -82,7 +82,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         var status = new StatusResponse("Launched estate", JsonSerializer.SerializeToElement(new { estate = new { name = "Launched estate" } }), false);
         using var connection = new DaemonConnection(estate.Root, _ => published, endpoint =>
         {
-            Assert.Equal(published.ForLaunch()?.Address, endpoint.Address);
+            Assert.Equal("vericairn-launch-" + launch.InstanceId.ToString("N"), endpoint.Address);
             return new VericairnClient(new HttpClient(new FixtureHttp((request, _) =>
             {
                 HttpContent content = request.RequestUri!.AbsolutePath == "/v1/health"
@@ -107,7 +107,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         DaemonInstance launch = RecordLaunch(estate.Root);
         var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch });
         DaemonEndpoint published = PublishedEndpoint(estate.Root, launch);
-        string launchAddress = published.ForLaunch()!.Address;
+        string launchAddress = "vericairn-launch-" + launch.InstanceId.ToString("N");
         var health = new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced", 3, "now", launch.ProcessId);
         const string successor = "Replacement Estate";
         var replacement = new StatusResponse(successor, JsonSerializer.SerializeToElement(new { estate = new { name = successor } }), false);
@@ -144,7 +144,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             if (path == "/v1/status")
             {
                 // Give startup a valid successor response even if its transport was asked to use the launch address.
-                published = published with { ProcessId = launch.ProcessId + 1, InstanceId = Guid.NewGuid() };
+                published = published with { ProcessId = launch.ProcessId + 1 };
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(replacement, options: ProtocolJson.Options) });
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
@@ -213,7 +213,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
             Assert.Null(connection.Api);
             Assert.Equal("unavailable", shell.RuntimeMode);
-            Assert.Contains($"No verified startup response for process {launch.ProcessId}, instance {launch.InstanceId} within 10 seconds", shell.Status, StringComparison.Ordinal);
+            Assert.Contains($"No verified startup response for process {launch.ProcessId} within 10 seconds", shell.Status, StringComparison.Ordinal);
             Assert.Contains("Last connection check: fixture health refused", shell.Status, StringComparison.Ordinal);
             Assert.Contains("Start reported: CLI observed the child ready", shell.Status, StringComparison.Ordinal);
         }
@@ -222,6 +222,148 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             opening.Cancel();
             await open;
             Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("truncated")]
+    [InlineData("malformed")]
+    [InlineData("wrong version")]
+    [InlineData("wrong process")]
+    [InlineData("wrong creation marker")]
+    [InlineData("wrong launch")]
+    [InlineData("wrong socket")]
+    [InlineData("unreadable")]
+    public async Task FirstLaunchRefusesUnusableReceiptsEvenWhenTheMatchingPublicationIsAvailable(string fault)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-unusable-receipt");
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        string path = DaemonLaunchReceipt.PathFor(estate.Root, launch.InstanceId);
+        var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }, DamageReceipt);
+        DaemonEndpoint publication = PublishedEndpoint(estate.Root, launch);
+        if (fault == "wrong socket")
+            publication = publication with { Kind = "unix", Address = Path.Combine(estate.Root, "daemon.sock") };
+
+        int discoveriesAfterStart = 0;
+        int connectionAttempts = 0;
+        using var connection = new DaemonConnection(estate.Root, _ =>
+        {
+            if (!manager.Started) return null;
+            discoveriesAfterStart++;
+            return publication;
+        }, _ =>
+        {
+            connectionAttempts++;
+            throw new InvalidOperationException("An unusable receipt must be refused before opening a connection.");
+        });
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
+
+            Assert.True(manager.Started);
+            Assert.Null(connection.Api);
+            Assert.Equal("unavailable", shell.RuntimeMode);
+            Assert.Equal(fault == "wrong socket" ? 1 : 0, discoveriesAfterStart);
+            Assert.Equal(0, connectionAttempts);
+            Assert.Contains("Workbench could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+            Assert.Contains("The local launch receipt is missing, unreadable, or does not identify the requested daemon", shell.Status, StringComparison.Ordinal);
+            Assert.Contains("Start reported: CLI observed the child ready", shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(preferences, recursive: true);
+        }
+
+        void DamageReceipt()
+        {
+            DaemonLaunchReceipt receipt = Assert.IsType<DaemonLaunchReceipt>(DaemonLaunchReceipt.Read(path));
+            string contents = File.ReadAllText(path);
+            switch (fault)
+            {
+                case "missing":
+                    File.Delete(path);
+                    break;
+                case "truncated":
+                    File.WriteAllText(path, contents[..(contents.IndexOf(' ') + 1)]);
+                    break;
+                case "malformed":
+                    File.WriteAllText(path, "invalid daemon receipt");
+                    break;
+                case "wrong version":
+                    File.WriteAllText(path, "2" + contents[contents.IndexOf(' ')..]);
+                    break;
+                case "wrong process":
+                    ReplaceReceipt(receipt with { ProcessId = receipt.ProcessId + 1 });
+                    break;
+                case "wrong creation marker":
+                    ReplaceReceipt(receipt with { CreationMarker = receipt.CreationMarker + 1 });
+                    break;
+                case "wrong launch":
+                    ReplaceReceipt(receipt with { InstanceId = Guid.NewGuid() });
+                    break;
+                case "wrong socket":
+                    string otherSocket = DaemonLaunchReceipt.LaunchAddress("unix", Path.Combine(preferences, "daemon.sock"), launch.InstanceId)!;
+                    ReplaceReceipt(receipt with { SocketPath = otherSocket });
+                    break;
+                case "unreadable":
+                    File.Delete(path);
+                    Directory.CreateDirectory(path);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(fault), fault, "Unknown receipt fixture.");
+            }
+        }
+
+        void ReplaceReceipt(DaemonLaunchReceipt replacement)
+        {
+            File.Delete(path);
+            replacement.Publish(path);
+        }
+    }
+
+    [Fact]
+    public async Task FirstLaunchRefusesAReceiptThatBecomesMalformedDuringTheFirstStatusRead()
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-receipt-changed");
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch });
+        DaemonEndpoint publication = PublishedEndpoint(estate.Root, launch);
+        var health = new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced", 3, "now", launch.ProcessId);
+        const string name = "View from a launch with unusable evidence";
+        var status = new StatusResponse(name, JsonSerializer.SerializeToElement(new { estate = new { name } }), false);
+        List<string> requests = [];
+        using var connection = new DaemonConnection(estate.Root, _ => manager.Started ? publication : null, _ =>
+            new VericairnClient(new HttpClient(new FixtureHttp(Respond)) { BaseAddress = new("http://fixture.invalid") }));
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
+
+            Assert.Null(connection.Api);
+            Assert.Equal("unavailable", shell.RuntimeMode);
+            Assert.Equal(["/v1/health", "/v1/status"], requests);
+            Assert.NotEqual(name, shell.EstateName);
+            Assert.Contains("The local launch receipt is missing, unreadable, or does not identify the requested daemon", shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(preferences, recursive: true);
+        }
+
+        Task<HttpResponseMessage> Respond(HttpRequestMessage request, CancellationToken _)
+        {
+            string resource = request.RequestUri!.AbsolutePath;
+            requests.Add(resource);
+            if (resource == "/v1/health")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(health, options: ProtocolJson.Options) });
+
+            Assert.Equal("/v1/status", resource);
+            File.WriteAllText(DaemonLaunchReceipt.PathFor(estate.Root, launch.InstanceId), "invalid daemon receipt");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(status, options: ProtocolJson.Options) });
         }
     }
 
@@ -237,7 +379,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     }
 
     private static DaemonEndpoint PublishedEndpoint(string root, DaemonInstance launch) =>
-        new("pipe", "fixture", launch.ProcessId, "now", root, ApiVersion.Current) { InstanceId = launch.InstanceId };
+        new("pipe", "fixture", launch.ProcessId, "now", root, ApiVersion.Current);
 
     private static DaemonInstance RecordLaunch(string root)
     {

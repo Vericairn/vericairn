@@ -11,11 +11,12 @@ namespace Vericairn.Records.Processes;
 /// <summary>A process reference held while observing or cleaning up one recorded local daemon launch.</summary>
 internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt receipt, SafeFileHandle? descriptor, bool ownsProcess) : IDisposable
 {
-    private const int NoSuchProcess = 3, NotImplemented = 38, PermissionDenied = 1, KillSignal = 9;
+    private const int NoSuchProcess = 3, Interrupted = 4, NotImplemented = 38, PermissionDenied = 1, KillSignal = 9;
+    private const short PollReadable = 1, PollHangup = 16;
     internal DaemonLaunchReceipt Receipt => receipt;
 
-    internal static DaemonLaunchProcess Capture(Process child, Guid instanceId) =>
-        Attach(child, () => new(child.Id, DaemonLaunchReceipt.ReadCreationMarker(child), instanceId), ownsProcess: false)
+    internal static DaemonLaunchProcess Capture(Process child, Guid instanceId, string? socketPath = null) =>
+        Attach(child, () => new(child.Id, DaemonLaunchReceipt.ReadCreationMarker(child), instanceId, socketPath), ownsProcess: false)
         ?? throw new InvalidOperationException("The daemon process exited before its launch could be recorded.");
 
     internal static DaemonLaunchProcess? Open(DaemonLaunchReceipt receipt)
@@ -55,20 +56,55 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
         }
     }
 
-    internal bool IsAlive
+    /// <summary>Independently prove exit or replacement. Unreadable identity evidence leaves the artifacts alone.</summary>
+    internal static bool IsProvenDead(DaemonLaunchReceipt receipt)
     {
-        get
+        Process current;
+        try { current = Process.GetProcessById(receipt.ProcessId); }
+        catch (ArgumentException)
         {
-            if (descriptor is not null)
+            return OperatingSystem.IsWindows() || PidIsMissing(receipt.ProcessId);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            return false;
+        }
+
+        using (current)
+        try
+        {
+            if (OperatingSystem.IsLinux())
             {
-                var poll = new PollDescriptor { Descriptor = (int)descriptor.DangerousGetHandle(), Events = 1 }; // POLLIN on exit
-                int result = Poll(ref poll, 1, 0);
-                if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
-                return result == 0;
+                var identity = DaemonLaunchReceipt.ReadLinuxIdentity(current);
+                return identity.Exited || identity.CreationMarker != receipt.CreationMarker;
             }
 
-            return OperatingSystem.IsWindows() ? !process.HasExited : MatchesLivePid();
+            return (OperatingSystem.IsWindows() && current.HasExited)
+                || DaemonLaunchReceipt.ReadCreationMarker(current) != receipt.CreationMarker;
         }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or InvalidOperationException or Win32Exception)
+        {
+            return !OperatingSystem.IsWindows() && PidIsMissing(receipt.ProcessId);
+        }
+    }
+
+    // Signal 0 only asks the kernel whether the PID exists. Access denied and other errors prove nothing.
+    private static bool PidIsMissing(int pid) => Kill(pid, 0) == -1 && Marshal.GetLastPInvokeError() == NoSuchProcess;
+
+    internal bool IsAlive => descriptor is not null ? !DescriptorExited(descriptor)
+        : OperatingSystem.IsWindows() ? !process.HasExited : MatchesLivePid();
+
+    private static bool DescriptorExited(SafeFileHandle descriptor)
+    {
+        var poll = new PollDescriptor { Descriptor = (int)descriptor.DangerousGetHandle(), Events = PollReadable };
+        int result;
+        do { result = Poll(ref poll, 1, 0); }
+        while (result < 0 && Marshal.GetLastPInvokeError() == Interrupted);
+        if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        if (result == 0) return false;
+        if ((poll.ReturnedEvents & (PollReadable | PollHangup)) != 0) return true;
+        throw new IOException("The daemon's process descriptor reported an unexpected poll result.");
     }
 
     internal bool TryKill()
@@ -86,7 +122,8 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
             return SignalSucceeded(SignalLinuxDescriptor(descriptor));
         }
 
-        // macOS and Linux without usable pidfds have no process-bound kill here. Read a fresh marker immediately before kill.
+        // Keep the original child observation when available, and require fresh creation evidence for a numeric signal.
+        if (!ownsProcess && process.HasExited) return false;
         return MatchesLivePid() && SignalSucceeded(Kill(receipt.ProcessId, KillSignal));
     }
 
@@ -106,7 +143,16 @@ internal sealed class DaemonLaunchProcess(Process process, DaemonLaunchReceipt r
 
     internal async Task WaitForExitAsync(CancellationToken cancellationToken)
     {
-        while (IsAlive) await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+        if (!ownsProcess || OperatingSystem.IsWindows())
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        while (descriptor is not null ? !DescriptorExited(descriptor) : !IsProvenDead(receipt))
+        {
+            await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     public void Dispose()

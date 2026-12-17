@@ -3,13 +3,12 @@
 
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 
 namespace Vericairn.Workbench;
 
-/// <summary>The local daemon process and the instance identifier it reported.</summary>
+/// <summary>The local daemon process and the identifier in its launch receipt.</summary>
 public readonly record struct DaemonInstance(int ProcessId, Guid InstanceId);
 
 /// <summary>What a runtime operation observed: the command's exit, its output and any launch that answered.</summary>
@@ -17,6 +16,8 @@ public sealed record RuntimeOutcome(bool Ok, string Output)
 {
     /// <summary>The new instance observed answering by this start command.</summary>
     public DaemonInstance? Launch { get; init; }
+
+    internal bool LaunchReceiptUnavailable { get; init; }
 }
 
 /// <summary>Starts, stops and plans the daemon for an estate; Workbench is the runtime's manager, never its host.</summary>
@@ -132,8 +133,6 @@ public sealed class CliRuntimeManager : IRuntimeManager
     public Task<RuntimeOutcome> UninstallAsync(string root, CancellationToken cancellationToken) =>
         ClientOperation.RunAsync("RuntimeUninstall", token => RunAsync(root, token, "runtime", "uninstall"), true, TimeSpan.FromMinutes(15), cancellationToken);
 
-    private sealed record StartReadiness(DaemonInstance? Launch);
-
     private readonly record struct CommandOutput(bool Ok, string StandardOutput, string StandardError)
     {
         internal RuntimeOutcome Outcome => new(Ok, WithDiagnostics(StandardOutput));
@@ -144,33 +143,24 @@ public sealed class CliRuntimeManager : IRuntimeManager
 
     private async Task<RuntimeOutcome> StartAndObserveAsync(string root, CancellationToken cancellationToken)
     {
-        CommandOutput command = await RunCommandAsync(root, cancellationToken, "--json", "runtime", "start").ConfigureAwait(false);
-        if (command.Ok)
+        Guid request = Guid.NewGuid();
+        CommandOutput command = await RunCommandAsync(root, request, cancellationToken, "runtime", "start").ConfigureAwait(false);
+        if (!command.Ok) return command.Outcome;
+
+        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(root, request));
+        if (receipt is null || receipt.InstanceId != request)
+            return new RuntimeOutcome(true, command.WithDiagnostics(string.Empty)) { LaunchReceiptUnavailable = true };
+
+        return new RuntimeOutcome(true, command.WithDiagnostics($"Daemon process {receipt.ProcessId} answered."))
         {
-            // Diagnostic output may arrive alongside readiness. Only stdout carries the structured observation.
-            try
-            {
-                if (JsonSerializer.Deserialize<StartReadiness>(command.StandardOutput, ProtocolJson.Options)?.Launch is { ProcessId: > 0 } launch
-                    && launch.InstanceId != Guid.Empty)
-                {
-                    return new RuntimeOutcome(true, command.WithDiagnostics($"Daemon process {launch.ProcessId} answered.")) { Launch = launch };
-                }
-            }
-            catch (JsonException)
-            {
-                return new RuntimeOutcome(true, command.WithDiagnostics("The command line returned an unreadable launch observation."));
-            }
-
-            return new RuntimeOutcome(true, command.WithDiagnostics("The command line reported no newly launched instance."));
-        }
-
-        return command.Outcome;
+            Launch = new DaemonInstance(receipt.ProcessId, request),
+        };
     }
 
     private async Task<RuntimeOutcome> RunAsync(string root, CancellationToken cancellationToken, params string[] arguments) =>
-        (await RunCommandAsync(root, cancellationToken, arguments).ConfigureAwait(false)).Outcome;
+        (await RunCommandAsync(root, null, cancellationToken, arguments).ConfigureAwait(false)).Outcome;
 
-    private async Task<CommandOutput> RunCommandAsync(string root, CancellationToken cancellationToken, params string[] arguments)
+    private async Task<CommandOutput> RunCommandAsync(string root, Guid? launchRequest, CancellationToken cancellationToken, params string[] arguments)
     {
         try
         {
@@ -183,6 +173,7 @@ public sealed class CliRuntimeManager : IRuntimeManager
             }
 
             configure?.Invoke(start);
+            if (launchRequest is { } request) start.Environment[DaemonLaunchReceipt.RequestVariable] = request.ToString("N");
             cancellationToken.ThrowIfCancellationRequested();
             using Process? process = ProgramPath.Start(start);
             if (process is null)

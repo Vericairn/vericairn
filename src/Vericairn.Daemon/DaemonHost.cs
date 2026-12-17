@@ -44,7 +44,7 @@ public sealed record DaemonOptions
     // Local endpoint metadata for the CLI to verify the service action it just installed.
     internal string? ServiceInvocation { get; init; }
 
-    internal Guid? InstanceId { get; init; }
+    internal DaemonLaunchReceipt? Launch { get; init; }
 
     // Stand-in for the local socket or named pipe in tests that exercise the host without a socket bind.
     internal (EndPoint Endpoint, IConnectionListenerFactory Factory)? LocalTransport { get; init; }
@@ -143,6 +143,7 @@ public sealed class DaemonHost : IAsyncDisposable
     private readonly object gate = new();
     private readonly object rotation = new();
     private readonly CancellationTokenSource schedule = new();
+    private string? launchSocket;
     private WebApplication? app;
     private WebApplication? publicMcpApp;
     private Task? scheduled;
@@ -323,7 +324,15 @@ public sealed class DaemonHost : IAsyncDisposable
         }
         bool pipe = OperatingSystem.IsWindows();
         string kind = pipe ? "pipe" : "unix";
-        string? launchAddress = DaemonEndpoint.LaunchAddress(kind, address, options.InstanceId);
+        string? launchAddress = options.Launch is { } launch
+            ? DaemonLaunchReceipt.LaunchAddress(kind, address, launch.InstanceId) : null;
+        if (options.Launch is { } receipt && (launchAddress is null || receipt.SocketPath != (pipe ? null : launchAddress)))
+        {
+            service.Dispose();
+            throw new InvalidOperationException("The launch receipt does not match the daemon's local listener.");
+        }
+
+        DaemonLaunchReceipt.ReclaimStale(directory, options.Log);
         if (!pipe && File.Exists(address))
         {
             File.Delete(address);
@@ -368,7 +377,7 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             Mcp = options.Mcp ?? settings.Mcp,
             McpAllowedOrigins = options.McpAllowedOrigins ?? settings.AllowedOrigins,
-        }, certificates, identity);
+        }, certificates, identity) { launchSocket = pipe ? null : launchAddress };
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
@@ -574,7 +583,6 @@ public sealed class DaemonHost : IAsyncDisposable
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
             PublicMcpFailure = host.publicMcpFailure,
             VericairnHome = VericairnHome.Path(),
-            InstanceId = options.InstanceId,
         });
         if (certificates is not null)
         {
@@ -1589,13 +1597,11 @@ public sealed class DaemonHost : IAsyncDisposable
             if (Endpoint.Kind == "unix")
             {
                 if (File.Exists(Endpoint.Address)) File.Delete(Endpoint.Address);
-                if (Endpoint.ForLaunch() is { } launch && File.Exists(launch.Address)) File.Delete(launch.Address);
             }
 
-            if (Endpoint.InstanceId is { } instanceId)
+            if (options.Launch is { } launch)
             {
-                string receipt = DaemonLaunchReceipt.PathIn(Path.GetDirectoryName(endpointFile)!, instanceId);
-                if (File.Exists(receipt)) File.Delete(receipt);
+                DaemonLaunchReceipt.RemoveArtifacts(directory, launch.InstanceId, launchSocket);
             }
 
             Relay?.Dispose();

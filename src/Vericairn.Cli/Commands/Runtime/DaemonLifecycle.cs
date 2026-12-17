@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -65,6 +67,18 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 Console.SetError(logWriter);
             }
 
+            DaemonLaunchReceipt? launch = null;
+            if (launchInstance is Guid id)
+            {
+                // The launcher releases this child only after recording its identity and exact socket path.
+                if (Console.ReadLine() != "start")
+                    return context.Fail("The launcher did not release the daemon's recorded start.");
+                using Process current = Process.GetCurrentProcess();
+                launch = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(root, id));
+                if (launch is null || launch.InstanceId != id || !launch.Matches(current))
+                    return context.Fail("The daemon's launch receipt could not be verified.");
+            }
+
             // The service host checks the publication itself before opening the live store.
             if (serviceInvocation is null && DaemonHost.Discover(root) is { } existing && Probe(existing)?.Api == ApiVersion.Current)
             {
@@ -78,7 +92,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             {
                 Log = line => context.Output.WriteLine($"{RecordParser.FormatTimestamp(DateTimeOffset.UtcNow)} {line}"),
                 ServiceInvocation = serviceInvocation,
-                InstanceId = launchInstance,
+                Launch = launch,
             };
             DaemonHost host = DaemonHost.StartAsync(root, loopback: loopback, options: options, cancellationToken: context.CancellationToken).GetAwaiter().GetResult();
             context.Output.WriteLine($"vericairnd {CommandContext.VersionText()} serving {host.Service.Root}");
@@ -146,7 +160,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
             string? failure = launch(root, () => launched = true, out var ready);
             return ready is { } serving
-                ? WriteRuntimeStatus(root, json, serving.Endpoint, serving.Health, serving.Endpoint.InstanceId)
+                ? WriteRuntimeStatus(root, json, serving.Endpoint, serving.Health)
                 : context.Fail(failure!);
         }
         catch (OperationCanceledException exception) when (launched)
@@ -195,29 +209,39 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         ProcessStartInfo info = DaemonStart(ServiceInstaller.CurrentLauncher(), root, PresenceSessionBuild.Current);
 
         Guid instanceId = Guid.NewGuid();
+        if (Guid.TryParseExact(Environment.GetEnvironmentVariable(DaemonLaunchReceipt.RequestVariable), "N", out Guid requested)
+            && requested != Guid.Empty)
+        {
+            instanceId = requested;
+        }
+        info.Environment.Remove(DaemonLaunchReceipt.RequestVariable);
         info.Environment[LaunchInstanceVariable] = instanceId.ToString("N");
+        string address = DaemonHost.DefaultEndpoint(root);
+        string kind = OperatingSystem.IsWindows() ? "pipe" : "unix";
+        string launchAddress = DaemonLaunchReceipt.LaunchAddress(kind, address, instanceId)!;
+        string? socketPath = kind == "unix" ? launchAddress : null;
+        string receiptPath = DaemonLaunchReceipt.PathFor(root, instanceId);
 
         NativeMethods.KeepStandardHandlesFromChildren();
-        using Process? process = ProgramPath.Start(info);
+        using Process? process = StartDaemonProcess(info, out string? startFailure);
         if (process is null)
         {
-            return "The daemon process did not start.";
+            return startFailure;
         }
         launched();
         DaemonLaunchProcess? launch = null;
-        string? receiptPath = null;
+        bool receiptPublished = false;
+        bool released = false;
         try
         {
-            process.StandardInput.Close();
             process.StandardOutput.Close();
             process.StandardError.Close();
 
             try
             {
-                launch = DaemonLaunchProcess.Capture(process, instanceId);
-                string path = DaemonLaunchReceipt.PathFor(root, instanceId);
-                launch.Receipt.Publish(path);
-                receiptPath = path;
+                launch = DaemonLaunchProcess.Capture(process, instanceId, socketPath);
+                launch.Receipt.Publish(receiptPath);
+                receiptPublished = true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -225,16 +249,29 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 return process.HasExited ? $"{ExitedBeforeServing(process, log, logStart)} {receiptFailure}" : receiptFailure;
             }
 
-            return WaitForLaunch(root, process, launch, log, logStart, out ready);
+            released = true;
+            process.StandardInput.WriteLine("start");
+            process.StandardInput.Close();
+
+            using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+            startup.CancelAfter(TimeSpan.FromSeconds(30));
+            return WaitForLaunch(launch, address, kind, launchAddress,
+                () => DaemonHost.Discover(root), AcceptsLocalConnection,
+                (endpoint, token) => ServingRuntime.Probe(endpoint, token).Health,
+                () => process.HasExited ? ExitedBeforeServing(process, log, logStart) : null, out ready, startup.Token);
         }
         finally
         {
             using (launch)
             {
+                process.StandardInput.Close();
                 if (ready is null)
                 {
-                    ReapUnready(process, launch);
-                    if (receiptPath is not null) File.Delete(receiptPath);
+                    // Before release, closing this child's input refuses its start. After release, use the
+                    // process reference captured for the receipt and retain the artifacts unless exit is confirmed.
+                    ReapUnready(process, released ? launch : null);
+                    if (receiptPublished)
+                        DaemonLaunchReceipt.RemoveArtifacts(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!, instanceId, socketPath);
                 }
             }
         }
@@ -242,50 +279,95 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
     private static void ReapUnready(Process process, DaemonLaunchProcess? launch)
     {
-        // Until readiness this command owns the original child, including before the daemon publishes an endpoint.
-        try
+        Exception? refused = null;
+        try { launch?.TryKill(); }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            if (launch is not null) launch.TryKill();
-            else if (!process.HasExited) process.Kill();
+            refused = exception;
         }
-        catch (Exception exception) when (exception is (InvalidOperationException or System.ComponentModel.Win32Exception) && process.HasExited) { }
 
         if (!process.WaitForExit(5000))
-            throw new InvalidOperationException($"Daemon {process.Id} did not exit after its failed launch was stopped.");
+            throw new InvalidOperationException($"Daemon {process.Id} did not exit after its failed launch was stopped.", refused);
     }
 
-    private string? WaitForLaunch(string root, Process process, DaemonLaunchProcess launch, string log, long logStart,
-        out (DaemonEndpoint Endpoint, HealthResponse Health)? ready)
+    private static Process? StartDaemonProcess(ProcessStartInfo info, out string? failure)
+    {
+        try
+        {
+            Process? process = ProgramPath.Start(info);
+            failure = process is null ? "Daemon startup failed at the process start stage." : null;
+            return process;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            failure = $"Daemon startup failed at the process start stage. {exception.Message}";
+            return null;
+        }
+    }
+
+    internal string? WaitForLaunch(DaemonLaunchProcess launch, string address, string kind, string launchAddress,
+        Func<DaemonEndpoint?> discover, Func<DaemonEndpoint, CancellationToken, bool> accepts,
+        Func<DaemonEndpoint, CancellationToken, HealthResponse?> read, Func<string?> exited,
+        out (DaemonEndpoint Endpoint, HealthResponse Health)? ready, CancellationToken startup)
     {
         ready = null;
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
-        startup.CancelAfter(TimeSpan.FromSeconds(30));
+        string stage = "endpoint published";
+        bool acceptedConnection = false;
         try
         {
             while (true)
             {
-                startup.Token.ThrowIfCancellationRequested();
-                DaemonEndpoint? endpoint = DaemonHost.Discover(root);
-                if (endpoint is not null && endpoint.ProcessId == launch.Receipt.ProcessId && endpoint.InstanceId == launch.Receipt.InstanceId
-                    && endpoint.ForLaunch() is { } launchedEndpoint && launch.IsAlive
-                    && ServingRuntime.Probe(launchedEndpoint, startup.Token).Health is { Api: ApiVersion.Current } health
-                    && health.ProcessId == launch.Receipt.ProcessId && launch.IsAlive)
+                startup.ThrowIfCancellationRequested();
+                DaemonEndpoint? endpoint = discover();
+                if (endpoint is not null && endpoint.ProcessId == launch.Receipt.ProcessId
+                    && endpoint.Kind == kind && endpoint.Address == address && launch.IsAlive)
                 {
-                    ready = (endpoint, health);
-                    return null;
+                    var launchedEndpoint = endpoint with { Address = launchAddress };
+                    if (!acceptedConnection) stage = kind == "pipe" ? "pipe accepting" : "socket accepting";
+                    if (accepts(launchedEndpoint, startup))
+                    {
+                        acceptedConnection = true;
+                        stage = "first status read (daemon health)";
+                        if (read(launchedEndpoint, startup) is { Api: ApiVersion.Current } health
+                            && health.ProcessId == launch.Receipt.ProcessId && launch.IsAlive)
+                        {
+                            ready = (endpoint, health);
+                            return null;
+                        }
+                    }
                 }
 
-                if (process.HasExited)
-                {
-                    return ExitedBeforeServing(process, log, logStart);
-                }
-
-                Task.Delay(200, startup.Token).GetAwaiter().GetResult();
+                if (exited() is { } failure) return failure;
+                Task.Delay(200, startup).GetAwaiter().GetResult();
             }
         }
-        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested && startup.IsCancellationRequested)
+        catch (Exception exception) when (!context.CancellationToken.IsCancellationRequested && startup.IsCancellationRequested
+            && exception is OperationCanceledException or IOException or SocketException or TimeoutException or HttpRequestException)
         {
+            context.Error.WriteLine($"Daemon {launch.Receipt.ProcessId} startup timed out at the {stage} stage after the process started.");
             throw new ClientTimeoutException(true);
+        }
+    }
+
+    private static bool AcceptsLocalConnection(DaemonEndpoint endpoint, CancellationToken startup)
+    {
+        try
+        {
+            if (endpoint.Kind == "pipe")
+            {
+                using var pipe = new NamedPipeClientStream(".", endpoint.Address, PipeDirection.InOut, PipeOptions.Asynchronous);
+                pipe.ConnectAsync(200, startup).GetAwaiter().GetResult();
+            }
+            else
+            {
+                using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                socket.ConnectAsync(new UnixDomainSocketEndPoint(endpoint.Address), startup).AsTask().GetAwaiter().GetResult();
+            }
+            return true;
+        }
+        catch (Exception exception) when (!startup.IsCancellationRequested && exception is IOException or SocketException or TimeoutException)
+        {
+            return false;
         }
     }
 
@@ -373,7 +455,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         return WriteRuntimeStatus(root, json, endpoint, health);
     }
 
-    private int WriteRuntimeStatus(string root, bool json, DaemonEndpoint? endpoint, HealthResponse? health, Guid? launchedInstance = null)
+    private int WriteRuntimeStatus(string root, bool json, DaemonEndpoint? endpoint, HealthResponse? health)
     {
         bool alive = health is not null;
         string requestedHome = VericairnHome.Path();
@@ -410,7 +492,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
         if (json)
         {
-            var status = JsonSerializer.SerializeToNode(new
+            context.Output.WriteLine(JsonSerializer.Serialize(new
             {
                 mode = alive ? "daemon" : "embedded",
                 daemon = alive ? endpoint : null,
@@ -422,10 +504,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 pin = pin?.Describe(),
                 pinnedRelease = pin is { Mode: "release" } ? pin.Version : null,
                 mismatch = serving?.Mismatch(),
-            }, ProtocolJson.Options)!.AsObject();
-            if (launchedInstance is Guid instanceId)
-                status["launch"] = JsonSerializer.SerializeToNode(new { processId = health!.ProcessId, instanceId }, ProtocolJson.Options);
-            context.Output.WriteLine(status.ToJsonString(ProtocolJson.Options));
+            }, ProtocolJson.Options));
         }
         else if (alive)
         {
