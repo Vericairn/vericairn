@@ -83,6 +83,10 @@ public sealed record WriteOutcome(RecordWritten? Written, Problem? Problem)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RevocationObserver>? RevocationReach { get; init; }
 
+    /// <summary>Follow-on run stops with settlement findings, returned alongside the recorded goal transition.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RunStopResponse>? RunStops { get; init; }
+
     /// <summary>A written outcome.</summary>
     public static WriteOutcome Success(RecordWritten written) => new(written, null);
 

@@ -313,11 +313,12 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         if (outcome.Written is RecordWritten written)
         {
-            if (json && outcome.RevocationReach is { } revocationReach)
+            if (json && (outcome.RevocationReach is not null || outcome.RunStops is not null))
             {
                 var result = new JsonObject { ["path"] = written.Path, ["id"] = written.Id, ["hash"] = written.Hash };
                 if (outcome.Checkpoint is { } checkpoint) result["checkpoint"] = JsonSerializer.SerializeToNode(checkpoint, ProtocolJson.Options);
-                result["revocationReach"] = JsonSerializer.SerializeToNode(revocationReach, ProtocolJson.Options);
+                if (outcome.RevocationReach is { } revocationReach) result["revocationReach"] = JsonSerializer.SerializeToNode(revocationReach, ProtocolJson.Options);
+                if (outcome.RunStops is { } stops) result["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
                 Output.WriteLine(result.ToJsonString(ProtocolJson.Options));
             }
             else if (json && outcome.Checkpoint is { } triggered)
@@ -333,6 +334,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             else if (outcome.Checkpoint?.Skipped is { } skipped) Error.WriteLine("warning: " + skipped);
             // From 0.9.4 (CODE-73): the overlaps a recorded assignment has and the write boundary's warnings, beside the record, never in its output.
             foreach (string notice in outcome.Notices ?? []) Error.WriteLine(notice);
+            if (!json) ReportRunStopFindings(outcome.RunStops);
             if (outcome.Problem is { } interrupted) return runtimeProblem ? Runtime(interrupted.Message) : Fail(interrupted.Message);
             return Clean;
         }
@@ -416,6 +418,16 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         foreach (FindingDto finding in problem?.Findings ?? [])
             Output.WriteLine(PresenceNoticeReader.RuntimeMarker + DisplayText.SingleLinePreservingSpaces(FindingText(finding)));
+    }
+
+    internal void ReportRunStopFindings(IReadOnlyList<RunStopResponse>? stops)
+    {
+        foreach (RunStopResponse stop in stops ?? [])
+        {
+            if (stop.Problem is not { Findings.Count: > 0 } problem) continue;
+            Output.WriteLine($"Run {stop.Run}, stop {stop.State}");
+            ReportRuntimeFindings(problem);
+        }
     }
 
     private static string FindingText(FindingDto finding) =>

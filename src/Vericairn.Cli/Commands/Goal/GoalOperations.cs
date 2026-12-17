@@ -498,7 +498,8 @@ internal sealed class GoalOperations(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            var paused = new List<object>();
+            var paused = new List<Json.JsonObject>();
+            bool found = false;
             foreach (GoalRow row in api.Goals().Where(g => g.Status == "active"))
             {
                 if (api.Goal(row.Id) is not GoalResponse shown || !shown.Json.TryGetProperty("standing", out _))
@@ -506,12 +507,19 @@ internal sealed class GoalOperations(CommandContext context)
                     continue;
                 }
 
+                found = true;
                 WriteOutcome outcome = api.GoalPause(row.Id, new GoalActionRequest(by, note) { StopRuns = stopRuns });
-                paused.Add(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message });
-                if (!json)
+                if (json)
+                {
+                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message }, ProtocolJson.Options)!.AsObject();
+                    if (outcome.RunStops is { } stops) receipt["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
+                    paused.Add(receipt);
+                }
+                else
                 {
                     context.Output.WriteLine(outcome.Ok ? $"paused  {row.Id}  {row.Title}  goal-status {outcome.Written!.Id}" : $"not paused  {row.Id}  {row.Title}: {outcome.Problem?.Message}");
                     foreach (string notice in outcome.Notices ?? []) context.Output.WriteLine("  " + notice);
+                    context.ReportRunStopFindings(outcome.RunStops);
                 }
             }
 
@@ -519,7 +527,7 @@ internal sealed class GoalOperations(CommandContext context)
             {
                 context.Output.WriteLine(JsonSerializer.Serialize(new { standing = paused }, ProtocolJson.Options));
             }
-            else if (paused.Count == 0)
+            else if (!found)
             {
                 context.Output.WriteLine("No standing agent is active.");
             }

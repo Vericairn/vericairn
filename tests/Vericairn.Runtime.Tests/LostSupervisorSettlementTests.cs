@@ -104,11 +104,16 @@ public sealed class LostSupervisorSettlementTests
         Assert.Equal(0, run.Service.Check().Errors);
     }
 
-    [Fact]
-    public void ARequestedStopKeepsTheFindingsOfARefusedSettlementBatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestedStopKeepsTheFindingsOfARefusedSettlementBatch(bool pauseGoal)
     {
-        using var run = new RunEstate(Budget);
-        Lost lost = Abandon(run, "refused-stop-settlement");
+        using var run = new RunEstate(Budget, keepOperatorKey: pauseGoal);
+        Action restoreOperator = pauseGoal ? RunEstate.WithholdFixtureKeys(run.OperatorDevice) : static () => { };
+        Lost lost;
+        try { lost = Abandon(run, "refused-stop-settlement"); }
+        finally { restoreOperator(); }
         Write(lost, lost.Supervisor, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
 
         // This retained warning would be written both on the settlement and in its review ask.
@@ -118,7 +123,20 @@ public sealed class LostSupervisorSettlementTests
         IReadOnlyList<AuthoredRecord>? batch = null;
         run.Service.BeforeValidatingRecords = records => batch = records;
 
-        RunStopResponse stopped = run.Service.RunStop(lost.Run, new(run.Estate.OperatorId, "End the fixture."));
+        RunStopResponse stopped;
+        if (pauseGoal)
+        {
+            WriteOutcome paused = run.Service.GoalPause(run.Goal, new(run.Estate.OperatorId) { StopRuns = true });
+            Assert.True(paused.Ok, paused.Problem?.Message);
+            Assert.Equal("goal-status", run.Estate.Load().ById[paused.Written!.Id].Type);
+            JsonElement response = JsonSerializer.SerializeToElement(paused, ProtocolJson.Options);
+            Assert.True(response.TryGetProperty("runStops", out JsonElement stops));
+            stopped = Assert.Single(stops.Deserialize<RunStopResponse[]>(ProtocolJson.Options)!);
+        }
+        else
+        {
+            stopped = run.Service.RunStop(lost.Run, new(run.Estate.OperatorId, "End the fixture."));
+        }
 
         Assert.True(stopped.Ok);
         Assert.Equal("requested", stopped.State);

@@ -1942,10 +1942,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             flying = [.. AgentRuns.All(model).Where(r => r.InFlight && r.Goal is not null && goals.Contains(r.Goal)).Select(r => r.Id)];
         }
 
+        var stopsWithFindings = new List<RunStopResponse>();
         foreach (string run in flying)
         {
             RunStopResponse stop = RunStop(run, new RunStopRequest(request.By, action == "stop" ? "its goal was stopped" : "its goal was paused with its runs stopped"));
             notices.Add(stop.Message);
+            if (stop.Problem is { Findings.Count: > 0 }) stopsWithFindings.Add(stop);
         }
 
         if (flying.Count == 0)
@@ -1953,7 +1955,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             notices.Add("No run of the goal was in flight.");
         }
 
-        return outcome with { Notices = [.. outcome.Notices ?? [], .. notices] };
+        return outcome with
+        {
+            Notices = [.. outcome.Notices ?? [], .. notices],
+            RunStops = stopsWithFindings.Count > 0 ? stopsWithFindings : null,
+        };
     }
 
     /// <summary>

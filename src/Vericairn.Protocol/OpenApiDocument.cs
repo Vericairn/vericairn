@@ -937,8 +937,9 @@ public static class OpenApiDocument
             ("counts", "boolean"), ("current", "boolean"), ("observations", "array")), "id", "hash", "at", "revokedAt", "counts", "current", "observations");
         revocation["properties"]!["revokedAt"]!["nullable"] = true;
         revocation["properties"]!["observations"]!["items"] = SchemaReference("RevocationObserver");
-        JsonObject writeOutcome = WithCheckpoint(Object(("written", "object"), ("problem", "object"), ("checkpoint", "object"), ("notices", "array"), ("revocationReach", "array")));
+        JsonObject writeOutcome = WithCheckpoint(Object(("written", "object"), ("problem", "object"), ("checkpoint", "object"), ("notices", "array"), ("revocationReach", "array"), ("runStops", "array")));
         writeOutcome["properties"]!["revocationReach"]!["items"] = SchemaReference("RevocationObserver");
+        writeOutcome["properties"]!["runStops"]!["items"] = SchemaReference("RunStopResponse");
         JsonObject policyHashRequest = Object(("body", "object"));
         policyHashRequest["required"] = new JsonArray("body");
         JsonObject policyHashResponse = Object(("definitionHash", "string"), ("problem", "object"));
