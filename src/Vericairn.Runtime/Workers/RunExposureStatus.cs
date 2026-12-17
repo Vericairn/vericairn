@@ -123,6 +123,7 @@ internal static class RunExposureStatus
         {
             State = disposition?.State, NextStep = disposition?.NextStep,
             NextStepKind = disposition?.NextStepKind, Availability = disposition?.Availability,
+            RecoveryCommand = disposition?.RecoveryCommand, CompleteReviewCommand = disposition?.CompleteReviewCommand,
         };
     }
 

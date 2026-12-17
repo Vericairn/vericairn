@@ -89,6 +89,12 @@ public sealed record ExposureStopView(string Heading, string Detail)
     /// <summary>Whether the next step is a command or guidance.</summary>
     public string? NextStepKind { get; init; }
 
+    /// <summary>The addressed operator's exact recovery command, on a surface that keeps held-change commands.</summary>
+    public string? RecoveryCommand { get; init; }
+
+    /// <summary>The command that reads the complete exact rendering, on a surface that keeps held-change commands.</summary>
+    public string? CompleteReviewCommand { get; init; }
+
     internal static IReadOnlyList<ExposureStopView> From(JsonElement status, bool heldCommands) => ExposurePresentation.Items(status, "exposureStops")
         .Select(stop =>
         {
@@ -101,16 +107,22 @@ public sealed record ExposureStopView(string Heading, string Detail)
             string? reason = ExposurePresentation.Text(stop, "reason");
             string? next = ExposurePresentation.Text(stop, "nextStep");
             string? nextKind = ExposurePresentation.Text(stop, "nextStepKind");
+            // A surface whose held commands are deferred keeps the reason and guidance and shows no command.
+            string? recover = heldCommands ? ExposurePresentation.Text(stop, "recoveryCommand") : null;
+            string? review = heldCommands ? ExposurePresentation.Text(stop, "completeReviewCommand") : null;
             if (!heldCommands)
             {
                 next = OperatorHeldItem.DisplayGuidance(next, nextKind);
                 nextKind = "guidance";
             }
             string detail = string.Join('\n', new[] { operation, request ?? (state == "request-pending" ? "Operator request pending" : null), reason, next,
+                recover is null ? null : "Recover: " + recover,
+                review is null ? null : "Read the complete rendering on the runtime's desktop: " + review,
                 ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure")) }.Where(line => !string.IsNullOrEmpty(line)));
             return new ExposureStopView(heading, detail)
             {
                 State = state, Reason = reason, NextStep = next, NextStepKind = nextKind,
+                RecoveryCommand = recover, CompleteReviewCommand = review,
             };
         }).ToArray();
 }

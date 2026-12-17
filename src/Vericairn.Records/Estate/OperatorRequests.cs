@@ -33,6 +33,14 @@ public static class OperatorRequests
         /// <summary>The bounded result of verifying the exact material for the effect.</summary>
         public string? Availability { get; init; }
 
+        /// <summary>The addressed operator's exact recovery command, when the runtime's recovery writer would accept it.</summary>
+        /// <remarks>Only command-enabled consumers show it. Surfaces whose held commands are deferred show the reason and guidance.</remarks>
+        public string? RecoveryCommand { get; init; }
+
+        /// <summary>The command that reads the complete exact rendering on the runtime's desktop, when available.</summary>
+        /// <remarks>Only command-enabled consumers show it.</remarks>
+        public string? CompleteReviewCommand { get; init; }
+
         internal bool Active => State is "held" or "interrupted" or "request-pending";
     }
 
@@ -63,6 +71,8 @@ public static class OperatorRequests
             item["nextStepKind"] = disposition.NextStepKind ?? "guidance";
         }
         if (disposition.Availability is { } availability) item["availability"] = availability;
+        if (disposition.RecoveryCommand is { } recover) item["recoveryCommand"] = recover;
+        if (disposition.CompleteReviewCommand is { } review) item["completeReviewCommand"] = review;
         return item;
     }
 
@@ -476,6 +486,10 @@ public static class OperatorRequests
         text.Append(indent).Append(disposition.Reason).Append('\n');
         if (!string.IsNullOrWhiteSpace(disposition.NextStep))
             text.Append(indent).Append(disposition.NextStep).Append('\n');
+        if (disposition.RecoveryCommand is { } recover)
+            text.Append(indent).Append("Recover: ").Append(recover).Append('\n');
+        if (disposition.CompleteReviewCommand is { } review)
+            text.Append(indent).Append("Read the complete rendering on the runtime's desktop: ").Append(review).Append('\n');
     }
 
     /// <summary>An exact request and its recorded body, with its current hold when the runtime supplies one.</summary>

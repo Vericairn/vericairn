@@ -64,6 +64,8 @@ public sealed partial class EstateService
                 State = held.Availability == "invalidated" ? "interrupted" : "held",
                 NextStepKind = held.NextStepKind,
                 Availability = held.Availability,
+                RecoveryCommand = held.RecoveryCommand,
+                CompleteReviewCommand = held.CompleteReviewCommand,
             };
         }
     }
@@ -78,6 +80,8 @@ public sealed partial class EstateService
                         State = row.Item.Availability == "request-pending" ? "request-pending" : "held",
                         NextStepKind = row.Item.NextStepKind,
                         Availability = row.Item.Availability,
+                        RecoveryCommand = row.Item.RecoveryCommand,
+                        CompleteReviewCommand = row.Item.CompleteReviewCommand,
                     }))];
 
     /// <inheritdoc />

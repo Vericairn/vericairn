@@ -99,6 +99,8 @@ internal sealed class OperatorFetchCommand : Command
                         State = Text(current, "state")!,
                         NextStepKind = Text(current, "nextStepKind"),
                         Availability = Text(current, "availability"),
+                        RecoveryCommand = Text(current, "recoveryCommand"),
+                        CompleteReviewCommand = Text(current, "completeReviewCommand"),
                     }
                     : null;
             string guide = OperatorRequests.Guide(request, optional, disposition);
@@ -131,7 +133,10 @@ internal sealed class OperatorFetchCommand : Command
                 string guidePath = Path.Combine(destination, GuideName);
                 if (File.Exists(guidePath) || Directory.Exists(guidePath))
                     return Refuse($"Nothing was written. {GuideName} already exists in the folder.");
-                string guidance = Text(hold, "nextStep") is { Length: > 0 } next ? $"\n{next}\n" : "";
+                string guidance = (Text(hold, "nextStep") is { Length: > 0 } next ? $"\n{next}\n" : "")
+                    + (Text(hold, "recoveryCommand") is { Length: > 0 } recover ? $"\nRecover: {recover}\n" : "")
+                    + (Text(hold, "completeReviewCommand") is { Length: > 0 } review
+                        ? $"\nRead the complete rendering on the runtime's desktop: {review}\n" : "");
                 Directory.CreateDirectory(destination);
                 Write(guidePath, System.Text.Encoding.UTF8.GetBytes($"# Held operation\n\nOperation {operationId} at {hash}.\n\n{reason}\n{guidance}"));
                 if (json)

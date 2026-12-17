@@ -190,6 +190,37 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void AfterTurnoverTheFetchedGuidesCarryTheCurrentOperatorsExactRecovery()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.InterruptReplacement();
+        fixture.EndRepositoryWriteAuthority();
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(fixture.Push).Message, StringComparison.Ordinal);
+
+        using var runtime = Vericairn.Runtime.Service.EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        string recover = $"vericairn changes push --recover {fixture.Operation.Id} --by {fixture.Resume.By}";
+        string requestFolder = Path.Combine(fixture.Service.Root, "turnover-request");
+        string operationFolder = Path.Combine(fixture.Service.Root, "turnover-operation");
+
+        CliHarness.Outcome request = CliHarness.RunWithApi(runtime, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", requestFolder]);
+        CliHarness.Outcome operation = CliHarness.RunWithApi(runtime, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Operation.Id, "--to", operationFolder]);
+
+        Assert.True(request.Code == 0, request.Err + request.Out);
+        Assert.True(operation.Code == 0, operation.Err + operation.Out);
+        string requestGuide = File.ReadAllText(Path.Combine(requestFolder, "guide.md"));
+        Assert.Contains("## Held", requestGuide, StringComparison.Ordinal);
+        Assert.Contains("Recover: " + recover, requestGuide, StringComparison.Ordinal);
+        Assert.Contains("Recover: " + recover, File.ReadAllText(Path.Combine(operationFolder, "guide.md")), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public void AMissingObjectWritesNothing()
     {
         using var f = new OperatorCloseFixture();

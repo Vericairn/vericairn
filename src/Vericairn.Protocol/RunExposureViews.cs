@@ -30,6 +30,16 @@ public sealed record ExposureStopRow(AttentionReference Operation, AttentionRefe
     /// <summary>The bounded result of verifying the exact effect material.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Availability { get; init; }
+
+    /// <summary>The addressed operator's exact recovery command, when the runtime's recovery writer would accept it.</summary>
+    /// <remarks>Only command-enabled consumers show it. Surfaces whose held commands are deferred show the reason and guidance.</remarks>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryCommand { get; init; }
+
+    /// <summary>The command that reads the complete exact rendering on the runtime's desktop, when available.</summary>
+    /// <remarks>Only command-enabled consumers show it.</remarks>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CompleteReviewCommand { get; init; }
 }
 
 /// <summary>A refusal observed by this worker installation; the refused run has no signed intent.</summary>
@@ -76,7 +86,9 @@ public static class RunExposurePresentation
     public static string Stop(ExposureStopRow row) =>
         $"  [{row.Code}] {row.Action}, operation {row.Operation.Id} at {row.Operation.Hash}"
         + (row.Request is { } request ? $", request {request.Id} at {request.Hash}" : row.State == "request-pending" ? ", request pending" : "")
-        + ": " + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "");
+        + ": " + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "")
+        + (row.RecoveryCommand is { Length: > 0 } recover ? "\n    Recover: " + recover : "")
+        + (row.CompleteReviewCommand is { Length: > 0 } review ? "\n    Read the complete rendering on the runtime's desktop: " + review : "");
 
     /// <summary>Identifies a refused launch and explains the local observation in words.</summary>
     public static string Refusal(ExposureRefusalRow row) =>

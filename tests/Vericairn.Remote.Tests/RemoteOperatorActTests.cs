@@ -191,6 +191,11 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
                     Assert.Contains(replacementReason, stop.Detail, StringComparison.Ordinal);
                     Assert.Contains("command line", stop.Detail, StringComparison.Ordinal);
                     Assert.DoesNotContain(replacementCommand, stop.Detail, StringComparison.Ordinal);
+                    // Remote defers held commands: neither the exact recovery nor the complete review command appears.
+                    Assert.DoesNotContain("--recover", stop.Detail, StringComparison.Ordinal);
+                    Assert.DoesNotContain("--complete", stop.Detail, StringComparison.Ordinal);
+                    Assert.Null(stop.RecoveryCommand);
+                    Assert.Null(stop.CompleteReviewCommand);
                     Assert.DoesNotContain(previous.Id, stop.Detail, StringComparison.Ordinal);
                     Assert.Equal(OperatorHeldItem.CommandLineGuidance, Assert.Single(model.Attention).NextAction);
                 }
@@ -211,7 +216,11 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 
         static ExposureStopRow Row(AttentionReference operation, string reason, string command, AttentionReference? currentRequest) =>
             new(operation, currentRequest, "Outward effect", "operation.exposure", reason, JsonSerializer.SerializeToElement(new { }))
-            { State = "held", NextStep = command, NextStepKind = "command" };
+            {
+                State = "held", NextStep = command, NextStepKind = "command",
+                RecoveryCommand = $"vericairn changes push --recover {operation.Id} --by operator",
+                CompleteReviewCommand = $"vericairn operator review {operation.Id} --complete",
+            };
     }
 
     [Fact]

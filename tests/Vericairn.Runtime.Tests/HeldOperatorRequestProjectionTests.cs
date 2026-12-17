@@ -53,6 +53,45 @@ public sealed class HeldOperatorRequestProjectionTests
         AssertHeld(item, requests.Text);
     }
 
+    [Fact]
+    public void AfterTurnoverStatusAndRequestProjectionsCarryTheCurrentOperatorsExactRecovery()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.InterruptReplacement();
+        fixture.EndRepositoryWriteAuthority();
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(fixture.Push).Message, StringComparison.Ordinal);
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        string by = fixture.Resume.By;
+        string recover = $"vericairn changes push --recover {fixture.Operation.Id} --by {by}";
+        Assert.Equal(recover, Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held).RecoveryCommand);
+
+        // Command-enabled status and request consumers carry the exact recovery beside the retry guidance.
+        ExposureStopRow row = Assert.Single(runtime.Runs().ExposureStops!, item => item.Operation.Id == fixture.Operation.Id);
+        Assert.True(JsonSerializer.SerializeToElement(row, ProtocolJson.Options).TryGetProperty("recoveryCommand", out JsonElement typed));
+        Assert.Equal(recover, typed.GetString());
+        Assert.Contains("Recover: " + recover, RunExposurePresentation.Stop(row), StringComparison.Ordinal);
+        JsonElement stop = Assert.Single(runtime.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.True(stop.TryGetProperty("recoveryCommand", out JsonElement listed));
+        Assert.Equal(recover, listed.GetString());
+        OperatorRequestsResponse requests = runtime.OperatorRequests();
+        JsonElement item = Assert.Single(requests.Json.GetProperty("delivered").EnumerateArray());
+        Assert.Equal(fixture.Request.Id, item.GetProperty("revision").GetString());
+        Assert.True(item.TryGetProperty("recoveryCommand", out JsonElement queued));
+        Assert.Equal(recover, queued.GetString());
+        Assert.Contains("Recover: " + recover, requests.Text, StringComparison.Ordinal);
+
+        // The default Act listing defers held commands and keeps the same reason.
+        OperatorHeldItem deferred = Assert.Single(runtime.OperatorActItems(by).Held);
+        Assert.Null(deferred.RecoveryCommand);
+        Assert.Null(deferred.CompleteReviewCommand);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

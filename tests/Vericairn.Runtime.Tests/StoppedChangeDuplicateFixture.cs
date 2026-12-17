@@ -235,7 +235,7 @@ public sealed class StoppedChangeFixture : IDisposable
         Assert.True(changed.Ok, changed.Problem?.Message);
     }
 
-    internal void EndRepositoryWriteAuthority()
+    public void EndRepositoryWriteAuthority()
     {
         RecordEnvelope grant = Assert.Single(Service.Session.Load().Current("authority"),
             record => EstateModel.BodyString(record, "grantee") == Push.By);
