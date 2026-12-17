@@ -72,6 +72,7 @@ jobs:
         # Each failed test is retried once and reported in the run's summary; a second failure fails the job.
         run: python .github/scripts/run-tests.py --share ${{ matrix.share }}
       - name: Test with the hosted Visual C++ toolchain
+        # The launcher sets up the compiler and runs the share once inside job-object containment.
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./.github/workflows/test-windows.ps1 --share ${{ matrix.share }}

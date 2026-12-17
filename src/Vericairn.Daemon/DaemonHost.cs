@@ -29,6 +29,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Events;
@@ -270,7 +271,7 @@ public sealed class DaemonHost : IAsyncDisposable
             string.IsNullOrWhiteSpace(tmp) ? string.Empty : Path.Combine(tmp, "vericairn"),
             Path.Combine("/tmp", "vericairn-" + Environment.UserName),
         ];
-        foreach (string candidate in candidates.Where(c => c.Length > 0 && c.Length <= 80))
+        foreach (string candidate in candidates.Where(c => c.Length > 0 && Encoding.UTF8.GetByteCount(c) <= 80))
         {
             Directory.CreateDirectory(candidate);
             if (!OperatingSystem.IsWindows())
@@ -321,6 +322,8 @@ public sealed class DaemonHost : IAsyncDisposable
             options.Log?.Invoke($"{interrupted} local-network write(s) had no outcome kept when the last runtime stopped; kept as interrupted");
         }
         bool pipe = OperatingSystem.IsWindows();
+        string kind = pipe ? "pipe" : "unix";
+        string? launchAddress = DaemonEndpoint.LaunchAddress(kind, address, options.InstanceId);
         if (!pipe && File.Exists(address))
         {
             File.Delete(address);
@@ -410,6 +413,12 @@ public sealed class DaemonHost : IAsyncDisposable
             else
             {
                 kestrel.ListenUnixSocket(address, listen => listen.Use(MarkLocalSocket));
+            }
+
+            if (launchAddress is not null)
+            {
+                if (pipe) kestrel.ListenNamedPipe(launchAddress, listen => listen.Use(MarkLocalSocket));
+                else kestrel.ListenUnixSocket(launchAddress, listen => listen.Use(MarkLocalSocket));
             }
 
             if (certificates is not null && loopback)
@@ -503,7 +512,7 @@ public sealed class DaemonHost : IAsyncDisposable
         string serverObserverFallback = Guid.NewGuid().ToString("N");
         ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync), () =>
             new RevocationObserver("server", service.RevocationJournalIdentity ?? serverObserverFallback, "write-served",
-                RecordParser.FormatTimestamp(host.Time.GetUtcNow())), options.InstanceId);
+                RecordParser.FormatTimestamp(host.Time.GetUtcNow())));
         DaemonRoutes.Map(routes, host);
         EventRoutes.Map(routes, host);
         try
@@ -514,6 +523,11 @@ public sealed class DaemonHost : IAsyncDisposable
             if (!pipe && File.Exists(address))
             {
                 File.SetUnixFileMode(address, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            if (!pipe && launchAddress is not null)
+            {
+                File.SetUnixFileMode(launchAddress, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
             if (host.Relay?.GatewayListener is { } gateway)
@@ -552,7 +566,7 @@ public sealed class DaemonHost : IAsyncDisposable
         LocalNetworkEndpoint? localNetworkEndpoint = host.localNetworkListener?.IPEndPoint is IPEndPoint served
             ? new LocalNetworkEndpoint(served.Address.ToString(), served.Port, identity!.Fingerprint)
             : null;
-        host.Publish(new DaemonEndpoint(pipe ? "pipe" : "unix", address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
+        host.Publish(new DaemonEndpoint(kind, address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
         {
             Mcp = host.Mcp.Enabled && (loopbackEndpoint is not null || localNetworkEndpoint is not null) ? McpEndpoint.Path : null,
             McpGateway = host.Relay?.GatewayName,
@@ -1572,9 +1586,16 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.Delete(endpointFile);
             }
 
-            if (Endpoint.Kind == "unix" && File.Exists(Endpoint.Address))
+            if (Endpoint.Kind == "unix")
             {
-                File.Delete(Endpoint.Address);
+                if (File.Exists(Endpoint.Address)) File.Delete(Endpoint.Address);
+                if (Endpoint.ForLaunch() is { } launch && File.Exists(launch.Address)) File.Delete(launch.Address);
+            }
+
+            if (Endpoint.InstanceId is { } instanceId)
+            {
+                string receipt = DaemonLaunchReceipt.PathIn(Path.GetDirectoryName(endpointFile)!, instanceId);
+                if (File.Exists(receipt)) File.Delete(receipt);
             }
 
             Relay?.Dispose();

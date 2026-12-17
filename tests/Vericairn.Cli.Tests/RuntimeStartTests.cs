@@ -7,6 +7,8 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Daemon;
+using Vericairn.Protocol;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Store;
@@ -23,6 +25,47 @@ namespace Vericairn.Cli.Tests;
 public class RuntimeStartTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public void AStartReportsTheReadinessItObservedWhenASecondLookupWouldMiss()
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var lifecycle = new DaemonLifecycle(new CommandContext(output, error, TestContext.Current.CancellationToken));
+        Guid instanceId = Guid.NewGuid();
+        var endpoint = new DaemonEndpoint(OperatingSystem.IsWindows() ? "pipe" : "unix", "fixture-address",
+            12345, "2026-12-05T18:00:00Z", estate.Root, ApiVersion.Current)
+        {
+            VericairnHome = VericairnHome.Path(),
+            InstanceId = instanceId,
+        };
+        var health = new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
+            estate.RecordFormat, endpoint.StartedAt, endpoint.ProcessId);
+
+        string? LaunchAndLosePublication(string root, Action launched, out (DaemonEndpoint Endpoint, HealthResponse Health)? ready)
+        {
+            launched();
+            string publication = DaemonHost.EndpointFilePath(root);
+            Directory.CreateDirectory(Path.GetDirectoryName(publication)!);
+            File.WriteAllBytes(publication, JsonSerializer.SerializeToUtf8Bytes(endpoint, ProtocolJson.Options));
+            ready = (Assert.IsType<DaemonEndpoint>(DaemonHost.Discover(root)), health);
+            File.Delete(publication);
+            Assert.Null(DaemonHost.Discover(root));
+            return null;
+        }
+
+        int code = lifecycle.RuntimeStart(estate.Root, json: true, LaunchAndLosePublication);
+
+        Assert.Equal(CommandContext.Clean, code);
+        Assert.Empty(error.ToString());
+        using JsonDocument result = JsonDocument.Parse(output.ToString());
+        Assert.Equal("daemon", result.RootElement.GetProperty("mode").GetString());
+        JsonElement launch = result.RootElement.GetProperty("launch");
+        Assert.Equal(endpoint.ProcessId, launch.GetProperty("processId").GetInt32());
+        Assert.Equal(instanceId, launch.GetProperty("instanceId").GetGuid());
+    }
 
     [Fact]
     public async Task FullLoopbackListenerLeavesTheLocalSocketAndRuntimeStopAvailable()
@@ -147,8 +190,9 @@ public class RuntimeStartTests
     {
         CliHarness.EnsureHome();
         using var estate = new TestEstate();
-        string receipt = DaemonLifecycle.DaemonLaunchPath(estate.Root);
-        Directory.CreateDirectory(receipt);
+        string receipts = DaemonLaunchReceipt.DirectoryFor(estate.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(receipts)!);
+        File.WriteAllText(receipts, "receipt directory blocked by test fixture");
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -188,7 +232,7 @@ public class RuntimeStartTests
 
             await output.WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
             CliHarness.Run("--estate", estate.Root, "runtime", "stop");
-            Directory.Delete(receipt);
+            File.Delete(receipts);
         }
     }
 

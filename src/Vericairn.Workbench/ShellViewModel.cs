@@ -431,7 +431,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
         else
         {
-            await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+            await RefreshCoreAsync(rediscover: false, cancellationToken: cancellationToken).ConfigureAwait(true);
         }
 
         preferences.Remember(root);
@@ -444,7 +444,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     }
 
     /// <summary>Refreshes every view from the runtime.</summary>
-    private async Task RefreshCoreAsync(bool rediscover = true, CancellationToken cancellationToken = default)
+    private async Task RefreshCoreAsync(bool rediscover = true, StatusResponse? openingStatus = null, CancellationToken cancellationToken = default)
     {
         if (connection is null)
         {
@@ -474,7 +474,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         try
         {
-            StatusResponse response = (await connection.Api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(true));
+            StatusResponse response = openingStatus ?? await connection.Api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
             updatePin = response.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default;
             RenderUpdateNotice();
             LastPersonObservation = response.Json.TryGetProperty("lastObservedByPerson", out JsonElement observed) && observed.ValueKind == JsonValueKind.Object
@@ -693,22 +693,22 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
             if (connection.Api is not null)
             {
-                await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+                await RefreshCoreAsync(rediscover: false, cancellationToken: cancellationToken).ConfigureAwait(true);
                 return;
             }
         }
 
         RuntimeOutcome outcome = await runtime.StartAsync(connection.Root, cancellationToken).ConfigureAwait(true);
         Log($"runtime start: {(outcome.Ok ? "answered" : "did not answer")}: {outcome.Output}");
-        string? failure = outcome switch
+        (string? failure, StatusResponse? status) = outcome switch
         {
-            { Ok: false } => "The start command failed.",
+            { Ok: false } => ("The start command failed.", null),
             { Launch: DaemonInstance launch } => await ReconnectLaunchedRuntimeAsync(connection, launch, cancellationToken).ConfigureAwait(true),
-            _ => "The start command did not identify a newly launched daemon.",
+            _ => ("The start command did not identify a newly launched daemon.", null),
         };
 
         cancellationToken.ThrowIfCancellationRequested();
-        await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+        await RefreshCoreAsync(rediscover: false, openingStatus: status, cancellationToken: cancellationToken).ConfigureAwait(true);
         if (failure is not null)
         {
             string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
@@ -717,9 +717,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
     }
 
-    private async Task<string?> ReconnectLaunchedRuntimeAsync(IEstateConnection target, DaemonInstance launch, CancellationToken cancellationToken)
+    private async Task<(string? Failure, StatusResponse? Status)> ReconnectLaunchedRuntimeAsync(
+        IEstateConnection target, DaemonInstance launch, CancellationToken cancellationToken)
     {
-        // The command and Workbench make independent health requests. Retry a missed probe within one deadline.
+        // Retry a missed probe within one deadline for health and the verified launch's first estate status.
         TimeSpan wait = TimeSpan.FromSeconds(10);
         using var deadline = new CancellationTokenSource(wait, Clock);
         using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
@@ -729,10 +730,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         {
             while (!reconnect.IsCancellationRequested)
             {
-                LaunchReconnect observation = await target.ReconnectAsync(launch, reconnect.Token).ConfigureAwait(true);
-                if (observation == LaunchReconnect.Connected) return null;
+                (LaunchReconnect observation, StatusResponse? status) = await target.ReconnectAsync(launch, reconnect.Token).ConfigureAwait(true);
+                if (observation == LaunchReconnect.Connected) return (null, status);
                 if (observation == LaunchReconnect.Mismatch)
-                    return $"A different daemon answered. Expected {instance}. {target.Where}.";
+                    return ($"Expected {instance}. {target.Where}.", null);
                 lastCheck = target.Where;
                 await Task.Delay(TimeSpan.FromMilliseconds(200), reconnect.Token).ConfigureAwait(true);
             }
@@ -742,7 +743,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             // The reconnect window elapsed. The last transport detail is kept below.
         }
 
-        return $"No matching health response for {instance} within {wait.TotalSeconds:0} seconds. Last connection check: {lastCheck ?? target.Where}.";
+        return ($"No verified startup response for {instance} within {wait.TotalSeconds:0} seconds. Last connection check: {lastCheck ?? target.Where}.", null);
     }
 
     /// <summary>Asks the daemon to stop and refreshes.</summary>

@@ -15,7 +15,7 @@ public static class ApiRoutes
     /// <summary>Maps every route onto a service.</summary>
     public static void Map(IEndpointRouteBuilder app, IEstateApi service, Action shutdown) => Map(app, service, shutdown, null);
 
-    internal static void Map(IEndpointRouteBuilder app, IEstateApi service, Action shutdown, Func<RevocationObserver>? observeRevocation, Guid? instanceId = null)
+    internal static void Map(IEndpointRouteBuilder app, IEstateApi service, Action shutdown, Func<RevocationObserver>? observeRevocation)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(service);
@@ -60,13 +60,7 @@ public static class ApiRoutes
         app.MapPost($"{v}/writing-exceptions", (PolicyChangeRequest request) => Outcome(service.WritingExceptionAdd(request)));
         app.MapPost($"{v}/writing-exceptions/{{id}}/remove", (string id, WritingExceptionRemoveRequest request) => Outcome(service.WritingExceptionRemove(id, request)));
         app.MapPost($"{v}/work/{{key}}/placement", (string key, WorkPlaceRequest request) => Outcome(service.WorkPlace(key, request)));
-        app.MapGet($"{v}/health", (HttpContext context) =>
-        {
-            HealthResponse health = service.Health();
-            if (instanceId.HasValue && DaemonHost.IsLocalSocketRequest(context))
-                health = health with { InstanceId = instanceId };
-            return Results.Json(health, ProtocolJson.Options);
-        });
+        app.MapGet($"{v}/health", () => Results.Json(service.Health(), ProtocolJson.Options));
         app.MapGet($"{v}/communication", (string? recipient, string? assignment, string? progress, string? status, string? decision, string? result, string? handoff) =>
             Results.Json(service.Communication(recipient, assignment, new CommunicationValues(progress, status, decision, result, handoff)), ProtocolJson.Options));
         app.MapPost($"{v}/communication", (CommunicationSetRequest request) => Outcome(service.CommunicationSet(request)));

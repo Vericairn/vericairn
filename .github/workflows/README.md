@@ -327,8 +327,11 @@ Runtime test host on each revision with the runner's default thread count and wi
 Keep the xUnit XML reports to compare failed test cases, including theory rows.
 For CI, record the `build-test` test-step durations from the full gate on each revision.
 Use `Test, with a secret service` on Linux, `Test` on macOS, and
-`Test with the hosted Visual C++ toolchain` on Windows. The Windows step sets up
-the compiler and runs the share with each test command in a Windows job object.
+`Test with the hosted Visual C++ toolchain` on Windows. CI and release use
+`test-windows.ps1` in this directory to set up the compiler and invoke each share
+once. The runner places each test command in a Windows job object and returns
+its test result. CI share 5 first checks that containment closes an orphan's
+output promptly and preserves the test host's exit code.
 Compare the longest share on each platform and record any test retries.
 
 Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14

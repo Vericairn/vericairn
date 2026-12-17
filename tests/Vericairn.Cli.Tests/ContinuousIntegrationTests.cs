@@ -661,8 +661,9 @@ public class ContinuousIntegrationTests
         {
             string steps = Block(Read(Path.Combine(workflows, file)), job, 2);
             Assert.Contains("        run: python .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "\n", steps, StringComparison.Ordinal);
-            string windows = Block(steps, "- name: Test with the hosted Visual C++ toolchain", 6);
-            Assert.Contains("        run: ./.github/workflows/test-windows.ps1 --share ${{ matrix.share }}" + options + "\n", windows, StringComparison.Ordinal);
+            string windows = Assert.Single(Steps(steps), step => Scripts(step).Any(script => script.Contains("test-windows.ps1", StringComparison.Ordinal)));
+            Assert.StartsWith("      - name: Test with the hosted Visual C++ toolchain\n", windows, StringComparison.Ordinal);
+            Assert.Contains("        run: ./.github/workflows/test-windows.ps1 --share ${{ matrix.share }}" + options, windows.Split('\n'));
             Assert.Contains("            python3 .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "'\n", steps, StringComparison.Ordinal);
             Assert.Equal(3, steps.Split('\n').Count(line => line.Contains("--share ${{ matrix.share }}", StringComparison.Ordinal)));
             Assert.DoesNotContain("dotnet test --no-build", steps, StringComparison.Ordinal);
@@ -760,8 +761,10 @@ public class ContinuousIntegrationTests
         {
             string probe = Block(steps, "- name: Verify Windows test cleanup", 6);
             Assert.Contains("        if: runner.os == 'Windows' && matrix.share == 5\n", probe, StringComparison.Ordinal);
+            Assert.Contains("        timeout-minutes: 1\n", probe, StringComparison.Ordinal);
+            Assert.Contains("        shell: pwsh\n", probe, StringComparison.Ordinal);
             Assert.Contains("        run: python .github/workflows/run-tests-windows.py --probe\n", probe, StringComparison.Ordinal);
-            Assert.True(steps.IndexOf(probe, StringComparison.Ordinal) < steps.IndexOf(windows, StringComparison.Ordinal));
+            Assert.Contains(probe + windows, steps, StringComparison.Ordinal);
         }
     }
 

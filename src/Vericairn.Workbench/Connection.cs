@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text.Json;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
 using Vericairn.Sdk;
 
 namespace Vericairn.Workbench;
@@ -16,7 +17,7 @@ public enum LaunchReconnect
     Unavailable,
     /// <summary>The launched instance answered and can serve requests.</summary>
     Connected,
-    /// <summary>A response arrived from an instance other than the launch.</summary>
+    /// <summary>The available evidence no longer identifies the launched instance.</summary>
     Mismatch,
 }
 
@@ -45,9 +46,9 @@ public interface IEstateConnection : IDisposable
     Task RefreshAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync("Connect", () => { Refresh(); return true; }, false, cancellationToken);
 
-    /// <summary>Connects only when health confirms the given launch. Other connection types cannot confirm local launches.</summary>
-    Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
-        Task.FromResult(LaunchReconnect.Unavailable);
+    /// <summary>Connects to the given launch and returns the first status read from that instance.</summary>
+    Task<(LaunchReconnect Result, StatusResponse? Status)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+        Task.FromResult<(LaunchReconnect, StatusResponse?)>((LaunchReconnect.Unavailable, null));
 }
 
 /// <summary>The production connection: discovers the daemon's endpoint file and connects to its local socket.</summary>
@@ -88,57 +89,113 @@ public sealed class DaemonConnection : IEstateConnection
     public Task RefreshAsync(CancellationToken cancellationToken = default) => ProbeAsync(null, cancellationToken);
 
     /// <inheritdoc />
-    public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+    public Task<(LaunchReconnect Result, StatusResponse? Status)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
         ProbeAsync(launch, cancellationToken);
 
-    private async Task<LaunchReconnect> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
+    private async Task<(LaunchReconnect, StatusResponse?)> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
     {
         Dispose();
         try
         {
             DaemonEndpoint? endpoint = discover(Root);
-            if (endpoint is not null)
+            if (endpoint is null)
             {
-                Where = $"waiting for health at the {endpoint.Kind} endpoint for process {endpoint.ProcessId}";
-                VericairnClient? probe = connect(endpoint);
-                try
-                {
-                    HealthResponse? health = await probe.HealthAsync(cancellationToken).ConfigureAwait(false);
-                    if (health is null)
-                    {
-                        Where = "the endpoint returned no health observation";
-                        return LaunchReconnect.Unavailable;
-                    }
-
-                    if (launch is { } expected && (health.ProcessId != expected.ProcessId || health.InstanceId != expected.InstanceId))
-                    {
-                        Where = $"Health answered from process {health.ProcessId}, instance {health.InstanceId?.ToString() ?? "unreported"}";
-                        return LaunchReconnect.Mismatch;
-                    }
-
-                    Where = $"{endpoint.Kind} endpoint, process {health.ProcessId}, since {health.StartedAt}";
-                    if (probe.DaemonVersionWarning is { } warning) Where += ". " + warning;
-                    if (health.Api != ApiVersion.Current)
-                    {
-                        Where += $" The daemon serves API {health.Api}; this client requires API {ApiVersion.Current}.";
-                        return LaunchReconnect.Unavailable;
-                    }
-                    client = probe;
-                    probe = null;
-                    return LaunchReconnect.Connected;
-                }
-                finally { probe?.Dispose(); }
+                Where = "no daemon answers for this estate";
+                return (LaunchReconnect.Unavailable, null);
             }
+
+            DaemonEndpoint address = endpoint;
+            if (launch is { } expected)
+            {
+                if (!MatchesLaunch(endpoint, expected))
+                {
+                    Where = $"The published endpoint names process {endpoint.ProcessId}, instance {endpoint.InstanceId?.ToString() ?? "unreported"}";
+                    return (LaunchReconnect.Mismatch, null);
+                }
+
+                if (endpoint.ForLaunch() is not { } launchAddress)
+                {
+                    Where = "The published endpoint has no launch address";
+                    return (LaunchReconnect.Mismatch, null);
+                }
+
+                address = launchAddress;
+            }
+
+            using DaemonLaunchProcess? process = launch.HasValue ? OpenLaunch(launch.Value) : null;
+            if (launch.HasValue && process?.IsAlive != true)
+            {
+                Where = "The launch receipt does not identify a live process";
+                return (LaunchReconnect.Mismatch, null);
+            }
+
+            Where = $"waiting for health at the {endpoint.Kind} endpoint for process {endpoint.ProcessId}";
+            VericairnClient? probe = connect(address);
+            try
+            {
+                HealthResponse? health = await probe.HealthAsync(cancellationToken).ConfigureAwait(false);
+                if (health is null)
+                {
+                    Where = "the endpoint returned no health observation";
+                    return (LaunchReconnect.Unavailable, null);
+                }
+
+                if (launch is { } observed && health.ProcessId != observed.ProcessId)
+                {
+                    Where = $"A different daemon answered health from process {health.ProcessId}";
+                    return (LaunchReconnect.Mismatch, null);
+                }
+
+                Where = $"{endpoint.Kind} endpoint, process {health.ProcessId}, since {health.StartedAt}";
+                if (probe.DaemonVersionWarning is { } warning) Where += ". " + warning;
+                if (health.Api != ApiVersion.Current)
+                {
+                    Where += $" The daemon serves API {health.Api}; this client requires API {ApiVersion.Current}.";
+                    return (LaunchReconnect.Unavailable, null);
+                }
+
+                StatusResponse? status = null;
+                if (launch is { } verified)
+                {
+                    // The launch address keeps transport retries within this instance. Accept no view until the
+                    // first status read finishes and the same launch is still live and published.
+                    status = await probe.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (process?.IsAlive != true || discover(Root)?.ForLaunch() is not { } published
+                        || !MatchesLaunch(published, verified) || published.Kind != address.Kind || published.Address != address.Address)
+                    {
+                        Where = "The launched daemon could not be confirmed after the first status read";
+                        return (LaunchReconnect.Mismatch, null);
+                    }
+
+                    if (status is null)
+                    {
+                        Where = "The launch endpoint returned no estate status";
+                        return (LaunchReconnect.Unavailable, null);
+                    }
+                }
+
+                client = probe;
+                probe = null;
+                return (LaunchReconnect.Connected, status);
+            }
+            finally { probe?.Dispose(); }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException
-            or ClientTimeoutException or JsonException)
+            or ClientTimeoutException or JsonException or System.ComponentModel.Win32Exception)
         {
             Where = exception.Message;
-            return LaunchReconnect.Unavailable;
+            return (LaunchReconnect.Unavailable, null);
         }
+    }
 
-        Where = "no daemon answers for this estate";
-        return LaunchReconnect.Unavailable;
+    private static bool MatchesLaunch(DaemonEndpoint endpoint, DaemonInstance launch) =>
+        endpoint.ProcessId == launch.ProcessId && endpoint.InstanceId == launch.InstanceId;
+
+    private DaemonLaunchProcess? OpenLaunch(DaemonInstance launch)
+    {
+        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.Read(DaemonLaunchReceipt.PathFor(Root, launch.InstanceId));
+        return receipt is not null && receipt.ProcessId == launch.ProcessId && receipt.InstanceId == launch.InstanceId
+            ? DaemonLaunchProcess.Open(receipt) : null;
     }
 
     /// <inheritdoc />

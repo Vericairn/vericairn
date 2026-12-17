@@ -5,18 +5,34 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 
-namespace Vericairn.Cli;
+using Vericairn.Records.Estate;
+
+namespace Vericairn.Records.Processes;
 
 /// <summary>The launcher records its child before waiting for the daemon's own health response.</summary>
 internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, Guid InstanceId)
 {
-    internal static void Publish(string path, Process process, Guid instanceId)
+    private static string DirectoryIn(string runtimeDirectory) => Path.Combine(runtimeDirectory, "daemon-launches");
+
+    internal static string DirectoryFor(string root) =>
+        DirectoryIn(Path.GetDirectoryName(EstateLocations.EndpointFilePath(root))!);
+
+    internal static string PathFor(string root, Guid instanceId) =>
+        PathIn(Path.GetDirectoryName(EstateLocations.EndpointFilePath(root))!, instanceId);
+
+    internal static string PathIn(string runtimeDirectory, Guid instanceId) =>
+        Path.Combine(DirectoryIn(runtimeDirectory), instanceId.ToString("N"));
+
+    internal static void Publish(string path, Process process, Guid instanceId) =>
+        new DaemonLaunchReceipt(process.Id, ReadCreationMarker(process), instanceId).Publish(path);
+
+    internal void Publish(string path)
     {
-        var receipt = new DaemonLaunchReceipt(process.Id, ReadCreationMarker(process), instanceId);
-        string temporary = path + "." + instanceId.ToString("N");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + ".tmp";
         try
         {
-            File.WriteAllText(temporary, FormattableString.Invariant($"{receipt.ProcessId} {receipt.CreationMarker} {receipt.InstanceId:N}"));
+            File.WriteAllText(temporary, FormattableString.Invariant($"{ProcessId} {CreationMarker} {InstanceId:N}"));
             File.Move(temporary, path, overwrite: true);
         }
         finally
@@ -50,13 +66,13 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
             return process.Id == ProcessId && !process.HasExited && ReadCreationMarker(process) == CreationMarker;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException
-            || (exception is InvalidOperationException or Win32Exception) && process.HasExited)
+            or InvalidOperationException or Win32Exception)
         {
             return false;
         }
     }
 
-    private static long ReadCreationMarker(Process process)
+    internal static long ReadCreationMarker(Process process)
     {
         if (!OperatingSystem.IsLinux())
         {
