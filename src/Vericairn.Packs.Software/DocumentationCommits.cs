@@ -57,6 +57,19 @@ internal static partial class DocumentationCommits
         return Utf8.GetString(bytes);
     }
 
+    /// <summary>
+    /// The text whose references are judged, decoded as <see cref="Decode"/> decodes it. Text in a supported encoding holds no NUL
+    /// character: UTF-16 or UTF-32 written without a byte-order mark reads as valid UTF-8 with a NUL between its letters, which
+    /// would hide every ID in it, so such a file is refused as undecodable rather than judged clean.
+    /// </summary>
+    internal static string DecodeText(ReadOnlySpan<byte> bytes)
+    {
+        string text = Decode(bytes);
+        return text.Contains('\0', StringComparison.Ordinal)
+            ? throw new DecoderFallbackException("The file holds a NUL character, so it is not text in a supported encoding.")
+            : text;
+    }
+
     internal static JsonDocument ReadManifest(byte[] bytes) => JsonDocument.Parse(Decode(bytes));
 
     internal static string? BuildPin(JsonElement manifest) => manifest.ValueKind == JsonValueKind.Object
@@ -78,7 +91,7 @@ internal static partial class DocumentationCommits
             var filePins = new List<Occurrence>();
             try
             {
-                string decoded = Decode(bytes);
+                string decoded = DecodeText(bytes);
                 if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                     ScanJson(path, decoded, fileReferences, filePins);
                 else
@@ -205,7 +218,7 @@ internal static partial class DocumentationCommits
 
     internal static List<FindingDto> Unjudgeable(ReferenceScan scan, string code, string prefix, string severity, string? suffix = null) =>
         [.. scan.UnreadableFiles.Select(file => new FindingDto(severity, code, prefix + file,
-            "The file could not be decoded as UTF-8, BOM-marked UTF-16 or UTF-32, or as JSON where required. Its commit references cannot be judged."
+            "The file could not be decoded as text in a supported encoding (UTF-8, or UTF-16 or UTF-32 with a byte-order mark, holding no NUL character) or, for a .json file, parsed as JSON. Its commit references cannot be judged."
             + (suffix is null ? string.Empty : " " + suffix)))];
 
     /// <summary>

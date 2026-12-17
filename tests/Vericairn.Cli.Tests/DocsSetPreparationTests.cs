@@ -833,7 +833,11 @@ public class DocsSetPreparationTests
     [InlineData(false, false)]
     [InlineData(true, true)]
     [InlineData(false, true)]
-    public void AFrozenSetReportsAnUndecodableGuideAtItsAgeBasedSeverity(bool prepare, bool older)
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    public void AFrozenSetReportsAnUndecodableGuideAtItsAgeBasedSeverity(bool prepare, bool older, bool unmarked = false)
     {
         string root = Path.Combine(AppContext.BaseDirectory, "frozen-undecodable-" + Guid.NewGuid().ToString("N"));
         try
@@ -852,7 +856,10 @@ public class DocsSetPreparationTests
                     format = "vericairn.docs/1", version = Version, commit = new string('c', 40), documents,
                 }));
             }
-            File.WriteAllBytes(Path.Combine(set, "guides", "guide.md"), [0xFF, 0xFE, 0x23]); // UTF-16LE BOM and a truncated code unit.
+            // A UTF-16LE BOM and a truncated code unit; or UTF-16LE without a BOM, which reads as UTF-8 with a NUL between letters.
+            File.WriteAllBytes(Path.Combine(set, "guides", "guide.md"), unmarked
+                ? Encoding.Unicode.GetBytes($"# Guide\n\nThis copy still names {MixedCase(new string('d', 40))}.\n")
+                : [0xFF, 0xFE, 0x23]);
             WriteFrozenIndex(set);
             Dictionary<string, byte[]> before = Snapshot(root);
 

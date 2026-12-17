@@ -89,7 +89,7 @@ internal static partial class ReferenceSet
             // From 0.9.7 (FIX-208): the overview's build sentence names the build the references are generated from, or kept at, before
             // anything is written; when the build commit changes, the overview that named the earlier one is refused, never rewritten.
             if ((keepReferences ? RetainedCommit(set.Set) : Commit) is string build && (hadOverview || taken is not null))
-                RefuseContradictedBuild(DocumentationCommits.Decode(hadOverview ? File.ReadAllBytes(readme) : taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
+                RefuseContradictedBuild(DocumentationCommits.DecodeText(hadOverview ? File.ReadAllBytes(readme) : taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
                     build, "assemble");
 
             if (keepReferences) KeptReferences(set, documents);
@@ -329,7 +329,7 @@ internal static partial class ReferenceSet
                         throw new InvalidOperationException($"The set's manifest documents {Str(manifest.RootElement, "version")}, not {set.Version}, the version its directory names.");
                     // From 0.9.7 (FIX-208): the overview never names another build than the manifest records.
                     if (DocumentationCommits.BuildPin(manifest.RootElement) is string build && File.Exists(Path.Combine(set.Set, Overview)))
-                        RefuseContradictedBuild(DocumentationCommits.Decode(ReadBytes(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
+                        RefuseContradictedBuild(DocumentationCommits.DecodeText(ReadBytes(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
                 }
                 List<string> unexpected = Unexpected(set, hashes.Keys);
                 if (unexpected.Count > 0)

@@ -186,6 +186,37 @@ public sealed partial class ReleasePolicyGateTests
         Assert.True(passed.Ok, passed.Message);
     }
 
+    // FIX-208 review round 6: submission reads committed files through the same judgment as the documentation commands.
+    [Theory]
+    [InlineData("spaced-link")]
+    [InlineData("utf-16")]
+    [InlineData("unmarked-utf-16")]
+    public void SubmissionJudgesASpacedLinkAndEncodedGuidesThroughTheSharedJudgment(string input)
+    {
+        using var f = new Fixture();
+        string id = string.Concat("aB", new string('d', 38));
+        const string directory = "docs/releases/1.0.0", guidePath = directory + "/guide.md";
+        byte[] guide = input switch
+        {
+            "spaced-link" => Encoding.UTF8.GetBytes($"# Guide\n\n[Elsewhere]( https://github.com/example/foreign/tree/(old)){id}\n"),
+            "utf-16" => [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes($"# Guide\n\nThis copy names {id}.\n")],
+            _ => Encoding.Unicode.GetBytes($"# Guide\n\nThis copy names {id}.\n"),
+        };
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", Fixture.Commit, trees: path => path == directory ? [new(guidePath, guide)] : [],
+            publications: (_, commits) => new("https://github.com/Example/widget.git",
+                commits.ToDictionary(commit => commit, _ => CommitPublication.Absent, StringComparer.Ordinal)));
+
+        ReleaseResponse check = f.Api.ReleaseCheck(f.Request);
+
+        Assert.False(check.Ok);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
+        Assert.Equal("release.documentation-commit", objection.Code);
+        Assert.Equal(guidePath, objection.Location);
+        Assert.Contains(input == "unmarked-utf-16" ? "could not be decoded" : "Line 3 names a forty-digit id", objection.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(id, objection.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, f.Provider.Calls);
+    }
+
     [Fact]
     public void MissingSigningDeviceAndAuthorityAreReportedWithoutPresenceOrAnIntent()
     {

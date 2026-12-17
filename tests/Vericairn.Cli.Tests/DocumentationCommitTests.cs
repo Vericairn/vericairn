@@ -250,6 +250,34 @@ public sealed class DocumentationCommitTests
     }
 
     [Fact]
+    public void DocsCheckJudgesASpacedLinkAndEncodedGuidesThroughTheSharedJudgment()
+    {
+        string root = CliHarness.TempDirectory("docs-check-shared-judgment");
+        try
+        {
+            History history = History.Create(Path.Combine(root, "repository"));
+            string set = Path.Combine(history.Root, "docs", "releases", "0.7.0");
+            Directory.CreateDirectory(set);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = "0.7.0", commit = history.Pushed, documents = ReadmeOnly }));
+            // FIX-208 review round 6: an ID right after a foreign link written with a space before its destination (CommonMark
+            // example 510), a UTF-16 guide with a byte-order mark, and the same guide without one, which reads as UTF-8 with NULs.
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\n[Elsewhere]( https://github.com/example/other/tree/(old)){MixedCase(history.PreRebase)}\n");
+            File.WriteAllText(Path.Combine(set, "marked.md"), $"# Guide\n\nThis copy names {MixedCase(history.Local)}.\n", new UnicodeEncoding(bigEndian: true, byteOrderMark: true));
+            File.WriteAllBytes(Path.Combine(set, "unmarked.md"), Encoding.Unicode.GetBytes($"# Guide\n\nThis copy names {history.Local}.\n"));
+
+            CliHarness.Outcome refused = CliHarness.Run("--json", "docs", "check", set);
+            Assert.True(refused.Code == 1, refused.Out + refused.Err);
+            JsonElement[] findings = [.. refused.Json.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("Code").GetString() == "docs.commit")];
+            Assert.Equal(3, findings.Length);
+            Assert.All(findings, f => Assert.Equal("error", f.GetProperty("severity").GetString()));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "README.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.PreRebase}, which no remote-tracking branch or tag", StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "marked.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.Local}, which no remote-tracking branch or tag", StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "unmarked.md" && f.GetProperty("Message").GetString()!.Contains("could not be decoded", StringComparison.Ordinal));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    [Fact]
     public void DocsCheckJudgesEveryLinkToThisRepositoryAndLeavesOnlyALinkToAnotherToIt()
     {
         string root = CliHarness.TempDirectory("docs-check-links");
