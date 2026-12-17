@@ -71,6 +71,25 @@ public sealed partial class EstateService
             ? response with { Message = response.Message + " " + recovery.Message } : response;
     }
 
+    // An identical retry finds its stored hold by the retry's own pins, so exact request repair needs no live product, declaration or
+    // provider. Repair runs under the writer lock. The live prerequisites still apply to an actual re-preparation.
+    private RecordEnvelope? StoredPendingEffectRequest(EstateModel model, string product, string? repository, string action,
+        string branch, string head)
+    {
+        RecordEnvelope[] pending = [.. model.OfType("operation")
+            .Where(operation => operation.Supersedes is null && OutwardExposure.IsStop(operation)
+                && EstateModel.BodyString(operation, "action") == action && RunExposure.Child(operation.Body, "target") is var target
+                && RunExposure.Text(target, "product") == product && RunExposure.Text(target, "branch") == branch
+                && RunExposure.Text(target, "head") == head
+                && (repository is null || RunExposure.Text(target, "declaration") == repository)
+                && EffectStopIdentity.Verified(model, operation))
+            .Select(operation => LatestEffectStop(model, operation))
+            .Where(latest => EffectRequestDestination(latest) is not null && !HasEffectRequest(model, latest)
+                && CanRepairEffectRequest(model, DispositionOf(model, latest)))
+            .DistinctBy(latest => latest.Id)];
+        return pending is [RecordEnvelope only] ? only : null;
+    }
+
     // Checked entry points using this policy have no dispatch callback.
     private ChangeResponse HoldCheckedChange<TRequest>(string product, string? repository, string by, string action,
         string branch, string head, string? reconciliation, Func<ChangeConfiguration, string?, TRequest> source, RecordReference? recover,
@@ -95,6 +114,8 @@ public sealed partial class EstateService
                 RequireChangeAuthority(model, by);
                 if (session.Manifest.RecordFormat < 3)
                     return ChangeProblem("Upgrade the estate to record the held intent and its request.");
+                if (recover is null && StoredPendingEffectRequest(model, product, repository, action, branch, head) is { } pending)
+                    return RepairAndDescribeHeldEffect(pending, by);
                 ChangeConfiguration? ordinary = recover is null
                     ? ChangeConfigurationFor(model, product, repository, currentDeclaration: true) : null;
                 IEffectReviewProvider? policy = Providers.EffectHold(action);
