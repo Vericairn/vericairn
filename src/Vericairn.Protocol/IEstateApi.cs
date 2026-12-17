@@ -231,11 +231,12 @@ public partial interface IEstateApi
 
     /// <summary>
     /// A goal's steps routed from the runtime's machine, by the id of any of the goal's revisions: each eligible step with the principal
-    /// its roster reaches, or why none is available, and whether the goal's budget allows it; null when no goal has that id. Read-only.
+    /// its roster reaches, or why none is available, and whether the goal's budget allows it. A step waiting on placed work gives those
+    /// orders under <c>waitingWork</c> in <see cref="NextResponse.Json"/>. Returns null when no goal has that id. Read-only.
     /// </summary>
     NextResponse? GoalNext(string goal);
 
-    /// <summary>Inspect one step or exact run's exposure, paging its complete facts.</summary>
+    /// <summary>Read the routed steps and inspect one step or exact run's exposure, paging its complete facts.</summary>
     NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) => GoalNext(goal);
 
     /// <summary>

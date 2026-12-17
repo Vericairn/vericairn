@@ -341,6 +341,13 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
 
+    /// <summary>Run steps with waiting placed work from the last canonical status observation.</summary>
+    public IReadOnlyList<WaitingStepRow> WaitingSteps { get => waitingSteps; private set { if (Set(ref waitingSteps, value)) Raise(nameof(HasWaitingSteps)); } }
+    private IReadOnlyList<WaitingStepRow> waitingSteps = [];
+
+    /// <summary>True while the last observation reports steps with waiting placed work.</summary>
+    public bool HasWaitingSteps => WaitingSteps.Count > 0;
+
     private IReadOnlyList<string> readingRuns = [];
 
     /// <summary>Current observation's open reading intervals, grouped by installation.</summary>
@@ -655,6 +662,7 @@ public sealed partial class RemoteViewModel : Observable
         SelectedAssignment = Assignments.FirstOrDefault(a => a.Id == assignmentId);
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
+        WaitingSteps = view?.WaitingSteps ?? [];
         ExposureStops = view?.ExposureStops ?? [];
         ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];

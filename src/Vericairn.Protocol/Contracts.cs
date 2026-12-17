@@ -108,7 +108,10 @@ public sealed record HealthResponse(string Api, string Vericairn, string Estate,
 
 /// <summary>The estate's status: human text and canonical JSON. Compact attention derives from records alone; policy and writing sections identify their complete record and repository basis.</summary>
 /// <param name="Text">Rendered status.</param>
-/// <param name="Json">Canonical status document.</param>
+/// <param name="Json">
+/// Canonical status document. From 0.9.7, run entries with outstanding placed work carry <c>waitingSteps</c>. Each entry gives
+/// the step's <c>name</c>, <c>title</c> and the same <c>waitingWork</c> rows as <see cref="NextResponse.Json"/>.
+/// </param>
 /// <param name="HasErrors">Whether errors exist.</param>
 public sealed record StatusResponse(string Text, JsonElement Json, bool HasErrors)
 {
@@ -440,7 +443,12 @@ public sealed record GoalResponse(string Text, JsonElement Json)
 /// so it is not the same on every machine; reading it records and starts nothing.
 /// </summary>
 /// <param name="Text">Human form.</param>
-/// <param name="Json">Machine form, canonical: format vericairn.next/1.</param>
+/// <param name="Json">
+/// Canonical <c>vericairn.next/1</c> document. From 0.9.7, a step in <c>steps</c> can carry <c>waitingWork</c>, an array of
+/// placed work orders that must still be accepted for the step's done predicates to hold. Each entry gives <c>key</c>, <c>title</c>,
+/// <c>state</c>, and the next actor's <c>waitsOn</c> principal id and <c>waitsOnName</c> display name when known. The list is
+/// ordered by work order key and empty when no placed work is outstanding. Clients can also receive steps that omit the field.
+/// </param>
 public sealed record NextResponse(string Text, JsonElement Json);
 
 /// <summary>

@@ -305,7 +305,7 @@ public static partial class NextEligible
             text.Append("    a new run is fenced: ").Append(fence).Append('\n');
         }
 
-        foreach (string line in FlowPosition.RenderText(model, routes.Position).TrimEnd('\n').Split('\n'))
+        foreach (string line in FlowPosition.RenderText(model, routes.Position, commands: true, waitingWork: true).TrimEnd('\n').Split('\n'))
         {
             text.Append("  ").Append(line).Append('\n');
         }
@@ -406,6 +406,7 @@ public static partial class NextEligible
             ["status"] = step.Step.State,
             ["role"] = step.Step.Step.Role,
             ["reasons"] = Strings(step.Step.Reasons),
+            ["waitingWork"] = new JsonArray(step.Step.WaitingWork.Select(work => (JsonNode)work.ToJson()).ToArray()),
             ["review"] = step.Review is null ? null : new JsonObject
             {
                 ["items"] = new JsonArray(step.Review.Items.Select(i => (JsonNode)i).ToArray()),

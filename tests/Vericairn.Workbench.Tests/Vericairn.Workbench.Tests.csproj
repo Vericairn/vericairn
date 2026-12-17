@@ -20,6 +20,7 @@
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
     <Compile Include="../TestSupport/CompanionWriteFixture.cs" Link="TestSupport/CompanionWriteFixture.cs" />
+    <Compile Include="../TestSupport/PlacedWorkSurfaceFixture.cs" Link="TestSupport/PlacedWorkSurfaceFixture.cs" />
     <EmbeddedResource Include="shared-api-values.json" />
     <Compile Include="../Vericairn.Records.Tests/TestEstate.cs" Link="Fixtures/TestEstate.cs" />
     <Compile Include="../Vericairn.Records.Tests/PolicyFixture.cs" Link="Fixtures/PolicyFixture.cs" />

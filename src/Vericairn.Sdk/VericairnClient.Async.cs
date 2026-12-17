@@ -364,7 +364,10 @@ public sealed partial class VericairnClient
     public Task<OverlapResponse> WorkOverlapPreviewAsync(OverlapPreviewRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<OverlapResponse>(nameof(WorkOverlapPreview), async token => (await PostAsync<OverlapPreviewRequest, OverlapResponse>("/v1/overlaps/preview", request, cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(WorkOverlapPreview)), cancellationToken);
 
-    /// <summary>The cancellable GoalNext operation, with a deadline covering the complete response.</summary>
+    /// <summary>
+    /// The cancellable <see cref="GoalNext(string)"/> operation, with a deadline covering the complete response, including any
+    /// step's <c>waitingWork</c> in <see cref="NextResponse.Json"/>.
+    /// </summary>
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>
         RunOperationAsync<NextResponse?>(nameof(GoalNext), async token => (await GetAsync<NextResponse>(GoalPath(goal, "next"), allowNotFound: true, cancellationToken: token).ConfigureAwait(false)), false, OperationTimeout?.Invoke(nameof(GoalNext)), cancellationToken);
 

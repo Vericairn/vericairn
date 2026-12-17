@@ -621,6 +621,11 @@ vericairn goal step <goal> --by <operator> --repository <repository id> --wall-m
 `goal show` adds the run's position, `goal next` routes its ready work and review steps, and `goal step` takes one of them
 per command. `--subject`, `--flow-option` and `--until` without `--flow` are refused.
 
+From 0.9.7 (FIX-222), `goal next` lists the placed work orders that still need acceptance beneath the step that waits for
+them, ordered by work order key. Each line gives the key, title, current state and who acts next. Acceptance of an earlier revision is shown as
+`accepted (earlier revision)` until the current revision is accepted. With `--json`, each flow step has a `waitingWork`
+array, empty when the step has no outstanding placed work.
+
 From 0.9.5 (GOAL-15), add `--check` to `goal propose` to inspect the draft's input exposure and
 reachable step routes, assignment briefs, exposure facts, reviewed hand-offs and verdicts. With
 `--repository <resource>`, the check inspects the registered clone for an agent step. Use

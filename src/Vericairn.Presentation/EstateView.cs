@@ -46,8 +46,21 @@ public sealed record FlowRunRow(string Goal, string Title, string Status, string
     /// <summary>From 0.9.4 (PROC-19), each step's decision: who decided what and why, or that it waits on its decider; none when no step has one.</summary>
     public IReadOnlyList<DecisionRow> Decisions { get; init; } = [];
 
+    /// <summary>The run's steps with placed work the runtime reports they wait on.</summary>
+    public IReadOnlyList<WaitingStepRow> WaitingSteps { get; init; } = [];
+
     /// <summary>The run and its position, in words.</summary>
     public string Heading => $"{Title}: {StateLanguage.Label("goal", Status)}; {Flow}, {Done.ToString(System.Globalization.CultureInfo.InvariantCulture)} of {Steps.ToString(System.Globalization.CultureInfo.InvariantCulture)} steps done; next: {(Next.Count == 0 ? "none" : string.Join(", ", Next))}{(AsOf is null ? string.Empty : $"; as of {AsOf}, the newest record")}";
+}
+
+/// <summary>A run step and its waiting work, as shown from canonical status.</summary>
+public sealed record WaitingStepRow(string GoalTitle, string Name, string Title, IReadOnlyList<WaitingWorkRow> WaitingWork)
+{
+    /// <summary>The goal and the step that waits.</summary>
+    public string Heading => $"{GoalTitle} — {Name}: {Title}";
+
+    /// <summary>One line for each placed work order the step waits on.</summary>
+    public string Detail => string.Join("\n", WaitingWork.Select(order => order.Heading));
 }
 
 /// <summary>
@@ -252,6 +265,9 @@ public sealed class EstateView
     /// <summary>From 0.9.4 (PROC-19), every run's decisions, run by run: who decided what and why, or that a step waits on its decider.</summary>
     public IReadOnlyList<DecisionRow> Decisions => Runs.SelectMany(r => r.Decisions).ToList();
 
+    /// <summary>The steps with waiting placed work across all runs in canonical status.</summary>
+    public IReadOnlyList<WaitingStepRow> WaitingSteps => Runs.SelectMany(r => r.WaitingSteps).ToList();
+
     /// <summary>
     /// When the stops were derived, in words: canonical status gives them as of the estate's newest record and leaves a reserved step's
     /// command to a live read; empty without runs.
@@ -312,12 +328,14 @@ public sealed class EstateView
         {
             JsonElement goal = e.TryGetProperty("goal", out JsonElement g) ? g : default;
             JsonElement pin = e.TryGetProperty("pin", out JsonElement p) ? p : default;
+            string goalTitle = Str(goal, "title") ?? "?";
             List<string> next = e.TryGetProperty("next", out JsonElement n) && n.ValueKind == JsonValueKind.Array ? n.EnumerateArray().Select(x => x.GetString() ?? "?").ToList() : [];
-            return new FlowRunRow(Str(goal, "id") ?? "?", Str(goal, "title") ?? "?", Str(goal, "status") ?? "?", pin.ValueKind == JsonValueKind.Object ? $"flow {Str(pin, "id")} {Str(pin, "version")}" : "no flow",
+            return new FlowRunRow(Str(goal, "id") ?? "?", goalTitle, Str(goal, "status") ?? "?", pin.ValueKind == JsonValueKind.Object ? $"flow {Str(pin, "id")} {Str(pin, "version")}" : "no flow",
                 Int(e, "done"), Int(e, "steps"), next, StopRow.From(e.TryGetProperty("stops", out JsonElement stops) ? stops : default), Str(e, "asOf"))
             {
                 Due = DueRow.From(e.TryGetProperty("due", out JsonElement due) ? due : default),
                 Decisions = DecisionRow.From(e.TryGetProperty("decisions", out JsonElement decisions) ? decisions : default),
+                WaitingSteps = Rows(e, "waitingSteps", step => new WaitingStepRow(goalTitle, Str(step, "name") ?? "?", Str(step, "title") ?? "?", WaitingWorkRow.From(step))),
             };
         });
         view.ExposureStops = ExposureStopView.From(document);

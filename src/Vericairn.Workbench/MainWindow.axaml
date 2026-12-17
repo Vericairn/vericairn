@@ -745,6 +745,13 @@
                             <TextBlock Text="{Binding Heading}" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Text="{Binding Detail}" FontSize="11" Opacity="0.8" TextWrapping="Wrap" />
                             <SelectableTextBlock MinHeight="24" Text="{Binding Settled}" IsVisible="{Binding Settled, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" FontSize="11" TextWrapping="Wrap" AutomationProperties.Name="What settled this step" />
+                            <ItemsControl ItemsSource="{Binding WaitingWork}" Margin="12,0,0,0" AutomationProperties.Name="Waiting placed work">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="pres:WaitingWorkRow">
+                                  <TextBlock Text="{Binding Heading}" FontSize="11" TextWrapping="Wrap" />
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                           </StackPanel>
                         </DataTemplate>
                       </ListBox.ItemTemplate>

@@ -487,7 +487,7 @@ public static class FlowStops
         }
     }
 
-    /// <summary>The runs status shows, as canonical JSON's runs array: each run's goal, flow, position and stops.</summary>
+    /// <summary>The runs status shows, as canonical JSON's runs array: each run's goal, flow, position, stops and waiting work.</summary>
     public static JsonArray RunsJson(EstateModel model, IReadOnlyList<FlowPosition.Position> runs)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -528,6 +528,16 @@ public static class FlowStops
                     JsonObject decision = FlowPosition.DecisionJson(model, s.Decision!);
                     decision.Insert(0, "name", s.Name);
                     return (JsonNode)decision;
+                }).ToArray());
+            }
+
+            if (run.Steps.Where(s => s.WaitingWork.Count > 0).ToList() is { Count: > 0 } waiting)
+            {
+                shown["waitingSteps"] = new JsonArray(waiting.Select(s => (JsonNode)new JsonObject
+                {
+                    ["name"] = s.Name,
+                    ["title"] = s.Step.Title,
+                    ["waitingWork"] = new JsonArray(s.WaitingWork.Select(order => (JsonNode)order.ToJson()).ToArray()),
                 }).ToArray());
             }
 
