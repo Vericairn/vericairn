@@ -249,7 +249,7 @@ public sealed partial class EstateService
 
         if (ReplacementWasInterrupted(state))
         {
-            if (!SignatureChecks.IsAuthentic(model, state.Current)) return (null, null);
+            if (!VerifiedEffectProvenance(model, state, current: true)) return (null, null);
             if (!CanRecoverEffect(model, by, prospective: true)) return (null, EffectRecoverySigner);
             EffectReviewRecovery? preparation = ReviewProviderFor(state.Stop)?.CheckRepreparation(this, model, state.Stop);
             return preparation is { Problem: null }
@@ -261,7 +261,7 @@ public sealed partial class EstateService
         bool readdresses = request is not null && CanReaddressEffectRequest(model, request, by);
         if (!readdresses && OperatorRequestType.StopRequestRoots(model, state.Stop).Any()) return (null, null);
         if (RequiresSignedEffectRequestRecovery(state.Stop, by, request is not null, readdresses)
-            && (addressed != by || !SignatureChecks.IsAuthentic(model, state.Stop)))
+            && (addressed != by || !VerifiedEffectProvenance(model, state)))
             return (null, null);
         return CanRecoverEffect(model, by, prospective: true) ? (command, null) : (null, EffectRecoverySigner);
     }

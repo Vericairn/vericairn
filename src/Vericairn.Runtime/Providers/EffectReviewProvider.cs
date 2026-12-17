@@ -229,7 +229,9 @@ public sealed record EffectReviewPreparation(JsonObject? Pins, string? Problem =
 /// <summary>Supplies a Domain Pack effect's admission policy, exact review pins, rendering and operator routes by its recorded action.</summary>
 /// <remarks>A required initial hold precedes adapter calls. A render-only declaration bars dispatch. An eligible exit consumes verified
 /// current approval for its exact request, operation, provider and receiver. The lock serializes approval use, cancellation, and replacement.
-/// An eligible successor can recover the exact request while the former audience retains its request and closures.</remarks>
+/// An eligible successor can recover the exact request while the former audience retains its request and closures. A signed hold's
+/// recovery verifies its signature. A counted unsigned hold in a signatures-optional estate stays unsigned: the successor's signed
+/// record pins it exactly, and the runtime must hold independent never-dispatched evidence for that exact record.</remarks>
 public interface IEffectReviewProvider
 {
     /// <summary>The exact operation action this provider handles.</summary>

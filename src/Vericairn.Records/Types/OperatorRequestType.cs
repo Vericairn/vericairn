@@ -177,7 +177,13 @@ public sealed class OperatorRequestType : IRecordType
         && destination.GetString() == EstateModel.BodyString(request, "destination")
         && GoalRules.Before(operation, request)
         && model.HasRoleAt(request.By, Roles.Operator, request) && GoalRules.IsPerson(model, request.By)
-        && SignatureChecks.IsAuthentic(model, operation) && SignatureChecks.IsAuthentic(model, request);
+        && RecoverableProvenance(model, operation) && SignatureChecks.IsAuthentic(model, request);
+
+    // A recovering operator's signed request pins the exact held record. A signed hold must verify. A counted unsigned hold in a
+    // signatures-optional estate keeps its unsigned provenance; the runtime that writes the recovery separately requires its own
+    // evidence that this exact record was never dispatched.
+    private static bool RecoverableProvenance(EstateModel model, RecordEnvelope operation) =>
+        SignatureChecks.IsAuthentic(model, operation) || operation.Signatures.Count == 0 && model.Counts(operation);
 
     // The exact subject identifies the stop independently of the request's author or addressed operator.
     internal static IEnumerable<RecordEnvelope> StopRequestRoots(EstateModel model, RecordEnvelope operation) =>

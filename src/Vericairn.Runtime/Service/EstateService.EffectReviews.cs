@@ -115,7 +115,7 @@ public sealed partial class EstateService
         RecordEnvelope? former = VerifiedCurrentEffectRequest(model, state.Stop);
         bool readdresses = former is not null && CanReaddressEffectRequest(model, former, by);
         if (RequiresSignedEffectRequestRecovery(state.Stop, by, hasRequest, readdresses)
-            && (!SignatureChecks.IsAuthentic(model, state.Stop) || OutwardRequestOperator(model) != by || !CanRecoverEffect(model, by)))
+            && (!VerifiedEffectProvenance(model, state) || OutwardRequestOperator(model) != by || !CanRecoverEffect(model, by)))
             return new("refused", EffectRecoverySigner, []);
         return CompleteHeldEffectRequest(model, state.Stop, recoveredBy: state.Stop.By == by && !readdresses ? null : by,
             former: readdresses ? former : null);
@@ -123,6 +123,18 @@ public sealed partial class EstateService
 
     private static bool RequiresSignedEffectRequestRecovery(RecordEnvelope stop, string by, bool hasRequest, bool readdresses) =>
         readdresses || stop.By != by && !hasRequest;
+
+    // A successor's signed recovery rests on the held record's own provenance. A signed hold carries its author's signature. A counted
+    // unsigned hold in a signatures-optional estate stays unsigned: the successor's signed record pins it exactly, and the runtime's
+    // independent evidence for that exact record (its fenced journal entry or the route's authoritative reader) must establish that
+    // it was never dispatched. A copied or imported unsigned record without that evidence cannot be recovered by anyone else.
+    private static bool VerifiedEffectProvenance(EstateModel model, EffectDisposition state, bool current = false)
+    {
+        RecordEnvelope record = current ? state.Current : state.Stop;
+        return SignatureChecks.IsAuthentic(model, record)
+            || record.Signatures.Count == 0 && model.Counts(record) && model.Counts(state.Stop)
+                && state.Evidence == EffectAttemptState.NeverDispatched;
+    }
 
     private static bool CanReaddressEffectRequest(EstateModel model, RecordEnvelope former, string by) =>
         OutwardRequestOperator(model) == by && OperatorRequestType.FormerEffectAudience(model, former, by);
@@ -319,7 +331,7 @@ public sealed partial class EstateService
         disposition.State is EffectState.PreparationInterrupted or EffectState.ReplacementInterrupted;
 
     private bool CanRecoverInterruptedEffect(EstateModel model, string by, EffectDisposition disposition) =>
-        ReplacementWasInterrupted(disposition) && SignatureChecks.IsAuthentic(model, disposition.Current)
+        ReplacementWasInterrupted(disposition) && VerifiedEffectProvenance(model, disposition, current: true)
         && CanRecoverEffect(model, by);
 
     private const string EffectRecoverySigner = "Recover the exact held effect from a current human operator's admitted signing session.";
