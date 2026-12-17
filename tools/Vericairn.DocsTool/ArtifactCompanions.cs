@@ -11,6 +11,7 @@ using System.Text.RegularExpressions;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Types;
 
 namespace Vericairn.DocsTool;
 
