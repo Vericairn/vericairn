@@ -13,7 +13,7 @@ namespace Vericairn.Cli.Tests;
 
 /// <summary>
 /// FIX-202 (0.9.7): operator act accepts a work-order key for its close item, operator act --ready and operator close list held items
-/// apart with what holds each, and every refusal prints the exact command that would work. Each printed command is run here and works.
+/// apart with what holds each, and every refusal prints the exact command that would work. The fixture API prepares refusals and the printed corrections run through the native CLI.
 /// </summary>
 [Collection("cli")]
 public sealed class OperatorCommandLineTests
@@ -45,7 +45,7 @@ public sealed class OperatorCommandLineTests
         RecordEnvelope request = OperatorActTests.Request(f, "action");
         string listing = Save(f);
         string op = f.Estate.OperatorId;
-        string act = $"{Prefix(f)} operator act --ready --by {op} --from {OperatorCommandLines.Quote(listing)}";
+        string act = $"{Prefix(f)} operator act --ready --by {op} --from {Quote(listing)}";
         (string[] Arguments, int Code, string Message, string Run, string? Alternative, int Accepted) Case() => form switch
         {
             "no-ready" => (["--select", "STEP-1", "--by", op, "--from", listing], 2, "operator act needs --ready", act + " --select close:STEP-1", null, 1),
@@ -67,7 +67,7 @@ public sealed class OperatorCommandLineTests
             "skip-without-all-no-operator" => (["--ready", "--select", "STEP-1", "--skip", "request:" + request.Id, "--from", listing], 2, "--skip leaves items waiting from --all",
                 act + " --select close:STEP-1", act + " --all --skip request:" + request.Id, 1),
             _ => (["--ready", "--dismiss", "request:" + request.Id, "--from", listing], 2, "Dismiss a request as --dismiss <item id>=<your reason>.",
-                act + $" --dismiss 'request:{request.Id}=<your reason>'", null, 0),
+                act + " --dismiss " + Quote($"request:{request.Id}=<your reason>"), null, 0),
         };
         var (arguments, code, message, run, alternative, accepted) = Case();
         int before = f.Estate.Load().Records.Count;
@@ -102,7 +102,7 @@ public sealed class OperatorCommandLineTests
             summary = "Inspected the exact milestone.", findings = Array.Empty<string>() }), milestone.Order.Reference);
         string listing = Save(f);
         string op = f.Estate.OperatorId, item = "milestone-acceptance:" + milestone.Order.Id;
-        string act = $"{Prefix(f)} operator act --ready --by {op} --from {OperatorCommandLines.Quote(listing)}";
+        string act = $"{Prefix(f)} operator act --ready --by {op} --from {Quote(listing)}";
 
         CliHarness.Outcome refused = Act(f, "--ready", "--select", "MS-1", "--by", op, "--from", listing);
 
@@ -154,8 +154,8 @@ public sealed class OperatorCommandLineTests
 
         // The listing's commands run in the estate's folder, which the harness names with --estate. The reviewer's body, and the acceptance's
         // statement it would read from standard input, come from a file here.
-        CliHarness.Outcome ran = Execute(f, command.Replace("<review.json>", OperatorCommandLines.Quote(body), StringComparison.Ordinal).Replace("<reviewer-id>", OperatorCommandLines.Quote(reviewer), StringComparison.Ordinal)
-            .Replace(" --body -", " --body " + OperatorCommandLines.Quote(body), StringComparison.Ordinal), estate: true);
+        CliHarness.Outcome ran = Execute(f, command.Replace("<review.json>", Quote(body), StringComparison.Ordinal).Replace("<reviewer-id>", Quote(reviewer), StringComparison.Ordinal)
+            .Replace(" --body -", " --body " + Quote(body), StringComparison.Ordinal), estate: true);
 
         Assert.True(ran.Code == 0, ran.Out + ran.Err);
         JsonElement after = Act(f, "--ready", "--by", op, "--json").Json;
@@ -343,51 +343,44 @@ public sealed class OperatorCommandLineTests
     [InlineData("/Volumes/External HD/it's $x/list ing.json", "'/Volumes/External HD/it'\\''s $x/list ing.json'")]
     public void QuotePosixWritesAWordAPosixShellReadsBackExactly(string word, string quoted)
     {
-        Assert.Equal(quoted, OperatorCommandLines.QuotePosix(word));
+        Assert.Equal(quoted, OperatorShellCommand.Quote(word, windows: false, out _));
         // The word as /bin/sh itself reads it back, where there is one; the merge queue's Windows run checks only the string.
-        if (!OperatingSystem.IsWindows()) Assert.Equal(new[] { word }, ShellWords(quoted, powerShell: false));
+        if (!OperatingSystem.IsWindows()) Assert.Equal(new[] { word }, PosixWords(quoted));
     }
 
     [Theory]
     [InlineData("plain", "plain")]
-    [InlineData(@"C:\Users\runneradmin\AppData\Local\Temp\vericairn-test-1\review-2.json", @"C:\Users\runneradmin\AppData\Local\Temp\vericairn-test-1\review-2.json")]
-    [InlineData(@"C:\Program Files\Vericairn\it's here\list ing.json", @"'C:\Program Files\Vericairn\it''s here\list ing.json'")]
-    [InlineData(@"C:\Users\RUNNER~1\AppData\Local\Temp\x.json", @"'C:\Users\RUNNER~1\AppData\Local\Temp\x.json'")]
-    [InlineData("cost $HOME `id` \\ \"q\"", "'cost $HOME `id` \\ \"q\"'")]
-    [InlineData("typographic \u2019quote", "'typographic \u2019\u2019quote'")]
-    [InlineData("a,b", "'a,b'")]
-    [InlineData("@splat", "'@splat'")]
-    [InlineData("1e5", "'1e5'")]
-    [InlineData("10MB", "'10MB'")]
-    [InlineData("0x1F", "'0x1F'")]
-    [InlineData("01M9JGPJCFRXMAF7CVK3BPGZ3S", "01M9JGPJCFRXMAF7CVK3BPGZ3S")]
+    [InlineData(@"C:\plain\review.json", @"C:\plain\review.json")]
+    [InlineData(@"C:\Program Files\it's here\list ing.json", "\"C:\\Program Files\\it's here\\list ing.json\"")]
+    [InlineData("a,b", "\"a,b\"")]
+    [InlineData("1e5", "\"1e5\"")]
+    [InlineData("10MB", "\"10MB\"")]
+    [InlineData("0x1F", "\"0x1F\"")]
+    [InlineData("0b1010", "\"0b1010\"")]
     [InlineData("close:STEP-1", "close:STEP-1")]
-    [InlineData("request:01X=<your reason>", "'request:01X=<your reason>'")]
-    public void QuotePowerShellWritesAWordPowerShellReadsBackExactly(string word, string quoted)
+    public void WindowsRendererUsesPortableLiteralWords(string word, string quoted)
     {
-        // From the merge queue's Windows run: on Windows the printed commands are quoted for PowerShell, the shell the install guide
-        // names there, so a path keeps its backslashes. The string is checked on every platform; PowerShell's own reading of it is checked
-        // where PowerShell is installed, which is always on Windows: the Windows behavior is proven by the Windows CI run.
-        Assert.Equal(quoted, OperatorCommandLines.QuotePowerShell(word));
-        if (ShellWords(quoted, powerShell: true) is string[] read) Assert.Equal(new[] { word }, read);
+        Assert.Equal(quoted, OperatorShellCommand.Quote(word, windows: true, out bool encoded));
+        Assert.False(encoded);
     }
 
-    [Fact]
-    public void QuoteUsesTheShellOfThePlatform()
+    [Theory]
+    [InlineData("a\u202Eb", false)]
+    [InlineData("a\u202Eb", true)]
+    [InlineData("bell\u0007", false)]
+    [InlineData("bell\u0007", true)]
+    [InlineData(@"C:\spaced estate\\\", true)]
+    [InlineData("request:01X=No \"pending work\"\\", true)]
+    [InlineData("utf8:a literal name", false)]
+    [InlineData("@a literal name", true)]
+    public void UnsafeArgumentWordsUseExplicitLosslessEncoding(string word, bool windows)
     {
-        string word = @"C:\a b\c's.json";
-        Assert.Equal(OperatingSystem.IsWindows() ? OperatorCommandLines.QuotePowerShell(word) : OperatorCommandLines.QuotePosix(word), OperatorCommandLines.Quote(word));
-    }
-
-    [Fact]
-    public void QuoteShowsAFormatCharacterEscapedRatherThanPrintingIt()
-    {
-        // A right-to-left override would reorder what the operator reads; it is shown, not printed, in either shell's quoting.
-        foreach (Func<string, string> quote in new Func<string, string>[] { OperatorCommandLines.QuotePosix, OperatorCommandLines.QuotePowerShell })
-        {
-            Assert.Equal("'a\\u{202E}b'", quote("a\u202Eb"));
-            Assert.Equal("'bell\\u{0007}'", quote("bell\u0007"));
-        }
+        string argument = OperatorShellCommand.Quote(word, windows, out bool encoded);
+        Assert.True(encoded);
+        Assert.StartsWith("utf8:", argument, StringComparison.Ordinal);
+        Assert.Equal(word, Encoding.UTF8.GetString(Convert.FromBase64String(argument["utf8:".Length..])));
+        Assert.Equal(word, OperatorShellCommand.Decode(argument, encoded));
+        Assert.Equal(argument, OperatorShellCommand.Decode(argument, encoded: false));
     }
 
     [Fact]
@@ -423,7 +416,7 @@ public sealed class OperatorCommandLineTests
         Assert.DoesNotContain("--select", changed.Err, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
         // A plain --from with no choice still offers the first ready item as an example.
-        Assert.Contains(" or: " + list + " --from " + OperatorCommandLines.Quote(listing) + " --select close:STEP-1", Act(f, "--ready", "--by", op, "--from", listing).Err, StringComparison.Ordinal);
+        Assert.Contains(" or: " + list + " --from " + Quote(listing) + " --select close:STEP-1", Act(f, "--ready", "--by", op, "--from", listing).Err, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -496,7 +489,7 @@ public sealed class OperatorCommandLineTests
         Assert.Contains($"  Why: Every current review of this exact result must pass, and review {held.Review.Id} by {held.Review.By} has outcome findings.\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  Clears: A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by {held.Review.By} --subject result:{held.Result.Id}:{held.Result.ComputedHash} --supersedes {held.Review.Id} --expected {held.Review.ComputedHash} --body <review.json>\n"
             + "          A corrected result that supersedes this one clears it too, once every current review of it passes.\n", human.Out, StringComparison.Ordinal);
-        Assert.Contains($"Sign from this listing: {Prefix(f)} operator act --ready --by {op} --json > listing.json\n", human.Out, StringComparison.Ordinal);
+        Assert.Contains($"Sign from this listing: {Prefix(f)} operator act --ready --by {op} --json --out listing.json\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  then: {Prefix(f)} operator act --ready --by {op} --from listing.json --select close:STEP-1\n", human.Out, StringComparison.Ordinal);
         Assert.Contains($"  or, confirming in a terminal: {Prefix(f)} operator act --ready --by {op} --select close:STEP-1\n", human.Out, StringComparison.Ordinal);
         CliHarness.Outcome json = Act(f, "--ready", "--json");
@@ -519,14 +512,14 @@ public sealed class OperatorCommandLineTests
         CliHarness.Outcome refused = Act(f, "--ready", "--select", "STEP-1", "--by", op, "--from", listing);
 
         Assert.Equal(1, refused.Code);
-        string save = $"{Prefix(f)} operator act --ready --by {op} --json";
-        string then = $"{Prefix(f)} operator act --ready --by {op} --from {OperatorCommandLines.Quote(listing)} --select close:STEP-1";
-        Assert.Contains($"\nRun: {save} > {OperatorCommandLines.Quote(listing)}\nthen: {then}", refused.Err, StringComparison.Ordinal);
+        string save = $"{Prefix(f)} operator act --ready --by {op} --json --out {Quote(listing)}";
+        string then = $"{Prefix(f)} operator act --ready --by {op} --from {Quote(listing)} --select close:STEP-1";
+        Assert.Contains($"\nRun: {save}\nthen: {then}", refused.Err, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
         // Both commands, in order, carry out the act on the listing read again.
         CliHarness.Outcome read = Execute(f, save);
         Assert.Equal(0, read.Code);
-        File.WriteAllText(listing, read.Out);
+        Assert.Empty(read.Out);
         Assert.Equal(0, Execute(f, then).Code);
         Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
     }
@@ -577,7 +570,9 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
     }
 
-    private static string Prefix(OperatorCloseFixture f) => "vericairn --estate " + OperatorCommandLines.Quote(f.Estate.Root);
+    private static string Prefix(OperatorCloseFixture f) => "vericairn --estate " + Quote(f.Estate.Root);
+
+    private static string Quote(string value) => OperatorShellCommand.Quote(value, OperatingSystem.IsWindows(), out _);
 
     // The command after the first "Run: ".
     private static string FirstRun(string error)
@@ -586,49 +581,30 @@ public sealed class OperatorCommandLineTests
         return line["Run: ".Length..];
     }
 
-    // Runs a printed command line as the operator's shell reads it: its words are what PowerShell (on Windows) or /bin/sh (elsewhere)
-    // hands a program, never a tokenizer of the test's own; with estate, in the estate's folder, which it names.
     private static CliHarness.Outcome Execute(OperatorCloseFixture f, string command, bool estate = false)
     {
         Assert.StartsWith("vericairn ", command, StringComparison.Ordinal);
-        string[] words = Assert.IsType<string[]>(ShellWords(command["vericairn ".Length..], OperatingSystem.IsWindows()));
-        return CliHarness.RunWithApi(f.Api, null, estate ? ["--estate", f.Estate.Root, .. words] : words);
+        if (estate) command = Prefix(f) + " " + command["vericairn ".Length..];
+        return OperatorNativeCommandLineTests.RunPrinted(command).GetAwaiter().GetResult();
     }
 
-    // The words a shell reads from a command line's arguments, as it hands them to a program: PowerShell, through a script block that
-    // writes each argument it receives, or /bin/sh, through printf. Null where that shell is not installed.
-    private static string[]? ShellWords(string arguments, bool powerShell)
+    private static string[] PosixWords(string arguments)
     {
-        ProcessStartInfo start;
-        if (powerShell)
+        var start = new ProcessStartInfo("/bin/sh")
         {
-            string? shell = OperatingSystem.IsWindows() ? "powershell.exe" : OnPath("pwsh");
-            if (shell is null) return null;
-            string script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & { foreach ($word in $args) { [Console]::Out.Write($word); [Console]::Out.Write([char]0) } } " + arguments;
-            start = new ProcessStartInfo(shell) { ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) } };
-        }
-        else
-        {
-            if (!File.Exists("/bin/sh")) return null;
-            start = new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "printf '%s\\0' " + arguments } };
-        }
-
-        start.UseShellExecute = false;
-        start.RedirectStandardOutput = true;
-        start.RedirectStandardError = true;
-        start.StandardOutputEncoding = Encoding.UTF8;
+            ArgumentList = { "-c", "printf '%s\\0' " + arguments },
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+        start.Environment.Clear();
+        start.Environment["VERICAIRN_OPERATOR_SHELL_TEST"] = "fixture";
         using Process process = Process.Start(start)!;
-        Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
         string output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
-        Assert.True(process.ExitCode == 0, error.GetAwaiter().GetResult());
-        string[] words = output.Split('\0');
-        return words[..^1];
+        Assert.Equal(0, process.ExitCode);
+        return output.Split('\0')[..^1];
     }
-
-    // A program on the search path, or null.
-    private static string? OnPath(string name) => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator)
-        .Where(d => d.Length > 0).Select(d => Path.Combine(d, name)).FirstOrDefault(File.Exists);
 
     // A step whose completed result no one has reviewed yet.
     private static void Unreviewed(OperatorCloseFixture f, string key)

@@ -27,15 +27,19 @@ internal sealed class OperatorActCommand : Command
         var stake = new Option<string>("--stake") { Description = "Each answer's decision stake: low, medium, high or critical.", DefaultValueFactory = _ => "low" };
         stake.AcceptOnlyFromAmong("low", "medium", "high", "critical");
         var from = new Option<string?>("--from") { Description = "The saved operator act --ready --json listing you read, or '-' for standard input; the act signs only its exact pins. Required to act unless you confirm in a terminal." };
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from }) Options.Add(option);
+        var output = OperatorShellCommand.OutputOption();
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, output }) Options.Add(option);
+        var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss);
         SetAction(parse =>
         {
+            bool encoded = parse.GetValue(encoding);
+            string? Decode(string? value) => OperatorShellCommand.Decode(value, encoded);
             bool every = parse.GetValue(all);
             // From 0.9.7 (FIX-202): names are kept as typed and taken against the listing: an item's id, in any case; a work-order key, for
             // the one item about that work order; close:<key>, for its close item.
-            string[] selected = parse.GetValue(select) ?? [];
-            string[] skipped = parse.GetValue(skip) ?? [];
-            string?[] dismissedRaw = parse.GetValue(dismiss) ?? [];
+            string[] selected = [.. (parse.GetValue(select) ?? []).Select(value => Decode(value)!)];
+            string[] skipped = [.. (parse.GetValue(skip) ?? []).Select(value => Decode(value)!)];
+            string?[] dismissedRaw = [.. (parse.GetValue(dismiss) ?? []).Select(Decode)];
             var dismissed = new Dictionary<string, string>(StringComparer.Ordinal);
             var dismissals = new List<KeyValuePair<string, string>>();
             bool malformed = false, twice = false;
@@ -53,13 +57,16 @@ internal sealed class OperatorActCommand : Command
             }
 
             bool acting = every || selected.Length > 0 || dismissedRaw.Length > 0;
-            string? actor = string.IsNullOrWhiteSpace(parse.GetValue(by)) ? null : parse.GetValue(by);
-            string? saved = parse.GetValue(from);
+            string? actor = Decode(parse.GetValue(by));
+            if (string.IsNullOrWhiteSpace(actor)) actor = null;
+            string? saved = Decode(parse.GetValue(from));
+            string? destination = Decode(parse.GetValue(output));
             bool terminal = !Console.IsInputRedirected;
-            bool json = parse.GetValue(context.JsonOption);
-            string estate = parse.GetValue(context.EstateOption)!;
+            bool json = parse.GetValue(context.JsonOption) || destination is not null;
+            string estate = Decode(parse.GetValue(context.EstateOption))!;
             // The command as asked, which each refusal corrects into the commands that would work (FIX-202).
-            var asked = new OperatorActLine(OperatorCommandLines.Prefix(parse, context), actor, every, selected, skipped, dismissals,
+            var asked = new OperatorActLine(parse.GetResult(context.EstateOption) is { Implicit: false } ? estate : null,
+                actor, every, selected, skipped, dismissals,
                 parse.GetResult(stake) is { Implicit: false } ? parse.GetValue(stake) : null, saved, json);
             string[] named = [.. selected, .. skipped, .. dismissed.Keys];
             // From the review of OPS-24: an act binds to a listing the operator read, a saved one (--from) or the one shown here and confirmed
@@ -67,6 +74,7 @@ internal sealed class OperatorActCommand : Command
             bool confirm = acting && saved is null;
             string? refusal = !parse.GetValue(ready) ? "operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them."
                 : malformed ? "Dismiss a request as --dismiss <item id>=<your reason>."
+                : destination is not null && acting ? "Use --out to save a listing before choosing items."
                 : twice ? "Dismiss each item once."
                 : every && selected.Length > 0 ? "Use either --select or --all."
                 : skipped.Length > 0 && !every ? "--skip leaves items waiting from --all; without --all, an unselected item waits."
@@ -97,6 +105,7 @@ internal sealed class OperatorActCommand : Command
                 {
                     if (!acting)
                     {
+                        if (destination is not null && listing.Ok) return OperatorShellCommand.SaveListing(context, destination, listing);
                         if (json) WriteJson(listing);
                         else
                         {
@@ -106,7 +115,7 @@ internal sealed class OperatorActCommand : Command
                             if (listing.Ok && listing.Items is { Count: > 0 } && listing.By is not null)
                             {
                                 OperatorActLine example = asked with { By = listing.By, Select = [listing.Items[0].Id], From = null, Json = false };
-                                context.Output.WriteLine("Sign from this listing: " + example.Listing + " > listing.json");
+                                context.Output.WriteLine("Sign from this listing: " + example.SaveListing("listing.json"));
                                 context.Output.WriteLine("  then: " + (example with { From = "listing.json" }));
                                 context.Output.WriteLine("  or, confirming in a terminal: " + example);
                             }

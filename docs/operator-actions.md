@@ -283,10 +283,10 @@ work order accepts no result. No record changes and nothing is signed again: wor
 leaves the listing. From 0.9.4 status also reads only acceptances that stand: one superseded by
 another, which may name another subject, no longer makes a work order read accepted.
 
-To preserve a listing while inspecting it, save its JSON and supply it with the selection:
+From 0.9.7 (FIX-202), save a JSON listing in UTF-8 with `--out`, inspect it, and supply it with the selection:
 
 ```sh
-vericairn operator close --json > closing.json
+vericairn operator close --json --out closing.json
 vericairn operator close --from closing.json --select STEP-1 --by <operator-id>
 vericairn operator close --from closing.json --all --by <operator-id>
 ```
@@ -377,9 +377,10 @@ key ([Remote](remote.md#answering-asks-with-their-recommendations-094)).
 
 From 0.9.4 (OPS-24), `vericairn operator act --ready` lists every operator item whose command is ready and signs the ones you
 choose in one act on your own admitted device. An act signs a listing you read: save it, read it, then act on it.
+From 0.9.7 (FIX-202), `--out` writes that listing directly in UTF-8.
 
 ```sh
-vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --json --out listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --all --skip <item> --dismiss "<request item>=<your reason>"
 vericairn operator act --ready --by <operator-id> --from listing.json --select <item> --select <item>
 ```
@@ -389,7 +390,7 @@ A real act, with a step `FIX-12` whose result is reviewed and an ask waiting on 
 
 ```sh
 vericairn operator act --ready --by <operator-id>                       # read-only: the ready items, then the held ones and why
-vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --json --out listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12 --select answer:<ask-id>
 ```
 

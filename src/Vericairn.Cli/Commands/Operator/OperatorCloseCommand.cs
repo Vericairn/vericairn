@@ -20,20 +20,31 @@ internal sealed class OperatorCloseCommand : Command
         Options.Add(all);
         Options.Add(by);
         Options.Add(from);
+        var output = OperatorShellCommand.OutputOption();
+        Options.Add(output);
+        var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, select, by, from, output);
         SetAction(parse =>
         {
+            bool encoded = parse.GetValue(encoding);
+            string? Decode(string? value) => OperatorShellCommand.Decode(value, encoded);
             // From 0.9.7 (FIX-202): operator act's close:<key> names the same step, and a key may be written in any case.
-            string[] typed = parse.GetValue(select) ?? [];
+            string[] typed = [.. (parse.GetValue(select) ?? []).Select(value => Decode(value)!)];
             string[] keys = [.. typed.Select(OperatorCommandLines.StepKey)];
             bool every = parse.GetValue(all);
             bool closing = every || keys.Length > 0;
-            string? actor = string.IsNullOrWhiteSpace(parse.GetValue(by)) ? null : parse.GetValue(by);
-            string estate = parse.GetValue(context.EstateOption)!;
+            string? actor = Decode(parse.GetValue(by));
+            if (string.IsNullOrWhiteSpace(actor)) actor = null;
+            string estate = Decode(parse.GetValue(context.EstateOption))!;
+            string? saved = Decode(parse.GetValue(from));
+            string? destination = Decode(parse.GetValue(output));
+            bool json = parse.GetValue(context.JsonOption) || destination is not null;
             // The command as asked, which each refusal corrects into the commands that would work (FIX-202).
-            var asked = new OperatorCloseLine(OperatorCommandLines.Prefix(parse, context), actor, every, keys, parse.GetValue(from), parse.GetValue(context.JsonOption));
+            var asked = new OperatorCloseLine(parse.GetResult(context.EstateOption) is { Implicit: false } ? estate : null,
+                actor, every, keys, saved, json);
             string? refusal = every && keys.Length > 0 ? "Use either --select or --all."
                 : keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ? "Select each work-order key once."
-                : !closing && parse.GetValue(from) is not null ? "Use --from with --select or --all."
+                : destination is not null && closing ? "Use --out to save a listing before choosing steps."
+                : !closing && saved is not null ? "Use --from with --select or --all."
                 : closing && actor is null ? "A selection requires --by <operator>, the operator acting on their own admitted device."
                 : null;
             if (refusal is not null)
@@ -49,7 +60,7 @@ internal sealed class OperatorCloseCommand : Command
 
             return context.WithApi(estate, api =>
             {
-                if (parse.GetValue(from) is string saved)
+                if (saved is not null)
                     return context.WithBody(saved, body => Run(body.Deserialize<OperatorCloseCandidatesResponse>(ProtocolJson.Options)
                         ?? throw new JsonException("Supply a saved operator close listing.")));
                 return Run(api.OperatorCloseCandidates());
@@ -58,7 +69,8 @@ internal sealed class OperatorCloseCommand : Command
                 {
                     if (!closing)
                     {
-                        if (parse.GetValue(context.JsonOption)) WriteJson(candidates);
+                        if (destination is not null && candidates.Ok) return OperatorShellCommand.SaveListing(context, destination, candidates);
+                        if (json) WriteJson(candidates);
                         else
                         {
                             Show(context.Output, candidates.Items);
@@ -80,7 +92,7 @@ internal sealed class OperatorCloseCommand : Command
                     {
                         // From 0.9.7 (FIX-202): each selected key that is not offered, held with what holds it, the keys that are, and the
                         // command with the keys that are ready, all from the runtime's own listing, never a saved file.
-                        OperatorCloseCandidatesResponse live = parse.GetValue(from) is null ? candidates : api.OperatorCloseCandidates();
+                        OperatorCloseCandidatesResponse live = saved is null ? candidates : api.OperatorCloseCandidates();
                         IReadOnlyList<OperatorCloseItem> ready = live.Ok ? live.Items : [];
                         var text = new System.Text.StringBuilder();
                         foreach (string key in unknown)
@@ -96,7 +108,7 @@ internal sealed class OperatorCloseCommand : Command
                     }
 
                     OperatorCloseItem[] chosen = [.. candidates.Items.Where(i => every || keys.Contains(i.Key, StringComparer.Ordinal))];
-                    if (parse.GetValue(from) is not null)
+                    if (saved is not null)
                     {
                         OperatorCloseCandidatesResponse current = api.OperatorCloseCandidates();
                         if (!current.Ok) return Refused(current.Problem!, true);
@@ -110,13 +122,13 @@ internal sealed class OperatorCloseCommand : Command
                         }
                     }
                     // Keep machine output one JSON response; the evidence is still shown before signing on standard error.
-                    TextWriter display = parse.GetValue(context.JsonOption) ? context.Error : context.Output;
+                    TextWriter display = json ? context.Error : context.Output;
                     // A device that needs its owner's presence asks once per acceptance, or from 0.9.4 once per list of up to 16 under a presence
                     // session; the runtime announces and counts those checks, and the presence display shows them.
                     Show(display, chosen);
                     display.Flush();
                     OperatorCloseResponse response = api.OperatorClose(new(actor!, [.. chosen.Select(i => i.ToSelection())], every));
-                    if (parse.GetValue(context.JsonOption)) WriteJson(response);
+                    if (json) WriteJson(response);
                     else
                     {
                         foreach (RecordWritten receipt in response.Written) context.Output.WriteLine($"Accepted: {receipt.Id} at {receipt.Hash}");
@@ -131,7 +143,7 @@ internal sealed class OperatorCloseCommand : Command
 
                 int Refused(Problem problem, bool fromRuntime = false)
                 {
-                    if (parse.GetValue(context.JsonOption)) WriteJson(new OperatorCloseResponse([], problem));
+                    if (json) WriteJson(new OperatorCloseResponse([], problem));
                     else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
                     else context.Error.WriteLine(problem.Message);
                     return CommandContext.HasErrors;

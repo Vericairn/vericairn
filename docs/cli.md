@@ -247,7 +247,7 @@ exact command ending with it. The listing ends with the exact commands that sign
 in a terminal:
 
 ```sh
-vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --json --out listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
 ```
 
@@ -261,6 +261,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 | `--by <operator-id>` | Required to act: the operator, a person, acting on their own admitted device. |
 | `--stake <stake>` | Each answer's decision stake: `low` (the default), `medium`, `high` or `critical`. |
 | `--from <file>` | The saved `operator act --ready --json` listing you read; `-` reads standard input. Required to act unless you type `yes` in a terminal to the listing shown. |
+| `--out <file>` | Write a successful JSON listing directly to a UTF-8 file, replacing a previous listing at that path. |
 | `--json` | Print one typed response. The reviewed act is shown on standard error before signing. |
 | `--estate <root>`, `-e <root>` | Select the estate. |
 
@@ -274,7 +275,9 @@ items, names the name and prints only the listing, never a command that signs, s
 than one ready item is refused with each exact id and one command for each; and an act whose saved listing changed gets the command
 that saves it again, then the act from it. Each printed command is built from the runtime's own listing,
 never from a saved file, and names `--by`'s operator, or the root operator when `--by` is missing or names no operator. It is quoted
-for PowerShell on Windows and for a POSIX shell elsewhere, as the install guide names the shells. Outside text,
+for PowerShell 5.1 or 7 and cmd on Windows and for a POSIX shell elsewhere. Keep `--encoded-args` when a printed command
+includes it so the CLI decodes the exact values. For `operator close`, use `--json --out <file>` to save the evidence for
+`--from <file>` as well. Outside text,
 such as a title, a held item's reason or a saved listing's words, is shown with its control characters escaped.
 Where presence sessions are on, the act's records sign under one presence check, under the session action
 `operator act`, whose announced list names each, up to 16 to a list, a list for each 16
