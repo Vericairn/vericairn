@@ -244,24 +244,26 @@ public sealed partial class EstateService
         EffectReviewStop? route)
     {
         if (by is null || route?.Recover is not { } command || route.CancellationProblem is not null
-            || Providers.UnclassifiedEffectStop(state.Stop) || model.Findings.HasErrors
-            || EffectRequestDestination(state.Stop) is null || !SignatureChecks.IsAuthentic(model, state.Current))
+            || Providers.UnclassifiedEffectStop(state.Stop) || model.Findings.HasErrors || EffectRequestDestination(state.Stop) is null)
             return (null, null);
 
         if (ReplacementWasInterrupted(state))
         {
+            if (!SignatureChecks.IsAuthentic(model, state.Current)) return (null, null);
             if (!CanRecoverEffect(model, by, prospective: true)) return (null, EffectRecoverySigner);
             EffectReviewRecovery? preparation = ReviewProviderFor(state.Stop)?.CheckRepreparation(this, model, state.Stop);
             return preparation is { Problem: null }
                 ? (command, null)
                 : (null, EffectReviewText.Bounded(preparation?.Problem ?? EffectReviewPolicy.CommandLineWithPack));
         }
-        if (!CanRepairEffectRequest(model, state) || OutwardRequestOperator(model) != by) return (null, null);
+        if (!CanRepairEffectRequest(model, state) || OutwardRequestOperator(model) is not { } addressed) return (null, null);
         RecordEnvelope? request = VerifiedCurrentEffectRequest(model, state.Stop);
-        bool repairs = request is null ? !OperatorRequestType.StopRequestRoots(model, state.Stop).Any()
-            : CanReaddressEffectRequest(model, request, by);
-        return !repairs ? (null, null) : CanRecoverEffect(model, by, prospective: true)
-            ? (command, null) : (null, EffectRecoverySigner);
+        bool readdresses = request is not null && CanReaddressEffectRequest(model, request, by);
+        if (!readdresses && OperatorRequestType.StopRequestRoots(model, state.Stop).Any()) return (null, null);
+        if (RequiresSignedEffectRequestRecovery(state.Stop, by, request is not null, readdresses)
+            && (addressed != by || !SignatureChecks.IsAuthentic(model, state.Stop)))
+            return (null, null);
+        return CanRecoverEffect(model, by, prospective: true) ? (command, null) : (null, EffectRecoverySigner);
     }
 
     private static string BasicHeldEffectReason(RecordEnvelope operation, EffectDisposition state, string? details = null, string? packReason = null)

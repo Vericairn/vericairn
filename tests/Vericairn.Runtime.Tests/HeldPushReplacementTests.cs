@@ -19,6 +19,49 @@ public sealed class HeldPushReplacementTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void TheOriginalOperatorCanRecoverTheRequestForACountedUnsignedHold(bool delegated)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        string by = delegated ? fixture.Estate.Add("principal", fixture.Estate.OperatorId,
+            """{"kind":"human","name":"Delegated Operator","roles":["operator"]}""").Id : fixture.Push.By;
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "operator-request"))
+                throw new IOException("The operator request could not be stored.");
+        };
+        RecordWritten written = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(fixture.Push with { By = by }).Operation);
+        EstateModel interrupted = fixture.Service.Session.Load();
+        RecordEnvelope stop = interrupted.ById[written.Id];
+        Assert.True(interrupted.Counts(stop));
+        Assert.False(stop.HasSignatures);
+        Assert.Empty(interrupted.About(stop.Id, "operator-request"));
+        int inspections = fixture.Adapter.Inspections;
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = new WritePresenceSigner(fixture.Estate, runtime, "desktop", charterPresence: null, desktopPrincipal: by);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        Assert.Equal(by, stop.By);
+        OperatorHeldItem held = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes push --recover {stop.Id} --by {by}", held.RecoveryCommand);
+        Assert.Null(Assert.Single(runtime.OperatorActItems(by).Held).RecoveryCommand);
+
+        ChangeResponse recovered = runtime.ChangesPush(new("", "", "", by) { Recover = stop.Id });
+        Assert.Equal(written, recovered.Operation);
+        EstateModel completed = runtime.Session.Load();
+        RecordEnvelope request = Assert.Single(completed.About(stop.Id, "operator-request"));
+        Assert.Equal(stop.Reference, request.Subject);
+        Assert.Equal(by, request.By);
+        Assert.Equal(fixture.Estate.OperatorId, EstateModel.BodyString(request, "to"));
+        Assert.Equal(signer.Device, Assert.Single(request.Signatures).Device);
+        Assert.Equal(inspections, fixture.Adapter.Inspections);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ACheckedRetryRepairsOnlyTheCurrentOperationAfterTheRequestWriteWasInterrupted(bool replacing)
     {
         using var fixture = new Fixture(renderAndHold: true);

@@ -114,12 +114,15 @@ public sealed partial class EstateService
         bool hasRequest = HasEffectRequest(model, state.Stop);
         RecordEnvelope? former = VerifiedCurrentEffectRequest(model, state.Stop);
         bool readdresses = former is not null && CanReaddressEffectRequest(model, former, by);
-        if ((readdresses || state.Stop.By != by && !hasRequest)
+        if (RequiresSignedEffectRequestRecovery(state.Stop, by, hasRequest, readdresses)
             && (!SignatureChecks.IsAuthentic(model, state.Stop) || OutwardRequestOperator(model) != by || !CanRecoverEffect(model, by)))
             return new("refused", EffectRecoverySigner, []);
         return CompleteHeldEffectRequest(model, state.Stop, recoveredBy: state.Stop.By == by && !readdresses ? null : by,
             former: readdresses ? former : null);
     }
+
+    private static bool RequiresSignedEffectRequestRecovery(RecordEnvelope stop, string by, bool hasRequest, bool readdresses) =>
+        readdresses || stop.By != by && !hasRequest;
 
     private static bool CanReaddressEffectRequest(EstateModel model, RecordEnvelope former, string by) =>
         OutwardRequestOperator(model) == by && OperatorRequestType.FormerEffectAudience(model, former, by);
