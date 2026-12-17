@@ -46,9 +46,13 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? LocalPreviewAvailable { get; init; }
 
-    /// <summary>Read the verified complete rendering from the command line when it exceeds the desktop preview limit.</summary>
+    /// <summary>Read the verified complete rendering through the signed local daemon connection.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? CompleteReviewCommand { get; init; }
+
+    /// <summary>Complete interrupted preparation for this exact held effect.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryCommand { get; init; }
 
     /// <summary>Identifies the next step as a command or guidance when one is available.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

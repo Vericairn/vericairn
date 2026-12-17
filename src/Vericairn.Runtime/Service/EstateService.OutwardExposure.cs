@@ -109,7 +109,7 @@ public sealed partial class EstateService
                 : CompleteHeldEffectRequest(model, operation);
         }, problem => problem);
 
-    private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination)
+    private Problem WriteOutwardExposureRequest(RecordEnvelope operation, string destination, string? recoveredBy = null)
     {
         EstateModel model = session.Load();
         RecordEnvelope intent = model.ById[model.Chain(operation)[0]];
@@ -141,9 +141,10 @@ public sealed partial class EstateService
             destination,
             content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
         }, ProtocolJson.Options);
-        ExpectPresence(intent.By, [new PresenceSignature("operator-request", intent.Id, wording)],
+        string author = recoveredBy ?? intent.By;
+        ExpectPresence(author, [new PresenceSignature("operator-request", intent.Id, wording)],
             "the outward effect stopped and needs an operator request");
-        WriteOutcome written = WriteLocked(new("operator-request", intent.By, body, intent.Reference), model);
+        WriteOutcome written = WriteLocked(new("operator-request", author, body, intent.Reference), model);
         if (written.Ok) return stopped;
         string? explanation = written.Written is null && EffectRequestDestination(intent) is not null
             ? PendingEffectRequestMessage : written.Problem?.Message;

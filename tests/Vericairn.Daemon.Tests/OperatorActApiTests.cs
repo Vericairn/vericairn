@@ -268,8 +268,8 @@ public sealed class OperatorActApiTests
             Assert.Null(displayItem.CompleteReviewCommand);
             Assert.Null(displayItem.LocalPreviewAvailable);
             string export = $"vericairn operator act --review-request {stop.Request.Id} --device {signer.Device} --by {by}";
-            Assert.Equal(tooLarge ? export : null, commandItem.CompleteReviewCommand);
-            Assert.Equal(tooLarge ? export : null, unsignedItem.CompleteReviewCommand);
+            Assert.Equal(export, commandItem.CompleteReviewCommand);
+            Assert.Equal(export, unsignedItem.CompleteReviewCommand);
             Assert.Equal(commandItem.Clears, unsignedItem.Clears);
             int listingSignatures = signer.Signatures;
             Assert.Equal(2, listingSignatures);

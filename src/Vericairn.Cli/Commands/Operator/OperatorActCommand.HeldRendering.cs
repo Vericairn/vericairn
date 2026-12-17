@@ -12,7 +12,7 @@ internal sealed partial class OperatorActCommand
 {
     private static int ReadHeldRendering(CommandContext context, string root, string? by, string request, string device, bool json)
     {
-        if (context.UseEmbedded) return context.Fail("Read the complete held rendering through the signed local daemon connection.");
+        if (context.UseEmbedded) return context.Fail("Leave embedded mode to read the complete held rendering through the signed local daemon connection.");
         if (context.BorrowedApi is not null) return context.WithApi(root, Read, readOnly: true);
         return context.WithDaemon(root, "the complete held review", client =>
         {

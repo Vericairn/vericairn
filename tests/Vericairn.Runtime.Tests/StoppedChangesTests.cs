@@ -116,6 +116,33 @@ public sealed class StoppedChangesTests
     }
 
     [Fact]
+    public void AnOrdinaryReceiptDoesNotProveTheStoppedOpeningSucceeded()
+    {
+        using var f = new Fixture();
+        f.Grant();
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
+        string by = f.Estate.OperatorId;
+        ChangeResponse stop = f.Service.ChangesOpen(f.Open with { By = f.Estate.BuilderId });
+        string operation = Assert.IsType<RecordWritten>(stop.Operation).Id;
+        using var signer = new WritePresenceSigner(f.Estate, f.Service, "desktop", charterPresence: null);
+        Approve(f, operation, signer);
+        ChangeResponse result = f.Service.ChangesObserve(new ChangesObserveRequest(operation, by) { Resume = true });
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope outcome = f.Service.Session.Load().ById[Assert.IsType<RecordWritten>(result.Operation).Id];
+        Assert.NotNull(ExposureWriteReceipts.Read(f.Service.Session.Home, f.Service.Session.Manifest.Estate, outcome));
+        Assert.DoesNotContain(f.Service.OperatorActItems(by, heldCommands: true).Held, item => item.Hold == OperatorHeldItem.EffectReconcile);
+
+        string journal = Path.Combine(Path.GetDirectoryName(f.Service.Session.Live.Path)!, "effect-dispatch");
+        Directory.CreateDirectory(journal);
+        File.Delete(Path.Combine(journal, "observed-" + outcome.Id));
+
+        ChangeResponse restored = f.Service.ChangesOpen(f.Open);
+        Assert.False(restored.Ok);
+        Assert.Contains("outcome could not be verified", restored.Message, StringComparison.Ordinal);
+        Assert.Equal(1, f.Provider.Calls);
+    }
+
+    [Fact]
     public void CancelingABlockedOpeningRecordsItsReasonWithoutDispatchOrApproval()
     {
         using var f = new Fixture();

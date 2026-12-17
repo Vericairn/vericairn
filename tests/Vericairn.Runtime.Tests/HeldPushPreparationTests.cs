@@ -10,6 +10,7 @@ using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -106,6 +107,52 @@ public sealed class HeldPushPreparationTests
     }
 
     private const string LocalDiagnostic = "Read-only provider diagnostic that stays local.";
+
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    public void MissingReadersLeaveNamedUnknownExposureAndTheExactRendering(bool history, bool source, bool inventory)
+    {
+        using var fixture = new Fixture(renderAndHold: true);
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        if (history) fixture.Service.Providers.Register(new HeldChangeHistory());
+        if (source) fixture.Service.Providers.Register(new ReleaseGateSource(Head));
+        if (inventory) fixture.Adapter.Paths = new Dictionary<string, IReadOnlyList<string>> { [Head] = [] };
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push);
+
+        RecordWritten recorded = Assert.IsType<RecordWritten>(stopped.Operation);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope operation = model.ById[recorded.Id];
+        Assert.NotEmpty(operation.Signatures);
+        RecordEnvelope request = Assert.Single(model.Current("operator-request"), item => item.Subject == operation.Reference);
+        Assert.NotEmpty(request.Signatures);
+        JsonElement[] facts = [.. operation.Body.GetProperty("exposure").GetProperty("facts").EnumerateArray()];
+        Check("workspace history reader", history);
+        Check("release note source reader", source);
+        Check("release note inventory reader", inventory);
+
+        IEffectReviewProvider review = Assert.IsAssignableFrom<IEffectReviewProvider>(fixture.Service.Providers.EffectReview(operation));
+        EffectReviewFile file = Assert.Single(review.Read(model, fixture.Service.Session.Home, fixture.Estate.Estate.Id,
+            operation, judging: true, EffectReviewPolicy.MaximumCustodyBytes).Files);
+        Assert.Contains("Exact test push payload.", file.VerifiedText(), StringComparison.Ordinal);
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(operation));
+        Assert.Equal("not-started", EstateModel.BodyString(operation, "status"));
+        Assert.Equal(0, fixture.Adapter.Pushes);
+        Assert.Equal(0, fixture.Provider.Calls);
+
+        void Check(string name, bool available)
+        {
+            string[] unknown = [.. facts.Where(fact => fact.GetProperty("state").ValueEquals("unknown")
+                && fact.GetProperty("name").ValueEquals("unavailable " + name))
+                .Select(fact => fact.GetProperty("kind").GetString()!).Order(StringComparer.Ordinal)];
+            if (available) Assert.Empty(unknown);
+            else Assert.Equal(["holds", "reads"], unknown);
+        }
+    }
 
     private static void AddRunWithSeparateHistory(Fixture fixture)
     {

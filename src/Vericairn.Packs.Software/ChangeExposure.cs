@@ -11,6 +11,10 @@ namespace Vericairn.Packs.Software;
 
 internal static class ChangeExposure
 {
+    private const string HistoryReader = "workspace history reader";
+    private const string NoteSourceReader = "release note source reader";
+    private const string NoteInventoryReader = "release note inventory reader";
+
     internal static OutwardEffectInputs? ReadCheckedIntent(EstateService service, RecordEnvelope repository, Func<string> clone,
         JsonElement pins) =>
         Read(service, repository, clone, RunExposure.Text(pins, "target")!, RunExposure.Text(pins, "head")!,
@@ -19,23 +23,53 @@ internal static class ChangeExposure
     internal static EffectReviewExposure Prepare(EstateService service, EstateService.ChangeConfiguration configuration,
         string head, string branch, string? targetHead, string? remoteHead)
     {
-        if (Read(service, configuration.Repository, () => service.ChangeClone(configuration), configuration.Target,
-                head, branch, targetHead, remoteHead) is not { } inputs) return new([], []);
-        return new([.. inputs.Records.Concat(inputs.Notes.SelectMany(note => note.Records ?? [])).Distinct()], [])
+        var observations = new List<EffectReviewObservation>();
+        try
         {
-            Observe = inputs.ObserveCarriedMaterial,
-        };
+            if (Read(service, configuration.Repository, () => service.ChangeClone(configuration), configuration.Target,
+                    head, branch, targetHead, remoteHead, observations) is not { } inputs) return new([], observations);
+            return new([.. inputs.Records.Concat(inputs.Notes.SelectMany(note => note.Records ?? [])).Distinct()], observations)
+            {
+                Observe = inputs.ObserveCarriedMaterial,
+            };
+        }
+        catch (Exception)
+        {
+            observations.AddRange(EffectReviewExposure.UnavailableObservations());
+            return new([], observations);
+        }
     }
 
     private static OutwardEffectInputs? Read(EstateService service, RecordEnvelope repository, Func<string> locateClone, string target,
-        string head, string branch, string? targetHead, string? remoteHead)
+        string head, string branch, string? targetHead, string? remoteHead, List<EffectReviewObservation>? observations = null)
     {
         ProviderRegistry providers = service.Providers;
-        if (providers.Workspace("git") is not { } workspace) return null;
+        IWorkspaceProvider? workspace = providers.Workspace("git");
+        if (workspace is null && observations is null) return null;
+        ISourceAdapter? source = providers.Source("git");
+        if (workspace is null) Missing(observations, HistoryReader);
+        if (source is null) Missing(observations, NoteSourceReader);
+
         string clone = locateClone();
-        WorkspaceHistory Read(string commit) => workspace.CheckCommitHistory(clone, commit);
-        WorkspaceHistory history = Read(head);
-        var carried = history.Commits.ToHashSet(StringComparer.Ordinal);
+        WorkspaceHistory Read(string commit) => workspace!.CheckCommitHistory(clone, commit);
+        WorkspaceHistory? history = workspace is null ? null : Read(head);
+        HashSet<string>? carried = history?.Commits.ToHashSet(StringComparer.Ordinal);
+        if (history is not null && carried is not null)
+            ExcludePresentCommits(history, carried, Read, head, targetHead, remoteHead);
+
+        return new OutwardEffectInputs
+        {
+            Repository = repository,
+            History = history,
+            HistoryOf = workspace is null ? null : Read,
+            Commits = carried is null ? [] : [.. carried.Order(StringComparer.Ordinal)],
+            Notes = NoteInputs(service, source, target, head, clone, branch, targetHead, remoteHead, carried, observations),
+        };
+    }
+
+    private static void ExcludePresentCommits(WorkspaceHistory history, HashSet<string> carried, Func<string, WorkspaceHistory> read,
+        string head, string? targetHead, string? remoteHead)
+    {
         foreach (string known in new[] { targetHead, remoteHead }.OfType<string>().Distinct(StringComparer.Ordinal))
         {
             if (history.Parents.ContainsKey(known))
@@ -43,37 +77,37 @@ internal static class ChangeExposure
                 carried.ExceptWith(RepositoryCommitCoverage.Ancestry(known, history));
                 continue;
             }
-            WorkspaceHistory preceding = Read(known);
+            WorkspaceHistory preceding = read(known);
             if (preceding.Problem is null && preceding.Head == known)
                 carried.ExceptWith(preceding.Commits);
         }
 
         // Missing ancestry cannot prove that commits have been covered or that the destination already holds them.
         if (history.Problem is not null || history.Head != head || history.Commits.Count == 0) carried.Add(head);
-        return new OutwardEffectInputs
-        {
-            Repository = repository,
-            History = history,
-            HistoryOf = Read,
-            Commits = [.. carried.Order(StringComparer.Ordinal)],
-            Notes = NoteInputs(service, target, head, clone, branch, targetHead, remoteHead, carried),
-        };
     }
 
-    private static List<ReleaseNoteExposure.Source> NoteInputs(EstateService service, string target, string head, string clone, string branch,
-        string? targetHead, string? remoteHead, HashSet<string> carried)
+    private static List<ReleaseNoteExposure.Source> NoteInputs(EstateService service, ISourceAdapter? source, string target,
+        string head, string clone, string branch, string? targetHead, string? remoteHead, HashSet<string>? carried,
+        List<EffectReviewObservation>? observations)
     {
-        if (carried.Count == 0 || targetHead is null || service.Providers.PushAdapter is not { } push || service.Providers.Source("git") is not { } source)
+        if (carried is { Count: 0 } || targetHead is null || source is null) return [];
+        if (service.Providers.PushAdapter is not { } push)
+        {
+            Missing(observations, NoteInventoryReader);
             return [];
+        }
         var plan = new PushPlan(branch, target, head, remoteHead ?? targetHead, remoteHead, targetHead);
         if (push.ChangedPaths(clone, plan) is not { } paths)
+        {
+            Missing(observations, NoteInventoryReader);
             return [new("release note inventory at the change head", head, null)];
+        }
         var notes = new List<ReleaseNoteExposure.Source>();
         string home = service.Session.Home;
         string estate = service.Session.Manifest.Estate;
         foreach ((string commit, IReadOnlyList<string> names) in paths)
         {
-            if (!carried.Contains(commit)) continue;
+            if (carried is not null && !carried.Contains(commit)) continue;
             foreach (string path in names.Where(ReleaseNoteExposure.IsNotesPath))
             {
                 ReleaseNoteExposure.Source? note = ReleaseNoteExposure.ReadCommitted(home, estate, source, clone, commit, path);
@@ -96,5 +130,14 @@ internal static class ChangeExposure
             }
         }
         return notes;
+    }
+
+    private static void Missing(List<EffectReviewObservation>? observations, string capability)
+    {
+        if (observations is null) return;
+        observations.Add(new(EffectReviewExposureKind.Holds, "unavailable " + capability,
+            "exact outgoing material", EffectReviewExposureState.Unknown));
+        observations.Add(new(EffectReviewExposureKind.Reads, "unavailable " + capability,
+            "exact outgoing material", EffectReviewExposureState.Unknown));
     }
 }

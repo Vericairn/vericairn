@@ -4,6 +4,7 @@
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -40,6 +41,11 @@ public sealed partial class EstateService
         };
     }
 
+    private EffectDispatchEvidence DispatchEvidenceFor(RecordEnvelope attempt) => new EffectDispatchJournal(session).Read(attempt);
+
+    private bool MayHaveDispatched(RecordEnvelope record) => EffectStopIdentity.HasDispatchEvidence(record)
+        || record.Supersedes is null && DispatchEvidenceFor(record) == EffectDispatchEvidence.PossibleDispatch;
+
     private EffectDisposition DispositionOf(EstateModel model, RecordEnvelope operation)
     {
         RecordEnvelope current = model.Latest(operation);
@@ -55,7 +61,7 @@ public sealed partial class EstateService
         // A successor can be structurally linked to a predecessor without proof of its outcome.
         // Keep that successor visible but reserved until the runtime can verify the original provider identity.
         IReadOnlyList<string> ownChain = model.Chain(current);
-        if (revisions.Any(revision => !ownChain.Contains(revision.Id) && EffectStopIdentity.HasDispatchEvidence(revision)))
+        if (revisions.Any(revision => !ownChain.Contains(revision.Id) && MayHaveDispatched(revision)))
             return disposition with { State = EffectState.PossibleDispatch };
         foreach (RecordEnvelope predecessor in revisions.Where(revision => revision.Supersedes is null && revision.Id != operation.Id))
         {
@@ -69,10 +75,11 @@ public sealed partial class EstateService
             return disposition with
             {
                 State = HasExactEffectWriteReceipt(operation, current)
-                    && (!ReviewedEffectLifecycle(operation) || VerifiedEffectSettlement(model, operation, current))
+                    && (ReviewedEffectLifecycle(operation) ? VerifiedEffectSettlement(model, operation, current)
+                        : new EffectDispatchJournal(session).HasObservedSuccess(current))
                     ? EffectState.Settled : EffectState.UnverifiedSettlement,
             };
-        if (revisions.Any(EffectStopIdentity.HasDispatchEvidence)) return disposition with { State = EffectState.PossibleDispatch };
+        if (revisions.Any(MayHaveDispatched)) return disposition with { State = EffectState.PossibleDispatch };
         if (status == "canceled")
             return disposition with
             {
@@ -99,7 +106,8 @@ public sealed partial class EstateService
         };
 
     private EffectState? AttemptSettlementProblem(EstateModel model, RecordEnvelope root, RecordEnvelope settlement) =>
-        EffectStopIdentity.MayHaveDispatched(model, settlement) ? EffectState.PossibleDispatch
+        EffectStopIdentity.MayHaveDispatched(model, settlement)
+            || DispatchEvidenceFor(root) == EffectDispatchEvidence.PossibleDispatch ? EffectState.PossibleDispatch
             : PredecessorSettlementProblem(model, root, settlement);
 
     internal bool CurrentUndispatchedEffect(EstateModel model, RecordEnvelope operation) =>

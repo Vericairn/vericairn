@@ -34,7 +34,7 @@ public sealed partial class EstateService
 
     private bool RequiresEffectReview(RecordEnvelope operation) =>
         EffectReviewPolicy.IsRequired(operation) || RequiresRegisteredEffectReview(operation)
-        || Providers.HasEffectReviewConflict(operation) || Providers.UnclassifiedEffectStop(operation);
+        || Providers.HasEffectReviewConflict(operation) || UnclassifiedEffectStop(operation);
 
     private bool WantsExactEffectReview(RecordEnvelope operation) =>
         RequiresEffectReview(operation) || ReviewProviderFor(operation)?.Policy(operation) is not null;
@@ -43,14 +43,18 @@ public sealed partial class EstateService
     {
         EffectDisposition disposition = state ?? DispositionOf(model, stop.Operation);
         if (!disposition.Holds) return null;
-        if (Providers.UnclassifiedEffectStop(stop.Operation))
+        if (UnclassifiedEffectStop(stop.Operation))
             return new("Held effect", null, null, BasicHeldEffectReason(stop.Operation, disposition));
         EffectReviewStop? route = stop.Provider?.DescribeStop(model, stop.Operation, by);
         if (route is not null && RenderOnlyEffect(stop.Operation))
             route = route with { Resume = null, ReviewProblem = route.ReviewProblem ?? "The effect is held for rendering only." };
         if (disposition.Reconciliation)
             return new(route?.Title ?? "Held effect", null, null, disposition.Reason,
-                Reconcile: disposition.State is EffectState.PossibleDispatch or EffectState.UnverifiedSettlement ? route?.Reconcile ?? "" : "");
+                Reconcile: disposition.State is EffectState.PossibleDispatch or EffectState.UnverifiedSettlement ? route?.Reconcile ?? "" : "")
+            {
+                Recover = route?.Recover,
+                CancellationProblem = route?.CancellationProblem,
+            };
         if (disposition.State == EffectState.PreparationInterrupted)
             return Refused(disposition.Reason);
         if (Providers.HasEffectReviewConflict(stop.Operation))
@@ -88,7 +92,7 @@ public sealed partial class EstateService
     {
         RecordEnvelope[] roots = [.. OperatorRequestType.StopRequestRoots(model, operation).Where(model.Counts)];
         if (roots is not [{ } root] || DuplicateChangeStopRequests(model, operation) is not null
-            || root.By != operation.By || EstateModel.BodyString(root, "askedBy") != operation.By)
+            || !OperatorRequestType.AttributesStopRequest(model, operation, root))
             return null;
         RecordEnvelope current = model.Latest(root);
         return model.IsCurrent(current) && current.Subject == operation.Reference
@@ -127,7 +131,7 @@ public sealed partial class EstateService
             string? packReason = Providers.DescribeEffectRequest(root)?.Reason;
             string reason = EffectHoldDetail(root, BasicHeldEffectReason(root, state, RunExposureStatus.UnreadableStopReason, packReason));
             string next = RunExposureStatus.ReconcileStopLine;
-            if (Providers.UnclassifiedEffectStop(root)) next += " " + EffectReviewPolicy.CommandLineWithPack;
+            if (UnclassifiedEffectStop(root)) next += " " + EffectReviewPolicy.CommandLineWithPack;
             yield return (root, new("operation:" + root.Id, OperatorHeldItem.EffectStop, null, "Held effect", root.Type,
                 new(root.Id, root.ComputedHash), OperatorHeldItem.EffectReconcile, reason, next, [])
             {
@@ -168,14 +172,16 @@ public sealed partial class EstateService
         bool requestOutsideAudience = request is not null;
         bool unverifiedRequest = request is null && OperatorRequestType.StopRequestRoots(model, operation).Any();
         bool needsReassignment = request is not null && ActorRefusal(model, EstateModel.BodyString(request, "to")) is not null;
+        bool missingDeclaration = UnclassifiedEffectStop(operation);
         string details = state.State != EffectState.Active ? state.Reason
             : unverifiedRequest ? "The exact request lineage could not be verified."
+            : missingDeclaration ? "The Domain Pack's verified declaration for this effect is unavailable on this host."
             : needsReassignment ? "The held operation needs a request for the current operator."
             : requestOutsideAudience ? "The request is available to its addressed operator."
             : "The effect is held while its operator request is pending.";
         string next;
         string nextKind = "guidance";
-        if (Providers.UnclassifiedEffectStop(operation))
+        if (missingDeclaration)
             next = EffectReviewPolicy.CommandLineWithPack;
         else if (state.State == EffectState.UnverifiedLineage || unverifiedRequest)
             next = "Reconcile the record lineage and refresh the held items.";
@@ -195,7 +201,7 @@ public sealed partial class EstateService
         }
 
         string? packReason = Providers.DescribeEffectRequest(operation)?.Reason ?? route?.ReviewProblem;
-        if (packReason is null && Providers.UnclassifiedEffectStop(operation) && request is not null
+        if (packReason is null && missingDeclaration && request is not null
             && by == EstateModel.BodyString(request, "to") && CanSeeEffectRequest(model, request))
             packReason = EstateModel.BodyString(request, "why");
         return new("operation:" + operation.Id, OperatorHeldItem.EffectStop, null, route?.Title ?? "Held effect", operation.Type,
@@ -205,7 +211,21 @@ public sealed partial class EstateService
             Availability = state.Reconciliation || unverifiedRequest ? "reconciliation"
                 : requestOutsideAudience ? "request-audience-unavailable" : "request-pending",
             NextStepKind = nextKind,
+            RecoveryCommand = HeldEffectRecoveryCommand(model, by, state, route),
         };
+    }
+
+    private string? HeldEffectRecoveryCommand(EstateModel model, string? by, EffectDisposition state, EffectReviewStop? route)
+    {
+        if (by is null || route?.Recover is not { } command || route.CancellationProblem is not null
+            || Providers.UnclassifiedEffectStop(state.Stop) || model.Findings.HasErrors
+            || EffectRequestDestination(state.Stop) is null || !CanRecoverEffect(model, by)
+            || !SignatureChecks.IsAuthentic(model, state.Current))
+            return null;
+
+        return ReplacementWasInterrupted(state)
+            || state.State == EffectState.Active && !OperatorRequestType.StopRequestRoots(model, state.Stop).Any()
+            ? command : null;
     }
 
     private static string BasicHeldEffectReason(RecordEnvelope operation, EffectDisposition state, string? details = null, string? packReason = null)
@@ -221,7 +241,7 @@ public sealed partial class EstateService
     {
         (RecordEnvelope request, RecordEnvelope operation, IEffectReviewProvider? provider) = stop;
         state ??= DispositionOf(model, operation);
-        if (Providers.UnclassifiedEffectStop(operation))
+        if (UnclassifiedEffectStop(operation))
             return (OperationOnlyHeldEffect(model, by, operation, state), null);
         string reason;
         string next;
@@ -322,12 +342,21 @@ public sealed partial class EstateService
             (next, nextKind) = Cancellation();
         }
 
+        string? reviewCommand = null;
+        if (rendering is not null && state.State == EffectState.Active)
+        {
+            if (CompleteEffectReviewDevice(model, by) is { } device)
+                reviewCommand = CompleteEffectReviewCommand(request, by, device);
+            else if (PresenceProfile == EmbeddedProfile)
+                reason += " Reading the complete rendering requires a signed local daemon connection. Use a running local daemon and refresh the listing.";
+        }
+
         return (new("request:" + request.Id, OperatorHeldItem.EffectStop, null, disposition.Title, request.Type,
             new(request.Id, request.ComputedHash), status, EffectHoldDetail(operation, reason), next, [])
         {
             LocalPreviewAvailable = previewAvailable, NextStepKind = nextKind,
-            CompleteReviewCommand = previewAvailable == false && CompleteEffectReviewDevice(model, by) is { } device
-                ? CompleteEffectReviewCommand(request, by, device) : null,
+            CompleteReviewCommand = reviewCommand,
+            RecoveryCommand = HeldEffectRecoveryCommand(model, by, state, disposition),
             Availability = invalidated ? "invalidated" : state.Reconciliation ? "reconciliation"
                 : read?.Code ?? (EffectReviewPolicy.PreparationRefusal(operation) is null ? null : "preparation-unavailable"),
         }, rendering);
@@ -375,26 +404,27 @@ public sealed partial class EstateService
 
     private string? CompleteEffectReviewDevice(EstateModel model, string by)
     {
-        if (requestDevice.Value is { Closed: false } device)
-            return HoldReviewAudienceProblem(model, by) is null ? device.Device : null;
-
-        // A local listing can name the device the operator can use on the signed export route.
-        if (PresenceProfile is not (EmbeddedProfile or LocalSocketProfile) || McpActive || RunEnvironment.IsRunProcess
-            || runMcpTicket.Value is not null || ActorRefusal(model, by) is not null)
+        if (!LocalHeldReviewAudience(model, by)
+            || requestDevice.Value is { Closed: false } && HoldReviewAudienceProblem(model, by) is not null)
             return null;
-        return LocalHeldEffectSigner(model, by);
+
+        // The command starts a new request, so its device and current key must be available on this machine.
+        return LocalHeldEffectSigner(model, by) is { } device && HeldReviewDeviceEligible(model, by, device) ? device : null;
     }
 
-    private Problem? HoldReviewAudienceProblem(EstateModel model, string by)
-    {
-        if (McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
-            || PresenceProfile != LocalSocketProfile || requestDevice.Value is not { Closed: false } device
-            || RequestDeviceRefusal(model) is not null || Standing(model, device.Device) is not { } standing
-            || standing.Principal != by || standing.Profiles.Contains("token", StringComparer.Ordinal)
-            || ActorRefusal(model, by) is not null)
-            return new("denied", "Open the exact effect rendering with the addressed operator's admitted device on the runtime's desktop.", []);
-        return null;
-    }
+    private bool LocalHeldReviewAudience(EstateModel model, string by) =>
+        PresenceProfile == LocalSocketProfile && !McpActive && !RunEnvironment.IsRunProcess
+        && runMcpTicket.Value is null && ActorRefusal(model, by) is null;
+
+    private static bool HeldReviewDeviceEligible(EstateModel model, string by, string device) =>
+        Standing(model, device) is { Admission: "admitted" } standing && standing.Principal == by
+        && !standing.Profiles.Contains("token", StringComparer.Ordinal);
+
+    private Problem? HoldReviewAudienceProblem(EstateModel model, string by) =>
+        LocalHeldReviewAudience(model, by) && requestDevice.Value is { Closed: false } device
+        && RequestDeviceRefusal(model) is null && HeldReviewDeviceEligible(model, by, device.Device)
+            ? null
+            : new("denied", "Open the exact effect rendering with the addressed operator's admitted device on the runtime's desktop.", []);
 
     private OperatorActListResponse OpenHeldEffectReview(EstateModel model, string by, string reviewRequest, bool complete)
     {
@@ -418,8 +448,9 @@ public sealed partial class EstateService
         EffectDisposition latest = DispositionOf(current, stop.Operation);
         if (latest.State != EffectState.Active) return new(by, [], new("refused", latest.Reason, []));
         if (!complete && rendering is not null && item.LocalPreviewAvailable == false)
-            return new(by, [], new("refused", item.Reason
-                + $" Run {CompleteEffectReviewCommand(request, by, requestDevice.Value!.Device)} on the runtime's desktop to read the complete rendering.", []));
+            return new(by, [], new("refused", item.Reason + (item.CompleteReviewCommand is { } command
+                ? $" Run {command} on the runtime's desktop to read the complete rendering."
+                : " Use the addressed operator's admitted device on the runtime's desktop to read the complete rendering."), []));
         if (rendering is null || !complete && item.LocalPreviewAvailable != true)
             return new(by, [], new("refused", item.Reason + (item.Clears.Length == 0 ? "" : "\n" + item.Clears), []));
         return new(by, [])

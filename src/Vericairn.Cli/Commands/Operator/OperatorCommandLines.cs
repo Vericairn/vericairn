@@ -144,6 +144,8 @@ internal static partial class OperatorCommandLines
                 output.WriteLine($"  Held by review {Plain(review.Id)} at {Plain(review.Hash)} by {Plain(review.By)}: {Plain(review.Outcome)}, {Plain(review.Independence)}, of {Plain(review.SubjectHash)}");
             output.WriteLine($"  Why: {Plain(item.Reason)}");
             output.WriteLine("  Clears: " + string.Join("\n          ", Lines(item.Clears)));
+            if (item.RecoveryCommand is { } recover)
+                output.WriteLine("  Recover: " + Plain(recover));
             if (item.CompleteReviewCommand is { } reviewCommand)
             {
                 output.WriteLine("  Read the complete rendering on the runtime's desktop");

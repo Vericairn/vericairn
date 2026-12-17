@@ -15,13 +15,15 @@ namespace Vericairn.Cli.Tests;
 public sealed class OperatorReviewCommandTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnOrdinaryListingNamesTheCommandsItsLocalOperatorCanRun(bool daemon)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AnOrdinaryListingNamesTheCommandsItsLocalOperatorCanRun(bool daemon, bool oversized)
     {
         CliHarness.EnsureHome();
         if (daemon) CliHarness.RequireDaemonTransport(tls: false);
-        using var stop = new StoppedChangeFixture(signedBuilder: true, extraPayloadBytes: 512 * 1024);
+        using var stop = new StoppedChangeFixture(signedBuilder: true, extraPayloadBytes: oversized ? 512 * 1024 : 1024);
         string root = stop.Service.Root;
         string by = stop.Resume.By;
         string device = Assert.Single(stop.Service.Session.Load().Current("device"), item => EstateModel.BodyString(item, "principal") == by).Id;
@@ -34,38 +36,67 @@ public sealed class OperatorReviewCommandTests
             await using DaemonHost? host = daemon
                 ? await DaemonHost.StartAsync(root, loopback: false, cancellationToken: TestContext.Current.CancellationToken)
                 : null;
-            string[] target = daemon ? ["--estate", root] : ["--estate", root, "--embedded"];
+            string[] target = ["--estate", root];
+            string[] export = ["--json", "operator", "act", "--review-request", stop.Request.Id, "--device", device, "--by", by];
 
-            CliHarness.Outcome listed = CliHarness.Run([.. target, "--json", "operator", "act", "--ready"]);
-            Assert.True(listed.Code == 0, listed.Err);
-            JsonElement held = Assert.Single(listed.Json.GetProperty("held").EnumerateArray());
-            Assert.Equal($"vericairn changes observe --operation {stop.Operation.Id} --by {by} --cancel <reason>",
-                held.GetProperty("clears").GetString());
-            Assert.Equal($"vericairn operator act --review-request {stop.Request.Id} --device {device} --by {by}",
-                held.GetProperty("completeReviewCommand").GetString());
+            JsonElement held = ListHeld(target);
+            Assert.Equal(!oversized, held.GetProperty("localPreviewAvailable").GetBoolean());
 
             if (daemon)
             {
-                CliHarness.Outcome exported = CliHarness.Run([.. target, "--json", "operator", "act", "--review-request",
-                    stop.Request.Id, "--device", device, "--by", by]);
+                Assert.Equal($"vericairn operator act --review-request {stop.Request.Id} --device {device} --by {by}",
+                    held.GetProperty("completeReviewCommand").GetString());
+                CliHarness.Outcome exported = CliHarness.Run([.. target, .. export]);
                 Assert.True(exported.Code == 0, exported.Err);
                 Assert.Equal(stop.Operation.Id, exported.Json.GetProperty("effect").GetProperty("id").GetString());
+                Assert.Equal(stop.Request.ComputedHash, exported.Json.GetProperty("request").GetProperty("hash").GetString());
             }
+            else
+            {
+                AssertNeedsDaemon(held);
+                CliHarness.Outcome unavailable = CliHarness.Run([.. target, .. export]);
+                Assert.NotEqual(0, unavailable.Code);
+                Assert.Contains("No local daemon", unavailable.Err, StringComparison.Ordinal);
+            }
+
+            // Explicit embedded execution cannot use a daemon even when ordinary discovery just found one.
+            AssertNeedsDaemon(ListHeld([.. target, "--embedded"]));
+            CliHarness.Outcome explicitEmbedded = CliHarness.Run([.. target, "--embedded", .. export]);
+            Assert.NotEqual(0, explicitEmbedded.Code);
+            Assert.Contains("Leave embedded mode", explicitEmbedded.Err, StringComparison.Ordinal);
 
             CliHarness.Outcome canceled = CliHarness.Run([.. target, "--json", "changes", "observe", "--operation",
                 stop.Operation.Id, "--by", by, "--cancel", "The test no longer needs this hold."]);
             Assert.True(canceled.Code == 0, canceled.Err + canceled.Out);
             Assert.Equal("canceled", canceled.Json.GetProperty("status").GetString());
             Assert.Equal(0, stop.Pushes);
+
+            JsonElement ListHeld(string[] options)
+            {
+                CliHarness.Outcome listed = CliHarness.Run([.. options, "--json", "operator", "act", "--ready"]);
+                Assert.True(listed.Code == 0, listed.Err);
+                JsonElement item = Assert.Single(listed.Json.GetProperty("held").EnumerateArray());
+                Assert.Equal($"vericairn changes observe --operation {stop.Operation.Id} --by {by} --cancel <reason>",
+                    item.GetProperty("clears").GetString());
+                return item;
+            }
         }
         finally { DeviceKeyStores.AllOverride = stores; }
+
+        static void AssertNeedsDaemon(JsonElement held)
+        {
+            Assert.False(held.TryGetProperty("completeReviewCommand", out _));
+            Assert.Contains("requires a signed local daemon connection", held.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        }
     }
 
-    [Fact]
-    public void TheSignedLocalCommandExportsTheCompleteCanonicalRendering()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheSignedLocalCommandExportsTheCompleteCanonicalRendering(bool oversized)
     {
         const int limit = 512 * 1024;
-        using var stop = new StoppedChangeFixture(extraPayloadBytes: limit);
+        using var stop = new StoppedChangeFixture(extraPayloadBytes: oversized ? limit : 1024);
         using var signer = stop.DesktopSigner();
         string[] command = ["--estate", stop.Service.Root, "operator", "act", "--review-request", stop.Request.Id, "--device", signer.Device, "--by", stop.Resume.By];
 
@@ -83,7 +114,7 @@ public sealed class OperatorReviewCommandTests
         CliHarness.Outcome canonical = CliHarness.RunWithApi(stop.Service, null, command);
         Assert.True(canonical.Code == 0, canonical.Err);
         byte[] bytes = Encoding.UTF8.GetBytes(canonical.Out);
-        Assert.True(bytes.Length > limit);
+        Assert.Equal(oversized, bytes.Length > limit);
         string hash = ContentHash.Sha256(bytes);
         Assert.Contains(hash, canonical.Err, StringComparison.Ordinal);
 
@@ -93,6 +124,15 @@ public sealed class OperatorReviewCommandTests
         Assert.Equal(stop.Request.ComputedHash, json.GetProperty("request").GetProperty("hash").GetString());
         Assert.Equal(stop.Operation.ComputedHash, json.GetProperty("effect").GetProperty("hash").GetString());
         Assert.Equal(hash, json.GetProperty("hash").GetString());
+
+        // An authenticated caller can have signed through custody that the CLI cannot access for a new request.
+        stop.Service.KeyStores = [];
+        CliHarness.Outcome unavailable = CliHarness.RunWithApi(stop.Service, null,
+            "--estate", stop.Service.Root, "--json", "operator", "act", "--ready", "--by", stop.Resume.By);
+        Assert.True(unavailable.Code == 0, unavailable.Err);
+        JsonElement held = Assert.Single(unavailable.Json.GetProperty("held").EnumerateArray());
+        Assert.False(held.TryGetProperty("completeReviewCommand", out _));
+        Assert.Equal(stop.Request.Id, held.GetProperty("subject").GetProperty("id").GetString());
         Assert.Empty(stop.Service.Records("operator-request-close"));
         Assert.Equal(0, stop.Pushes);
     }

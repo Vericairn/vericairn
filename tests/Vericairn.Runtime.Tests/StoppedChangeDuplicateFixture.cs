@@ -60,6 +60,7 @@ public sealed class StoppedChangeFixture : IDisposable
     public RecordEnvelope Request { get; private set; }
     public ChangesObserveRequest Resume { get; }
     public int Pushes => fixture.Adapter.Pushes;
+    internal int Inspections => fixture.Adapter.Inspections;
 
     public WritePresenceSigner DesktopSigner(EstateService? service = null) =>
         new(fixture.Estate, service ?? Service, "desktop", charterPresence: null);
@@ -73,6 +74,26 @@ public sealed class StoppedChangeFixture : IDisposable
         RecordWritten operation = Assert.IsType<RecordWritten>(held.Operation);
         Assert.NotEqual(Operation.Id, operation.Id);
         return Assert.Single(author.Session.Load().Current("operator-request"), item => item.Subject?.Id == operation.Id);
+    }
+
+    internal RecordEnvelope InterruptReplacementRequest()
+    {
+        Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "operator-request"))
+                throw new IOException("The replacement request could not be stored.");
+        };
+        try
+        {
+            fixture.Adapter.Outgoing = $"commit {ChangesFlowTests.Head}\nThe replacement rendering has a new patch.\n";
+            RecordWritten written = Assert.IsType<RecordWritten>(Service.ChangesPush(Push).Operation);
+            Assert.NotEqual(Operation.Id, written.Id);
+            return Service.Session.Load().ById[written.Id];
+        }
+        finally
+        {
+            Service.BeforeValidatingRecords = null;
+        }
     }
 
     internal void InterruptReplacement(bool afterSignedInvalidation = true)

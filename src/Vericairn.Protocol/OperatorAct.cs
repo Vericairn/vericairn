@@ -57,6 +57,7 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
                 NextStepKind = "guidance",
                 LocalPreviewAvailable = null,
                 CompleteReviewCommand = null,
+                RecoveryCommand = null,
             }
             : item)],
         ExactReview = null,

@@ -5,11 +5,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.BookFixture;
+using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 using static Vericairn.BookFixture.BookEffectReview;
 
@@ -45,6 +47,33 @@ public sealed partial class EffectReviewTests
         Assert.DoesNotContain(interfaces.SelectMany(type => type.GetMethods()), method =>
             method.GetParameters().Select(parameter => parameter.Name).TakeLast(3)
                 .SequenceEqual(["branch", "targetHead", "remoteHead"]));
+    }
+
+    [Fact]
+    public void AHostWithoutTheBookPackReportsTheMissingDeclaration()
+    {
+        using var estate = new TestEstate(3);
+        using var service = EstateService.Open(estate.Root);
+        using var signer = new WritePresenceSigner(estate, service, "desktop", charterPresence: null);
+        var book = LoadPublicBookFixture();
+        IEffectReviewProvider pack = InstallPublicBook(service, book.Create(false, null));
+        string by = estate.OperatorId;
+        RecordEnvelope stop = Assert.IsType<RecordEnvelope>(book.Hold(service, by, pack, estate.Estate.Reference,
+            PaperbackText, null).Operation);
+        Assert.False(service.Providers.UnclassifiedEffectStop(stop));
+
+        service.Providers = new();
+
+        Assert.True(service.Providers.UnclassifiedEffectStop(stop));
+        OperatorHeldItem item = Assert.Single(service.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal(new OperatorClosePin(stop.Id, stop.ComputedHash), item.Subject);
+        Assert.Equal(OperatorHeldItem.EffectUnavailable, item.Hold);
+        Assert.Contains("verified declaration for this effect is unavailable", item.Reason, StringComparison.Ordinal);
+        Assert.Contains("operation.exposure", item.Reason, StringComparison.Ordinal);
+        Assert.Equal(OperatorHeldItem.CommandLineWithPackGuidance, item.Clears);
+        Assert.Equal("guidance", item.NextStepKind);
+        Assert.Null(item.CompleteReviewCommand);
+        Assert.Null(item.LocalPreviewAvailable);
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -26,7 +27,14 @@ public sealed partial class EstateService
         LegacyEffectPredecessor(model, operation) is { } earlier ? EstateModel.BodyString(earlier, "identity") : null;
 
     private RecordEnvelope? LegacyEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
-        Providers.HistoricalEffectPredecessor(model, operation);
+        Providers.HistoricalEffectPredecessor(model, operation)
+        ?? CheckedChangeFacade.HistoricalPredecessor(Providers, model, operation);
+
+    private bool UnclassifiedEffectStop(RecordEnvelope operation) =>
+        Providers.UnclassifiedEffectStop(operation) || HistoricalEffectDeclarationMissing(operation);
+
+    private bool HistoricalEffectDeclarationMissing(RecordEnvelope operation) =>
+        CheckedChangeFacade.MissingDeclaration(Providers, operation);
 
     private string EffectBaseIdentity(EstateModel model, RecordEnvelope operation) =>
         EffectStopIdentity.Base(operation, candidate => LegacyEffectBase(model, candidate));
@@ -35,15 +43,22 @@ public sealed partial class EstateService
         EffectStopIdentity.Latest(model, EffectBaseIdentity(model, operation), operation,
             candidate => LegacyEffectBase(model, candidate));
 
-    private ChangeResponse RepairAndDescribeHeldEffect(RecordEnvelope operation, string by)
+    private ChangeResponse RepairAndDescribeHeldEffect(RecordEnvelope operation, string by, bool exactRecovery = false)
     {
-        RepairExactCurrentEffectRequest(operation, by, model => RequireChangeAuthority(model, by));
-        return HeldChangeResponse(session.Load(), operation);
+        Problem recovery = RepairExactCurrentEffectRequest(operation, by, model =>
+        {
+            RequireChangeAuthority(model, by);
+            if (exactRecovery && !CanRecoverEffect(model, by))
+                throw new ProviderRefusedException("Recover the exact held effect from a current human operator's admitted signing session.");
+        });
+        ChangeResponse response = HeldChangeResponse(session.Load(), operation);
+        return recovery.Code == "refused" && response.Status == "not-started"
+            ? response with { Message = response.Message + " " + recovery.Message } : response;
     }
 
     // Checked entry points using this policy have no dispatch callback.
     private ChangeResponse HoldCheckedChange<TRequest>(string product, string? repository, string by, string action,
-        string branch, string head, string? reconciliation, Func<ChangeConfiguration, TRequest> source)
+        string branch, string head, string? reconciliation, Func<ChangeConfiguration, TRequest> source, RecordReference? recover)
     {
         const string missingPolicy = "The required Domain Pack effect-review policy is missing or conflicts with another registration.";
         (string Repository, string Action, string Name)? reserved = null;
@@ -63,11 +78,27 @@ public sealed partial class EstateService
                 RequireChangeAuthority(model, by);
                 if (session.Manifest.RecordFormat < 3)
                     return ChangeProblem("Upgrade the estate to record the held intent and its request.");
-                configuration = ChangeConfigurationFor(model, product, repository, currentDeclaration: true);
+                ChangeConfiguration? ordinary = recover is null
+                    ? ChangeConfigurationFor(model, product, repository, currentDeclaration: true) : null;
                 IEffectReviewProvider? policy = Providers.EffectHold(action);
                 if (policy is not IEffectReviewPreparer<TRequest> registered)
                     return ChangeProblem(missingPolicy);
                 producer = registered;
+                RecordEnvelope? exact = null;
+                if (recover is not null)
+                {
+                    if (!model.ById.TryGetValue(recover.Id, out exact) || exact.Reference != recover
+                        || !OutwardExposure.IsStop(exact) || !EffectStopIdentity.Verified(model, exact) || !policy.RequiresHold(exact.Body))
+                        return ChangeProblem("Name the exact held operation for this repository, branch and head.");
+                    if (!CanRecoverEffect(model, by))
+                        return ChangeProblem("Recover the exact held effect from a current human operator's admitted signing session.");
+
+                    RecordEnvelope interrupted = LatestEffectStop(model, exact);
+                    if (!ReplacementWasInterrupted(DispositionOf(model, interrupted)))
+                        return RepairAndDescribeHeldEffect(exact, by, exactRecovery: true);
+                }
+
+                configuration = ordinary ?? ChangeConfigurationForOperation(model, exact!);
                 string identity = ChangeIdentity(model, configuration, action, branch, head);
                 intent = ChangeIntent(configuration, action, identity, head);
                 intent["target"]!["branch"] = branch;
@@ -76,8 +107,8 @@ public sealed partial class EstateService
 
                 RecordEnvelope? prior = model.Current("operation").FirstOrDefault(o => EstateModel.BodyString(o, "identity") == identity);
                 RecordEnvelope? first = prior is null ? null : model.ById[model.Chain(prior)[0]];
-                RecordEnvelope? held = first is null ? null : OutwardExposure.IsStop(first) ? first
-                    : policy.FindHistoricalStop(model, first, identity);
+                RecordEnvelope? held = exact ?? (first is null ? null : OutwardExposure.IsStop(first) ? first
+                    : policy.FindHistoricalStop(model, first, identity));
                 if (held is not null)
                 {
                     replacing = LatestEffectStop(model, held);
@@ -88,7 +119,7 @@ public sealed partial class EstateService
                         return ChangeExposureStop(replacing);
                     if (!policy.RequiresHold(replacing.Body) || !state.Replaceable
                         || !recovers && (replacing.By != by || !HasEffectRequest(model, replacing)))
-                        return RepairAndDescribeHeldEffect(replacing, by);
+                        return RepairAndDescribeHeldEffect(replacing, by, exactRecovery: exact is not null);
                 }
                 else
                 {
@@ -135,12 +166,19 @@ public sealed partial class EstateService
                 return producer.Prepare(session.Home, session.Manifest.Estate, source(configuration));
             }
 
+            void ValidateRecovery(EstateModel model)
+            {
+                if (ClientOperationActivity.StopRequested)
+                    throw new ProviderRefusedException("The deadline passed while rendering the held effect. Run the same command again.");
+                RequireChangeAuthority(model, by);
+                if (recover is not null && !CanRecoverEffect(model, by))
+                    throw new ProviderRefusedException("Recover the exact held effect from a current human operator's admitted signing session.");
+            }
+
             (RecordEnvelope? operation, Problem problem) = RecordHeldEffectCore(by, configuration.Product.Reference, intent,
                 configuration.Destination, Prepare, replacing, model =>
                 {
-                    if (ClientOperationActivity.StopRequested)
-                        throw new ProviderRefusedException("The deadline passed while rendering the held effect. Run the same command again.");
-                    RequireChangeAuthority(model, by);
+                    ValidateRecovery(model);
                     if (replacing is not null && replacing.By != by
                         && !CanRecoverInterruptedEffect(model, by, DispositionOf(model, replacing)))
                         throw new ProviderRefusedException("Only the author or a current human operator recovering the exact interrupted replacement can prepare this hold.");
@@ -152,7 +190,7 @@ public sealed partial class EstateService
                     if (replacing is null && settledAttempt is null && model.Current("operation")
                         .Any(operation => EstateModel.BodyString(operation, "identity") == ownIdentity))
                         throw new ProviderRefusedException("The same effect was recorded during preparation. Refresh its held operation.");
-                }, settledAttempt, renderOnly: true);
+                }, settledAttempt, renderOnly: true, exactRecovery: recover is not null, validateRecovery: ValidateRecovery);
             if (operation is null) return ChangeProblem(problem.Code, problem.Message) with { Problem = problem };
             BeforeHeldChangeResponse?.Invoke(operation);
             ChangeResponse response = HeldChangeResponse(session.Load(), operation);

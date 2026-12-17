@@ -26,6 +26,7 @@ public sealed class OperatorEffectStopRow(OperatorHeldItem item) : Observable
     /// <summary>The exact subject and next step for the held effect.</summary>
     public string Label => CutRenderingJson.EscapeInvisibleCharacters(
         $"{Item.Title}\n{(Item.SubjectType == "operation" ? "Operation" : "Request")} {Item.Subject.Id} at {Item.Subject.Hash}\n{Item.Reason}\n{NextStep}"
+        + (commandsCurrent && Item.RecoveryCommand is { } recover ? "\n" + recover : "")
         + (commandsCurrent && Item.CompleteReviewCommand is { } reviewCommand ? "\n" + reviewCommand : "")
         + (commandsCurrent && Item.LocalPreviewAvailable == true && previewRestriction is not null ? "\n" + previewRestriction : ""));
 

@@ -56,6 +56,7 @@ public sealed class StandalonePushPolicyTests
         EstateModel model = fixture.Service.Session.Load();
         RecordEnvelope operation = model.ById[written.Id];
         Assert.False(operation.Body.GetProperty("target").TryGetProperty(EffectReviewPolicy.RequiredField, out _));
+        Assert.False(new ProviderRegistry().UnclassifiedEffectStop(operation));
         RecordEnvelope request = Assert.Single(model.Current("operator-request"), candidate => candidate.Subject == operation.Reference);
         Assert.True(SignatureChecks.IsAuthentic(model, operation));
         Assert.True(SignatureChecks.IsAuthentic(model, request));

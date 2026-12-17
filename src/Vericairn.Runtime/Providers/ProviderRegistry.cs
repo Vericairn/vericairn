@@ -102,11 +102,10 @@ public sealed class ProviderRegistry
         return provider?.RequiresHold(operation.Body) == true || historical?.RequiresHold(operation.Body) == true;
     }
 
-    // Old checked records have no signed review requirement. The facade recognizes their public action IDs,
-    // while only the installed pack may classify them and supply review or recovery routes.
+    // A signed hold or review requirement carries its declaration dependency across hosts.
     internal bool UnclassifiedEffectStop(RecordEnvelope operation) =>
-        OutwardExposure.IsStop(operation) && CheckedChangeFacade.IsOperation(operation)
-        && (CheckedChanges is null || DeclaredEffectReview(operation) is null);
+        OutwardExposure.IsStop(operation) && (EffectReviewPolicy.IsRequired(operation) || EffectReviewPolicy.IsRenderOnly(operation))
+        && !HasEffectReviewConflict(operation) && DeclaredEffectReview(operation) is null;
 
     /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
     public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
@@ -130,8 +129,7 @@ public sealed class ProviderRegistry
 
     internal RecordEnvelope? HistoricalEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
         EffectReview(operation)?.FindHistoricalPredecessor(model, operation)
-        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation)
-        ?? (UnclassifiedEffectStop(operation) ? EffectStopIdentity.UnclassifiedHistoricalPredecessor(model, operation) : null);
+        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation);
 
     private IEffectReviewProvider? HistoricalEffectReview(RecordEnvelope operation)
     {

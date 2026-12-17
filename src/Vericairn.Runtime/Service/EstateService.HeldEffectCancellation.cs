@@ -14,7 +14,7 @@ public sealed partial class EstateService
 {
     private string? EffectCancellationProblem(EstateModel model, RecordEnvelope stop, string by, EffectDisposition disposition)
     {
-        if (Providers.UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
+        if (UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
         if (!disposition.Cancellable) return disposition.Reason;
         IEffectReviewProvider? declaration = Providers.DeclaredEffectReview(stop);
         if (declaration is null && RequiresEffectReview(stop))

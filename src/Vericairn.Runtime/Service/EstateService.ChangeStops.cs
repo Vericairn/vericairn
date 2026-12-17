@@ -42,7 +42,7 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 RequireChangeStopOperator(model, request.By);
                 stopped = FindStoppedChange(model, request.Operation);
-                if (Providers.UnclassifiedEffectStop(stopped))
+                if (UnclassifiedEffectStop(stopped))
                     return HeldChangeResponse(model, stopped);
                 if (OperatorReviewStop(stopped))
                     throw new ProviderRefusedException("Resume the original operator record command for this action review.");
@@ -117,7 +117,7 @@ public sealed partial class EstateService
     private RecordEnvelope RequireChangeStopApproval(EstateModel model, RecordEnvelope stopped, string by)
     {
         RequireChangeStopOperator(model, by);
-        if (Providers.UnclassifiedEffectStop(stopped))
+        if (UnclassifiedEffectStop(stopped))
             throw new ProviderRefusedException(EffectReviewPolicy.CommandLineWithPack);
         if (MergeRangeStop(stopped))
             throw new ProviderRefusedException("This merge is waiting for a review of the exact incoming range. Record the range review before retrying the merge.");
@@ -142,7 +142,7 @@ public sealed partial class EstateService
     internal RecordEnvelope? CurrentOutwardStopApproval(EstateModel model, RecordEnvelope stopped, string? reviewer, bool requireUsableRoute = false,
         Func<RecordEnvelope, string?>? render = null)
     {
-        if (Providers.UnclassifiedEffectStop(stopped)) return null;
+        if (UnclassifiedEffectStop(stopped)) return null;
         if (!requireUsableRoute && WantsExactEffectReview(stopped)
             && (!CurrentUndispatchedEffect(model, stopped) || EffectRenderingInvalidated(model, stopped))) return null;
         if (reviewer is null || CurrentOutwardStopRequest(model, stopped, reviewer) is not { } request) return null;

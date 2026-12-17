@@ -14,6 +14,7 @@ namespace Vericairn.Records.Types;
 public sealed class OperatorRequestType : IRecordType
 {
     internal const string DuplicateStop = "operator-request.duplicate-stop";
+    internal const string EffectRequestDestination = "effectRequestDestination";
     private static readonly string[] IdentityFields = ["to", "askedBy", "sourceAsk", "sourceAskHash"];
     /// <inheritdoc />
     public string Name => "operator-request";
@@ -29,7 +30,7 @@ public sealed class OperatorRequestType : IRecordType
     public IReadOnlyList<FieldDescription> Fields { get; } =
     [
         new("to", "ulid", true, "The operator asked.", 3),
-        new("askedBy", "ulid", true, "Who asked: the author, or the original ask's author when carried over.", 3),
+        new("askedBy", "ulid", true, "Who asked: the author, the original ask's author when carried over, or the stopped intent's author when an operator recovers its request.", 3),
         new("action", "string", true, "The action requested.", 3),
         new("why", "string", true, "Why the action is needed.", 3),
         new("recommendation", "string", true, "The recommendation, presented first.", 3),
@@ -99,9 +100,9 @@ public sealed class OperatorRequestType : IRecordType
                 context.Error("operator-request.subject", "A request pins an operation only when its exact intent records an exposure stop.");
             else if (context.Record.Supersedes is null && context.Record.Subject == operation.Reference)
             {
-                if (context.Record.By != operation.By || askedBy != operation.By || source is not null
-                    || EstateModel.BodyString(context.Record, "kind") != "action")
-                    context.Error("operator-request.stop-requester", "The stopped operation's author records its action request directly.");
+                if (!AttributesStopRequest(context.Model, operation, context.Record))
+                    context.Error("operator-request.stop-requester",
+                        "The exact stop's action request preserves the original requester. Its author or an eligible human operator records it.");
                 if (StopRequestRoots(context.Model, operation).Any(earlier => GoalRules.Before(earlier, context.Record)))
                     context.Error(DuplicateStop, "This exposure stop already has an operator request. A second request cannot release it.");
             }
@@ -129,10 +130,12 @@ public sealed class OperatorRequestType : IRecordType
         }
         if (source is null)
         {
-            // The requester is the author of the request's first revision, whoever wrote this one (the operator may revise its mark).
-            string requester = previous is { Type: "operator-request" } && context.Model.ById.TryGetValue(context.Model.Chain(previous)[0], out RecordEnvelope? opened) ? opened.By : context.Record.By;
+            RecordEnvelope opened = previous is { Type: "operator-request" }
+                ? context.Model.ById[context.Model.Chain(previous)[0]] : context.Record;
+            string requester = opened.Subject is { Type: "operation" } pin && context.Find(pin.Id) is { } operation
+                && OutwardExposure.IsStop(operation) && opened.Subject == operation.Reference ? operation.By : opened.By;
             if (sourceHash is not null || askedBy != requester)
-                context.BodyError("operator-request.requester", "Without a source ask, askedBy is the author and sourceAskHash is absent.");
+                context.BodyError("operator-request.requester", "Without a source ask, askedBy is the original requester and sourceAskHash is absent.");
             return;
         }
         RecordEnvelope? ask = context.RequireReference("sourceAsk", source, "ask");
@@ -152,6 +155,20 @@ public sealed class OperatorRequestType : IRecordType
             context.Find(EstateModel.BodyString(r, "sourceAsk")) is { Type: "ask" } other && context.Model.Chain(other)[0] == root))
             context.Error("operator-request.duplicate", "This ask already has a carried request.");
     }
+
+    internal static bool AttributesStopRequest(EstateModel model, RecordEnvelope operation, RecordEnvelope request) =>
+        OutwardExposure.IsStop(operation) && request.Subject == operation.Reference
+        && EstateModel.BodyString(request, "askedBy") == operation.By
+        && EstateModel.BodyString(request, "kind") == "action" && EstateModel.BodyString(request, "sourceAsk") is null
+        && (request.By == operation.By || RecoveryRequest(model, operation, request));
+
+    private static bool RecoveryRequest(EstateModel model, RecordEnvelope operation, RecordEnvelope request) =>
+        operation.Body.TryGetProperty("target", out JsonElement target) && target.ValueKind == JsonValueKind.Object
+        && target.TryGetProperty(EffectRequestDestination, out JsonElement destination) && destination.ValueKind == JsonValueKind.String
+        && destination.GetString() == EstateModel.BodyString(request, "destination")
+        && GoalRules.Before(operation, request)
+        && model.HasRoleAt(request.By, Roles.Operator, request) && GoalRules.IsPerson(model, request.By)
+        && SignatureChecks.IsAuthentic(model, operation) && SignatureChecks.IsAuthentic(model, request);
 
     // The exact subject identifies the stop independently of the request's author or addressed operator.
     internal static IEnumerable<RecordEnvelope> StopRequestRoots(EstateModel model, RecordEnvelope operation) =>

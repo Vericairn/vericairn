@@ -173,7 +173,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             }
 
             served = null;
-            DaemonEndpoint? endpoint = UseEmbedded ? null : DaemonHost.Discover(root);
+            DaemonEndpoint? endpoint = UseEmbedded ? null : DiscoverLocalDaemon(root);
             if (endpoint is not null)
             {
                 using var client = new VericairnClient(endpoint);
@@ -248,7 +248,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 return Fail(NotAnEstate(root));
             }
 
-            DaemonEndpoint? endpoint = DaemonHost.Discover(root);
+            DaemonEndpoint? endpoint = localOnly ? DiscoverLocalDaemon(root) : DaemonHost.Discover(root);
             using var client = endpoint is null ? null : new VericairnClient(endpoint);
             if (client is null || !IsAlive(client))
             {
@@ -263,6 +263,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return Fail(exception.Message);
         }
     }
+
+    private static DaemonEndpoint? DiscoverLocalDaemon(string root) =>
+        DaemonHost.Discover(root) is { Kind: "unix" or "pipe" } endpoint ? endpoint : null;
 
     /// <summary>A bare records directory without a manifest is still validated from its files; no live state is involved.</summary>
     // Pin across startup, the operation and its reads of the response for check, status and export.

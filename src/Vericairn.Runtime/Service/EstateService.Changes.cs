@@ -13,6 +13,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -75,10 +76,31 @@ public sealed partial class EstateService
     {
         ArgumentNullException.ThrowIfNull(request);
         const string action = "change-push";
+        RecordReference? recoveryPin = null;
+        if (request.Recover is { } recover)
+        {
+            EstateModel model = session.Load();
+            if (!model.ById.TryGetValue(recover, out RecordEnvelope? stop) || !OutwardExposure.IsStop(stop)
+                || EstateModel.BodyString(stop, "action") != action || !EffectStopIdentity.Verified(model, stop))
+                return ChangeProblem("Name the exact held operation to recover.");
+            JsonElement target = RunExposure.Child(stop.Body, "target");
+            if (ChangeText(target, "product") is not { } product || ChangeText(target, "branch") is not { } branch
+                || ChangeText(target, "head") is not { } head)
+                return ChangeProblem("The held operation's product, branch and head pins are unavailable.");
+            if ((!string.IsNullOrEmpty(request.Product) && request.Product != product)
+                || (!string.IsNullOrEmpty(request.Branch) && request.Branch != branch)
+                || (!string.IsNullOrEmpty(request.Head) && request.Head != head)
+                || (request.Repository is not null && request.Repository != ChangeText(target, "declaration")))
+                return ChangeProblem("Recovery must keep the held operation's product, repository, branch and head.");
+
+            recoveryPin = stop.Reference;
+            request = request with { Product = product, Branch = branch, Head = head, Repository = ChangeText(target, "declaration") };
+        }
+
         using IDisposable counted = SessionAction("changes push", PresencePlan(request.By, () => PushPresence("branch " + request.Branch)),
             ChangeSession("changes push", request.Product, request.Repository, request.Head, null, new(action, request.Branch, null, null, 2, [])));
         return HoldCheckedChange(request.Product, request.Repository, request.By, action, request.Branch, request.Head,
-            request.Reconciliation, configuration => (this, configuration, request));
+            request.Reconciliation, configuration => (this, configuration, request), recoveryPin);
     }
 
     // The operator-record workflow calls this only after proving the exact authored commit.
@@ -822,7 +844,7 @@ public sealed partial class EstateService
                 bool stopped = OutwardExposure.IsStop(first);
                 bool reviewed = WantsExactEffectReview(first);
                 EffectDisposition? disposition = stopped ? DispositionOf(model, first) : null;
-                if (disposition is { Holds: true } && Providers.UnclassifiedEffectStop(first))
+                if (disposition is { Holds: true } && UnclassifiedEffectStop(first))
                     return ExactHeldChangeResponse(model, disposition);
                 if (disposition is { Holds: true } && reviewed && request.Cancel is null
                     && (disposition.State != EffectState.PossibleDispatch || CheckedResumeFor(first) is null))
@@ -1261,15 +1283,26 @@ public sealed partial class EstateService
         if (claim.Action != "change-observe") BeforeDispatch(claim, "recording the dispatch");
         lock (gate)
         {
-            RequireChangeAuthority(claim.By);
-            if (checkDeclaration)
+            UnderWriteLock(() =>
             {
-                RequireCurrentChangeDeclaration(session.Load(), claim.Configuration);
-                CheckChangeDispatchExposure(claim);
-            }
-            claim.Body["dispatchedAt"] = Now();
-            SaveChange(claim, "dispatched");
-            claim.InFlight ??= ClientOperationActivity.Dispatched();
+                EstateModel model = session.Load();
+                RequireChangeAuthority(model, claim.By);
+                if (!model.ById.TryGetValue(claim.Written.Id, out RecordEnvelope? current)
+                    || current.ComputedHash != claim.Written.Hash || model.Latest(current).Reference != current.Reference)
+                    throw new ProviderRefusedException("The exact attempt changed before dispatch. Refresh the original operation.");
+                if (checkDeclaration)
+                {
+                    RequireCurrentChangeDeclaration(model, claim.Configuration);
+                    CheckChangeDispatchExposure(claim);
+                }
+                claim.Body["dispatchedAt"] = Now();
+                SaveChange(claim, "dispatched");
+                if (claim.Action != "change-observe"
+                    && !new EffectDispatchJournal(session).RecordClaim(model.ById[model.Chain(current)[0]]))
+                    throw new ProviderRefusedException("The dispatch journal could not record the exact claim. Reconcile the operation.");
+                claim.InFlight ??= ClientOperationActivity.Dispatched();
+                return true;
+            }, problem => throw new ChangeWriteException(problem));
         }
     }
 
@@ -1595,7 +1628,31 @@ public sealed partial class EstateService
     {
         claim.Body["observed"] = new JsonObject { ["summary"] = summary, ["at"] = Now() };
         if (status == "uncertain") claim.Body["dispatchedAt"] ??= Now();
-        SaveChange(claim, status);
+        bool stoppedBeforeHandoff = status == "known-failure" && claim.Status == "not-started" && !claim.EffectMayHaveStarted;
+        bool observed = status == "observed-success" && claim.Action != "change-observe";
+        if (!stoppedBeforeHandoff && !observed)
+        {
+            SaveChange(claim, status);
+            return;
+        }
+
+        // A general write of a terminal record cannot issue the checked route's journal evidence.
+        lock (gate)
+        {
+            UnderWriteLock(() =>
+            {
+                EstateModel model = session.Load();
+                var journal = new EffectDispatchJournal(session);
+                if (stoppedBeforeHandoff && model.ById.TryGetValue(claim.Written.Id, out RecordEnvelope? attempt)
+                    && attempt.Supersedes is null && attempt.ComputedHash == claim.Written.Hash
+                    && model.Latest(attempt).Reference == attempt.Reference)
+                    _ = journal.RecordNeverDispatched(attempt);
+                SaveChange(claim, status);
+                if (observed)
+                    _ = journal.RecordObservedSuccess(session.Load().ById[claim.Written.Id]);
+                return true;
+            }, problem => throw new ChangeWriteException(problem));
+        }
     }
 
     private ChangeResponse TryFinishChange(ChangeClaim claim, string status, string summary, string? detail = null)
@@ -1656,6 +1713,7 @@ public sealed partial class EstateService
 
         string next = held.Clears.Length == 0 ? ""
             : held.NextStepKind == "command" ? $"\nRun {held.Clears}." : "\n" + held.Clears;
+        if (held.RecoveryCommand is { } recover) next += $"\nRecover the exact hold with {recover}.";
         if (nextAfterApproval is not null) next += $" To continue after approval, run {nextAfterApproval}.";
         Problem problem = OutwardStopProblem(exposure, StopCode(exposure) ?? "operation.exposure") with { Message = held.Reason + next };
         return ChangeDispositionResponse(state) with

@@ -7,6 +7,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -27,7 +28,7 @@ public sealed partial class EstateService
             || !model.ById.TryGetValue(supersedes, out RecordEnvelope? prior)) return null;
         RecordEnvelope stop = model.ById[model.Chain(prior)[0]];
         if (!OutwardExposure.IsStop(stop)) return null;
-        return CancelsBeforeDispatch(record) || (ReviewedEffectLifecycle(stop) || RenderOnlyEffect(stop) || Providers.UnclassifiedEffectStop(stop))
+        return CancelsBeforeDispatch(record) || (ReviewedEffectLifecycle(stop) || RenderOnlyEffect(stop) || UnclassifiedEffectStop(stop))
             && (EffectStopIdentity.HasDispatchEvidence(record) || EffectStopIdentity.HasDispatchEvidence(prior)
                 || EstateModel.BodyString(record, "status") == "observed-success") ? stop : null;
     }
@@ -69,6 +70,7 @@ public sealed partial class EstateService
     private bool ObservedEffectCancellation(EstateModel model, RecordEnvelope cancellation)
     {
         if (!CancelsBeforeDispatch(cancellation) || GuardedEffectRevision(model, cancellation) is not { } stop
+            || DispatchEvidenceFor(stop) != EffectDispatchEvidence.NeverDispatched
             || !KeepsHeldEffectPins(stop, cancellation) || !EffectStopIdentity.Verified(model, cancellation)
             || !EffectOperatorAt(model, cancellation, signed: ReviewedEffectLifecycle(stop))
             || EffectStopIdentity.MayHaveDispatched(model, cancellation, candidate => LegacyEffectPredecessor(model, candidate)))
@@ -93,7 +95,7 @@ public sealed partial class EstateService
     private bool VerifiedEffectFailure(EstateModel model, RecordEnvelope root, RecordEnvelope revision)
     {
         if (!OutwardExposure.IsStop(root) || !EffectReviewPolicy.ApprovalInvalidated(revision))
-            return HasExactEffectWriteReceipt(root, revision);
+            return HasExactNonDispatchEvidence(model, root, revision);
 
         // A checked invalidation retires a rendering. The signed revision can be verified by another
         // runtime on this tree. The disposition independently checks all the lines for dispatch evidence.
@@ -103,8 +105,15 @@ public sealed partial class EstateService
                 : root.Signatures.Count == 0 && HasExactEffectWriteReceipt(root, revision));
     }
 
+    private bool HasExactNonDispatchEvidence(EstateModel model, RecordEnvelope root, RecordEnvelope revision) =>
+        model.Chain(revision)[0] == root.Id && EffectStopIdentity.Verified(model, root)
+        && EffectStopIdentity.Verified(model, revision) && HasExactEffectWriteReceipt(root, revision)
+        && DispatchEvidenceFor(root) == EffectDispatchEvidence.NeverDispatched;
+
     private bool ObservedPredecessorCancellation(EstateModel model, RecordEnvelope root, RecordEnvelope cancellation) =>
-        HasExactEffectWriteReceipt(root, cancellation) && EffectOperatorAt(model, cancellation)
+        (OutwardExposure.IsStop(root) ? ObservedEffectCancellation(model, cancellation)
+            : HasExactNonDispatchEvidence(model, root, cancellation))
+        && EffectOperatorAt(model, cancellation)
         && runAdmission.Origins(model).ObservedWithoutExposure(cancellation);
 
     // The proposal is checked against the same tree that stores its write receipt and revision.
@@ -124,7 +133,7 @@ public sealed partial class EstateService
         if (cancel)
             return EffectCancellationProblem(model, stop, record.By, disposition);
 
-        if (Providers.UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
+        if (UnclassifiedEffectStop(stop)) return EffectReviewPolicy.CommandLineWithPack;
         if (RenderOnlyEffect(stop)) return "This effect is held for rendering only. Dispatch and settlement are unavailable.";
         if (EstateModel.BodyString(record, "status") == "dispatched")
         {
@@ -151,7 +160,7 @@ public sealed partial class EstateService
         HashSet<string> ownChain = [.. model.Chain(settlement)];
         return EffectOperatorAt(model, settlement) && origins.ObservedWithoutExposure(settlement)
             && !EffectStopIdentity.Revisions(model, stop, candidate => LegacyEffectPredecessor(model, candidate))
-                .Any(revision => !ownChain.Contains(revision.Id) && EffectStopIdentity.HasDispatchEvidence(revision))
+                .Any(revision => !ownChain.Contains(revision.Id) && MayHaveDispatched(revision))
             && VerifiedEffectDispatch(model, stop, settlement, origins) is { } dispatch
             && PackVerifiesSettlement(model, stop, dispatch, settlement);
     }

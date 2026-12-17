@@ -36,7 +36,10 @@ public sealed partial class EstateService
     private CutRead ReadCut(EstateModel model, RecordDraft draft, int maximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes) =>
         CutRendering.Read(model, draft, workspace: null, session.Objects.Read,
             path => GeneratedDocumentVerification.ReadFile(Root, path),
-            effectReviews: new(Providers, session.Home, session.Manifest.Estate, maximumBytes));
+            effectReviews: new(Providers, session.Home, session.Manifest.Estate, maximumBytes)
+            {
+                MissingHistoricalDeclaration = HistoricalEffectDeclarationMissing,
+            });
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch
@@ -75,7 +78,7 @@ public sealed partial class EstateService
         EffectReviewPolicy? policy = null;
         if (judged is { } effect)
         {
-            if (Providers.UnclassifiedEffectStop(effect.Operation))
+            if (UnclassifiedEffectStop(effect.Operation))
                 return (draft, null, new("refused", EffectReviewPolicy.CommandLineWithPack, []));
             if (EffectReviewPolicy.PreparationRefusal(effect.Operation) is { } preparation)
                 return (draft, null, new("refused", preparation, []));

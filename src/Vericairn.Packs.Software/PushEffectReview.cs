@@ -106,16 +106,8 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
                 configuration.Target, request, bases);
             if (prepared.Pins?["targetHead"]?.GetValue<string>() is not { } targetHead) return prepared;
             string? remoteHead = prepared.Pins["remoteHead"]?.GetValue<string>();
-            try
-            {
-                return prepared with { Exposure = ChangeExposure.Prepare(service, configuration, request.Head,
-                    request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
-            }
-            catch (Exception)
-            {
-                // The exact outgoing material remains available. Its supplemental exposure is unknown.
-                return prepared with { Exposure = new([], EffectReviewExposure.UnavailableObservations()) };
-            }
+            return prepared with { Exposure = ChangeExposure.Prepare(service, configuration, request.Head,
+                request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
         }
         catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? PreparationUnavailable); }
         catch (Exception)

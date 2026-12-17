@@ -4,6 +4,8 @@
 using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
@@ -18,4 +20,12 @@ internal sealed record CheckedChangeFacade(
 {
     internal static bool IsOperation(RecordEnvelope record) => record.Type == "operation"
         && EstateModel.BodyString(record, "action") is "change-push" or "change-open" or "change-merge";
+
+    // Older checked records can require the pack without a signed effect-review flag.
+    internal static bool MissingDeclaration(ProviderRegistry providers, RecordEnvelope operation) =>
+        IsOperation(operation) && OutwardExposure.IsStop(operation) && !providers.HasEffectReviewConflict(operation)
+        && (providers.CheckedChanges is null || providers.DeclaredEffectReview(operation) is null);
+
+    internal static RecordEnvelope? HistoricalPredecessor(ProviderRegistry providers, EstateModel model, RecordEnvelope operation) =>
+        MissingDeclaration(providers, operation) ? EffectStopIdentity.UnclassifiedHistoricalPredecessor(model, operation) : null;
 }

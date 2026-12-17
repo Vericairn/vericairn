@@ -16,14 +16,15 @@
 > Duplicate identifiers can leave a verified operation visible with record reconciliation guidance. Its commands and
 > preview return after the record line is readable and the runtime verifies current eligibility.
 > On the runtime's desktop, open the exact material from the held item in Workbench with your admitted request-signing device.
-> When the held item offers signed export, save the complete canonical rendering by running
-> `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json` against the local daemon.
+> A qualified local daemon lists the signed review command for either preview size when it can address an admitted
+> operator device. Run `vericairn operator act --review-request <request-id> --device <device-id> --by <operator-id> > review.json`
+> against that daemon to save the complete canonical rendering. An embedded listing gives the daemon prerequisite as guidance.
 > Run the same standalone push again as the original author to prepare a replacement. The runtime retires the earlier
 > rendering before it prepares the replacement. A legacy stop with a verified original attempt can also acquire a fresh
-> rendering. If writing its request is interrupted, the operation stays visible as held with a pending request. Retry the
-> original preparation to finish recording the request for the same operation and destination. If the signed invalidation
-> was stored and its replacement is missing, a current eligible operator can retry the exact intent after the producer's
-> authority ends. The runtime records fresh review pins for the replacement and protects the earlier request's custody.
+> rendering. If recording the request or replacement is interrupted, the current eligible operator can retry the exact intent
+> with `changes push --recover <operation-id> --by <operator-id>`. Recovery keeps the existing pins
+> and request attribution when the stop has already been recorded. If the earlier rendering was invalidated before its
+> replacement was stored, recovery records a fresh rendering and leaves the earlier request with its original audience.
 > Closing or dismissing the request preserves that closure and leaves the hold visible. A pending request keeps the recorded
 > stopping reason and the applicable repair step. The current operator can cancel an eligible operation even after the producer's
 > repository-write authority ends. The former operator's request and its review material stay with their original audience.
@@ -33,16 +34,17 @@
 > Standalone approval and resume are unavailable in 0.9.7. A current operator can cancel an undispatched stop using
 > the command on its held item when the checked inventory and signing session allow it. An unverified cancellation,
 > earlier possible dispatch, or signed invalidation awaiting its replacement leaves the branch reserved. A prior cancellation
-> counts toward settlement only with verification of the runtime's receipt for the original provider identity. Possible dispatch
-> requires reconciliation against authoritative evidence from the original receiver, even when a later failure omits its
-> dispatch timestamp. Separate repository range review supplies no standalone push route.
+> or failure counts as evidence of non-dispatch only when the fenced dispatch journal or the original provider can
+> substantiate the exact attempt and receiver. Possible dispatch keeps the effect in reconciliation even when a later
+> record omits its dispatch timestamp. Separate repository range review supplies no standalone push route.
 
 ## docs/limitations-and-platforms.md
 
 ### After "Machine-local worker configuration and qualification"
 
 > From 0.9.7 (CODE-177), the Software Domain Pack keeps the exact material in protected local custody. If the runtime
-> cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. The Workbench
+> cannot verify the range, payload or destination, the stop remains held and reports what is unavailable. A missing source
+> reader or history reader is recorded as unknown exposure alongside the material the runtime can verify. The Workbench
 > preview limit is 512 KiB for the complete rendering. The signed local export uses separate limits of 8 MiB for retained
 > material and 32 MiB for the final document. A desktop size refusal points to signed export when the complete reader verifies
 > both limits. Oversized retained material or documents stay held with guidance on the available recovery step.

@@ -6,6 +6,7 @@ using Vericairn.Adapters.Git;
 using Vericairn.Cli;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -26,10 +27,18 @@ public sealed class ChangesCommandTests
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
         Command changes = root.Subcommands.Single(c => c.Name == "changes");
         Command command = changes.Subcommands.Single(c => c.Name == action);
-        foreach (string option in new[] { "--head", "--product", "--by", selection })
-            Assert.True(command.Options.Single(o => o.Name == option).Required);
+        var required = new Dictionary<string, string>
+        {
+            ["--head"] = "commit", ["--product"] = "product", ["--by"] = "operator", [selection] = "selection",
+        };
+        string[] commandLine = action == "open" ? ["changes", action, "--title", "Change", "--body", "Review it."] : ["changes", action];
+        foreach (string option in required.Keys)
+        {
+            string[] missingOne = [.. commandLine, .. required.Where(pair => pair.Key != option).SelectMany(pair => new[] { pair.Key, pair.Value })];
+            Assert.NotEmpty(root.Parse(missingOne).Errors);
+        }
+        Assert.Empty(root.Parse([.. commandLine, .. required.SelectMany(pair => new[] { pair.Key, pair.Value })]).Errors);
         Assert.Contains(command.Options, o => o.Name == "--reconciliation" && !o.Required);
-        Assert.NotEmpty(root.Parse(["changes", action]).Errors);
     }
 
     [Theory]
@@ -78,6 +87,29 @@ public sealed class ChangesCommandTests
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
         Command push = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "push");
         Assert.Contains("Render and hold", push.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedRecoveryUsesTheRecordedOperationWithoutRepeatingItsPins()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        using EstateService runtime = EstateService.Open(fixture.Service.Root);
+        runtime.HostsEmbedded = true;
+        runtime.Providers = fixture.Service.Providers;
+        using WritePresenceSigner signer = fixture.DesktopSigner(runtime);
+
+        CliHarness.Outcome recovered = CliHarness.RunWithApi(runtime, null, "--estate", runtime.Root, "--embedded", "--json",
+            "changes", "push", "--recover", fixture.Operation.Id, "--by", fixture.Resume.By);
+
+        Assert.Equal(1, recovered.Code);
+        Assert.Equal("not-started", recovered.Json.GetProperty("status").GetString());
+        Assert.Equal(fixture.Operation.Id, recovered.Json.GetProperty("operation").GetProperty("id").GetString());
+        RecordEnvelope request = Assert.Single(runtime.Session.Load().About(fixture.Operation.Id, "operator-request"));
+        Assert.Equal(fixture.Operation.Reference, request.Subject);
+        Assert.Equal(fixture.Resume.By, request.By);
+        Assert.Equal(fixture.Push.By, EstateModel.BodyString(request, "askedBy"));
+        Assert.Equal(0, fixture.Pushes);
     }
 
     [Fact]

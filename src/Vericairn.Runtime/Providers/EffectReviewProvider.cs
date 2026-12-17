@@ -8,6 +8,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -31,7 +32,7 @@ public sealed record EffectReviewPolicy(string? LocalReviewMessage, string Prese
     internal const string ConflictingDeclarationsMessage = "The Domain Pack review declarations conflict. Resolve the registrations and refresh the held items.";
     internal const string CommandLineWithPack = OperatorHeldItem.CommandLineWithPackGuidance;
 
-    internal const string RequestDestinationField = "effectRequestDestination";
+    internal const string RequestDestinationField = OperatorRequestType.EffectRequestDestination;
     internal const string RenderOnlyField = "effectReviewRenderOnly";
     internal const string PreparationHashField = "effectPreparationHash";
     internal const string MaterialHashField = "effectReviewMaterialHash";
@@ -85,6 +86,9 @@ public sealed record EffectReviewStop(string Title, string? Resume, string? Canc
 {
     /// <summary>The checked write's recovery guidance if the cancellation route is currently unavailable.</summary>
     public string? CancellationProblem { get; init; }
+
+    /// <summary>The command that completes interrupted preparation for the exact held effect.</summary>
+    public string? Recover { get; init; }
 }
 
 /// <summary>The pack's wording for the request addressed to the operator of a held effect.</summary>
@@ -253,7 +257,10 @@ public interface IEffectReviewProvider
 
 /// <summary>The installed effect review providers and the local custody for one estate.</summary>
 internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate,
-    int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes);
+    int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes)
+{
+    internal Func<RecordEnvelope, bool>? MissingHistoricalDeclaration { get; init; }
+}
 
 internal static class EffectReviewText
 {

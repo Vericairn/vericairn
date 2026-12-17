@@ -23,6 +23,9 @@ internal sealed partial class PushEffectReview
         string cancel = $"vericairn changes observe --operation {operation.Id} --by {by} --cancel <reason>";
         string reason = "Standalone pushes are held in 0.9.7. Wait for the applicable checked push route in 0.9.8.";
         return new(title, null, cancel, reason, PreviewWhileHeld: true)
-            { CancellationProblem = CheckedChangeUpgrade.CheckedWriteProblem(model) };
+        {
+            CancellationProblem = CheckedChangeUpgrade.CheckedWriteProblem(model),
+            Recover = $"vericairn changes push --recover {operation.Id} --by {by}",
+        };
     }
 }

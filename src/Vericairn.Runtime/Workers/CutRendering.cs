@@ -220,7 +220,8 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                         unavailable(new(null, CutAvailability.CustodyUnavailable, EffectReviewPolicy.ConflictingDeclarationsMessage));
                         return false;
                     }
-                    if (judging && effectReviews?.Providers.UnclassifiedEffectStop(requested) == true)
+                    if (judging && (effectReviews?.Providers.UnclassifiedEffectStop(requested) == true
+                        || effectReviews?.MissingHistoricalDeclaration?.Invoke(requested) == true))
                     {
                         unavailable(new(null, CutAvailability.CustodyUnavailable, EffectReviewPolicy.CommandLineWithPack));
                         return false;

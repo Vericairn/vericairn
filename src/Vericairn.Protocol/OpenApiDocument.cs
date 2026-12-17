@@ -985,8 +985,9 @@ public static class OpenApiDocument
         // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
             ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"),
-            ("nextStepKind", "string"), ("availability", "string"), ("completeReviewCommand", "string"));
-        heldItem["properties"]!["completeReviewCommand"]!["description"] = "Available to command-bearing surfaces for a verified rendering that exceeds the desktop preview limit.";
+            ("nextStepKind", "string"), ("availability", "string"), ("completeReviewCommand", "string"), ("recoveryCommand", "string"));
+        heldItem["properties"]!["completeReviewCommand"]!["description"] = "The signed command for a verified rendering on an eligible local daemon connection.";
+        heldItem["properties"]!["recoveryCommand"]!["description"] = "The applicable command to recover an interrupted hold with current operator authority.";
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
         heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
         heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
@@ -1316,7 +1317,7 @@ public static class OpenApiDocument
             ["RevocationObserver"] = Required(Object(("kind", "string"), ("identity", "string"), ("evidence", "string"), ("at", "string")),
                 "kind", "identity", "evidence", "at"),
             ["DeviceRecoveryRequest"] = Object(("principal", "string"), ("name", "string"), ("output", "string"), ("passphrase", "string")),
-            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string")),
+            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string"), ("recover", "string")),
             ["OperatorRecordRequest"] = operatorRecordRequest,
             ["OperatorFinishRequest"] = operatorFinishRequest,
             ["OperatorAbandonRequest"] = Required(Object(("by", "string"), ("expected", "string"), ("reason", "string")), "by", "expected", "reason"),

@@ -6,6 +6,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -18,7 +19,9 @@ public sealed partial class EstateService
     private void StoreWithExposure(AuthoredRecord record, EstateModel model)
     {
         RecordEnvelope envelope = record.Envelope;
-        if (GuardedEffectRevision(model, envelope) is not null) model = session.Load();
+        if (GuardedEffectRevision(model, envelope) is not null
+            || envelope is { Type: "operator-request", Supersedes: null, Subject.Type: "operation" })
+            model = session.Load();
         string? receipt;
         try
         {
@@ -41,8 +44,18 @@ public sealed partial class EstateService
                 if (evidence.Any(item => item.Reads))
                     throw new CutWriteRefusal("The journal observed this close while an open reading run could reach its signing key. Close it from a rendered phone or after the run is reconciled.");
             }
-            if (GuardedEffectRevision(model, envelope) is { } stop && HeldEffectWriteProblem(model, stop, envelope, evidence) is { } outcomeProblem)
-                throw new CutWriteRefusal(outcomeProblem);
+            if (HeldEffectRequestRecoveryProblem(model, envelope, evidence) is { } recoveryProblem)
+                throw new CutWriteRefusal(recoveryProblem);
+            if (GuardedEffectRevision(model, envelope) is { } stop)
+            {
+                if (HeldEffectWriteProblem(model, stop, envelope, evidence) is { } outcomeProblem)
+                    throw new CutWriteRefusal(outcomeProblem);
+                var journal = new EffectDispatchJournal(session);
+                if (CancelsBeforeDispatch(envelope) && !journal.RecordNeverDispatched(stop))
+                    throw new CutWriteRefusal("The locked dispatch journal could not verify cancellation before dispatch.");
+                if (EstateModel.BodyString(envelope, "status") == "dispatched" && !journal.RecordClaim(stop))
+                    throw new CutWriteRefusal("The locked dispatch journal could not record the exact dispatch claim.");
+            }
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
                 new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }
