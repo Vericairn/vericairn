@@ -43,6 +43,8 @@ public sealed record DaemonOptions
     // Local endpoint metadata for the CLI to verify the service action it just installed.
     internal string? ServiceInvocation { get; init; }
 
+    internal Guid? InstanceId { get; init; }
+
     // Stand-in for the local socket or named pipe in tests that exercise the host without a socket bind.
     internal (EndPoint Endpoint, IConnectionListenerFactory Factory)? LocalTransport { get; init; }
     internal Func<DaemonEndpoint, CancellationToken, Task<HealthResponse?>>? ProbeLocalOwner { get; init; }
@@ -501,7 +503,7 @@ public sealed class DaemonHost : IAsyncDisposable
         string serverObserverFallback = Guid.NewGuid().ToString("N");
         ApiRoutes.Map(routes, service, () => _ = Task.Run(host.StopAsync), () =>
             new RevocationObserver("server", service.RevocationJournalIdentity ?? serverObserverFallback, "write-served",
-                RecordParser.FormatTimestamp(host.Time.GetUtcNow())));
+                RecordParser.FormatTimestamp(host.Time.GetUtcNow())), options.InstanceId);
         DaemonRoutes.Map(routes, host);
         EventRoutes.Map(routes, host);
         try
@@ -558,6 +560,7 @@ public sealed class DaemonHost : IAsyncDisposable
                 ? new PublicMcpEndpoint(host.OAuth.Resource, RecordParser.FormatTimestamp(expires)) : null,
             PublicMcpFailure = host.publicMcpFailure,
             VericairnHome = VericairnHome.Path(),
+            InstanceId = options.InstanceId,
         });
         if (certificates is not null)
         {

@@ -327,8 +327,9 @@ Runtime test host on each revision with the runner's default thread count and wi
 Keep the xUnit XML reports to compare failed test cases, including theory rows.
 For CI, record the `build-test` test-step durations from the full gate on each revision.
 Use `Test, with a secret service` on Linux, `Test` on macOS, and
-`Test, with Windows process cleanup` on Windows. Compare the longest share on
-each platform and record any test retries.
+`Test with the hosted Visual C++ toolchain` on Windows. The Windows step sets up
+the compiler and runs the share with each test command in a Windows job object.
+Compare the longest share on each platform and record any test retries.
 
 Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14
 days. To rebalance, download the reports of a full gate, a `merge_group` or push run

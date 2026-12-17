@@ -3,13 +3,21 @@
 
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 
 namespace Vericairn.Workbench;
 
-/// <summary>What a runtime operation observed: the command's exit and what it printed, never a claim beyond that.</summary>
-public sealed record RuntimeOutcome(bool Ok, string Output);
+/// <summary>The local daemon process and the instance identifier it reported.</summary>
+public readonly record struct DaemonInstance(int ProcessId, Guid InstanceId);
+
+/// <summary>What a runtime operation observed: the command's exit, its output and any launch that answered.</summary>
+public sealed record RuntimeOutcome(bool Ok, string Output)
+{
+    /// <summary>The new instance observed answering by this start command.</summary>
+    public DaemonInstance? Launch { get; init; }
+}
 
 /// <summary>Starts, stops and plans the daemon for an estate; Workbench is the runtime's manager, never its host.</summary>
 public interface IRuntimeManager
@@ -68,6 +76,13 @@ public interface IRuntimeManager
 /// <summary>Drives the vericairn command line found beside this executable, named by VERICAIRN_CLI, or on the path.</summary>
 public sealed class CliRuntimeManager : IRuntimeManager
 {
+    private readonly Action<ProcessStartInfo>? configure;
+
+    /// <summary>Uses the installed command line for local runtime operations.</summary>
+    public CliRuntimeManager() { }
+
+    internal CliRuntimeManager(Action<ProcessStartInfo> configure) => this.configure = configure;
+
     /// <summary>Where the command line was found, for the target context.</summary>
     public static string Locate()
     {
@@ -87,7 +102,7 @@ public sealed class CliRuntimeManager : IRuntimeManager
 
     /// <inheritdoc />
     public Task<RuntimeOutcome> StartAsync(string root, CancellationToken cancellationToken) =>
-        ClientOperation.RunAsync("RuntimeStart", token => RunAsync(root, token, "runtime", "start"), true, TimeSpan.FromMinutes(15), cancellationToken);
+        ClientOperation.RunAsync("RuntimeStart", token => StartAndObserveAsync(root, token), true, TimeSpan.FromMinutes(15), cancellationToken);
 
     /// <inheritdoc />
     public Task<RuntimeOutcome> StopAsync(string root) => StopAsync(root, CancellationToken.None);
@@ -117,7 +132,45 @@ public sealed class CliRuntimeManager : IRuntimeManager
     public Task<RuntimeOutcome> UninstallAsync(string root, CancellationToken cancellationToken) =>
         ClientOperation.RunAsync("RuntimeUninstall", token => RunAsync(root, token, "runtime", "uninstall"), true, TimeSpan.FromMinutes(15), cancellationToken);
 
-    private static async Task<RuntimeOutcome> RunAsync(string root, CancellationToken cancellationToken, params string[] arguments)
+    private sealed record StartReadiness(DaemonInstance? Launch);
+
+    private readonly record struct CommandOutput(bool Ok, string StandardOutput, string StandardError)
+    {
+        internal RuntimeOutcome Outcome => new(Ok, WithDiagnostics(StandardOutput));
+
+        internal string WithDiagnostics(string message) => string.IsNullOrEmpty(StandardError) ? message
+            : string.IsNullOrEmpty(message) ? StandardError : message + Environment.NewLine + StandardError;
+    }
+
+    private async Task<RuntimeOutcome> StartAndObserveAsync(string root, CancellationToken cancellationToken)
+    {
+        CommandOutput command = await RunCommandAsync(root, cancellationToken, "--json", "runtime", "start").ConfigureAwait(false);
+        if (command.Ok)
+        {
+            // Diagnostic output may arrive alongside readiness. Only stdout carries the structured observation.
+            try
+            {
+                if (JsonSerializer.Deserialize<StartReadiness>(command.StandardOutput, ProtocolJson.Options)?.Launch is { ProcessId: > 0 } launch
+                    && launch.InstanceId != Guid.Empty)
+                {
+                    return new RuntimeOutcome(true, command.WithDiagnostics($"Daemon process {launch.ProcessId} answered.")) { Launch = launch };
+                }
+            }
+            catch (JsonException)
+            {
+                return new RuntimeOutcome(true, command.WithDiagnostics("The command line returned an unreadable launch observation."));
+            }
+
+            return new RuntimeOutcome(true, command.WithDiagnostics("The command line reported no newly launched instance."));
+        }
+
+        return command.Outcome;
+    }
+
+    private async Task<RuntimeOutcome> RunAsync(string root, CancellationToken cancellationToken, params string[] arguments) =>
+        (await RunCommandAsync(root, cancellationToken, arguments).ConfigureAwait(false)).Outcome;
+
+    private async Task<CommandOutput> RunCommandAsync(string root, CancellationToken cancellationToken, params string[] arguments)
     {
         try
         {
@@ -129,19 +182,21 @@ public sealed class CliRuntimeManager : IRuntimeManager
                 start.ArgumentList.Add(argument);
             }
 
+            configure?.Invoke(start);
             cancellationToken.ThrowIfCancellationRequested();
             using Process? process = ProgramPath.Start(start);
             if (process is null)
             {
-                return new RuntimeOutcome(false, "The command line could not be started.");
+                return new CommandOutput(false, string.Empty, "The command line could not be started.");
             }
 
             // The command's exit is what is awaited, never the end of its output: a service it starts may hold that output
             // open for as long as it runs. What the command wrote is collected while it runs and for a moment after it exits.
-            var collected = new StringBuilder();
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
             var gate = new object();
-            Task readOutput = Collect(process.StandardOutput, collected, gate, cancellationToken);
-            Task readError = Collect(process.StandardError, collected, gate, cancellationToken);
+            Task readOutput = Collect(process.StandardOutput, stdout, gate, cancellationToken);
+            Task readError = Collect(process.StandardError, stderr, gate, cancellationToken);
             try
             {
                 await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
@@ -158,12 +213,12 @@ public sealed class CliRuntimeManager : IRuntimeManager
             }
             lock (gate)
             {
-                return new RuntimeOutcome(process.ExitCode == 0, collected.ToString().Trim());
+                return new CommandOutput(process.ExitCode == 0, stdout.ToString().Trim(), stderr.ToString().Trim());
             }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            return new RuntimeOutcome(false, exception.Message);
+            return new CommandOutput(false, string.Empty, exception.Message);
         }
     }
 

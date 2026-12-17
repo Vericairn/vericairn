@@ -687,37 +687,62 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             return;
         }
 
+        // The explicit Start command can be used while an estate is already connected.
+        if (connection.Api is not null)
+        {
+            await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
+            if (connection.Api is not null)
+            {
+                await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+                return;
+            }
+        }
+
         RuntimeOutcome outcome = await runtime.StartAsync(connection.Root, cancellationToken).ConfigureAwait(true);
         Log($"runtime start: {(outcome.Ok ? "answered" : "did not answer")}: {outcome.Output}");
-        // The command and the desktop use independent connections. A published endpoint may still be
-        // coming up after the command returns, or its first health request may miss under load.
+        string? failure = outcome switch
+        {
+            { Ok: false } => "The start command failed.",
+            { Launch: DaemonInstance launch } => await ReconnectLaunchedRuntimeAsync(connection, launch, cancellationToken).ConfigureAwait(true),
+            _ => "The start command did not identify a newly launched daemon.",
+        };
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
+        if (failure is not null)
+        {
+            string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
+            Status = $"Workbench could not connect to a daemon from its start request for {connection.Root}. {failure}{startDetail}";
+            Log(Status);
+        }
+    }
+
+    private async Task<string?> ReconnectLaunchedRuntimeAsync(IEstateConnection target, DaemonInstance launch, CancellationToken cancellationToken)
+    {
+        // The command and Workbench make independent health requests. Retry a missed probe within one deadline.
         TimeSpan wait = TimeSpan.FromSeconds(10);
-        using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        reconnect.CancelAfter(wait);
+        using var deadline = new CancellationTokenSource(wait, Clock);
+        using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        string instance = $"process {launch.ProcessId}, instance {launch.InstanceId}";
+        string? lastCheck = null;
         try
         {
-            do
+            while (!reconnect.IsCancellationRequested)
             {
-                await connection.RefreshAsync(reconnect.Token).ConfigureAwait(true);
-                if (connection.Api is not null) break;
+                LaunchReconnect observation = await target.ReconnectAsync(launch, reconnect.Token).ConfigureAwait(true);
+                if (observation == LaunchReconnect.Connected) return null;
+                if (observation == LaunchReconnect.Mismatch)
+                    return $"A different daemon answered. Expected {instance}. {target.Where}.";
+                lastCheck = target.Where;
                 await Task.Delay(TimeSpan.FromMilliseconds(200), reconnect.Token).ConfigureAwait(true);
             }
-            while (!reconnect.IsCancellationRequested);
         }
-        catch (OperationCanceledException) when (reconnect.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // The reconnect window elapsed. The last transport detail is kept below.
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        await RefreshCoreAsync(rediscover: false, cancellationToken).ConfigureAwait(true);
-        if (connection.Api is null)
-        {
-            string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
-            Status = $"Workbench could not connect to the daemon for {connection.Root} within {wait.TotalSeconds:0} seconds. "
-                + $"Last connection check: {connection.Where}.{startDetail}";
-            Log(Status);
-        }
+        return $"No matching health response for {instance} within {wait.TotalSeconds:0} seconds. Last connection check: {lastCheck ?? target.Where}.";
     }
 
     /// <summary>Asks the daemon to stop and refreshes.</summary>

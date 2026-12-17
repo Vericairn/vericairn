@@ -143,6 +143,56 @@ public class RuntimeStartTests
     }
 
     [Fact]
+    public async Task AStartStopsWhenItCannotPublishTheLaunchReceipt()
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate();
+        string receipt = DaemonLifecycle.DaemonLaunchPath(estate.Root);
+        Directory.CreateDirectory(receipt);
+        var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        foreach (string argument in new[] { "--estate", estate.Root, "runtime", "start" })
+            info.ArgumentList.Add(argument);
+
+        info.Environment.Clear();
+        foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "DOTNET_ROOT", "VERICAIRN_HOME" })
+        {
+            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        }
+
+        info.Environment["VERICAIRN_TEST_MARKER"] = "runtime-start-receipt";
+        CliChildCustody.Isolate(info);
+        using Process process = Process.Start(info)!;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        Task<string> error = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).WaitAsync(TestTiming.HangTimeout, cancellationToken);
+            string diagnostic = await error.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains("Could not record daemon ", diagnostic, StringComparison.Ordinal);
+            Assert.Contains("'s launch:", diagnostic, StringComparison.Ordinal);
+            Assert.Null(ServingRuntime.Read(estate.Root, cancellationToken));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+            }
+
+            await output.WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+            CliHarness.Run("--estate", estate.Root, "runtime", "stop");
+            Directory.Delete(receipt);
+        }
+    }
+
+    [Fact]
     public async Task AStartThatFailsSaysWhyAndWhereTheDaemonsLogIs()
     {
         string root = CliHarness.TempDirectory("runtime-start-fails");

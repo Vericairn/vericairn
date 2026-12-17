@@ -661,9 +661,10 @@ public class ContinuousIntegrationTests
         {
             string steps = Block(Read(Path.Combine(workflows, file)), job, 2);
             Assert.Contains("        run: python .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "\n", steps, StringComparison.Ordinal);
-            string windows = Block(steps, "- name: Test, with Windows process cleanup", 6);
-            Assert.Contains("        run: python .github/workflows/run-tests-windows.py --share ${{ matrix.share }}" + options + "\n", windows, StringComparison.Ordinal);
+            string windows = Block(steps, "- name: Test with the hosted Visual C++ toolchain", 6);
+            Assert.Contains("        run: ./.github/workflows/test-windows.ps1 --share ${{ matrix.share }}" + options + "\n", windows, StringComparison.Ordinal);
             Assert.Contains("            python3 .github/scripts/run-tests.py --share ${{ matrix.share }}" + options + "'\n", steps, StringComparison.Ordinal);
+            Assert.Equal(3, steps.Split('\n').Count(line => line.Contains("--share ${{ matrix.share }}", StringComparison.Ordinal)));
             Assert.DoesNotContain("dotnet test --no-build", steps, StringComparison.Ordinal);
         }
         string docs = Block(Read(Path.Combine(workflows, "ci.yml")), "docs-check:", 2);
@@ -749,8 +750,9 @@ public class ContinuousIntegrationTests
         Assert.Contains("secret-tool lookup", linux, StringComparison.Ordinal);
         string mac = Block(steps, "- name: Test", 6);
         Assert.Contains("        if: runner.os == 'macOS'\n", mac, StringComparison.Ordinal);
-        string windows = Block(steps, "- name: Test, with Windows process cleanup", 6);
+        string windows = Block(steps, "- name: Test with the hosted Visual C++ toolchain", 6);
         Assert.Contains("        if: runner.os == 'Windows'\n", windows, StringComparison.Ordinal);
+        Assert.Contains("        shell: pwsh\n", windows, StringComparison.Ordinal);
         Assert.True(steps.IndexOf(enclave, StringComparison.Ordinal) < steps.IndexOf("- name: Test\n", StringComparison.Ordinal));
         Assert.True(steps.IndexOf(service, StringComparison.Ordinal) < steps.IndexOf("- name: Test, with a secret service\n", StringComparison.Ordinal));
 
@@ -761,6 +763,19 @@ public class ContinuousIntegrationTests
             Assert.Contains("        run: python .github/workflows/run-tests-windows.py --probe\n", probe, StringComparison.Ordinal);
             Assert.True(steps.IndexOf(probe, StringComparison.Ordinal) < steps.IndexOf(windows, StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void WindowsCompilerSetupRunsTheContainedShareAndReturnsItsExitCode()
+    {
+        string setup = Read(Path.Combine(RepositoryRoot(), ".github", "workflows", "test-windows.ps1"));
+        Assert.Contains("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", setup, StringComparison.Ordinal);
+        Assert.Contains("Launch-VsDevShell.ps1", setup, StringComparison.Ordinal);
+        Assert.Contains("Test-Path -LiteralPath $compiler -PathType Leaf", setup, StringComparison.Ordinal);
+        const string compiler = "$env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler";
+        const string run = "python .github/workflows/run-tests-windows.py @args";
+        Assert.Contains(compiler + "\n" + run + "\nexit $LASTEXITCODE\n", setup, StringComparison.Ordinal);
+        Assert.Single(setup.Split('\n'), line => line.StartsWith("python ", StringComparison.Ordinal));
     }
 
     [Fact]

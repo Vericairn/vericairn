@@ -30,6 +30,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
     DaemonOptions? serveOptions = null)
 {
     internal const string DaemonLogName = "daemon.log";
+    private const string LaunchInstanceVariable = "VERICAIRN_DAEMON_LAUNCH_ID";
 
     public int RuntimeServe(string root, bool loopback, bool detached = false, string? serviceInvocation = null)
     {
@@ -40,6 +41,15 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             if (!IsEstate(root))
             {
                 return context.Fail(NotAnEstate(root));
+            }
+
+            Guid? launchInstance = null;
+            if (detached && Environment.GetEnvironmentVariable(LaunchInstanceVariable) is { } launchValue)
+            {
+                Environment.SetEnvironmentVariable(LaunchInstanceVariable, null);
+                if (!Guid.TryParseExact(launchValue, "N", out Guid instanceId) || instanceId == Guid.Empty)
+                    return context.Fail("The detached daemon's launch identifier is invalid.");
+                launchInstance = instanceId;
             }
 
             if (detached)
@@ -68,6 +78,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             {
                 Log = line => context.Output.WriteLine($"{RecordParser.FormatTimestamp(DateTimeOffset.UtcNow)} {line}"),
                 ServiceInvocation = serviceInvocation,
+                InstanceId = launchInstance,
             };
             DaemonHost host = DaemonHost.StartAsync(root, loopback: loopback, options: options, cancellationToken: context.CancellationToken).GetAwaiter().GetResult();
             context.Output.WriteLine($"vericairnd {CommandContext.VersionText()} serving {host.Service.Root}");
@@ -131,7 +142,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
             string? failure = Launch(root, () => launched = true, out var ready);
             return ready is { } serving
-                ? WriteRuntimeStatus(root, json, serving.Endpoint, serving.Health)
+                ? WriteRuntimeStatus(root, json, serving.Endpoint, serving.Health, serving.Health.InstanceId)
                 : context.Fail(failure!);
         }
         catch (OperationCanceledException exception) when (launched)
@@ -179,6 +190,9 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         // (Workbench, a script capturing the output) may be reading to the end while the daemon runs for as long as it serves.
         ProcessStartInfo info = DaemonStart(ServiceInstaller.CurrentLauncher(), root, PresenceSessionBuild.Current);
 
+        Guid instanceId = Guid.NewGuid();
+        info.Environment[LaunchInstanceVariable] = instanceId.ToString("N");
+
         NativeMethods.KeepStandardHandlesFromChildren();
         using Process? process = ProgramPath.Start(info);
         if (process is null)
@@ -188,18 +202,45 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         launched();
         try
         {
-            // Keep the process identity available for cleanup even if the daemon never publishes an endpoint.
-            File.WriteAllText(DaemonLaunchPath(root), FormattableString.Invariant($"{process.Id} {process.StartTime.ToUniversalTime().Ticks}"));
+            process.StandardInput.Close();
+            process.StandardOutput.Close();
+            process.StandardError.Close();
+
+            try
+            {
+                DaemonLaunchReceipt.Publish(DaemonLaunchPath(root), process, instanceId);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                string receiptFailure = $"Could not record daemon {process.Id}'s launch: {exception.Message}";
+                return process.HasExited ? $"{ExitedBeforeServing(process, log, logStart)} {receiptFailure}" : receiptFailure;
+            }
+
+            return WaitForLaunch(root, process, instanceId, log, logStart, out ready);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        finally
         {
-            context.Error.WriteLine($"warning: could not record daemon {process.Id}'s launch: {exception.Message}");
+            if (ready is null) ReapUnready(process);
         }
+    }
 
-        process.StandardInput.Close();
-        process.StandardOutput.Close();
-        process.StandardError.Close();
+    private static void ReapUnready(Process process)
+    {
+        // Until readiness this command owns the original child, including before the daemon publishes an endpoint.
+        try
+        {
+            if (!process.HasExited) process.Kill();
+        }
+        catch (Exception exception) when (exception is (InvalidOperationException or System.ComponentModel.Win32Exception) && process.HasExited) { }
 
+        if (!process.WaitForExit(5000))
+            throw new InvalidOperationException($"Daemon {process.Id} did not exit after its failed launch was stopped.");
+    }
+
+    private string? WaitForLaunch(string root, Process process, Guid instanceId, string log, long logStart,
+        out (DaemonEndpoint Endpoint, HealthResponse Health)? ready)
+    {
+        ready = null;
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
         startup.CancelAfter(TimeSpan.FromSeconds(30));
         try
@@ -208,8 +249,9 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             {
                 startup.Token.ThrowIfCancellationRequested();
                 DaemonEndpoint? endpoint = DaemonHost.Discover(root);
-                if (endpoint is not null && endpoint.ProcessId == process.Id
-                    && ServingRuntime.Probe(endpoint, startup.Token).Health is { Api: ApiVersion.Current } health)
+                if (endpoint is not null && endpoint.ProcessId == process.Id && endpoint.InstanceId == instanceId
+                    && ServingRuntime.Probe(endpoint, startup.Token).Health is { Api: ApiVersion.Current } health
+                    && health.ProcessId == process.Id && health.InstanceId == instanceId)
                 {
                     ready = (endpoint, health);
                     return null;
@@ -217,7 +259,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
                 if (process.HasExited)
                 {
-                    return $"The daemon exited with code {process.ExitCode} before serving{LogSince(log, logStart)}. Its log is {log}.";
+                    return ExitedBeforeServing(process, log, logStart);
                 }
 
                 Task.Delay(200, startup.Token).GetAwaiter().GetResult();
@@ -228,6 +270,9 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             throw new ClientTimeoutException(true);
         }
     }
+
+    private static string ExitedBeforeServing(Process process, string log, long logStart) =>
+        $"The daemon exited with code {process.ExitCode} before serving{LogSince(log, logStart)}. Its log is {log}.";
 
     /// <summary>
     /// How the daemon of an estate is started: this command line's launcher with runtime serve --detached, streams of its own, and, from
@@ -310,7 +355,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         return WriteRuntimeStatus(root, json, endpoint, health);
     }
 
-    private int WriteRuntimeStatus(string root, bool json, DaemonEndpoint? endpoint, HealthResponse? health)
+    private int WriteRuntimeStatus(string root, bool json, DaemonEndpoint? endpoint, HealthResponse? health, Guid? launchedInstance = null)
     {
         bool alive = health is not null;
         string requestedHome = VericairnHome.Path();
@@ -347,7 +392,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
         if (json)
         {
-            context.Output.WriteLine(JsonSerializer.Serialize(new
+            var status = JsonSerializer.SerializeToNode(new
             {
                 mode = alive ? "daemon" : "embedded",
                 daemon = alive ? endpoint : null,
@@ -359,7 +404,10 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 pin = pin?.Describe(),
                 pinnedRelease = pin is { Mode: "release" } ? pin.Version : null,
                 mismatch = serving?.Mismatch(),
-            }, ProtocolJson.Options));
+            }, ProtocolJson.Options)!.AsObject();
+            if (launchedInstance is Guid instanceId)
+                status["launch"] = JsonSerializer.SerializeToNode(new { processId = health!.ProcessId, instanceId }, ProtocolJson.Options);
+            context.Output.WriteLine(status.ToJsonString(ProtocolJson.Options));
         }
         else if (alive)
         {

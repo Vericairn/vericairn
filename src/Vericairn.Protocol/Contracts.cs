@@ -101,6 +101,10 @@ public sealed record WriteOutcome(RecordWritten? Written, Problem? Problem)
 /// <param name="ProcessId">Process id.</param>
 public sealed record HealthResponse(string Api, string Vericairn, string Estate, string Root, string Profile, long RecordFormat, string StartedAt, int ProcessId)
 {
+    /// <summary>The local launch identifier, when the runtime was started by the CLI.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? InstanceId { get; init; }
+
     /// <summary>The run whose MCP binding this request authenticated, where supplied.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BoundRun { get; init; }

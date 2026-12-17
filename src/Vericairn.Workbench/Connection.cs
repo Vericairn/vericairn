@@ -2,11 +2,23 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Net.Http;
+using System.Text.Json;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Sdk;
 
 namespace Vericairn.Workbench;
+
+/// <summary>The outcome of looking for the daemon Workbench started.</summary>
+public enum LaunchReconnect
+{
+    /// <summary>No compatible response arrived.</summary>
+    Unavailable,
+    /// <summary>The launched instance answered and can serve requests.</summary>
+    Connected,
+    /// <summary>A response arrived from an instance other than the launch.</summary>
+    Mismatch,
+}
 
 /// <summary>
 /// How Workbench reaches an estate: through the daemon that owns it, never by hosting the runtime. When no daemon answers the
@@ -32,6 +44,10 @@ public interface IEstateConnection : IDisposable
     /// <summary>Re-discovers the daemon without blocking the UI thread.</summary>
     Task RefreshAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync("Connect", () => { Refresh(); return true; }, false, cancellationToken);
+
+    /// <summary>Connects only when health confirms the given launch. Other connection types cannot confirm local launches.</summary>
+    Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+        Task.FromResult(LaunchReconnect.Unavailable);
 }
 
 /// <summary>The production connection: discovers the daemon's endpoint file and connects to its local socket.</summary>
@@ -69,45 +85,68 @@ public sealed class DaemonConnection : IEstateConnection
     public void Refresh() => RefreshAsync().GetAwaiter().GetResult();
 
     /// <inheritdoc />
-    public async Task RefreshAsync(CancellationToken cancellationToken = default)
+    public Task RefreshAsync(CancellationToken cancellationToken = default) => ProbeAsync(null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+        ProbeAsync(launch, cancellationToken);
+
+    private async Task<LaunchReconnect> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
     {
-        client?.Dispose();
-        client = null;
+        Dispose();
         try
         {
             DaemonEndpoint? endpoint = discover(Root);
             if (endpoint is not null)
             {
+                Where = $"waiting for health at the {endpoint.Kind} endpoint for process {endpoint.ProcessId}";
                 VericairnClient? probe = connect(endpoint);
                 try
                 {
-                    HealthResponse health = await probe.HealthAsync(cancellationToken).ConfigureAwait(false);
-                    Where = $"{endpoint.Kind} endpoint, process {endpoint.ProcessId}, since {endpoint.StartedAt}";
+                    HealthResponse? health = await probe.HealthAsync(cancellationToken).ConfigureAwait(false);
+                    if (health is null)
+                    {
+                        Where = "the endpoint returned no health observation";
+                        return LaunchReconnect.Unavailable;
+                    }
+
+                    if (launch is { } expected && (health.ProcessId != expected.ProcessId || health.InstanceId != expected.InstanceId))
+                    {
+                        Where = $"Health answered from process {health.ProcessId}, instance {health.InstanceId?.ToString() ?? "unreported"}";
+                        return LaunchReconnect.Mismatch;
+                    }
+
+                    Where = $"{endpoint.Kind} endpoint, process {health.ProcessId}, since {health.StartedAt}";
                     if (probe.DaemonVersionWarning is { } warning) Where += ". " + warning;
                     if (health.Api != ApiVersion.Current)
                     {
                         Where += $" The daemon serves API {health.Api}; this client requires API {ApiVersion.Current}.";
-                        return;
+                        return LaunchReconnect.Unavailable;
                     }
                     client = probe;
                     probe = null;
-                    return;
+                    return LaunchReconnect.Connected;
                 }
                 finally { probe?.Dispose(); }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException
-            or ClientTimeoutException)
+            or ClientTimeoutException or JsonException)
         {
             Where = exception.Message;
-            return;
+            return LaunchReconnect.Unavailable;
         }
 
         Where = "no daemon answers for this estate";
+        return LaunchReconnect.Unavailable;
     }
 
     /// <inheritdoc />
-    public void Dispose() => client?.Dispose();
+    public void Dispose()
+    {
+        client?.Dispose();
+        client = null;
+    }
 }
 
 /// <summary>A Workbench session using a connection already paired on this machine.</summary>
