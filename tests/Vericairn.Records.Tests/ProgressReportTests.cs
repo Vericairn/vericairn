@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -154,6 +155,55 @@ public class ProgressReportTests
         Assert.Equal("0.1.0", latest.GetProperty("window").GetProperty("after").GetProperty("version").GetString());
         Assert.Equal(third.Id, latest.GetProperty("notAccepted")[0].GetProperty("workOrder").GetString());
         Assert.Equal(first.Id, releases.GetProperty("published")[0].GetProperty("accepted")[0].GetProperty("workOrder").GetString());
+    }
+
+    [Fact]
+    public void PublishedReleaseListsResultsFromItsPlanAcrossPublicationWindows()
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        RecordEnvelope product = Product(estate);
+        RecordEnvelope other = estate.Add("product", estate.OperatorId,
+            product.Body.GetRawText().Replace("Example", "Another", StringComparison.Ordinal).Replace("\"example\"", "\"another\"", StringComparison.Ordinal));
+        RecordEnvelope firstPlan = Plan("REL-001", product, "0.1.0");
+        RecordEnvelope nextPlan = Plan("REL-002", product, "0.2.0");
+        RecordEnvelope otherPlan = Plan("REL-003", other, "0.2.0");
+        RecordEnvelope early = Worked(estate, Member("W-1", nextPlan));
+        RecordEnvelope accepted = AcceptResult(early);
+        RecordEnvelope first = Publish(estate, product, "0.1.0", Commit('a'));
+
+        AcceptResult(Worked(estate, Member("W-2", firstPlan)));
+        AcceptResult(Worked(estate, Order(estate, "W-3")));
+        AcceptResult(Worked(estate, FirstPartyTemplateTests.Work(estate, "W-4", new JsonObject { ["kind"] = "backlog", ["key"] = "later" })));
+        AcceptResult(Worked(estate, Member("W-5", otherPlan)));
+        RecordEnvelope open = Worked(estate, Member("W-6", nextPlan));
+        RecordEnvelope revised = estate.Add("product", estate.OperatorId,
+            product.Body.GetRawText().Replace("A product.", "The updated product.", StringComparison.Ordinal), supersedes: product.Id);
+        RecordEnvelope next = Publish(estate, revised, "0.2.0", Commit('b'));
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+        using JsonDocument json = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+        JsonElement[] releases = [.. json.RootElement.GetProperty("releases").GetProperty("published").EnumerateArray()];
+        Assert.Empty(releases.Single(r => r.GetProperty("id").GetString() == first.Id).GetProperty("accepted").EnumerateArray());
+        JsonElement latest = releases.Single(r => r.GetProperty("id").GetString() == next.Id);
+        Assert.Equal(first.Id, latest.GetProperty("window").GetProperty("after").GetProperty("id").GetString());
+        JsonElement completed = Assert.Single(latest.GetProperty("accepted").EnumerateArray());
+        Assert.Equal(early.Id, completed.GetProperty("result").GetString());
+        Assert.Equal(accepted.Id, completed.GetProperty("acceptance").GetString());
+        Assert.Equal(open.Id, Assert.Single(latest.GetProperty("notAccepted").EnumerateArray()).GetProperty("result").GetString());
+
+        RecordEnvelope Plan(string key, RecordEnvelope owner, string version) => FirstPartyTemplateTests.Work(estate, key,
+            plan: new JsonObject { ["product"] = owner.Id, ["version"] = version });
+
+        RecordEnvelope Member(string key, RecordEnvelope plan) => FirstPartyTemplateTests.Work(estate, key, new JsonObject
+        {
+            ["kind"] = "release", ["carrier"] = plan.Id,
+            ["product"] = plan.Body.GetProperty("releasePlan").GetProperty("product").GetString(),
+            ["version"] = plan.Body.GetProperty("releasePlan").GetProperty("version").GetString(),
+        });
+
+        RecordEnvelope AcceptResult(RecordEnvelope result) => estate.Add("acceptance", estate.OperatorId,
+            """{"statement":"Accepted.","basis":[],"self":false}""", result.Reference);
     }
 
     [Fact]
@@ -490,10 +540,14 @@ public class ProgressReportTests
     internal static (RecordEnvelope Order, RecordEnvelope Result) Worked(TestEstate estate, string key, string kind = "ordinary")
     {
         RecordEnvelope order = Order(estate, key, kind);
+        return (order, Worked(estate, order));
+    }
+
+    private static RecordEnvelope Worked(TestEstate estate, RecordEnvelope order)
+    {
         RecordEnvelope assignment = estate.Add("assignment", estate.OperatorId, Assignment(estate.BuilderId), order.Reference);
         RecordEnvelope attempt = estate.Add("attempt", estate.BuilderId, """{"startedAt":"2026-10-13T12:00:00Z","workspace":"example repository, work branch","note":"Do it."}""", assignment.Reference);
-        RecordEnvelope result = estate.Add("result", estate.BuilderId, """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""", attempt.Reference);
-        return (order, result);
+        return estate.Add("result", estate.BuilderId, """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""", attempt.Reference);
     }
 
     internal static string Ask(string to, string question, string state = "open") =>

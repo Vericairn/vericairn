@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Avalonia.Controls;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
@@ -15,6 +18,54 @@ namespace Vericairn.Remote.Tests;
 /// </summary>
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task ReadingReadyItemsShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        using var connections = new FakeConnections(estate.Root);
+        string id = Ulid.NewUlid().Value;
+        const string active = "operator-record:active";
+        const string identity = "operator-record:prepared-test";
+        string hash = "sha256:" + new string('a', 64);
+        var live = connections.Service.Session.Live;
+        // Seed the local checkpoint of an action stopped before the runtime published its record.
+        live.SetMeta(identity, JsonSerializer.Serialize(new
+        {
+            id, hash, at = "2026-12-13T00:00:00Z", type = "decision", by = estate.OperatorId,
+            product = id, productHash = hash, repositoryHash = hash, branch = "operator/" + id,
+            basis = new { branch = "main", head = new string('a', 40) },
+        }));
+        live.SetMeta(active, identity);
+        OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(connections.Service.OperatorUnfinished().Action);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                SelectableTextBlock status = view.GetControl<SelectableTextBlock>("UnfinishedActionStatusText");
+                Assert.True(status.IsEffectivelyVisible);
+                Assert.Contains(unfinished.Summary, status.Text, StringComparison.Ordinal);
+                Assert.Contains(unfinished.NextStep, status.Text, StringComparison.Ordinal);
+
+                live.SetMeta(active, string.Empty);
+                await model.ReadActCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.False(status.IsEffectivelyVisible);
+            }
+            finally
+            {
+                window.Close();
+            }
+            return true;
+        });
+    }
+
     [Fact]
     public async Task TheReviewedListSignsTheChosenRecordsWithThePresenceKeyAndNothingElse()
     {

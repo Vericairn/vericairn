@@ -35,7 +35,7 @@ public sealed partial class EstateService
         }
     }
 
-    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null, int? previewOffset = null, bool proposal = false)
+    private StepInspection InspectStep(EstateModel model, RecordEnvelope goal, GoalStepRequest request, Taken? step = null, bool includeBasis = true, bool preview = false, Lazy<MachineDeviceInventory>? custody = null, int? previewOffset = null, bool proposal = false, Lazy<RecordEnvelope?>? previewEstateRepository = null)
     {
         NextEligible.Route? route = step?.Route;
         bool launches = route is { State: "agent", Session: null };
@@ -118,7 +118,8 @@ public sealed partial class EstateService
                     ["sources"] = JsonSerializer.SerializeToNode(step.Step?.Inputs.Where(input => input.Projection is null).Select(input => input.Carrier?.Reference), ProtocolJson.Options),
                 },
             }));
-            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null, declaredStep: proposal ? step.Step?.Step ?? step.Standing?.Step : null);
+            RunExposure facts = runAdmission.Exposure(model, subject, step.Order, goal, resource, launcher, clone, branch, request.Base, launches: launches, boundaries: boundaries, custody: launches ? custody?.Value : null, declaredStep: proposal ? step.Step?.Step ?? step.Standing?.Step : null,
+                previewEstateRepository: previewEstateRepository);
             if (proposal)
                 facts.Labels = [.. facts.Labels, "draft plan; dispatch requires activation and a fresh goal step check"];
             if (launches)

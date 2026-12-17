@@ -10,7 +10,7 @@ using Vericairn.Runtime.Workers;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>The git adapter over the git command on the PATH, with read-only observations and isolated worker workspaces.</summary>
-public sealed partial class GitCommandAdapter : ISourceAdapter
+public sealed partial class GitCommandAdapter : ISourceAdapter, ISourceRepositoryIdentity
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
@@ -77,8 +77,8 @@ public sealed partial class GitCommandAdapter : ISourceAdapter
         string commit = head.Trim();
         string? branch = Git(hardening, git, out string branchText, "symbolic-ref", "--short", "-q", "HEAD") == 0 ? branchText.Trim() : null;
         string? remote = settings.Remote;
-        Git(hardening, git, out string roots, "rev-list", "--max-parents=0", "HEAD");
-        string rootCommit = roots.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(r => r.Trim()).Order(StringComparer.Ordinal).FirstOrDefault() ?? commit;
+        (_, string? root) = RootCommit(hardening, git);
+        string rootCommit = root ?? commit;
         string status = view.Bare ? string.Empty : Status(hardening, view, settings)
             ?? throw new ProviderRefusedException("git could not read the working tree completely; repository observation is incomplete.");
         int modified = 0;
@@ -118,6 +118,28 @@ public sealed partial class GitCommandAdapter : ISourceAdapter
             WorktreeConfigurationHash = settings.WorktreeConfigurationHash,
             GitRedirections = view.Redirections,
         };
+    }
+
+    RepositoryIdentityObservation ISourceRepositoryIdentity.InspectIdentity(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!Directory.Exists(path)) throw new ProviderRefusedException("The selected repository directory does not exist.");
+
+        using GitHardening hardening = Harden();
+        (AcquisitionGitView view, AcquisitionConfiguration settings) = Acquire(hardening, path, null);
+        if (Git(hardening, view.Directory, out _, "rev-parse", "--verify", "HEAD^{commit}") != 0)
+            throw new ProviderRefusedException("The repository has no commits yet, so its identity is unavailable.");
+        (int code, string? root) = RootCommit(hardening, view.Directory);
+        if (code != 0 || root is null || !WorkspaceGitScope.ObjectId(root))
+            throw new ProviderRefusedException("Git could not read the repository's root commit completely.");
+        return new RepositoryIdentityObservation(settings.Remote, root);
+    }
+
+    private (int ExitCode, string? Root) RootCommit(GitHardening hardening, string git)
+    {
+        int code = Git(hardening, git, out string roots, "rev-list", "--max-parents=0", "HEAD");
+        string? root = roots.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(r => r.Trim()).Order(StringComparer.Ordinal).FirstOrDefault();
+        return (code, root);
     }
 
     private static GitHardening Harden()

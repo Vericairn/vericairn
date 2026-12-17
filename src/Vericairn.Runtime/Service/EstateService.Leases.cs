@@ -435,7 +435,7 @@ public sealed partial class EstateService
     /// From 0.9.4 (GOAL-11): the live sessions here, for routing's session route: each one's principal, roles and capacity and how many
     /// open steps it holds now. None when this runtime keeps no presence. Caller holds the gate.
     /// </summary>
-    private IReadOnlyList<Routing.LiveSession> LiveSessions(EstateModel model)
+    private IReadOnlyList<Routing.LiveSession> LiveSessions(EstateModel model, bool persistAttribution = true)
     {
         if (!PresenceKept || session.IsReadOnly)
         {
@@ -444,7 +444,7 @@ public sealed partial class EstateService
 
         long now = PresenceClock.GetUtcNow().ToUnixTimeSeconds();
         List<PresenceLeaseState> leases = ReadLeases();
-        AttributeWrites(model, leases);
+        AttributeWrites(model, leases, persistAttribution);
         return [.. leases.Where(l => l.Live && l.ExpiresAt > now).OrderBy(l => l.RegisteredAt).ThenBy(l => l.Session, StringComparer.Ordinal)
             .Select(l =>
             {
@@ -683,16 +683,20 @@ public sealed partial class EstateService
     }
 
     /// <summary>Reads the attempts and completed phases written here since the last read into the holdings of their authors' live sessions.</summary>
-    private void AttributeWrites(EstateModel model, List<PresenceLeaseState> leases)
+    private void AttributeWrites(EstateModel model, List<PresenceLeaseState> leases, bool persist = true)
     {
-        var drained = new List<string>();
-        while (presenceWritten.TryDequeue(out string? id))
+        // A proposal uses the same current in-memory attribution without consuming the queue or writing the leases.
+        List<string> writes = persist ? [] : [.. presenceWritten];
+        if (persist)
         {
-            drained.Add(id);
+            while (presenceWritten.TryDequeue(out string? id))
+            {
+                writes.Add(id);
+            }
         }
 
         bool changed = false;
-        foreach (string id in drained)
+        foreach (string id in writes)
         {
             if (!model.ById.TryGetValue(id, out RecordEnvelope? record))
             {
@@ -708,7 +712,7 @@ public sealed partial class EstateService
             changed |= Hold(leases, model.Chain(who)[0], model.Chain(model.Latest(assignment))[0]);
         }
 
-        if (changed && !session.IsReadOnly)
+        if (changed && persist && !session.IsReadOnly)
         {
             WriteLeases(leases);
         }

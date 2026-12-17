@@ -171,7 +171,7 @@ public sealed partial class EstateService
                 claim.EffectMayHaveStarted = true;
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
             }
-        }, stoppedOperation: stoppedOperation);
+        }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
         // A stopped push can resume from the same checkout on this machine. Paths stay out of records and are rechecked by the adapter.
         if (request.Worktree is not null && response is { Status: "not-started", Operation: { } held }
             && response.Problem?.Code is "operation.exposure" or "operation.exposure-unknown")
@@ -393,7 +393,9 @@ public sealed partial class EstateService
                 RecordEnvelope? push = ScannedPush(claim, request.Branch, request.Head);
                 if (push is null)
                     throw new ProviderRefusedException("No successful scanned push is recorded for this repository, branch and exact head.");
-                claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"), operatorCommit: operatorCommit);
+                OperatorCommit? authored = operatorCommit is not null && request.Title == operatorCommit.Title && request.Body == operatorCommit.Body
+                    ? operatorCommit : null;
+                claim.ExposureInputs = ChangeCommitInputs(claim, request.Branch, ChangeText(push.Body.GetProperty("target"), "targetHead"), operatorCommit: authored);
             }
             claim.Body["target"]!["contentHash"] = ContentHash.Sha256(openingPayload);
             PresenceEffectAhead();
@@ -406,7 +408,7 @@ public sealed partial class EstateService
             claim.Body["target"]!["pullRequest"] = receipt.PullRequest;
             FinishChange(claim, "observed-success", "The host confirmed the opened pull request at the requested head.");
             return ChangeAnswer(claim, true, "The opening and its receipt are recorded.");
-        }, openingPayload: openingPayload, stoppedOperation: stoppedOperation);
+        }, openingPayload: openingPayload, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
     }
 
     /// <summary>Records an exact-head observation, refuses every unmet check, merges with a head pin, then records the target run.</summary>
@@ -456,6 +458,11 @@ public sealed partial class EstateService
             // that the target does not hold, even when its pull request was opened elsewhere (FIX-154).
             lock (gate)
             {
+                if (operatorCommit is not null && (pull.Branch != operatorCommit.Branch
+                    || pull.Title != operatorCommit.Title || pull.Body != operatorCommit.Body)
+                    && LatestOperatorReview(session.Load(), claim.Configuration, claim.By, new(operatorCommit)) is not null)
+                    throw new ProviderRefusedException("The pull request no longer matches the reviewed operator action's opening. Nothing was merged.");
+
                 RecordEnvelope? push = ScannedPush(claim, pull.Branch, request.Head, complete: true);
                 if (push is null)
                     throw new ProviderRefusedException("No complete checked push of this exact head to the pull request's branch is recorded, one whose scan covered every commit it carries that the target does not hold; push it with vericairn changes push, which scans from the merge base or from the branch's last complete push, before merging.");
@@ -499,7 +506,7 @@ public sealed partial class EstateService
             FinishChange(claim, "observed-success", "The host confirmed the merge of the pinned head.");
             ChangeResponse merged = ObserveChangeTarget(claim, receipt.MergeCommit);
             return warned is null ? merged : merged with { Message = merged.Message + " " + warned };
-        }, stoppedOperation: stoppedOperation);
+        }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
     }
 
     private static bool MergeReceiptMatchesTarget(ChangeClaim claim, string number, ChangeReceipt receipt)
@@ -1004,7 +1011,7 @@ public sealed partial class EstateService
     }
 
     private ChangeResponse ChangeEffect(string product, string? repository, string by, string action, string name, string head, string? reconciliation,
-        Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null, string? stoppedOperation = null)
+        Func<ChangeClaim, ChangeResponse> effect, byte[]? openingPayload = null, string? stoppedOperation = null, OperatorCommit? operatorCommit = null)
     {
         ChangeClaim? claim = null;
         try
@@ -1031,7 +1038,9 @@ public sealed partial class EstateService
                 string identity = ChangeIdentity(model, configuration, action, name, head, legacyOnly: legacyStop);
                 if (stopped is not null)
                 {
-                    claim = ClaimStoppedChange(model, configuration, by, identity, action, name, head, stopped.Id, openingPayload);
+                    if (OperatorReviewStop(stopped) && operatorCommit is null)
+                        throw new ProviderRefusedException("Resume the original operator record command for this action review.");
+                    claim = ClaimStoppedChange(model, configuration, by, identity, action, name, head, stopped.Id, openingPayload, reconciliation);
                 }
                 else
                 {
@@ -1067,10 +1076,16 @@ public sealed partial class EstateService
                     }
                     body["target"]![action == "change-merge" ? "pullRequest" : "branch"] = name;
                     Problem? exposure = SetOutwardExposure(model, by, body, configuration.Product.Reference, prior);
-                    if (exposure is not null)
+                    if (exposure is not null && !ChangeExposureProblem(exposure))
+                        return ChangeProblem(exposure.Code, exposure.Message);
+                    // The operator action reviews the facts of the checked commit, available at dispatch preparation.
+                    // A partial stop here would ask for a second review when the commit's facts are added.
+                    if (exposure is not null && operatorCommit is not null)
                     {
-                        if (exposure.Code is not ("operation.exposure" or "operation.exposure-unknown"))
-                            return ChangeProblem(exposure.Code, exposure.Message);
+                        if (prior is null) body.Remove("exposure");
+                    }
+                    else if (exposure is not null)
+                    {
                         // A retry cannot change an earlier intent's exposure. Record the newly held attempt separately.
                         if (exposureIdentity is not null)
                         {
@@ -1301,6 +1316,7 @@ public sealed partial class EstateService
         if (claim.MergeTargetHead is { } observedTarget) intent["target"]!["targetHead"] = observedTarget;
 
         OutwardEffectInputs? inputs = claim.ExposureInputs;
+        OperatorReview? review = null;
         if (claim.OperatorCommit is { } commit)
         {
             ExposureOrigins origins = runAdmission.Origins(model);
@@ -1308,24 +1324,48 @@ public sealed partial class EstateService
                 OutwardEffectInputs.Exact(model, pin) is { } record
                 && (origins.Cut(record) is not null || (!requireReceipt || ExposureWriteReceipts.Read(session.Home, session.Manifest.Estate, record) is not null)
                     && !RunExposure.OutsideOriginal(record) && !origins.Of(record).Any(origin => origin.Reads));
-            bool clean = commit.RuntimeMetadata && commit.Records.All(entry => Clean(entry.Key, requireReceipt: true)
-                && session.LoadedFile(entry.Value.Path) is { } file && ContentHash.Sha256(file.Bytes) == entry.Value.Hash)
+            bool verified = commit.RuntimeMetadata && commit.Records.All(entry => OutwardEffectInputs.Exact(model, entry.Key) is not null
+                && session.LoadedFile(entry.Value.Path) is { } file && ContentHash.Sha256(file.Bytes) == entry.Value.Hash);
+            bool dependenciesClean = verified && commit.Records.Keys.Where(pin => pin != commit.Record).All(pin => Clean(pin, requireReceipt: true))
                 && commit.RegisterSources.Concat(commit.TrailerPolicies).All(pin => Clean(pin, requireReceipt: false));
             inputs = (inputs ?? new()) with
             {
                 Records = [.. commit.Records.Keys, .. commit.RegisterSources, .. commit.TrailerPolicies],
-                RuntimeAuthoredCommit = clean ? commit.Head : null,
+                RuntimeAuthoredCommit = dependenciesClean && Clean(commit.Record, requireReceipt: true) ? commit.Head : null,
             };
+            if (inputs.ExactOperatorCommitDelta && dependenciesClean
+                && (claim.Action != "change-merge" || claim.MergeTargetHead == commit.Parent))
+            {
+                review = new(commit);
+                inputs = inputs with { OperatorActionReview = true };
+            }
         }
-        if (claim.Action == "change-merge" && MergeRangeReview(model, claim, inputs) is { } range)
+        if (claim.StoppedIntent is { } held && OperatorReviewStop(held)
+            && (review is null || !review.Matches(held, claim.Configuration)))
+        {
+            claim.Body["target"] = JsonNode.Parse(model.ById[claim.Written.Id].Body.GetProperty("target").GetRawText());
+            throw new ProviderRefusedException("The reviewed operator action or its exact commit changed. Nothing was dispatched.");
+        }
+
+        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
+        RecordEnvelope? operatorApproval = review is null || claim.StoppedIntent is not null
+            ? null : ReviewedOperatorAction(model, claim, review, intent);
+
+        // The action review can cover its verified single commit when the observed target is its parent.
+        // Other incoming commits or an unverified target still take the repository range review.
+        bool reviewsExactDelta = review is not null && (ChangeExposureProblem(problem)
+            || operatorApproval is not null || claim.StoppedIntent is { } actionStop && OperatorReviewStop(actionStop));
+        if (claim.Action == "change-merge" && !reviewsExactDelta && MergeRangeReview(model, claim, inputs) is { } range)
         {
             string rangeIdentity = claim.Identity + ":range:" + (claim.MergeTargetHead ?? "unknown");
             if (claim.MergeTargetHead is { } targetHead) intent["target"]!["targetHead"] = targetHead;
             if (range.Base is { } mergeBase) intent["target"]!["base"] = mergeBase;
             intent["identity"] = rangeIdentity;
-            inputs = (inputs ?? new()) with { RangeReviewSource = range.Source };
+            review = null;
+            inputs = (inputs ?? new()) with { RangeReviewSource = range.Source, OperatorActionReview = false };
+            problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
         }
-        Problem? problem = SetOutwardExposure(model, claim.By, intent, claim.Configuration.Product.Reference, inputs: inputs);
+        review?.Pin(intent);
         if (claim.StoppedIntent is { } stopped)
         {
             RecordEnvelope approval = RequireChangeStopApproval(model, stopped, claim.By);
@@ -1348,12 +1388,19 @@ public sealed partial class EstateService
                 throw new ChangeExposureStopException(RecordChangeExposureStop(claim.Configuration, claim.By, intent, claim.OpeningPayload));
             }
             if (problem?.Code is "operation.exposure" or "operation.exposure-unknown") problem = null;
-            if (problem is null)
+            if (problem is null && OperatorReviewStop(stopped))
+                RecordOperatorApproval(claim, approval);
+            else if (problem is null)
                 claim.Body["evidence"]!.AsArray().Add(new JsonObject
                 {
                     ["summary"] = "The operator approved the exact stopped intent after rendering it.",
                     ["hash"] = approval.ComputedHash, ["location"] = approval.ExpectedPath,
                 });
+        }
+        if (operatorApproval is not null && (problem is null || ChangeExposureProblem(problem)))
+        {
+            RecordOperatorApproval(claim, operatorApproval);
+            problem = null;
         }
         if (problem is null)
         {
@@ -1386,7 +1433,10 @@ public sealed partial class EstateService
             ? RecordChangeExposureStop(claim.Configuration, claim.By, intent, claim.OpeningPayload) : ChangeExposureStop(existing));
     }
 
-    private static bool WidenedChangeExposure(RecordEnvelope stopped, JsonObject intent)
+    private static bool ChangeExposureProblem(Problem? problem) =>
+        problem?.Code is "operation.exposure" or "operation.exposure-unknown";
+
+    private static bool WidenedChangeExposure(RecordEnvelope stopped, JsonObject intent, bool retainEarlierFacts = true)
     {
         JsonElement reviewed = stopped.Body.GetProperty("exposure");
         JsonObject current = intent["exposure"]!.AsObject();
@@ -1397,6 +1447,8 @@ public sealed partial class EstateService
         if (!facts.OfType<JsonNode>().Any(fact => fact["state"]!.GetValue<string>() != "absent"
             && !reviewedFacts.Any(earlier => JsonNode.DeepEquals(earlier, fact))))
             return false;
+
+        if (!retainEarlierFacts) return true;
 
         // Keep the earlier reasons on the replacement, including those charged to the original actor.
         foreach (JsonNode fact in reviewedFacts.Where(fact => !facts.Any(current => JsonNode.DeepEquals(current, fact))))
@@ -1604,7 +1656,10 @@ public sealed partial class EstateService
     {
         JsonElement target = stopped.Body.GetProperty("target");
         Problem problem = EnsureOutwardExposureRequest(stopped, ChangeText(target, "destination")!);
-        if (!MergeRangeStop(stopped))
+        if (OperatorReviewStop(stopped))
+            problem = problem with { Message = problem.Message + " The review covers the exact operator action's push, opening and merge. "
+                + "After the addressed operator signs the rendered request as done, rerun the original operator record command." };
+        else if (!MergeRangeStop(stopped))
             problem = problem with { Message = problem.Message + $" After the operator signs the rendered request as done, run vericairn changes observe --operation {stopped.Id} --by <operator-id> --resume. To cancel, use --cancel with a reason." };
         return new(EstateModel.BodyString(stopped, "identity")!, "not-started", problem.Message, false,
             new(stopped.ExpectedPath, stopped.Id, stopped.ComputedHash), Head: ChangeText(target, "head"),

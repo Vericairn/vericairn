@@ -108,6 +108,11 @@ internal static class RetrievalAdmission
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(estate);
+        return EstateResources(model, new RepositoryIdentityObservation(estate.Remote, estate.RootCommit));
+    }
+
+    internal static RecordEnvelope[] EstateResources(EstateModel model, RepositoryIdentityObservation estate)
+    {
         string? remote = Address(estate.Remote);
         return [.. model.Current("resource").Where(r => EstateModel.BodyString(r, "kind") == "repository" && r.Body.TryGetProperty("location", out JsonElement location)
             && location.ValueKind == JsonValueKind.Object && Matches(location))

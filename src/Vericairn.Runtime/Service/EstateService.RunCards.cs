@@ -23,6 +23,7 @@ public sealed partial class EstateService
 
         HashSet<string>? activeReading = null;
         var cards = new JsonArray();
+        Lazy<RecordEnvelope?> estateRepository = runAdmission.PreviewEstateRepository(model);
         var check = new GoalStepRequest(EstateModel.BodyString(goal, "sponsor") ?? goal.By) { Check = true };
         if (exposureStep is null)
         {
@@ -61,7 +62,7 @@ public sealed partial class EstateService
 
         JsonObject Preview(Taken step, int? offset)
         {
-            StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true, previewOffset: offset);
+            StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, preview: true, previewOffset: offset, previewEstateRepository: estateRepository);
             string state = step.Route.State;
             FlowStep? routedStep = step.Step?.Step ?? step.Standing?.Step;
             Problem? pathProblem = state == "agent" && routedStep is not null

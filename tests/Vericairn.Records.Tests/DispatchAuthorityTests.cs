@@ -138,6 +138,24 @@ public sealed class DispatchAuthorityTests
     }
 
     [Fact]
+    [Trait("Journey", "D07-A")]
+    public void AProposalReportsDispatchCoverageOnlyWhileItsGrantHasCapacityToday()
+    {
+        using var e = new Estate();
+        RecordEnvelope grant = e.Grant(e.GrantBody(bounds: new JsonArray(Estate.Bound([e.Goal.Id], cap: 1))));
+        Assert.Equal(grant.Id, Preview(e.F.Estate.Clock)?.Id);
+
+        RecordEnvelope assigned = e.Assign(e.Build, e.F.Estate.BuilderId);
+        Assert.True(e.F.Load().Counts(assigned));
+        Assert.Null(Preview(assigned.AtTime));
+        Assert.Equal(grant.Id, Preview(assigned.AtTime.AddDays(1))?.Id);
+
+        RecordEnvelope? Preview(DateTimeOffset now) =>
+            DispatchAuthority.ProposalGrant(e.F.Load(), e.Dispatcher.Id, e.Goal, RecordParser.FormatTimestamp(now), now,
+                new HashSet<string>(StringComparer.Ordinal), reassign: false);
+    }
+
+    [Fact]
     public void AnAssignmentOutsideTheGrantsGoalsCapOrExpiryOrInAReservedRoleIsRefused()
     {
         using var e = new Estate();

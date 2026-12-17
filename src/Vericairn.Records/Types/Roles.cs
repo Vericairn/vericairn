@@ -69,6 +69,9 @@ public static class Scopes
     /// </summary>
     public const string Dispatch = "dispatch";
 
+    /// <summary>Hold the publisher role for reserved publication steps.</summary>
+    public const string Publication = "publication";
+
     /// <summary>All scope names with defined meaning.</summary>
-    public static readonly ImmutableArray<string> Known = [LocalEngineering, RepositoryWrite, SelfAcceptOrdinaryWork, AcceptWork, Administer, Spending, Qualify, ManageEstatePolicies, GrantPolicyExceptions, ManageWritingExceptions, ManagePrompts, Dispatch];
+    public static readonly ImmutableArray<string> Known = [LocalEngineering, RepositoryWrite, SelfAcceptOrdinaryWork, AcceptWork, Administer, Spending, Qualify, ManageEstatePolicies, GrantPolicyExceptions, ManageWritingExceptions, ManagePrompts, Dispatch, Publication];
 }

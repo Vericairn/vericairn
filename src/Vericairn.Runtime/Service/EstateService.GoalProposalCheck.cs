@@ -21,11 +21,13 @@ public sealed partial class EstateService
         if (request.Repository is not null && !Ulid.IsValid(request.Repository))
             return Failed(InspectionProblem("The repository is named by a ULID."));
 
+        using IDisposable stage = ClientOperationActivity.Stage("waiting to check the goal proposal");
         lock (gate)
         {
             if (McpActive)
                 return Failed(new Problem("mcp.record-reach", "Goal proposal checks are available through the local runtime API.", []));
 
+            ClientOperationActivity.Report("validating the proposed goal");
             EstateModel model = session.Load();
             var proposal = new GoalProposeRequest(request.By, request.Body, request.Supersedes) { FromRun = request.FromRun };
             (RecordDraft? draft, Problem? problem) = GoalProposalDraft(model, proposal);
@@ -38,13 +40,22 @@ public sealed partial class EstateService
             var check = new GoalStepRequest(request.By, request.Repository, Branch: request.Branch,
                 Base: request.Base, Configuration: request.Configuration) { Check = true };
             var custody = new Lazy<MachineDeviceInventory>(() => MachineDeviceInventory.Read(session.Home));
-            GoalStepResponse[] steps = ProposalSteps(model, goal, Machine(model, custody)).Select(Inspect).ToArray();
-            RunExposure inputs = runAdmission.ProposalInputs(model, goal);
+            Lazy<RecordEnvelope?> estateRepository = runAdmission.PreviewEstateRepository(model);
+            ClientOperationActivity.Report("checking the proposed goal's reachable steps and their exposure");
+            Routing.Machine machine = Machine(model, custody, attributePresenceWrites: false);
+            StandingAgents.Agent? standing = StandingAgents.IsStanding(goal)
+                ? StandingAgents.Derive(model, goal, machine.Now, Duties(model, goal, machine.Now)) : null;
+            GoalStepResponse[] steps = ProposalSteps(model, goal, machine, standing).Select(Inspect).ToArray();
+            ClientOperationActivity.Report("checking the proposed goal's input exposure");
+            RunExposure inputs = runAdmission.ProposalInputs(model, goal, estateRepository.Value);
             problem = inputs.Refusal ?? steps.Select(step => step.Problem).FirstOrDefault(refusal => refusal is not null);
             string message = steps.Length == 0
                 ? "Checked the proposal's inputs. It has no reachable steps to check now. Nothing was recorded or dispatched."
                 : "Checked the proposal's inputs and reachable steps. Nothing was recorded or dispatched.";
-            return new GoalProposeCheckResponse(message, problem is null, Element(inputs.Document), steps, problem);
+            return new GoalProposeCheckResponse(message, problem is null, Element(inputs.Document), steps, problem)
+            {
+                Needs = standing is null ? null : StandingProposalNeeds(model, model, standing, () => machine, machine.Now),
+            };
 
             GoalStepResponse Inspect(Taken step)
             {
@@ -52,7 +63,7 @@ public sealed partial class EstateService
                 IReadOnlyList<string>? permitted = null;
                 Problem? refusal = declaration is not null && step.Route.State is "agent" or "person" or "reserved"
                     ? StepPathProblem(model, goal, step, declaration, out permitted) : null;
-                StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, custody: custody, proposal: true);
+                StepInspection inspection = InspectStep(model, goal, check, step, includeBasis: false, custody: custody, proposal: true, previewEstateRepository: estateRepository);
                 refusal ??= inspection.Problem;
                 return inspection.Report(new GoalStepResponse(goal.Id, "check", refusal?.Message ?? step.Route.Reason,
                     refusal is null, step.Key, step.Route.State, step.Route.Principal, Problem: refusal), permitted);
@@ -62,12 +73,11 @@ public sealed partial class EstateService
         static GoalProposeCheckResponse Failed(Problem problem) => new(problem.Message, false, Problem: problem);
     }
 
-    private IEnumerable<Taken> ProposalSteps(EstateModel model, RecordEnvelope goal, Routing.Machine machine)
+    private IEnumerable<Taken> ProposalSteps(EstateModel model, RecordEnvelope goal, Routing.Machine machine, StandingAgents.Agent? standing)
     {
-        if (StandingAgents.IsStanding(goal))
+        if (standing is not null)
         {
-            StandingAgents.Agent agent = StandingAgents.Derive(model, goal, machine.Now, Duties(model, goal, machine.Now));
-            return StandingCardSteps(NextEligible.Standing(model, agent, machine, proposal: true));
+            return StandingCardSteps(NextEligible.Standing(model, standing, machine, proposal: true));
         }
 
         if (FlowRuns.IsRun(goal))

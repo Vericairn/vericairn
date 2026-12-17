@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using System.CommandLine;
 using System.CommandLine.Help;
@@ -8,6 +9,7 @@ using Vericairn.Cli;
 using Vericairn.DocsTool;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 
@@ -33,6 +35,19 @@ public class DocsTests
         Assert.Contains("machine-local exposure", guide, StringComparison.Ordinal);
         Assert.DoesNotContain("identical on every machine", string.Join(' ', guide.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)),
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Journey", "D07-A")]
+    public void GoalDueHelpDistinguishesOccurrenceTimeFromCurrentGrantAvailability()
+    {
+        string help = CliHarness.Ok("goal", "due", "--help").Out;
+        string text = string.Join(' ', help.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("--as-of to set the occurrence time", text, StringComparison.Ordinal);
+        Assert.Contains("From 0.9.7, proposed standing agents also show their declared needs.", text, StringComparison.Ordinal);
+        Assert.Contains("the runtime's current time and local routing", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("same on every machine", text, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -604,14 +619,19 @@ public class DocsTests
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Release notes.", "--operator-name", "Operator", "--organization", "Example", "--commit", "0123456789abcdef0123456789abcdef01234567").Json.GetProperty("operator").GetString()!;
             string product = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "product.json", """{"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""")).Id;
 
-            // The 0.1.0 notes were made at 00:30, before its build; W-1 was recorded after them and before the 0.1.0 publication at 01:02.
+            // The 0.1.0 notes were made at 00:30, before publication at 01:02.
+            // W-1 and W-2 both belong to 0.2.0. The dated decisions exercise the different window starts.
+            RecordEnvelope plan = PlacedOrder("REL-2", "2026-09-01T00:00:00Z", "releasePlan", JsonSerializer.Serialize(new { product, version = "0.2.0" }));
+            string placement = JsonSerializer.Serialize(new { kind = "release", carrier = plan.Id, product, version = "0.2.0" });
             WorkOrder(root, scratch, op, "W-0", "2026-09-01T00:10:00Z");
-            WorkOrder(root, scratch, op, "W-1", "2026-09-01T00:45:00Z");
+            WindowDecision("Before the previous notes ended", "2026-09-01T00:10:00Z");
+            WindowDecision("Between notes and publication", "2026-09-01T00:45:00Z");
+            PlacedOrder("W-1", "2026-09-01T00:45:00Z", "placement", placement);
             string release = $$"""{"version":"0.1.0","repository":"Example/widget","commit":"0123456789abcdef0123456789abcdef01234567","status":"candidate","artifacts":[{"name":"widget-0.1.0-linux-x64.zip","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"}],"recordFormat":{"reads":[1,2],"writes":2},"evidence":[],"qualified":[],"signing":"unsigned developer build","limitations":[]}""";
             CliHarness.Outcome candidate = CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", op, "--subject", $"product:{product}", "--at", "2026-09-01T01:00:00Z", "--body", CliHarness.WriteJson(scratch, "candidate.json", release));
             string releaseAcceptance = CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.Id}:{candidate.Hash}", "--at", "2026-09-01T01:01:00Z", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.1.0.","basis":[],"self":true}""")).Id;
             CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", op, "--subject", $"product:{product}", "--supersedes", candidate.Id, "--at", "2026-09-01T01:02:00Z", "--body", CliHarness.WriteJson(scratch, "published.json", release.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-09-01T01:02:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal)));
-            WorkOrder(root, scratch, op, "W-2", "2026-09-01T02:00:00Z");
+            PlacedOrder("W-2", "2026-09-01T02:00:00Z", "placement", placement);
 
             // Ordinary work can be self-accepted by a builder with authority, but it stays out of release acceptances.
             string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Example","product":"Example Agent"}}""")).Id;
@@ -625,7 +645,7 @@ public class DocsTests
             string admission = CliHarness.Ok("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admission for the notes.").Id;
             DateTimeOffset reading = DateTimeOffset.UtcNow.AddSeconds(2);
 
-            // The previous set records the window of its notes: these begin at its end, so W-1 is in them, and they record their own.
+            // The previous set records where the next decision window begins.
             string sets = Path.Combine(scratch, "releases");
             Directory.CreateDirectory(Path.Combine(sets, "0.1.0"));
             File.WriteAllText(Path.Combine(sets, "0.1.0", "manifest.json"), """{"format":"vericairn.docs/1","version":"0.1.0","notes":{"from":"2026-08-01T00:00:00Z","to":"2026-09-01T00:30:00Z"}}""");
@@ -639,6 +659,8 @@ public class DocsTests
             Assert.DoesNotContain("**W-0**", notes, StringComparison.Ordinal);
             Assert.Contains("**W-1**", notes, StringComparison.Ordinal);
             Assert.Contains("**W-2**", notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("**Before the previous notes ended**", notes, StringComparison.Ordinal);
+            Assert.Contains("**Between notes and publication**", notes, StringComparison.Ordinal);
             Assert.Contains($"Device admitted to author records ({admission}).", notes, StringComparison.Ordinal);
             Assert.DoesNotContain("scope  (", notes, StringComparison.Ordinal);
             Assert.Contains("## The release itself\n\nNone in this window.", notes, StringComparison.Ordinal);
@@ -670,6 +692,7 @@ public class DocsTests
             Assert.Contains("since 2026-09-01 00:30 UTC (where the notes of 0.1.0 end, as they state it to the minute, so a record of that minute may be in both) up to ", notes, StringComparison.Ordinal);
             Assert.Contains("**W-1**", notes, StringComparison.Ordinal);
             Assert.DoesNotContain("**W-0**", notes, StringComparison.Ordinal);
+            Assert.Contains("**Between notes and publication**", notes, StringComparison.Ordinal);
 
             CheckExplicitNotesStart(root, output);
 
@@ -686,8 +709,26 @@ public class DocsTests
             CliHarness.Ok("--estate", root, "docs", "notes", "--from", "0.1.0", "--to", "0.2.0", "--out", elsewhere);
             notes = File.ReadAllText(Path.Combine(elsewhere, "release-notes.md"));
             Assert.Contains("since the publication of 0.1.0 (2026-09-01 01:02 UTC; no documentation set of 0.1.0 beside this one says where its notes ended) up to ", notes, StringComparison.Ordinal);
-            Assert.DoesNotContain("**W-1**", notes, StringComparison.Ordinal);
+            Assert.Contains("**W-1**", notes, StringComparison.Ordinal);
+            Assert.DoesNotContain("**Between notes and publication**", notes, StringComparison.Ordinal);
             Assert.DoesNotContain(scratch, notes, StringComparison.Ordinal);
+
+            RecordEnvelope PlacedOrder(string key, string at, string field, string value)
+            {
+                // Typed authoring uses the runtime clock. Place these fixture records at their explicit historical times.
+                using JsonDocument body = JsonDocument.Parse(WorkOrderBody(key)[..^1] + $",\"{field}\":{value}" + "}");
+                AuthoredRecord record = RecordAuthor.Create(new RecordDraft("work-order", op, body.RootElement,
+                    At: DateTimeOffset.Parse(at, CultureInfo.InvariantCulture), Format: RecordFormats.Current));
+                RecordAuthor.Write(root, record);
+                return record.Envelope;
+            }
+
+            void WindowDecision(string title, string at)
+            {
+                string body = $$"""{"title":"{{title}}","stake":"low","notAuthorized":[],"statement":"Use this decision as dated context.","summary":"Decision for the notes window.","synthesis":"The decision exercises the notes window.","effects":["Record the decision."],"affects":[],"decidedBy":"{{op}}","decidedAt":"{{at}}"}""";
+                CliHarness.Ok("--estate", root, "records", "new", "decision", "--by", op, "--at", at,
+                    "--body", CliHarness.WriteJson(scratch, title + ".json", body));
+            }
         }
         finally
         {
@@ -718,7 +759,11 @@ public class DocsTests
     }
 
     private static CliHarness.Outcome WorkOrder(string root, string scratch, string by, string key, string at) =>
-        CliHarness.Ok("--estate", root, "--json", "records", "new", "work-order", "--by", by, "--at", at, "--body", CliHarness.WriteJson(scratch, key + ".json", $$"""{"key":"{{key}}","kind":"ordinary","title":"Work {{key}}","intent":"Exercise the notes.","scope":["notes"],"exitQuestion":"Done?","inputs":[],"deliverables":["notes"]}"""));
+        CliHarness.Ok("--estate", root, "--json", "records", "new", "work-order", "--by", by, "--at", at,
+            "--body", CliHarness.WriteJson(scratch, key + ".json", WorkOrderBody(key)));
+
+    private static string WorkOrderBody(string key) =>
+        $$"""{"key":"{{key}}","kind":"ordinary","title":"Work {{key}}","intent":"Exercise the notes.","scope":["notes"],"exitQuestion":"Done?","inputs":[],"deliverables":["notes"]}""";
 
     private static void CheckExplicitNotesStart(string root, string output)
     {
@@ -736,11 +781,12 @@ public class DocsTests
         notes = File.ReadAllText(Path.Combine(output, "release-notes.md"));
         Assert.Contains("since 2026-09-01T00:09:43Z", notes, StringComparison.Ordinal);
         Assert.Contains("explicitly widened to include records missed by the previous set", notes, StringComparison.Ordinal);
-        Assert.Contains("**W-0**", notes, StringComparison.Ordinal);
+        Assert.Contains("**Before the previous notes ended**", notes, StringComparison.Ordinal);
+        Assert.DoesNotContain("**W-0**", notes, StringComparison.Ordinal);
         Assert.Contains("**W-1**", notes, StringComparison.Ordinal);
 
         CliHarness.Ok("--estate", root, "docs", "notes", "--from", "0.1.0", "--to", "0.2.0", "--out", output, "--since", "2026-09-01T00:30:00Z");
-        Assert.DoesNotContain("**W-0**", File.ReadAllText(Path.Combine(output, "release-notes.md")), StringComparison.Ordinal);
+        Assert.DoesNotContain("**Before the previous notes ended**", File.ReadAllText(Path.Combine(output, "release-notes.md")), StringComparison.Ordinal);
     }
 
     private static string Declaration(string directory)

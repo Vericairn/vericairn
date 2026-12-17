@@ -30,20 +30,24 @@ public sealed partial class EstateService
     // pins, by path and byte hash, the settled trail records of earlier actions its commit carries (FIX-126).
     private sealed record OperatorCheckpoint(string Product, string ProductHash, string RepositoryHash, string Id, string At,
         RecordCommitBasis Basis, string Branch, string Hash, string? Head = null, ChangeResponse? Completed = null,
-        string? Type = null, string? Subject = null, string? By = null, string? Follows = null, IReadOnlyDictionary<string, string>? Carried = null)
+        string? Type = null, string? Subject = null, string? By = null, string? Follows = null, IReadOnlyDictionary<string, string>? Carried = null,
+        OperatorDisposition? Disposition = null)
     {
         internal IReadOnlyDictionary<string, string> CarriedFiles => Carried ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
+    private sealed record OperatorDisposition(string Status, string Reason, string By, string At, string Stage);
+
     // This proof stays inside the operator action. The adapter verified this exact head, its sole parent, and all
     // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
     private sealed record OperatorCommit(string RepositoryHash, string Branch, string Head, string Parent,
-        string Title, string Body, bool RuntimeMetadata, IReadOnlyDictionary<RecordReference, (string Path, string Hash)> Records,
+        string Title, string Body, bool RuntimeMetadata, RecordReference Record, IReadOnlyDictionary<RecordReference, (string Path, string Hash)> Records,
         IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerPolicies);
 
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
-        string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null, RecordEnvelope? Ask = null)
+        string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null,
+        RecordEnvelope? Ask = null, RecordEnvelope? Review = null)
     {
         internal string? Type => Record?.Type ?? Checkpoint.Type;
         internal string? Subject => Record?.Subject is RecordReference subject ? subject.Type + ":" + subject.Id + (subject.Hash is null ? string.Empty : ":" + subject.Hash) : Checkpoint.Subject;
@@ -89,6 +93,8 @@ public sealed partial class EstateService
         }
         try
         {
+            using FileStream? actionLock = TryLockOperatorAction();
+            if (actionLock is null) return OperatorActionBusy(identity);
             cancellationToken.ThrowIfCancellationRequested();
             ChangeConfiguration configuration;
             IRecordCommitAdapter adapter = Providers.RecordCommitAdapter ?? throw new ProviderRefusedException("No local record commit adapter is registered.");
@@ -126,6 +132,9 @@ public sealed partial class EstateService
                 string? saved = session.Live.Meta(identity);
                 checkpoint = saved is null ? null : JsonSerializer.Deserialize<OperatorCheckpoint>(saved, ProtocolJson.Options);
                 active = session.Live.Meta(OperatorActive);
+                if (checkpoint?.Disposition is { } ended)
+                    return new(identity, "refused", $"This operator action was {ended.Status}. Recorded reason: {ended.Reason}", false,
+                        "Start a different operator action, or inspect the retained records and branch under the original identity.", Branch: checkpoint.Branch, Head: checkpoint.Head);
             }
 
             // Every record the action signs with presence is announced before the first prompt, from where the action stands; an
@@ -169,6 +178,8 @@ public sealed partial class EstateService
                     HashSet<string> tolerated = followed is null ? new(StringComparer.Ordinal) : OperatorReceiptsLocked(followed);
                     tolerated.UnionWith(carried.Keys);
                     RecordCommitBasis basis = adapter.Prepare(Root, tolerated);
+                    if (SettledActionsLocked().Any(earlier => earlier.Disposition is not null && earlier.Branch == basis.Branch))
+                        throw new ProviderRefusedException("This branch retains an ended operator action. Check out the intended base branch before starting a new action.");
                     string id = Ulid.NewUlid().Value;
                     string at = Now();
                     var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, ParseAt(at), id);
@@ -296,17 +307,17 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("A carried operation record is unavailable.");
                 operatorCommit = new(checkpoint.RepositoryHash, checkpoint.Branch, head, checkpoint.Basis.Head,
                     "Record operator " + request.Type, "Signed record " + written.Id + " at " + written.Hash + ".",
-                    runtimeMetadata, pins, registerSources, trailerPolicies);
+                    runtimeMetadata, recordPin, pins, registerSources, trailerPolicies);
             }
 
             stage = "push";
             Guard();
-            change = Step("change-push", checkpoint.Branch, reconciliation => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
+            change = Step("change-push", checkpoint.Branch, (reconciliation, stopped) => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
             if (!change.Ok) return Stopped(change);
             stage = "open";
             Guard();
-            change = Step("change-open", checkpoint.Branch, reconciliation => ChangesOpen(new(checkpoint.Product, checkpoint.Branch, head,
-                operatorCommit.Title, operatorCommit.Body, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
+            change = Step("change-open", checkpoint.Branch, (reconciliation, stopped) => ChangesOpen(new(checkpoint.Product, checkpoint.Branch, head,
+                operatorCommit.Title, operatorCommit.Body, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
             if (!change.Ok || change.PullRequest is null) return Stopped(change);
             string pullRequest = change.PullRequest;
             RecordWritten opening = change.Operation!;
@@ -326,7 +337,8 @@ public sealed partial class EstateService
             {
                 // The queued merge observed again is merged or back in the queue: nothing is checked or merged again.
             }
-            else if (priorMerge is not null && EstateModel.BodyString(priorMerge, "status") is not ("known-failure" or "canceled"))
+            else if (priorMerge is not null && !WaitingForOperatorReview(priorMerge)
+                && EstateModel.BodyString(priorMerge, "status") is not ("known-failure" or "canceled"))
             {
                 stage = "merge";
                 Guard();
@@ -352,7 +364,7 @@ public sealed partial class EstateService
                 }
                 stage = "merge";
                 Guard();
-                change = Step("change-merge", pullRequest, reconciliation => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, null, operatorCommit));
+                change = Step("change-merge", pullRequest, (reconciliation, stopped) => ChangesMerge(new(checkpoint.Product, pullRequest, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
             }
             // Where the target branch requires a merge queue, the merge waits there; its place is observed again until the queue settles it,
             // as is a queued merge whose outcome is not yet confirmed, such as one just out of the queue whose pull request does not yet
@@ -409,20 +421,43 @@ public sealed partial class EstateService
             // From 0.9.4 (FIX-154): the identity a change is reconciled under, a re-push of an incomplete earlier push under one of its own.
             RecordEnvelope? Prior(string action, string name)
             {
-                lock (gate) return CurrentOperation(ChangeIdentity(session.Load(), configuration, action, name, head));
+                lock (gate) return OperatorChangePrior(session.Load(), configuration, action, name, head);
             }
 
-            ChangeResponse Step(string action, string name, Func<string?, ChangeResponse> execute)
+            ChangeResponse Step(string action, string name, Func<string?, string?, ChangeResponse> execute)
             {
                 RecordEnvelope? prior = Prior(action, name);
-                if (prior is null) return execute(null);
+                if (prior is null) return execute(null, null);
+                if (WaitingForOperatorReview(prior))
+                {
+                    RecordEnvelope stopped;
+                    lock (gate)
+                    {
+                        EstateModel model = session.Load();
+                        stopped = model.ById[model.Chain(prior)[0]];
+                        if (OperatorStopApproval(model, stopped, request.By) is null)
+                            return ChangeExposureStop(stopped);
+                    }
+                    return execute(null, stopped.Id);
+                }
                 string? status = EstateModel.BodyString(prior, "status");
                 JsonElement target = prior.Body.GetProperty("target");
                 if (status == "observed-success") return new(EstateModel.BodyString(prior, "identity")!, status,
                     "The original effect is already recorded.", true, new(prior.ExpectedPath, prior.Id, prior.ComputedHash),
                     PullRequest: ChangeText(target, "pullRequest"), Head: head, MergeCommit: ChangeText(target, "mergeCommit"));
                 if (status is "known-failure" or "canceled")
-                    return string.IsNullOrWhiteSpace(request.Reconciliation) ? ChangePriorRefusal(prior, "The earlier failure needs an explicit reconciliation before retrying.") : execute(request.Reconciliation);
+                {
+                    if (string.IsNullOrWhiteSpace(request.Reconciliation))
+                        return ChangePriorRefusal(prior, "The earlier failure needs an explicit reconciliation before retrying.");
+                    string? stopped = null;
+                    lock (gate)
+                    {
+                        EstateModel model = session.Load();
+                        RecordEnvelope root = model.ById[model.Chain(prior)[0]];
+                        if (status == "known-failure" && OperatorReviewStop(root)) stopped = root.Id;
+                    }
+                    return execute(request.Reconciliation, stopped);
+                }
                 return ChangesObserve(new(prior.Id, request.By));
             }
         }
@@ -449,6 +484,12 @@ public sealed partial class EstateService
 
         OperatorRecordResponse Stopped(ChangeResponse latest)
         {
+            if (latest.Operation is { } operation)
+            {
+                lock (gate)
+                    if (session.Load().ById.TryGetValue(operation.Id, out RecordEnvelope? held) && OperatorReviewStop(held))
+                        return Answer("stopped", latest.Message, false, "After signing the rendered action review as done, " + resume, latest);
+            }
             // From 0.9.6 (FIX-204) a change stopped at the command's deadline requested no effect: the action resumes with the same command,
             // whose change retry names its reconciliation when the change recorded its intent.
             if (latest.Problem?.Code == DeadlineStopCode)
@@ -530,8 +571,8 @@ public sealed partial class EstateService
         PresenceSignature[]? Step(string action)
         {
             if (checkpoint?.Head is not string head) return null;
-            RecordEnvelope? prior = CurrentOperation(ChangeIdentity(session.Load(), configuration, action, checkpoint.Branch, head));
-            if (prior is null) return null;
+            RecordEnvelope? prior = OperatorChangePrior(model, configuration, action, checkpoint.Branch, head);
+            if (prior is null || WaitingForOperatorReview(prior)) return null;
             return EstateModel.BodyString(prior, "status") switch
             {
                 "observed-success" => [],
@@ -584,6 +625,8 @@ public sealed partial class EstateService
         }
         try
         {
+            using FileStream? actionLock = TryLockOperatorAction();
+            if (actionLock is null) return OperatorActionBusy(identity);
             string? active;
             OperatorCheckpoint? checkpoint;
             lock (gate)
@@ -690,7 +733,14 @@ public sealed partial class EstateService
         string stage = push is null || EstateModel.BodyString(push, "status") != "observed-success" ? "committed" : pull is null ? "pushed"
             : merge is null ? "opened" : status == "observed-success" ? "merged" : status is "known-failure" or "canceled" ? "merge-failed"
             : status == "dispatched" && QueuedMerge(merge) && QueuedConfirmed(model, merge, checkpoint.Head) ? "merge-queued" : "merge-uncertain";
-        if (stage != "merged") return new(identity, checkpoint, record, stage, pull, merge);
+        if (stage != "merged")
+        {
+            RecordEnvelope? current = stage switch { "committed" => push, "pushed" => open, _ => merge };
+            RecordEnvelope? review = current is not null && WaitingForOperatorReview(current)
+                && ChangeText(current.Body.GetProperty("target"), "operatorRecord") == checkpoint.Id ? current : null;
+            return new(identity, checkpoint, record, review is not null && stage == "merge-uncertain" ? "opened" : stage,
+                pull, merge, Review: review);
+        }
         HashSet<string> revisions = model.Chain(merge!).ToHashSet(StringComparer.Ordinal);
         RecordEnvelope? target = model.Current("operation").Where(o => EstateModel.BodyString(o, "action") == "change-observe"
             && EstateModel.BodyString(o, "status") == "observed-success" && o.Body.TryGetProperty("target", out JsonElement t)
@@ -751,6 +801,7 @@ public sealed partial class EstateService
                 _ => "not yet observed",
             },
         };
+        if (progress.Review is not null) where += ", with a held action review";
         return named + ", " + where + (progress.Record is null && progress.Stage != "prepared" ? "; its signed record is missing from this clone" : string.Empty);
     }
 
@@ -778,6 +829,8 @@ public sealed partial class EstateService
             ? OperatorResume(new(type, by, default, progress.Subject, progress.Record?.Supersedes, progress.Checkpoint.Product))
             : "the original vericairn operator record command";
         string body = progress.Record is null ? "its original JSON body" : $"the body of its stored record (vericairn records show {progress.Checkpoint.Id})";
+        if (progress.Review is not null)
+            return $"Once the operator has signed the rendered action review as done, rerun {resume} with {body}.";
         if (progress.Stage == "merge-failed" && progress.Merge is not null && QueuedMerge(progress.Merge))
             return $"Observe the queued merge with vericairn changes observe --operation {progress.Merge.Id} --by {by}, which records it if the queue merged it since; otherwise resolve the failure, then rerun {resume} with {body} and --reconciliation <explanation>, which observes it again first.";
         return progress.Stage == "merge-failed"

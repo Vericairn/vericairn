@@ -20,6 +20,7 @@ internal sealed record OutwardEffectInputs
     internal string? RangeReviewSource { get; init; }
     internal string? RuntimeAuthoredCommit { get; init; }
     internal bool ExactOperatorCommitDelta { get; init; }
+    internal bool OperatorActionReview { get; init; }
 
     internal void Charge(EstateModel model, ExposureOrigins origins, RunExposure exposure, bool privateEstate, AgentRuns.Run? bound)
     {

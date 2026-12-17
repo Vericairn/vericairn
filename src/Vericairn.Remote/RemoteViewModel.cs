@@ -180,6 +180,7 @@ public sealed partial class RemoteViewModel : Observable
             SetActChoices([], false);
             ActMessage = string.Empty;
             ReadActMessage = string.Empty;
+            UnfinishedActionStatus = string.Empty;
             RestoreDecisions();
             DecisionMessage = string.Empty;
             detailCurrent = false;

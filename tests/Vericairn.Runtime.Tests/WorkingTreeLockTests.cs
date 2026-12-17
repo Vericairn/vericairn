@@ -7,6 +7,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
@@ -65,6 +66,25 @@ public sealed class WorkingTreeLockTests : IDisposable
         Assert.Equal(8, a.Session.Load().Current("operation").Count());
         Assert.Equal(0, a.Validate().Errors);
         Assert.Equal(0, b.Validate().Errors);
+    }
+
+    [Fact]
+    public void AWriteJudgesTheProposalUnderTheLockAndParsesOnlyTheNewRecord()
+    {
+        using var estate = new TestEstate(3);
+        var judgments = new JudgmentContext(new SignatureTables());
+        using EstateService service = EstateService.Open(estate.Root, null, homeA, oneShot: true, judgments: judgments);
+        long filesRead = service.Session.Live.FilesRead;
+        long parsed = judgments.Parses;
+        long judged = judgments.Judgments;
+        service.BeforeValidatingRecords = _ => Assert.True(service.Session.WriteLock!.Held);
+
+        WriteOutcome written = service.NewRecord(Operation(estate, "synthetic:proposal"));
+
+        Assert.True(written.Ok, written.Problem?.Message);
+        Assert.True(judgments.Judgments > judged);
+        Assert.Equal(parsed + 1, judgments.Parses);
+        Assert.Equal(filesRead, service.Session.Live.FilesRead);
     }
 
     [Fact]

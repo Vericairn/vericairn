@@ -59,6 +59,7 @@ public sealed partial class RemoteViewModel
     private IReadOnlyList<RemoteActChoice> actChoices = [];
     private string actMessage = string.Empty;
     private string readActMessage = string.Empty;
+    private string unfinishedActionStatus = string.Empty;
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
@@ -76,6 +77,9 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The observed result of reading the ready items.</summary>
     public string ReadActMessage { get => readActMessage; private set => Set(ref readActMessage, value); }
+
+    /// <summary>The unfinished operator action as last reported by the selected runtime, when present.</summary>
+    public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
 
     /// <summary>Each answer's decision stake.</summary>
     public string ActStake
@@ -204,6 +208,7 @@ public sealed partial class RemoteViewModel
         if (Selected is not { Current: true, Client: { } api } estate) return;
         ReadActMessage = string.Empty;
         ActMessage = string.Empty;
+        UnfinishedActionStatus = string.Empty;
         string reviewReset = ActReviewed ? "The ready items were read again. Review the current choices and confirm again." : "";
         actReviewReset = string.Empty;
         Busy = true;
@@ -214,12 +219,28 @@ public sealed partial class RemoteViewModel
             SetActChoices(listed.Ok ? listed.Items : [], listed.Ok, reviewReset);
             ReadActMessage = !listed.Ok ? "The runtime cannot list the ready items: " + listed.Problem!.Message
                 : listed.Items.Count == 0 ? "No operator item is ready." : "Leave any item waiting, or dismiss a request with your reason; review the act and confirm it before signing.";
+            await ReadUnfinishedActionAsync(estate, api).ConfigureAwait(true);
         }
         catch (Exception exception) when (DecisionFailure(exception))
         {
             if (Selected == estate) { SetActChoices([], false); ReadActMessage = "The ready items could not be read. Refresh and read them again; nothing was signed or sent."; }
         }
         finally { Busy = false; }
+    }
+
+    private async Task ReadUnfinishedActionAsync(RemoteEstate estate, IEstateApi api)
+    {
+        try
+        {
+            OperatorUnfinishedResponse unfinished = await api.OperatorUnfinishedAsync(CancellationToken.None).ConfigureAwait(true);
+            if (Selected != estate) return;
+            UnfinishedActionStatus = unfinished.Problem is { } problem ? "Unfinished operator action unavailable. " + problem.Message
+                : unfinished.Action is { } action ? $"Unfinished operator action. {action.Summary}.\n{action.NextStep}" : string.Empty;
+        }
+        catch (Exception exception) when (DecisionFailure(exception))
+        {
+            if (Selected == estate) UnfinishedActionStatus = "The runtime's unfinished operator action could not be read.";
+        }
     }
 
     private async Task SignActAsync()

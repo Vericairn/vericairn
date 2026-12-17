@@ -134,5 +134,7 @@ internal sealed class RecordParseCache
         }
     }
 
+    internal void Forget(string path) => entries.Remove(path);
+
     private sealed record Entry(byte[]? Bytes, RecordEnvelope? Record, IReadOnlyList<Finding> Findings, ContentMatch? Content);
 }

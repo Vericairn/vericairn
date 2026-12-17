@@ -170,7 +170,7 @@ internal static partial class RegularFileHandle
                 FileAttributes attributes = File.GetAttributes(full);
                 if ((attributes & FileAttributes.ReparsePoint) != 0) throw new LinkRefusedException(full);
                 // This fallback is used for type checks outside the anchored estate walk.
-                return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1, Length: 0);
+                return new Entry((attributes & FileAttributes.Directory) != 0 ? DirectoryMode : RegularMode, 1, Length: 0, LastWriteTicks: 0);
             }
 
             return ClassifyUnix(Descriptor, leaf, full);
@@ -274,7 +274,7 @@ internal static partial class RegularFileHandle
 
     private static bool MacIntel => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
-    internal readonly record struct Entry(int Mode, ulong Links, long Length)
+    internal readonly record struct Entry(int Mode, ulong Links, long Length, long LastWriteTicks)
     {
         internal int Type => Mode & FileTypeMask;
     }
@@ -298,15 +298,27 @@ internal static partial class RegularFileHandle
     private static Entry Stat(byte[] stat)
     {
         if (OperatingSystem.IsMacOS())
-            return new Entry(BitConverter.ToUInt16(stat, 4), BitConverter.ToUInt16(stat, 6), BitConverter.ToInt64(stat, 96));
+            return new Entry(BitConverter.ToUInt16(stat, 4), BitConverter.ToUInt16(stat, 6), BitConverter.ToInt64(stat, 96), UnixWriteTicks(stat, 48));
 
         long length = BitConverter.ToInt64(stat, 48);
+        long written = UnixWriteTicks(stat, 88);
         return RuntimeInformation.ProcessArchitecture switch
         {
-            Architecture.Arm64 => new Entry(BitConverter.ToUInt16(stat, 16), BitConverter.ToUInt32(stat, 20), length),
-            Architecture.X64 => new Entry(BitConverter.ToUInt16(stat, 24), BitConverter.ToUInt64(stat, 16), length),
+            Architecture.Arm64 => new Entry(BitConverter.ToUInt16(stat, 16), BitConverter.ToUInt32(stat, 20), length, written),
+            Architecture.X64 => new Entry(BitConverter.ToUInt16(stat, 24), BitConverter.ToUInt64(stat, 16), length, written),
             _ => throw new IOException("this architecture cannot safely classify repository files."),
         };
+    }
+
+    private static long UnixWriteTicks(byte[] stat, int offset)
+    {
+        long seconds = BitConverter.ToInt64(stat, offset);
+        long nanoseconds = BitConverter.ToInt64(stat, offset + sizeof(long));
+        long epoch = DateTime.UnixEpoch.Ticks;
+        // Match UTC DateTime ticks used by the live store, including the range limits of File.GetLastWriteTimeUtc.
+        if (seconds < -epoch / TimeSpan.TicksPerSecond) return DateTime.MinValue.Ticks;
+        if (seconds > (DateTime.MaxValue.Ticks - epoch) / TimeSpan.TicksPerSecond) return DateTime.MaxValue.Ticks;
+        return epoch + seconds * TimeSpan.TicksPerSecond + nanoseconds / 100;
     }
 
     private static Entry ClassifyUnix(int parent, string name, string full)
