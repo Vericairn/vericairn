@@ -105,8 +105,7 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
                     + " Select the registered worktree at the intended branch and head, then prepare the hold again.");
             }
         }
-        string local = Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim();
-        if (local != head || worktree is null && Read(directory, "rev-parse", "--verify", "HEAD").Trim() != head)
+        if (!SourceAt(directory, reference, head, registeredClone: worktree is null))
             throw Refuse("The local branch or checked-out head moved.", "The local branch or checked-out head moved. "
                 + "Check the intended branch and head in the registered checkout, then prepare a hold for that exact head.");
         string? remoteHead = Observe(directory, remote, branch);
@@ -571,13 +570,32 @@ public sealed class GitPushAdapter : IPushAdapter, IEffectHandoffProvider<IPushA
         return result.StandardOutput;
     }
 
+    // The exact source check shared by preparation and recovery: the recorded branch names the exact head and, when the registered
+    // clone itself is the source, so does its checked-out head. A linked worktree's own checkout is verified separately.
+    private bool SourceAt(string directory, string reference, string head, bool registeredClone) =>
+        Read(directory, "rev-parse", "--verify", reference + "^{commit}").Trim() == head
+        && (!registeredClone || Read(directory, "rev-parse", "--verify", "HEAD").Trim() == head);
+
     /// <summary>Finds the unique registered linked checkout at the exact branch and head, or verifies a caller-selected checkout.</summary>
+    /// <remarks>Selecting the registered clone itself applies preparation's own check for the clone: its recorded branch and its
+    /// checked-out head both name the exact head.</remarks>
     public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected)
     {
         string reference = "refs/heads/" + branch;
         if (!Patterns.Commit.IsMatch(head)) return null;
-        string? primary = selected is null ? WorktreePath(directory) : null;
-        if (selected is not null) return Matches(selected) ? selected : null;
+        string? primary = null;
+        if (selected is not null)
+        {
+            try
+            {
+                if (string.Equals(WorktreePath(selected), WorktreePath(directory),
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    return SourceAt(directory, reference, head, registeredClone: true) ? selected : null;
+            }
+            catch (ProviderRefusedException) { return null; }
+            return Matches(selected) ? selected : null;
+        }
+        primary = WorktreePath(directory);
 
         ProcessResult list = Invoke(directory, ["worktree", "list", "--porcelain", "-z"]);
         if (list is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) return null;

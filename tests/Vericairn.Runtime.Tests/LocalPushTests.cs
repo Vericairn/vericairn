@@ -151,6 +151,94 @@ public sealed class LocalPushTests : IDisposable
         Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
     }
 
+    [Theory]
+    [InlineData("moved-head")]
+    [InlineData("other-branch")]
+    public void InterruptedPreparationFromTheRegisteredCloneVerifiesItsRecordedBranchAndHead(string moved)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Initial content");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "addition.txt"), "Checked addition.\n");
+        Git(repository, "add", "addition.txt");
+        Git(repository, "commit", "-m", "Add checked content");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        ChangesPushRequest push = fixture.Push with { Head = head };
+        RecordWritten stopped = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.False(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(held));
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Supersedes == stopped.Id))
+                throw new IOException("The original invalidation was interrupted.");
+        };
+        try { Assert.False(fixture.Service.ChangesPush(push).Ok); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        runtime.KeyStores = fixture.Service.KeyStores;
+        using var local = runtime.ForLocalSocketRequest();
+        string by = push.By;
+        var recover = new ChangesPushRequest("", "", "", by) { Recover = stopped.Id };
+        if (moved == "moved-head")
+        {
+            File.WriteAllText(Path.Combine(repository, "later.txt"), "Later content.\n");
+            Git(repository, "add", "later.txt");
+            Git(repository, "commit", "-m", "Move the branch past the recorded head");
+        }
+        else Git(repository, "checkout", "main");
+
+        // Preparation from the registered clone requires the recorded branch at the recorded head, so recovery checks the same.
+        OperatorHeldItem unavailable = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Null(unavailable.RecoveryCommand);
+        Assert.Contains("recorded branch at the recorded head", unavailable.Reason, StringComparison.Ordinal);
+        ChangeResponse refused = runtime.ChangesPush(recover);
+        Assert.False(refused.Ok);
+        Assert.Contains("recorded branch at the recorded head", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(stopped.Id, runtime.Session.Load().Latest(held).Id);
+
+        if (moved == "moved-head") Git(repository, "reset", "--hard", head);
+        else Git(repository, "checkout", "work/change");
+        OperatorHeldItem ready = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes push --recover {stopped.Id} --by {by}", ready.RecoveryCommand);
+        RecordWritten replacement = Assert.IsType<RecordWritten>(runtime.ChangesPush(recover).Operation);
+        Assert.NotEqual(stopped.Id, replacement.Id);
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(runtime.Session.Load().ById[replacement.Id]));
+        Assert.Null(adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void AnEndpointFailureKeepsTheDeterminedLinkedCheckoutRequirement()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        fixture.Provider.BeforeEndpoint = () => throw new IOException("The receiving repository could not be resolved.");
+
+        RecordWritten stopped = Assert.IsType<RecordWritten>(
+            fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree }).Operation);
+
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.Contains("could not resolve the declared receiving repository", EffectReviewPolicy.PreparationRefusal(held), StringComparison.Ordinal);
+        Assert.True(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.DoesNotContain(worktree, held.Body.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ARegisteredRepositoryWithoutACloneTellsTheOperatorHowToPrepareTheHold()
     {

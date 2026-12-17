@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
@@ -1457,7 +1458,8 @@ public sealed class ChangesFlowTests
             service.Providers = new() { PushAdapter = pushReview?.Adapter ?? Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
             if (renderAndHold) SoftwareEffectReviews.Register(service.Providers,
-                pushReview is { } review ? review.Inspect : Adapter.InspectOutgoing);
+                pushReview is { } review ? review.Inspect : Adapter.InspectOutgoing,
+                pushReview?.Adapter is GitPushAdapter git ? git.ResolveReviewCheckout : pushReview is null ? Adapter.ResolveReviewCheckout : null);
             else if (checkedCompatibility) SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
@@ -1515,6 +1517,10 @@ public sealed class ChangesFlowTests
             RemoteHead = plan.Head;
         }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        // The fixture's registered clone holds each requested branch and head unless a test moves it. It has no linked worktrees.
+        internal bool CheckoutMoved { get; set; }
+        public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected) =>
+            selected == directory && !CheckoutMoved ? selected : null;
         internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
         internal int Inspections { get; private set; }
         internal Action? BeforeInspect { get; set; }

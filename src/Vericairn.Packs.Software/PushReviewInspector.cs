@@ -12,4 +12,6 @@ public delegate (PushPlan Plan, string? ReceiverIdentity, string Text)? PushRevi
     string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree);
 
 /// <summary>Read-only selection of the exact registered checkout used to resume held material preparation.</summary>
+/// <remarks>When <c>selected</c> names the registered clone itself, apply preparation's own check for the clone: the recorded branch and
+/// the checked-out head both name the exact head. Return null when the exact checkout is unavailable.</remarks>
 public delegate string? PushReviewCheckout(string directory, string branch, string head, string? selected);

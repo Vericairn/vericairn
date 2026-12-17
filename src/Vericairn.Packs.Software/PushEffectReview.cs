@@ -30,6 +30,12 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         + "Check the adapter and registered checkout before preparing the held push again.";
     private const string EndpointUnavailable = "The host could not resolve the declared receiving repository. "
         + "Check the repository declaration and provider availability, then prepare the held push again.";
+    private const string LinkedCheckoutGuidance =
+        "Select a registered linked checkout at the recorded branch and head, then recover the held push with --worktree.";
+    private const string CloneCheckoutGuidance = "Check out the recorded branch at the recorded head in the registered clone, "
+        + "or select a registered linked checkout at that branch and head with --worktree, then recover the held push.";
+    private const string CheckoutCheckUnavailable =
+        "Restore the registered push adapter's read-only checkout check before preparing the held push again.";
 
     private sealed record Inspection(IPushAdapter Adapter, PushReviewInspector Read, PushReviewCheckout? Checkout);
     private volatile Inspection? inspection;
@@ -62,17 +68,21 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             if (inspection is not { } installed || !ReferenceEquals(service.Providers.PushAdapter, installed.Adapter))
                 return new(null, "Restore the registered push adapter's read-only inspector before preparing the held push again.");
             string directory = service.ChangeClone(configuration);
+            if (installed.Checkout is not { } resolve) return new(null, CheckoutCheckUnavailable);
+            JsonElement target = operation.Body.GetProperty("target");
+            string? branch = Text(target, "branch");
+            string? head = Text(target, "head");
             bool needsLinkedCheckout = EffectReviewPolicy.RequiresLocalSource(operation);
-            if (needsLinkedCheckout || localSource is not null)
+            if (needsLinkedCheckout || localSource is not null && !SameCheckout(directory, localSource))
             {
-                JsonElement target = operation.Body.GetProperty("target");
-                string? checkout = Text(target, "branch") is { } branch && Text(target, "head") is { } head
-                    ? installed.Checkout?.Invoke(directory, branch, head, localSource) : null;
+                string? checkout = branch is not null && head is not null ? resolve(directory, branch, head, localSource) : null;
                 return checkout is null || needsLinkedCheckout && SameCheckout(directory, checkout)
-                    ? new(null, "Select a registered linked checkout at the recorded branch and head, then recover the held push with --worktree.")
-                    : new(checkout);
+                    ? new(null, LinkedCheckoutGuidance) : new(checkout);
             }
-            return new(null);
+            // Preparation from the registered clone itself requires its recorded branch and checked-out head at the exact head.
+            // Recovery applies the same check before it offers or records a replacement, and prepares from the clone again.
+            return branch is not null && head is not null && resolve(directory, branch, head, directory) is { } clone
+                && SameCheckout(directory, clone) ? new(null) : new(null, CloneCheckoutGuidance);
         }
         catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? error.Message); }
         catch (Exception) { return new(null, "The pinned provider, repository declaration or registered checkout could not be verified."); }
@@ -118,16 +128,18 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
         (EstateService service, EstateService.ChangeConfiguration configuration, ChangesPushRequest request) = input;
         if (inspection is not { } installed || !ReferenceEquals(service.Providers.PushAdapter, installed.Adapter))
             return new(null, "The registered push adapter has no read-only review capability.");
+        // Once determined, a linked source stays pinned through any later preparation failure, so recovery verifies it again.
+        bool linkedCheckout = false;
         try
         {
             string directory = service.ChangeClone(configuration);
-            bool linkedCheckout = request.Worktree is { } checkout && Directory.Exists(checkout) && !SameCheckout(directory, checkout);
+            linkedCheckout = request.Worktree is { } checkout && Directory.Exists(checkout) && !SameCheckout(directory, checkout);
             string destination;
             try { destination = configuration.Provider.PushRemote(configuration.Destination); }
             catch (Exception)
             {
                 // Endpoint lookup belongs to the read-only preparation, including failures in a third-party host.
-                return new(null, EndpointUnavailable);
+                return new(null, EndpointUnavailable) { LocalSourceRequired = linkedCheckout };
             }
             var bases = PushCoverage.Covering(service.Session.Load(), configuration.Repository.Id,
                 configuration.Destination, request.Branch, configuration.Target);
@@ -139,10 +151,13 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
             return prepared with { Exposure = ChangeExposure.Prepare(service, configuration, request.Head,
                 request.Branch, targetHead, string.IsNullOrEmpty(remoteHead) ? null : remoteHead) };
         }
-        catch (ProviderRefusedException error) { return new(null, error.SharedSummary ?? PreparationUnavailable); }
+        catch (ProviderRefusedException error)
+        {
+            return new(null, error.SharedSummary ?? PreparationUnavailable) { LocalSourceRequired = linkedCheckout };
+        }
         catch (Exception)
         {
-            return new(null, PreparationUnavailable);
+            return new(null, PreparationUnavailable) { LocalSourceRequired = linkedCheckout };
         }
     }
 
