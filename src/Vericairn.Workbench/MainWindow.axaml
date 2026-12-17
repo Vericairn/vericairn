@@ -260,7 +260,7 @@
               <ControlTemplate TargetType="TabControl">
                 <Grid RowDefinitions="Auto,*">
                   <!-- The row holds the 36-unit headers and Fluent's two-unit bottom margin. -->
-                  <Grid ColumnDefinitions="24,*,24" Height="38">
+                  <Grid Name="DocumentTabStrip" ColumnDefinitions="24,*,24" Height="38">
                     <Button Name="PreviousDocumentTab" Content="‹" Click="OnScrollToPreviousTab" IsEnabled="False"
                             HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="24" Padding="0"
                             ToolTip.Tip="Scroll toward the first tab" AutomationProperties.Name="Scroll toward the first tab" />
@@ -290,6 +290,7 @@
             <TabControl.ItemContainerTheme>
               <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
                 <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+                <Setter Property="ToolTip.Tip" Value="{Binding Title}" />
                 <Setter Property="MinHeight" Value="36" />
                 <Setter Property="Padding" Value="6,0" />
                 <Setter Property="MaxWidth" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource FindAncestor, AncestorType=ScrollViewer, Tree=Visual}}" />

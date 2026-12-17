@@ -837,7 +837,8 @@ public partial class MainWindow : Window
 
     private void OnDocumentTabsTemplateApplied(object? sender, TemplateAppliedEventArgs e)
     {
-        if (e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
+        if (e.NameScope.Find<Grid>("DocumentTabStrip") is not Grid strip ||
+            e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
             e.NameScope.Find<Button>("PreviousDocumentTab") is not Button previous ||
             e.NameScope.Find<Button>("NextDocumentTab") is not Button next)
         {
@@ -846,6 +847,13 @@ public partial class MainWindow : Window
 
         documentTabScroll = scroll;
         scroll.AddHandler(PointerWheelChangedEvent, OnDocumentTabWheel, RoutingStrategies.Tunnel);
+        strip.SizeChanged += (_, change) =>
+        {
+            // Leave room for the 24-unit close control, its margin and the header padding when the side panels are resized.
+            var edgeWidth = new GridLength(Math.Clamp((change.NewSize.Width - 42) / 2, 0, 24));
+            strip.ColumnDefinitions[0].Width = edgeWidth;
+            strip.ColumnDefinitions[2].Width = edgeWidth;
+        };
         scroll.ScrollChanged += (_, change) =>
         {
             previous.IsEnabled = scroll.Offset.X > 0;

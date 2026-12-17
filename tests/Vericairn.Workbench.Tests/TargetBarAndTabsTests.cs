@@ -380,6 +380,33 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             AssertSelectedTabInView(window, shell, documents[2]);
         });
 
+    [Fact]
+    public Task ResizedSidePanelsLeaveRoomForTabCloseControls() =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            shell.RememberSizes(332, 320, shell.Layout.BottomHeight);
+            Document[] open = [documents[0], documents[2], documents[3]];
+            foreach (Document document in open)
+            {
+                shell.Open(document);
+            }
+
+            SettleLayout(window);
+            Assert.Equal(60, window.Center.Bounds.Width);
+            for (int index = 0; index < open.Length; index++)
+            {
+                Document document = open[index];
+                BringTabIntoViewByPointer(window, document, open.Length - index);
+                Button close = CloseControl(window, document);
+                Rect bounds = BoundsInWindow(window, close);
+                Assert.True(VisibleTabStrip(window).Inflate(0.5).Contains(bounds),
+                    $"The close control for {document.Title} at {bounds} leaves the narrow viewport {VisibleTabStrip(window)}.");
+                AssertInWindow(window, close);
+                ClickAt(window, close, close);
+                Assert.Equal(open.Skip(index + 1), shell.Documents.AsEnumerable());
+            }
+        });
+
     private async Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check)
     {
         string root = Seed.Temp("wb-tabs-scroll");
