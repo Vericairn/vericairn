@@ -687,9 +687,13 @@ from intent and restore the machine inventory.
 For an unconfined reading interval, an admitted person's verified-presence device must be unlisted by
 every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the
 worker-recorded process boundaries are gone on this machine. It compares process ids and start times
-when both are available. From 0.9.7 a Linux start is a kernel tick paired with the boot ID. Older Linux
-UTC starts leave a PID that is still present unconfirmed. With no recorded start, the runtime checks the
-process ID with a launch-time window.
+when both are available. From 0.9.7 the worker's local Linux state keeps the kernel tick, boot ID, PID
+namespace and reader's boot-time offset. Eligible settlements enter the batch only once a compatible
+reading establishes that the original process boundary is gone. On Linux, proven PID reuse in the same
+view establishes that the original group is gone. For older UTC state, a kernel-derived lower bound for
+a later process start or boot can establish loss when it falls after the latest possible recorded start.
+Overlapping times or missing evidence leave the check unresolved. State without a recorded start uses a
+launch-time window.
 Eligible terminal revisions can have another author. A person can instead confirm an exit and sign an
 individual reconciliation. See the [reconciliation procedure](holds-reads-sends.md) for the supported
 signing paths.

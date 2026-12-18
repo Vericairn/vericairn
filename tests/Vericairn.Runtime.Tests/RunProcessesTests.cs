@@ -51,8 +51,7 @@ public sealed class RunProcessesTests
 
             Assert.NotNull(recorded);
             Assert.False(harness.HasExited);
-            Assert.False(RunProcesses.HarnessGone(recorded, launched, out bool reused));
-            Assert.False(reused);
+            Assert.Equal(ProcessJudgment.Alive, RunProcesses.Harness(recorded, launched).Judgment);
             Assert.Equal(FakeHarness.ProcessStart(harness.Id), recorded.ProcessStartedBootTicks);
             Assert.NotNull(recorded.LinuxBootId);
         }
@@ -89,7 +88,7 @@ public sealed class RunProcessesTests
         string scratch = Directory.CreateTempSubdirectory("vericairn-process-stat-").FullName;
         try
         {
-            Assert.Equal((0L, true), RunProcesses.ReadLinuxStat(Path.Combine(scratch, "stat")));
+            Assert.Equal(((long?)null, true), RunProcesses.ReadLinuxStat(Path.Combine(scratch, "stat")));
         }
         finally
         {
@@ -104,8 +103,7 @@ public sealed class RunProcessesTests
         var state = new RunObservedState { ProcessId = Environment.ProcessId, Supervisor = Environment.ProcessId };
         RunProcesses.ReadStarts(state);
 
-        Assert.False(RunProcesses.HarnessGone(state, launched, out bool reused));
-        Assert.False(reused);
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Alive), RunProcesses.Harness(state, launched));
 
         if (OperatingSystem.IsLinux())
         {
@@ -113,21 +111,18 @@ public sealed class RunProcessesTests
             long start = Assert.IsType<long>(state.ProcessStartedBootTicks);
             Guid boot = Assert.IsType<Guid>(state.LinuxBootId);
             state.ProcessStartedBootTicks = start + 1;
-            Assert.True(RunProcesses.HarnessGone(state, launched, out reused));
-            Assert.True(reused);
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true), RunProcesses.Harness(state, launched));
             state.ProcessStartedBootTicks = start;
             var earlierBoot = new Guid("3fbbddfa-7c7a-4dfa-8a84-bc2bdc542fb0");
             state.LinuxBootId = earlierBoot == boot ? new Guid("3775ef79-b010-4fe7-8a20-85cea1b5f707") : earlierBoot;
-            Assert.True(RunProcesses.HarnessGone(state, launched, out reused));
-            Assert.False(reused); // A prior boot proves the original process ended without inspecting the current PID.
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved), RunProcesses.Harness(state, launched));
         }
         else
         {
             Assert.Null(state.ProcessStartedBootTicks);
             long start = Assert.IsType<long>(state.ProcessStartedUtcTicks);
             state.ProcessStartedUtcTicks = start + 1;
-            Assert.True(RunProcesses.HarnessGone(state, launched, out reused));
-            Assert.True(reused);
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true), RunProcesses.Harness(state, launched));
         }
     }
 
@@ -138,13 +133,13 @@ public sealed class RunProcessesTests
         using Process process = Process.GetCurrentProcess();
         long utc = process.StartTime.ToUniversalTime().Ticks;
         RunObservedState state = LegacyState(process.Id, utc);
-        Assert.False(RunProcesses.HarnessGone(state, launched, out bool reused));
-        Assert.False(reused);
+        Assert.Equal(OperatingSystem.IsLinux() ? ProcessJudgment.Unresolved : ProcessJudgment.Alive,
+            RunProcesses.Harness(state, launched).Judgment);
 
-        // Old Linux UTC stamps lack a boot ID and kernel start. Different estimates leave the identity unresolved.
+        // Different estimates near the retained launch leave the old Linux identity unresolved.
         state.ProcessStartedUtcTicks = utc - 1;
-        Assert.Equal(!OperatingSystem.IsLinux(), RunProcesses.HarnessGone(state, launched, out reused));
-        Assert.Equal(!OperatingSystem.IsLinux(), reused);
+        Assert.Equal(OperatingSystem.IsLinux() ? new(ProcessJudgment.Unresolved) : new ProcessObservation(ProcessJudgment.Gone, Reused: true),
+            RunProcesses.Harness(state, launched));
     }
 
     [Fact]
@@ -164,10 +159,8 @@ public sealed class RunProcessesTests
             await EndChild(process);
         }
 
-        Assert.True(RunProcesses.HarnessGone(current, launched, out bool reused));
-        Assert.False(reused);
-        Assert.True(RunProcesses.HarnessGone(legacy, launched, out reused));
-        Assert.False(reused);
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), RunProcesses.Harness(current, launched));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), RunProcesses.Harness(legacy, launched));
     }
 
     [Fact]
@@ -177,10 +170,8 @@ public sealed class RunProcessesTests
         DateTimeOffset processStart = process.StartTime.ToUniversalTime();
         var state = new RunObservedState { ProcessId = process.Id };
 
-        Assert.False(RunProcesses.HarnessGone(state, processStart.AddSeconds(-4), out bool reused));
-        Assert.False(reused);
-        Assert.True(RunProcesses.HarnessGone(state, processStart.AddSeconds(-6), out reused));
-        Assert.True(reused);
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved), RunProcesses.Harness(state, processStart.AddSeconds(-4)));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true), RunProcesses.Harness(state, processStart.AddSeconds(-6)));
     }
 
     private static RunObservedState LegacyState(int pid, long utc) =>

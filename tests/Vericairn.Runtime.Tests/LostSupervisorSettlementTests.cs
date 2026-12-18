@@ -140,15 +140,16 @@ public sealed class LostSupervisorSettlementTests
                 using var changed = new FileSignal(scratch);
                 changed.Until(condition, "the stand-in supervisor", TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
             });
-            Assert.True(RunProcesses.Gone(killed, now));
-            Assert.True(RunProcesses.BoundaryGone(killed, now));
-            // This process started before now, so it may be the recorded one; one recorded a day before it started was another.
-            Assert.False(RunProcesses.Gone(Environment.ProcessId, now));
-            Assert.False(RunProcesses.BoundaryGone(Environment.ProcessId, now));
+            var absent = new RunObservedState { ProcessId = killed };
+            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Harness(absent, now).Judgment);
+            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(absent, now));
+            // This process started before now, so it may be the recorded one.
+            var live = new RunObservedState { ProcessId = Environment.ProcessId };
+            Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(live, now).Judgment);
+            Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Boundary(live, now));
             using Process current = Process.GetCurrentProcess();
-            Assert.True(RunProcesses.Gone(Environment.ProcessId, current.StartTime.ToUniversalTime().AddDays(-1)));
-            // An unknown id is never an absence.
-            Assert.False(RunProcesses.Gone(0, now));
+            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Harness(live, current.StartTime.ToUniversalTime().AddDays(-1)).Judgment);
+            Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(new(), now).Judgment);
         }
         finally
         {

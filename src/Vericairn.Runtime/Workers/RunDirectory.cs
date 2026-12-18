@@ -38,6 +38,9 @@ public sealed class RunObservedState
     internal Guid? LinuxBootId { get; set; }
 
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal LinuxProcessView? LinuxView { get; set; }
+
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal long? SupervisorStartedBootTicks { get; set; }
 
     /// <summary>How often the worker observes the harness, in seconds.</summary>

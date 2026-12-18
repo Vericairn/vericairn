@@ -1444,11 +1444,16 @@ An unconfined reading run stays open for exposure after settlement. Signatures f
 outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
 recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
 that the worker's recorded processes are gone. It compares process identities and start times when the state file
-records both. From 0.9.7 on Linux, the identity includes the kernel's start tick and boot ID. A different boot
-proves the old process boundary has ended. Where older Linux state holds only a UTC start, a PID still present
-cannot prove reuse and the check remains unresolved until the process is absent or has exited. If no start
-was recorded, the runtime checks the PID with a five-second window after the recorded launch, using the
-process's approximate UTC start on Linux. A settlement is eligible regardless of who wrote it if the runtime
+records both. From 0.9.7 on Linux, the worker records each kernel start tick, including a tick read from an exited
+child that has yet to be reaped. A comparison uses the boot ID, PID namespace and reader's boot-time
+offset. Incompatible views or a matching live start with a conflicting boot ID leave the check unresolved.
+A different start in a comparable view on the same boot proves PID reuse and that the original group is
+gone. If the leader is absent or has exited, the runtime checks the group too. An older Linux UTC snapshot
+can establish that the original process is gone when the kernel puts the current process's earliest
+possible start or the current boot after the run's latest possible start. This comparison depends on a
+comparable process view and continuous wall time on the same machine. Overlapping times and missing
+evidence leave a visible PID unresolved. State without a recorded start uses a five-second window after
+the recorded launch, with the approximate UTC start on Linux. A settlement is eligible regardless of who wrote it if the runtime
 can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
 tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
 or a process that escaped the worker's tracking is outside that protection.
@@ -1599,9 +1604,10 @@ that ran it: no worker there supervises it; nothing, neither its last heartbeat 
 for longer than its stall limit (the `stallSeconds` its intent pinned, and at least the freshness window); the recorded
 worker process is gone; and the harness's whole boundary is gone. On Linux and macOS no member of its process group may
 remain from that run. On Windows its Job Object closed with the worker's last handle, which ended every member.
-From 0.9.7 the lost-worker check also uses the recorded process starts when available. A live process with the
-recorded identity, or a process that cannot be inspected, leaves settlement unresolved. When a PID was reused,
-settlement still requires evidence that the original containment boundary is gone.
+From 0.9.7 the lost-worker check also uses the recorded process starts when available. A live or
+unresolved supervisor or harness boundary keeps the run in flight and its branch reserved. On Linux, proven
+reuse of the leader's PID in the same process view also proves the original group is gone. An absent or
+exited leader still requires a group check.
 
 The settlement is `known-failure`. Its observed summary and evidence say that the exit was not observed; its scope and
 attempt audits are unverified, with an `audit-unverified` warning; a stop asked of the run is recorded with the facts

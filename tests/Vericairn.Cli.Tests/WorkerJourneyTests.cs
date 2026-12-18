@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -350,7 +351,17 @@ public sealed class WorkerJourneyTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused)
+    public Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused) =>
+        SettleAfterHarnessEndsOrIsReplaced(reused, groupLeader: false);
+
+    [Fact]
+    public Task ASeparateCliSettlesWhenAReplacementLeadsItsOwnLinuxProcessGroup()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux uses a comparable kernel start to prove group-number reuse.");
+        return SettleAfterHarnessEndsOrIsReplaced(reused: true, groupLeader: true);
+    }
+
+    private async Task SettleAfterHarnessEndsOrIsReplaced(bool reused, bool groupLeader)
     {
         using var estate = new TestEstate(recordFormat: 2);
         new ReleaseUpdateStore().Configure(false);
@@ -377,13 +388,26 @@ public sealed class WorkerJourneyTests : IDisposable
             directory.Create();
 
             string report = Path.Combine(scratch, "lingering.jsonl");
-            using Process harness = Process.Start(SettlementChild(FakeHarness.Command("scope-hang", report), scratch))!;
+            List<string> command = groupLeader
+                ? ["/usr/bin/setsid", "--", "/bin/sh", "-c", """printf '%s\n' "$$"; exec /bin/cat"""]
+                : FakeHarness.Command("scope-hang", report);
+            ProcessStartInfo harnessStart = SettlementChild(command, scratch);
+            harnessStart.RedirectStandardInput = groupLeader;
+            using Process harness = Process.Start(harnessStart)!;
             try
             {
-                using var ready = new FileSignal(scratch);
-                await ready.UntilAsync(() => File.Exists(report), "the live harness", token);
-                // The supervisor's PID was reused. The live stand-in is outside a worker process group so
-                // a group check cannot mask a mistaken identity comparison on Unix.
+                if (groupLeader)
+                {
+                    string? leader = await harness.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(TestTiming.HangTimeout, token);
+                    Assert.Equal(harness.Id.ToString(CultureInfo.InvariantCulture), leader);
+                    Assert.False(ContainedProcess.UnixGroupGone(harness.Id));
+                }
+                else
+                {
+                    using var ready = new FileSignal(scratch);
+                    await ready.UntilAsync(() => File.Exists(report), "the live harness", token);
+                }
+                // The supervisor's PID was reused. The ungrouped cases isolate the harness identity check.
                 var retained = new RunObservedState
                 {
                     Run = run,
@@ -423,6 +447,12 @@ public sealed class WorkerJourneyTests : IDisposable
                 Assert.True(gone.Code == 2, gone.Out + gone.Err);
                 Assert.Equal("already-settled", gone.Json.GetProperty("problem").GetProperty("code").GetString());
                 Assert.Equal("known-failure", directory.Read()!.Settled);
+                if (groupLeader)
+                {
+                    Assert.Null(directory.Read()!.ExitedAt);
+                    Assert.False(harness.HasExited);
+                    Assert.False(ContainedProcess.UnixGroupGone(harness.Id));
+                }
             }
             finally { await StopAndReap(harness); }
 

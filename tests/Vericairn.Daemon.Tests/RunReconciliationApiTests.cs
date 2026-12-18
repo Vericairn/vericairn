@@ -25,15 +25,33 @@ public sealed class RunReconciliationApiTests
     private const string ProcessFixture = "--vericairn-run-reconcile-process";
 
     [Fact]
-    public async Task RestartedDaemonKeepsTheLiveHarnessRecordedByAnotherProcessOutOfReconciliation()
+    public Task RestartedDaemonKeepsTheLiveHarnessRecordedByAnotherProcessOutOfReconciliation() =>
+        ReconcileWithIndependentRecord(groupLeader: false);
+
+    [Fact]
+    public Task RestartedDaemonReconcilesWhenAReplacementLeadsItsOwnLinuxProcessGroup()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux uses a comparable kernel start to prove group-number reuse.");
+        return ReconcileWithIndependentRecord(groupLeader: true);
+    }
+
+    private static async Task ReconcileWithIndependentRecord(bool groupLeader)
     {
         await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
         CancellationToken token = TestContext.Current.CancellationToken;
-        using var live = Assert.IsType<Process>(Process.Start(FixtureCommand("hold")));
+        ProcessStartInfo hold = FixtureCommand("hold");
+        if (groupLeader)
+        {
+            hold.ArgumentList.Insert(0, hold.FileName);
+            hold.ArgumentList.Insert(0, "--");
+            hold.FileName = "/usr/bin/setsid";
+        }
+        using var live = Assert.IsType<Process>(Process.Start(hold));
         string run;
         try
         {
             Assert.Equal("ready", await live.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(TestTiming.HangTimeout, token));
+            if (groupLeader) Assert.False(ContainedProcess.UnixGroupGone(live.Id));
             using var recorder = Assert.IsType<Process>(Process.Start(FixtureCommand("record", live.Id.ToString(CultureInfo.InvariantCulture))));
             (int code, string output, string error) = FakeHarness.WaitForProbe(recorder, TestTiming.HangTimeout, "start recorder", token);
             Assert.True(code == 0, error);
@@ -42,9 +60,9 @@ public sealed class RunReconciliationApiTests
             Assert.Equal(live.Id, observed.ProcessId);
             Assert.True(observed.ProcessStartedBootTicks.HasValue || observed.ProcessStartedUtcTicks.HasValue);
             observed.LaunchedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
-            // Preserve the prior boundary exit a settled run can carry. A live PID mistaken for reuse
-            // can otherwise be masked by the Unix group check.
-            observed.ExitedAt = observed.LaunchedAt;
+            // The ungrouped case retains a boundary exit to isolate the identity check. The group case
+            // requires the comparison to establish what happened without a retained boundary exit.
+            if (!groupLeader) observed.ExitedAt = observed.LaunchedAt;
             run = AddSettledReadingRun(harness, observed);
 
             await harness.RestartAsync();
@@ -54,11 +72,20 @@ public sealed class RunReconciliationApiTests
             Assert.Equal(1, preview.OpenRuns);
             Assert.Empty(preview.Runs);
 
-            // The retained PID now points to a different start. Its prior boundary exit still applies.
-            observed.ProcessStartedBootTicks += 1;
-            observed.ProcessStartedUtcTicks += 1;
-            new RunDirectory(harness.Estate.Estate.Id, run).Write(observed);
-            Assert.Equal(run, Assert.Single((await harness.Socket.RunReconcileAsync(new(), token)).Runs).Run);
+            // Model PID reuse while the unrelated process and its group are still present.
+            observed.ProcessStartedBootTicks -= 1;
+            observed.ProcessStartedUtcTicks -= 1;
+            var directory = new RunDirectory(harness.Estate.Estate.Id, run);
+            directory.Write(observed);
+            if (groupLeader) Assert.Null(directory.Read()!.ExitedAt);
+            RunReconcileResponse reused = await harness.Socket.RunReconcileAsync(new(), token);
+            Assert.True(reused.Ok, reused.Problem?.Message);
+            Assert.Equal(run, Assert.Single(reused.Runs).Run);
+            if (groupLeader)
+            {
+                Assert.False(live.HasExited);
+                Assert.False(ContainedProcess.UnixGroupGone(live.Id));
+            }
         }
         finally { await EndHeldProcess(live); }
 
