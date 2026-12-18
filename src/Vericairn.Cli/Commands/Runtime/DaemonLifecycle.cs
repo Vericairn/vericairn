@@ -624,7 +624,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         string stop = ServingRuntime.StopCommand(root);
         string start = ServingRuntime.StartCommand(root, pinned);
         string older = $"daemon {serving.ProcessId} of Vericairn {serving.Release}, older than the estate's pin, release {pinned}";
-        if (StopServing(serving.Endpoint) is { } refused)
+        if (StopServing(serving.Endpoint, DaemonHost.EndpointFilePath(root)) is { } refused)
         {
             return new("not-stopped", serving, null, null,
                 $"{older}, still serves this estate: it could not be stopped ({refused}). The upgrade is applied. As the user that started it, run '{stop}' "
@@ -667,7 +667,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
     }
 
     /// <summary>Asks a daemon to stop and waits until it has: null once it stopped, otherwise why it is still running.</summary>
-    private string? StopServing(DaemonEndpoint endpoint)
+    private string? StopServing(DaemonEndpoint endpoint, string endpointFile)
     {
         string? refused = null;
         try
@@ -682,7 +682,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         }
 
         var deadline = DateTimeOffset.UtcNow + StopWait;
-        while (!Stopped(endpoint))
+        while (!Stopped(endpoint, endpointFile))
         {
             if (DateTimeOffset.UtcNow >= deadline)
             {
@@ -696,10 +696,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
     }
 
     /// <summary>
-    /// Whether a daemon asked to stop has: nothing answers at its address, and its socket file, which it deletes last, is gone or its
-    /// process has ended, so the daemon started next cannot lose its own socket to the one stopping.
+    /// Whether a daemon asked to stop has: nothing answers at its address, and for a Unix socket its endpoint file, the one name the
+    /// daemon removes when it stops, is gone or its process has ended, so the daemon started next cannot lose its publication to the
+    /// one stopping. A Unix daemon leaves its socket in place when it stops, so the socket file says nothing about whether it stopped.
     /// </summary>
-    private bool Stopped(DaemonEndpoint endpoint)
+    private bool Stopped(DaemonEndpoint endpoint, string endpointFile)
     {
         (HealthResponse? health, string? refused) = ServingRuntime.Probe(endpoint, context.CancellationToken);
         if (health is not null || refused is not null)
@@ -707,7 +708,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             return false;
         }
 
-        return endpoint.Kind != "unix" || !File.Exists(endpoint.Address) || !Runs(endpoint.ProcessId);
+        return endpoint.Kind != "unix" || !File.Exists(endpointFile) || !Runs(endpoint.ProcessId);
     }
 
     private static string Sentence(string text) => text.TrimEnd().EndsWith('.') ? text.TrimEnd() : text.TrimEnd() + ".";
