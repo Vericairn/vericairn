@@ -189,13 +189,36 @@ that checked push itself.
 path must be the root of a worktree that the registered clone lists, with the same
 Git common directory and the requested branch checked out at the pinned head. The
 runtime reads the registered clone's refs and objects and computes the range from
-them. Without the option, the registered clone is the checkout. If the path is
-missing, is not a checkout's root, uses a different Git common directory or has
-another branch or head checked out, the runtime still records the held intent, with
-its material unavailable. The reason says that the worktree is not a checkout of the
-registered clone at the branch and head, and asks for the registered worktree at the
-intended branch and head before the hold is prepared again. Local and remote callers
-get the same reason, and neither the answer nor the record names the path.
+them. A hold is pinned to a linked checkout when the push that prepared it named, with
+`--worktree`, an existing directory other than the registered clone, even one that
+failed these checks, or when it replaced a hold so pinned. When `changes push` runs
+without `--recover` and prepares a new hold, or replaces a hold that is not pinned to
+a linked checkout, the registered clone is the checkout if the option is absent. If
+the path is missing, is not a checkout's root, uses a different Git common directory
+or has another branch or head checked out, the runtime then still records the held
+intent, with its material unavailable. The reason says that the worktree is not a
+checkout of the registered clone at the branch and head, and asks for the registered
+worktree at the intended branch and head before the hold is prepared again. Local and
+remote callers get the same reason, and neither the answer nor the record names the
+path.
+
+Two runs check the checkout before they prepare anything: running the same push again
+as its original author to replace a hold pinned to a linked checkout, and
+`changes push --recover` recovering an interrupted replacement. When the check fails,
+the run is refused, records nothing new and leaves the earlier hold with its pins.
+For a hold pinned to a linked checkout, either run needs a registered linked checkout
+at the recorded branch and head: the one `--worktree` names or, without the option,
+the only such checkout the registered clone lists. A `--worktree` path that is not
+one, the registered clone's own included, is refused with the reason "Select a
+registered linked checkout at the recorded branch and head, then recover the held
+push with --worktree.", and so is a run without the option that finds none or more
+than one. Recovering an interrupted replacement of a hold that is not pinned to a
+linked checkout uses the registered clone, whose recorded branch and checked-out head
+must both be at the recorded head, unless `--worktree` names a registered linked
+checkout at that branch and head. In that recovery, a `--worktree` path other than the
+registered clone that is not such a checkout is refused with the same reason or, when
+the path does not exist, with "The harness workspace could not be canonicalized."
+Neither reason names the path.
 
 From 0.9.7 (CODE-98), a checked push from a linked worktree also requires the
 worktree to share the registered clone's executable pre-push guard of the current
@@ -263,10 +286,13 @@ branch by the real objects, never by the clone's remote-tracking refs.
 
 A checked merge takes only a complete push of its exact head. A head whose recorded
 push was not complete, such as one a release before 0.9.4 pushed from a remote head
-that a plain push left, is refused by `changes merge`: push it again with `changes
-push`, which records it under an identity of its own beside the earlier push and
-scans it from the merge base, then merge. A branch pushed before 0.9.4 whose remote
-head came from a complete checked push of it needs nothing new.
+that a plain push left, is refused by `changes merge`. Before 0.9.7 the remedy was to
+push it again with `changes push`, which recorded it under an identity of its own
+beside the earlier push and scanned it from the merge base, then merge. From 0.9.7
+(CODE-177), `changes push` holds such a head and sends no commits, so the head can
+merge only after a checked push that `operator record` makes, or once the standalone
+dispatch routes ship (CODE-205 and CODE-185, placed in 0.9.8). A branch pushed before
+0.9.4 whose remote head came from a complete checked push of it needs nothing new.
 
 Gitleaks 8.25.0 or later must be installed by the user; an older one leaves the
 scanner unavailable. It scans exactly `base..head` with redaction, Vericairn's own
@@ -417,7 +443,9 @@ lease, without following tags or pushing submodules. It then records an
 observation of the remote branch. A successful process exit alone does not
 establish that the intended head is there. An opening requires a recorded
 successful scanned push of the same repository, branch and head; the GitHub
-provider also checks the pushed head before opening.
+provider also checks the pushed head before opening. From 0.9.7 (CODE-177),
+`changes push` holds instead of pushing, so `changes open` opens only a head whose
+push `operator record` made or a runtime before 0.9.7 recorded.
 
 Before 0.8.3, a checked push ran git with the clone's own configuration and
 the user's system and global configuration, including files they include; a
