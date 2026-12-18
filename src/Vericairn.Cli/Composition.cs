@@ -33,6 +33,9 @@ internal static class Composition
         registry.RecordCommitAdapter ??= new GitRecordCommitAdapter();
         registry.RegisterIfAbsent(new GitCommandAdapter(new GitWorktreeWorkspaces(GuardManagement.CommandLine)));
         SoftwareGuardDestinations.Register(registry);
+        if (registry.PushAdapter is GitPushAdapter push)
+            SoftwareEffectReviews.Register(registry, push.InspectOutgoing, push.ResolveReviewCheckout);
+        else SoftwareEffectReviews.Register(registry);
         registry.RegisterIfAbsent(new ClaudeCodeLauncher());
         registry.RegisterIfAbsent(new CodexLauncher());
         registry.RegisterIfAbsent(new GenericLauncher());

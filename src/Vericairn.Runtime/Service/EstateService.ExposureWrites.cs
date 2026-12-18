@@ -6,6 +6,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
@@ -15,9 +16,12 @@ public sealed partial class EstateService
     private long? ExposureWriteStamp() =>
         ExposureWriteReceipts.NextStamp(session.Home, session.Manifest.Estate, eventClock.GetUtcNow().UtcTicks);
 
-    private void StoreWithExposure(AuthoredRecord record, EstateModel model)
+    private void StoreWithExposure(AuthoredRecord record, EstateModel model, bool fenceHeldIntent = false)
     {
         RecordEnvelope envelope = record.Envelope;
+        if (GuardedEffectRevision(model, envelope) is not null
+            || envelope is { Type: "operator-request", Supersedes: null, Subject.Type: "operation" })
+            model = session.Load();
         string? receipt;
         try
         {
@@ -32,16 +36,27 @@ public sealed partial class EstateService
                 evidence = evidence.Concat(inherited).Distinct().ToArray();
             RecordReference? exit = recordAccess.SupervisedExit is { } observed && observed.Settlement == envelope.Id ? observed.Intent : null;
             renderedCuts.TryGetValue(envelope, out RenderedCut? rendered);
-            if (rendered is not null && RenderCut(model, CutRendering.DraftOf(envelope))?.Hash != rendered.Hash)
-                throw new CutWriteRefusal(CutChanged().Message);
+            if (rendered is not null && CurrentCutProblem(model, CutRendering.DraftOf(envelope), rendered) is { } cutProblem)
+                throw new CutWriteRefusal(cutProblem.Message);
             if (envelope.Type == "operator-request-close" && EstateModel.BodyString(envelope, CutRendering.Field) is not null)
             {
                 if (rendered is null) throw new CutWriteRefusal("A rendered request close needs approval on the signing device.");
                 if (evidence.Any(item => item.Reads))
                     throw new CutWriteRefusal("The journal observed this close while an open reading run could reach its signing key. Close it from a rendered phone or after the run is reconciled.");
             }
-            if (IsStoppedChangeCancellation(model, envelope) && evidence.Any())
-                throw new CutWriteRefusal("Cancel the stopped change from a person's session outside the open reading run.");
+            if (HeldEffectRequestRecoveryProblem(model, envelope, evidence) is { } recoveryProblem)
+                throw new CutWriteRefusal(recoveryProblem);
+            // Even if the journal is unavailable, retain the stopped intent. Its disposition requires reconciliation.
+            if (fenceHeldIntent)
+                _ = new EffectDispatchJournal(session).RecordNeverDispatched(envelope);
+            if (GuardedEffectRevision(model, envelope) is { } stop)
+            {
+                if (HeldEffectWriteProblem(model, stop, envelope, evidence) is { } outcomeProblem)
+                    throw new CutWriteRefusal(outcomeProblem);
+                var journal = new EffectDispatchJournal(session);
+                if (EstateModel.BodyString(envelope, "status") == "dispatched" && !journal.RecordClaim(stop))
+                    throw new CutWriteRefusal("The locked dispatch journal could not record the exact dispatch claim.");
+            }
             receipt = ExposureWriteReceipts.Remember(session.Home, session.Manifest.Estate, envelope,
                 new(stamp, origin.SettlementsAtWrite(envelope, stamp), evidence, exit, rendered?.Device, rendered?.Hash));
         }

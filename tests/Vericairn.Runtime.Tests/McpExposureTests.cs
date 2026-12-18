@@ -90,7 +90,7 @@ public sealed class McpExposureTests
         };
         fixture.Adapter.Files[(intermediate, attempt.ExpectedPath)] = File.ReadAllText(Path.Combine(fixture.Estate.Root, attempt.ExpectedPath));
 
-        ChangeResponse result = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse result = fixture.Service.ExerciseCheckedPush(fixture.Push);
 
         Assert.Equal(pushed, result.Ok);
         Assert.Equal(pushed ? 1 : 0, fixture.Adapter.Pushes);

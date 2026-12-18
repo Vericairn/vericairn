@@ -15,6 +15,14 @@ public sealed record AttentionNotice(string Kind, string Subject, string Why, st
     /// <summary>Acknowledgment never changes the subject's state or removes the notice.</summary>
     public string AttentionState => AcknowledgedAt is null ? "unacknowledged" : "acknowledged";
 
+    /// <summary>Whether the next action is a command or guidance.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextActionKind { get; init; }
+
+    /// <summary>The bounded result of verifying the exact effect material.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Availability { get; init; }
+
     /// <summary>The exact subject to open when the source notice concerns another record.</summary>
     public AttentionReference? Target { get; init; }
 

@@ -10,6 +10,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -132,6 +133,27 @@ public sealed class RunExposureStatusTests
     }
 
     [Fact]
+    public void StatusShowsTheCountedUnsignedHoldAndItsExactRequest()
+    {
+        using var fixture = new StoppedChangeFixture();
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.False(fixture.Operation.HasSignatures);
+        Assert.False(fixture.Request.HasSignatures);
+        Assert.True(model.Counts(fixture.Operation));
+        Assert.True(model.Counts(fixture.Request));
+
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        Assert.Equal(fixture.Operation.Id, row.GetProperty("operation").GetProperty("id").GetString());
+        Assert.Equal(fixture.Operation.ComputedHash, row.GetProperty("operation").GetProperty("hash").GetString());
+        Assert.Equal(fixture.Request.Id, row.GetProperty("request").GetProperty("id").GetString());
+        Assert.Contains("0.9.8", row.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        ExposureStopRow listed = Assert.Single(fixture.Service.Runs().ExposureStops!);
+        Assert.Equal(fixture.Operation.Id, listed.Operation.Id);
+        Assert.Equal(fixture.Request.Id, listed.Request?.Id);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public void UnknownMachineLineShowsTheCountWithoutPrintingEveryLegacyId()
     {
         var row = new ReadingRunsRow(null, Enumerable.Range(0, 128).Select(n => n.ToString("D26", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
@@ -224,7 +246,7 @@ public sealed class RunExposureStatusTests
         EstateModel model = run.Estate.Load();
         Assert.True(model.IsUnreadable(original.Id));
         Assert.Equal(2, model.Findings.Count(finding => finding.Code == "record.duplicate-id"));
-        AssertUnreadableStop(run, operation, request);
+        AssertUnreadableStop(run, operation);
 
         if (revision is not null) File.Delete(Path.Combine(run.Estate.Root, revision.ExpectedPath));
         File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
@@ -249,7 +271,7 @@ public sealed class RunExposureStatusTests
         AssertStop(run, null, operation.Id);
 
         RecordEnvelope copy = WriteDuplicate(run, operation, PolicyFixture.Body(operation));
-        AssertUnreadableStop(run, operation, request);
+        AssertUnreadableStop(run, operation);
 
         File.Delete(Path.Combine(run.Estate.Root, copy.ExpectedPath));
         AssertValid(run);
@@ -262,7 +284,7 @@ public sealed class RunExposureStatusTests
         return run.Estate.Add(original.Type, run.Estate.BuilderId, body.ToJsonString(), original.Subject, original.Supersedes, id: original.Id);
     }
 
-    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation, RecordEnvelope request)
+    private static void AssertUnreadableStop(RunEstate run, RecordEnvelope operation)
     {
         StatusResponse response = run.Service.Status();
         JsonElement row = Assert.Single(response.Json.GetProperty("exposureStops").EnumerateArray());
@@ -272,7 +294,7 @@ public sealed class RunExposureStatusTests
         foreach (ExposureStopRow stop in new[] { status, listed })
         {
             Assert.Equal(new AttentionReference(operation.Type, operation.Id, operation.ComputedHash), stop.Operation);
-            Assert.Equal(new AttentionReference(request.Type, request.Id, request.ComputedHash), stop.Request);
+            Assert.Null(stop.Request);
             Assert.Contains("duplicate identifiers", stop.Reason, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("Outward effect", stop.Action);
             Assert.Equal(JsonValueKind.Null, stop.Exposure.ValueKind);
@@ -354,20 +376,32 @@ public sealed class RunExposureStatusTests
     [InlineData("presence", true)]
     [InlineData("unobserved-presence", false)]
     [InlineData("invalid-presence", false)]
+    [InlineData("unproved-presence", false)]
     public void OnlyAValidAuthorizedCancellationRemovesAnExposureStop(string signing, bool clears)
     {
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
         (RecordEnvelope operation, RecordEnvelope request) = WriteStop(run);
+        if (signing != "unproved-presence")
+        {
+            using WorkingTreeLock.Hold held = run.Service.Session.HoldWriteLock();
+            Assert.True(new EffectDispatchJournal(run.Service.Session).RecordNeverDispatched(operation));
+        }
         JsonObject canceled = PolicyFixture.Body(operation);
         canceled["status"] = "canceled";
-        if (signing is "file-key" or "presence")
+        if (signing is "file-key" or "presence" or "unproved-presence")
         {
             var change = new NewRecordRequest("operation", operation.By, PolicyFixture.Element(canceled), Supersedes: operation.Id);
-            if (signing == "presence")
+            if (signing is "presence" or "unproved-presence")
             {
                 run.Service.PreparedClock = new SteppedClock(request.AtTime.AddSeconds(1));
-                presence.Write(run, change);
+                if (signing == "presence") presence.Write(run, change);
+                else
+                {
+                    WriteOutcome refused = presence.Submit(run, change);
+                    Assert.Null(refused.Written);
+                    Assert.Contains("exact original attempt and receiver", refused.Problem?.Message, StringComparison.Ordinal);
+                }
             }
             else RunEstate.Ok(run.Service.NewRecord(change));
             AssertValid(run);
@@ -521,7 +555,7 @@ public sealed class RunExposureStatusTests
         Assert.Equal(request, row.GetProperty("request").GetProperty("id").GetString());
         Assert.Equal(operation, row.GetProperty("operation").GetProperty("id").GetString());
         ExposureStopRow listed = Assert.Single(worker);
-        Assert.Equal(request, listed.Request.Id);
+        Assert.Equal(request, listed.Request?.Id);
         Assert.Equal(operation, listed.Operation.Id);
     }
 }

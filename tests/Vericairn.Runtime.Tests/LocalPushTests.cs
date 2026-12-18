@@ -2,9 +2,13 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text.Json;
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Signing;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 using Vericairn.TestSupport;
@@ -56,6 +60,515 @@ public sealed partial class LocalPushTests : IDisposable
         Assert.Equal(head, adapter.Observe(repository, remote, "work/change"));
         Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
         Assert.Empty(Git(remote, "tag", "--list"));
+    }
+
+    [Theory]
+    [InlineData("ref")]
+    [InlineData("receiver")]
+    [InlineData("unavailable-receiver")]
+    public void AFinalRefOrReceiverChangeKeepsSpecificReadOnlyGuidance(string changed)
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        int handoffs = 0;
+        int changes = 0;
+        var adapter = new GitPushAdapter(info =>
+        {
+            if (info.ArgumentList.Contains("push")) handoffs++;
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+            if (info.ArgumentList.Contains("--patch") && changes++ == 0)
+            {
+                if (changed == "ref") Git(remote, "update-ref", "refs/heads/work/change", basis);
+                else
+                {
+                    string config = Path.Combine(remote, "config");
+                    string replacement = Path.Combine(remote, "new-config");
+                    if (changed == "receiver")
+                    {
+                        File.Copy(config, replacement);
+                        File.Move(replacement, config, overwrite: true);
+                    }
+                    else File.Move(config, replacement);
+                }
+            }
+            return result;
+        });
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true,
+            pushReview: (adapter, adapter.InspectOutgoing));
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+
+        Assert.Equal(0, handoffs);
+        Assert.Equal(1, changes);
+        AssertPreparationGuidance(fixture, stopped, "receiving repository or its observed refs changed", "Re-observe the changed material");
+        if (changed == "unavailable-receiver") File.Move(Path.Combine(remote, "new-config"), Path.Combine(remote, "config"));
+        Assert.Equal(changed == "ref" ? basis : null, adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void InterruptedPreparationUsesTheExactLinkedCheckoutOrOffersCheckoutGuidance()
+    {
+        (string worktree, string basis, string head) = StartWorktree();
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        ChangesPushRequest push = fixture.Push with { Head = head, Worktree = worktree };
+        RecordWritten stopped = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.True(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.DoesNotContain(worktree, held.Body.GetRawText(), StringComparison.Ordinal);
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Supersedes == stopped.Id))
+                throw new IOException("The original invalidation was interrupted.");
+        };
+        try { Assert.False(fixture.Service.ChangesPush(push).Ok); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        runtime.KeyStores = fixture.Service.KeyStores;
+        using var local = runtime.ForLocalSocketRequest();
+        string by = push.By;
+        var recover = new ChangesPushRequest("", "", "", by) { Recover = stopped.Id };
+        Git(repository, "worktree", "remove", worktree);
+        OperatorHeldItem unavailable = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Null(unavailable.RecoveryCommand);
+        Assert.Contains("registered linked checkout", unavailable.Reason, StringComparison.Ordinal);
+        Assert.Contains("registered linked checkout", runtime.ChangesPush(recover).Message, StringComparison.Ordinal);
+
+        Git(repository, "worktree", "add", "--", worktree, "work/change");
+        OperatorHeldItem ready = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes push --recover {stopped.Id} --by {by}", ready.RecoveryCommand);
+        RecordWritten replacement = Assert.IsType<RecordWritten>(runtime.ChangesPush(recover).Operation);
+        Assert.NotEqual(stopped.Id, replacement.Id);
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(runtime.Session.Load().ById[replacement.Id]));
+        Assert.Null(adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Theory]
+    [InlineData("moved-head")]
+    [InlineData("other-branch")]
+    public void InterruptedPreparationFromTheRegisteredCloneVerifiesItsRecordedBranchAndHead(string moved)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Initial content");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "addition.txt"), "Checked addition.\n");
+        Git(repository, "add", "addition.txt");
+        Git(repository, "commit", "-m", "Add checked content");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        ChangesPushRequest push = fixture.Push with { Head = head };
+        RecordWritten stopped = Assert.IsType<RecordWritten>(fixture.Service.ChangesPush(push).Operation);
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.False(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(held));
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Supersedes == stopped.Id))
+                throw new IOException("The original invalidation was interrupted.");
+        };
+        try { Assert.False(fixture.Service.ChangesPush(push).Ok); }
+        finally { fixture.Service.BeforeValidatingRecords = null; }
+
+        using var runtime = EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        runtime.KeyStores = fixture.Service.KeyStores;
+        using var local = runtime.ForLocalSocketRequest();
+        string by = push.By;
+        var recover = new ChangesPushRequest("", "", "", by) { Recover = stopped.Id };
+        if (moved == "moved-head")
+        {
+            File.WriteAllText(Path.Combine(repository, "later.txt"), "Later content.\n");
+            Git(repository, "add", "later.txt");
+            Git(repository, "commit", "-m", "Move the branch past the recorded head");
+        }
+        else Git(repository, "checkout", "main");
+
+        // Preparation from the registered clone requires the recorded branch at the recorded head, so recovery checks the same.
+        OperatorHeldItem unavailable = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Null(unavailable.RecoveryCommand);
+        Assert.Contains("recorded branch at the recorded head", unavailable.Reason, StringComparison.Ordinal);
+        ChangeResponse refused = runtime.ChangesPush(recover);
+        Assert.False(refused.Ok);
+        Assert.Contains("recorded branch at the recorded head", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(stopped.Id, runtime.Session.Load().Latest(held).Id);
+
+        if (moved == "moved-head") Git(repository, "reset", "--hard", head);
+        else Git(repository, "checkout", "work/change");
+        OperatorHeldItem ready = Assert.Single(runtime.OperatorActItems(by, heldCommands: true).Held);
+        Assert.Equal($"vericairn changes push --recover {stopped.Id} --by {by}", ready.RecoveryCommand);
+        RecordWritten replacement = Assert.IsType<RecordWritten>(runtime.ChangesPush(recover).Operation);
+        Assert.NotEqual(stopped.Id, replacement.Id);
+        Assert.Null(EffectReviewPolicy.PreparationRefusal(runtime.Session.Load().ById[replacement.Id]));
+        Assert.Null(adapter.Observe(repository, remote, "work/change"));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void AnEndpointFailureKeepsTheDeterminedLinkedCheckoutRequirement()
+    {
+        (string worktree, _, string head) = StartWorktree();
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true, pushReview: (adapter, adapter.InspectOutgoing));
+        SoftwareEffectReviews.Register(fixture.Service.Providers, adapter.InspectOutgoing, adapter.ResolveReviewCheckout);
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        fixture.Provider.BeforeEndpoint = () => throw new IOException("The receiving repository could not be resolved.");
+
+        RecordWritten stopped = Assert.IsType<RecordWritten>(
+            fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree }).Operation);
+
+        var held = fixture.Service.Session.Load().ById[stopped.Id];
+        Assert.Contains("could not resolve the declared receiving repository", EffectReviewPolicy.PreparationRefusal(held), StringComparison.Ordinal);
+        Assert.True(EffectReviewPolicy.RequiresLocalSource(held));
+        Assert.DoesNotContain(worktree, held.Body.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARegisteredRepositoryWithoutACloneTellsTheOperatorHowToPrepareTheHold()
+    {
+        using var fixture = new ChangesFlowTests.Fixture(renderAndHold: true);
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        File.Delete(EstateLocations.ClonesPath(fixture.Estate.Estate.Id));
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push);
+
+        AssertPreparationGuidance(fixture, stopped, "No local clone is registered", "Register the clone");
+        Assert.Equal(0, fixture.Adapter.Inspections);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    private static void AssertPreparationGuidance(ChangesFlowTests.Fixture fixture, ChangeResponse stopped, string reason, string guidance)
+    {
+        RecordWritten written = Assert.IsType<RecordWritten>(stopped.Operation);
+        var model = fixture.Service.Session.Load();
+        var operation = model.ById[written.Id];
+        Assert.Contains(reason, EffectReviewPolicy.PreparationRefusal(operation), StringComparison.Ordinal);
+        Assert.Contains(guidance, stopped.Message, StringComparison.Ordinal);
+        Assert.Single(model.Current("operator-request"), item => item.Subject == operation.Reference);
+        ExposureStopRow status = Assert.Single(fixture.Service.Runs().ExposureStops!, item => item.Operation.Id == operation.Id);
+        Assert.Contains(guidance, status.Reason, StringComparison.Ordinal);
+        Assert.Equal("preparation-unavailable", status.Availability);
+    }
+
+    [Theory]
+    [InlineData("records/batch", false)]
+    [InlineData("work/change", true)]
+    public void ThePushReviewShowsTheOrderedPayloadBeyondBothObservedRefs(string branch, bool existingBranch)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        File.WriteAllText(Path.Combine(repository, "base.txt"), "Already held by the target.\n");
+        File.WriteAllText(Path.Combine(repository, ".gitattributes"), "*.bin diff\n*.txt -diff\n");
+        Git(repository, "add", "base.txt", ".gitattributes");
+        Git(repository, "commit", "-m", "Target history");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "-b", branch);
+        File.WriteAllText(Path.Combine(repository, "prior.txt"), "Prior topic material.\n");
+        Git(repository, "add", "prior.txt");
+        Git(repository, "commit", "-m", "Prior topic commit");
+        string topic = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        if (!existingBranch) Git(remote, "update-ref", "-d", "refs/heads/" + branch);
+
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), "Exact outgoing material.\n");
+        File.WriteAllBytes(Path.Combine(repository, "outgoing.bin"), Enumerable.Range(0, 256).Select(value => (byte)value).ToArray());
+        Git(repository, "add", "outgoing.txt", "outgoing.bin");
+        Git(repository, "commit", "-m", "Payload commit");
+        string outgoing = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "rm", "outgoing.txt");
+        Git(repository, "commit", "-m", "Remove the outgoing text");
+        string head = Git(repository, "rev-parse", "HEAD");
+        // A clone-local attribute cannot hide the exact binary payload by changing the diff's representation.
+        string info = Directory.CreateDirectory(Path.Combine(repository, ".git", "info")).FullName;
+        File.WriteAllText(Path.Combine(info, "attributes"), "*.bin diff\n*.txt -diff\n");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, branch, "main", head);
+
+        string? rendered = adapter.RenderOutgoing(repository, plan);
+
+        Assert.NotNull(rendered);
+        Assert.Equal(basis + ".." + head, plan.Range);
+        Assert.DoesNotContain("commit " + basis, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("Already held by the target.", rendered, StringComparison.Ordinal);
+        Assert.Equal(!existingBranch, rendered.Contains("commit " + topic, StringComparison.Ordinal));
+        Assert.Equal(!existingBranch, rendered.Contains("Prior topic material.", StringComparison.Ordinal));
+        Assert.Contains("commit " + outgoing, rendered, StringComparison.Ordinal);
+        Assert.Contains("commit " + head, rendered, StringComparison.Ordinal);
+        Assert.True(rendered.IndexOf("commit " + outgoing, StringComparison.Ordinal) < rendered.IndexOf("commit " + head, StringComparison.Ordinal));
+        Assert.Contains("Payload commit", rendered, StringComparison.Ordinal);
+        Assert.Contains("+Exact outgoing material.", rendered, StringComparison.Ordinal);
+        Assert.Contains("-Exact outgoing material.", rendered, StringComparison.Ordinal);
+        Assert.Contains("GIT binary patch", rendered, StringComparison.Ordinal);
+        Assert.Equal(existingBranch ? topic : null, adapter.Observe(repository, remote, branch));
+        Assert.Equal(rendered, adapter.RenderOutgoing(repository, plan));
+    }
+
+    [Theory]
+    [InlineData("records/reviewed-batch", true)]
+    [InlineData("work/reviewed-topic", false)]
+    public async Task AStandaloneStopRendersTheExactPayloadWithoutPublishingToTheScratchRemote(string branch, bool estateRecord)
+    {
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true,
+            pushReview: (adapter, adapter.InspectOutgoing));
+        var grant = fixture.Grant();
+        fixture.Provider.Remote = remote;
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Checked target");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", branch);
+        string path = estateRecord ? grant.ExpectedPath : "topic.txt";
+        string changed = Path.Combine(repository, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(changed)!);
+        if (estateRecord)
+            File.Copy(Path.Combine(fixture.Estate.Root, path), changed);
+        else
+            File.WriteAllText(changed, "Exact reviewed product material.\n");
+        Git(repository, "add", "--", path);
+        Git(repository, "commit", "-m", "Carry the exact reviewed material");
+        string head = Git(repository, "rev-parse", "HEAD");
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push with { Branch = branch, Head = head, By = fixture.Estate.BuilderId });
+        Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
+        Assert.Null(adapter.Observe(repository, remote, branch));
+        var request = Assert.Single(fixture.Service.Session.Load().Current("operator-request"), item => item.Subject?.Id == stopped.Operation!.Id);
+        using var signer = new WritePresenceSigner(fixture.Estate, fixture.Service, "desktop", charterPresence: null);
+        using (fixture.Service.ForLocalSocketRequest())
+        using (fixture.Service.ForDeviceRequest(signer.Device, signer.PublicKey))
+        {
+            OperatorActListResponse response = await fixture.Service.OperatorHeldReviewAsync(fixture.Estate.OperatorId, request.Id,
+                TestContext.Current.CancellationToken);
+            JsonElement rendering = Assert.IsType<OperatorHeldReview>(response.ExactReview).Rendering;
+            Assert.Contains(stopped.Operation!.Hash, rendering.GetRawText(), StringComparison.Ordinal);
+            JsonElement file = Assert.Single(rendering.GetProperty("files").EnumerateArray());
+            Assert.Equal("Outgoing commit range and payload", file.GetProperty("name").GetString());
+            string text = file.GetProperty("text").GetString()!;
+            Assert.Contains("Receiving repository: " + WorkspacePaths.Canonical(remote), text, StringComparison.Ordinal);
+            Assert.Contains("commit " + head, text, StringComparison.Ordinal);
+            Assert.Contains(estateRecord ? grant.ComputedHash : "+Exact reviewed product material.", text, StringComparison.Ordinal);
+        }
+
+        fixture.Service.RenderedCutReview = (_, _) => throw new InvalidOperationException("A held standalone push reached the approval signer.");
+        Assert.False(fixture.Service.OperatorRequestDone(request.Id, new(fixture.Estate.OperatorId, Expected: request.ComputedHash)).Ok);
+        Assert.False(fixture.Service.ChangesObserve(new(stopped.Operation!.Id, fixture.Estate.OperatorId) { Resume = true }).Ok);
+        Assert.Null(adapter.Observe(repository, remote, branch));
+        Assert.Equal(basis, adapter.Observe(repository, remote, "main"));
+    }
+
+    [Fact]
+    public void AThrowingInspectionRecordsAnUnavailableHoldWithABoundedReason()
+    {
+        using var fixture = new ChangesFlowTests.Fixture(renderAndHold: true);
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        const string privateDetail = "Adapter-only diagnostic that must stay local.";
+        int inspections = 0;
+        fixture.Adapter.BeforeInspect = () =>
+        {
+            inspections++;
+            throw new InvalidOperationException(privateDetail + new string('x', 600));
+        };
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(fixture.Push);
+
+        Assert.StartsWith("operation.exposure", stopped.Problem?.Code, StringComparison.Ordinal);
+        RecordWritten written = Assert.IsType<RecordWritten>(stopped.Operation);
+        fixture.Reopen();
+        var model = fixture.Service.Session.Load();
+        var operation = model.ById[written.Id];
+        Assert.Equal(written.Hash, operation.ComputedHash);
+        Assert.Contains("could not inspect the exact outgoing material", EffectReviewPolicy.PreparationRefusal(operation), StringComparison.Ordinal);
+        Assert.DoesNotContain(privateDetail, operation.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(privateDetail, stopped.Message, StringComparison.Ordinal);
+        Assert.False(operation.Body.GetProperty("target").TryGetProperty("pushPayloadHash", out _));
+        Assert.Single(model.Current("operator-request"), item => item.Subject == operation.Reference);
+        ExposureStopRow status = Assert.Single(fixture.Service.Runs().ExposureStops!, item => item.Operation.Id == written.Id);
+        Assert.Contains("Check the adapter and registered checkout", status.Reason, StringComparison.Ordinal);
+        Assert.Equal("preparation-unavailable", status.Availability);
+        Assert.Equal(1, inspections);
+        Assert.Equal(0, fixture.Adapter.Preparations);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData("shallow", "The clone is shallow", "Fetch complete history")]
+    [InlineData("checkout-moved", "The local branch or checked-out head moved", "Check the intended branch and head")]
+    [InlineData("worktree-moved", "The worktree is not a checkout", "Select the registered worktree")]
+    [InlineData("topic-diverged", "The remote branch is not a known ancestor", "Fetch and reconcile the remote topic")]
+    public void ReadOnlyInspectionKeepsItsSpecificReasonAndRecoveryGuidance(string failure, string reason, string guidance)
+    {
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true,
+            pushReview: (adapter, adapter.InspectOutgoing));
+        fixture.Provider.Remote = remote;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Checked target");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "-b", "receiver-topic");
+        Git(repository, "commit", "--allow-empty", "-m", "A divergent receiver topic");
+        string receiverTopic = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "main");
+        Git(repository, "checkout", "-b", fixture.Push.Branch);
+        Git(repository, "commit", "--allow-empty", "-m", "Outgoing work");
+        var push = fixture.Push with { Head = Git(repository, "rev-parse", "HEAD") };
+        if (failure == "shallow") File.WriteAllText(Path.Combine(repository, ".git", "shallow"), basis + "\n");
+        if (failure is "checkout-moved" or "worktree-moved") Git(repository, "checkout", "main");
+        if (failure == "worktree-moved")
+        {
+            string worktree = Path.Combine(directory, "linked checkout");
+            Git(repository, "worktree", "add", worktree, push.Branch);
+            Git(worktree, "checkout", "--detach", push.Head);
+            push = push with { Worktree = worktree };
+        }
+        if (failure == "topic-diverged") Git(remote, "update-ref", "refs/heads/" + push.Branch, receiverTopic);
+        string checkout = Git(repository, "rev-parse", "HEAD");
+        string refs = Git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
+
+        ChangeResponse stopped = fixture.Service.ChangesPush(push);
+
+        RecordWritten written = Assert.IsType<RecordWritten>(stopped.Operation);
+        var operation = fixture.Service.Session.Load().ById[written.Id];
+        Assert.Contains(reason, EffectReviewPolicy.PreparationRefusal(operation), StringComparison.Ordinal);
+        Assert.Contains(guidance, stopped.Message, StringComparison.Ordinal);
+        ExposureStopRow status = Assert.Single(fixture.Service.Runs().ExposureStops!, item => item.Operation.Id == operation.Id);
+        Assert.Contains(reason, status.Reason, StringComparison.Ordinal);
+        Assert.Contains(guidance, status.Reason, StringComparison.Ordinal);
+        Assert.Equal("preparation-unavailable", status.Availability);
+        Assert.Equal(checkout, Git(repository, "rev-parse", "HEAD"));
+        Assert.Equal(refs, Git(remote, "for-each-ref", "--format=%(refname) %(objectname)"));
+    }
+
+    [Fact]
+    public void MissingObservedTargetShowsARecoveryStepAndCanBeRenderedAfterRecovery()
+    {
+        var adapter = Adapter();
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository, renderAndHold: true,
+            pushReview: (adapter, adapter.InspectOutgoing));
+        fixture.Provider.Remote = remote;
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Checked target");
+        string basis = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(remote, "update-ref", "-d", "refs/heads/main");
+        Git(repository, "checkout", "-b", fixture.Push.Branch);
+        Git(repository, "commit", "--allow-empty", "-m", "Outgoing work");
+        var push = fixture.Push with { Head = Git(repository, "rev-parse", "HEAD") };
+
+        ChangeResponse failed = fixture.Service.ChangesPush(push);
+        var first = Assert.IsType<RecordWritten>(failed.Operation);
+        OperatorHeldItem item = Assert.Single(fixture.Service.OperatorActItems(push.By, heldCommands: true).Held);
+        Assert.Contains("Restore the declared target", item.Reason, StringComparison.Ordinal);
+        Assert.Null(adapter.Observe(repository, remote, push.Branch));
+
+        Git(remote, "update-ref", "refs/heads/main", basis);
+        ChangeResponse recovered = fixture.Service.ChangesPush(push);
+        var next = Assert.IsType<RecordWritten>(recovered.Operation);
+        Assert.NotEqual(first.Id, next.Id);
+        var operation = fixture.Service.Session.Load().ById[next.Id];
+        Assert.Equal(basis, operation.Body.GetProperty("target").GetProperty("targetHead").GetString());
+        Assert.True(operation.Body.GetProperty("target").TryGetProperty("pushPayloadHash", out _));
+        Assert.Null(adapter.Observe(repository, remote, push.Branch));
+    }
+
+    [Fact]
+    public void ThePushReviewShowsAMergesOwnChangesAgainstBothObservedParents()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "topic.txt"), "A topic change.\n");
+        Git(repository, "add", "topic.txt");
+        Git(repository, "commit", "-m", "Topic already at the remote");
+        string topic = Git(repository, "rev-parse", "HEAD");
+        Git(repository, "checkout", "main");
+        File.WriteAllText(Path.Combine(repository, "target.txt"), "A target change.\n");
+        Git(repository, "add", "target.txt");
+        Git(repository, "commit", "-m", "Target already at the remote");
+        string target = Git(repository, "rev-parse", "HEAD");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "work/change");
+        Git(repository, "merge", "--no-ff", "--no-commit", "main");
+        File.WriteAllText(Path.Combine(repository, "merge.txt"), "Add material during the merge.\n");
+        Git(repository, "add", "merge.txt");
+        Git(repository, "commit", "-m", "Merge the target");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+
+        string? rendered = adapter.RenderOutgoing(repository, plan);
+
+        Assert.NotNull(rendered);
+        Assert.DoesNotContain("commit " + topic, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("commit " + target, rendered, StringComparison.Ordinal);
+        Assert.Contains($"commit {head} (from {topic})", rendered, StringComparison.Ordinal);
+        Assert.Contains($"commit {head} (from {target})", rendered, StringComparison.Ordinal);
+        Assert.Contains("+Add material during the merge.", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MissingOrUnrenderablePushMaterialDoesNotProduceAPreview()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), "A complete and readable change.\n");
+        Git(repository, "add", "outgoing.txt");
+        Git(repository, "commit", "-m", "Outgoing payload");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+        Assert.Contains("A complete and readable change.", adapter.RenderOutgoing(repository, plan), StringComparison.Ordinal);
+
+        Assert.Null(adapter.RenderOutgoing(repository, plan with { TargetHead = new string('f', 40) }));
+        var bounded = new GitPushAdapter(info => BoundedProcess.Run(info, TestTiming.HangTimeout,
+            info.ArgumentList.Contains("log") ? 64 : BoundedProcess.DefaultOutputLimit));
+        Assert.Null(bounded.RenderOutgoing(repository, plan));
+
+        File.WriteAllBytes(Path.Combine(repository, "outgoing.txt"), [0x41, 0xff, 0x42, 0x0a]);
+        Git(repository, "commit", "-am", "Bytes a text preview cannot show");
+        string invalidText = Git(repository, "rev-parse", "HEAD");
+        Assert.Null(adapter.RenderOutgoing(repository, plan with { Head = invalidText }));
+    }
+
+    [Fact]
+    public void TheGitReviewReaderRefusesMaterialOverTheUtf8CustodyLimit()
+    {
+        Git(repository, "init", "--initial-branch=main");
+        Git(repository, "commit", "--allow-empty", "-m", "Common history");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        // The UTF-8 bytes exceed the custody budget while the fixture's process character limit still fits.
+        File.WriteAllText(Path.Combine(repository, "outgoing.txt"), new string('€', EffectReviewPolicy.MaximumCustodyBytes / 3 + 1));
+        Git(repository, "add", "outgoing.txt");
+        Git(repository, "commit", "-m", "Add the carried material");
+        string head = Git(repository, "rev-parse", "HEAD");
+        var adapter = Adapter();
+        PushPlan plan = adapter.Prepare(repository, remote, "work/change", "main", head);
+
+        Assert.Null(adapter.RenderOutgoing(repository, plan));
     }
 
     [Fact]
@@ -135,7 +648,7 @@ public sealed partial class LocalPushTests : IDisposable
         f.Service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
         f.Service.Providers.Register(f.Provider);
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Head = head, Worktree = worktree });
         Assert.True(result.Ok, result.Message);
         Assert.Equal("refs/heads/main", Git(repository, "symbolic-ref", "HEAD"));
         Assert.Equal(basis, Git(repository, "rev-parse", "HEAD"));
@@ -218,7 +731,7 @@ public sealed partial class LocalPushTests : IDisposable
         };
         f.Service.Providers.Register(f.Provider);
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { Head = head, Worktree = worktree });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Head = head, Worktree = worktree });
         Assert.Equal("known-failure", result.Status);
         Assert.Equal("The worktree is not a checkout of this repository's registered clone at the branch and head.", result.Message);
         Assert.Equal("The requested branch is not checked out in the worktree.", Assert.Single(log));
@@ -230,7 +743,7 @@ public sealed partial class LocalPushTests : IDisposable
         Git(repository, "init", "--initial-branch=main");
         Git(repository, "commit", "--allow-empty", "-m", "Initial content");
         string basis = Git(repository, "rev-parse", "HEAD");
-        Git(directory, "clone", "--bare", "--", repository, remote);
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
         string worktree = Path.Combine(directory, "linked checkout");
         Git(repository, "worktree", "add", "-b", "work/change", worktree);
         File.WriteAllText(Path.Combine(worktree, "addition.txt"), "Checked addition.\n");
@@ -467,7 +980,8 @@ public sealed partial class LocalPushTests : IDisposable
     private GitPushAdapter Adapter(Action<ProcessStartInfo, ProcessResult>? afterRun = null) => new(info =>
     {
         // Every remote access in this test is to the bare repository this test just created.
-        if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) Assert.Contains(remote, info.ArgumentList);
+        if ((info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("push")) && !info.ArgumentList.Contains(remote))
+            Assert.Contains(WorkspacePaths.Canonical(remote), info.ArgumentList);
         if (info.ArgumentList.Contains("config"))
         {
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";

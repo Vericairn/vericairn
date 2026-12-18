@@ -19,6 +19,12 @@ public sealed record CommunicationAttention(string Kind, string Text, string? Re
     public string? AsOf { get; init; }
     /// <summary>The command that opens the source or the subject that needs action.</summary>
     public string? Command { get; init; }
+    /// <summary>A next step expressed as guidance.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Guidance { get; init; }
+    /// <summary>The bounded result of verifying the exact effect material.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Availability { get; init; }
     /// <summary>The exact record to open in an interactive surface.</summary>
     public AttentionReference? Target { get; init; }
 
@@ -182,9 +188,10 @@ public static class CommunicationPresentation
             try
             {
                 IReadOnlyList<CommunicationAttention>? attention = observed.Deserialize<List<CommunicationAttention>>(ProtocolJson.Options);
-                if (attention is not null && attention.All(a => a is not null && !string.IsNullOrWhiteSpace(a.Kind) && !string.IsNullOrWhiteSpace(a.Text) && a.State is not null && a.Command is not null))
+                if (attention is not null && attention.All(a => a is not null && !string.IsNullOrWhiteSpace(a.Kind) && !string.IsNullOrWhiteSpace(a.Text) && a.State is not null
+                    && (a.Command is not null || a.Guidance is not null || a.State is "held" or "interrupted" or "request-pending")))
                 {
-                    return recipient is null ? attention : [.. (recipientAttention ?? derivation.AskItems(recipient)), .. attention.Where(a => a.RecordType is not ("ask" or "operator-request"))];
+                    return recipient is null ? attention : [.. (recipientAttention ?? derivation.AskItems(recipient)), .. attention.Where(a => a.RecordType is not ("ask" or "operator-request") && a.State != "request-pending")];
                 }
             }
             catch (JsonException) { }
@@ -208,8 +215,11 @@ public static class CommunicationPresentation
     /// <summary>Render every item, keeping settled information separate from required attention.</summary>
     public static string RenderAttention(IReadOnlyList<CommunicationAttention> attention)
     {
-        IEnumerable<string> required = attention.Where(a => a.Kind != "information").Select(a => a.Kind + ": " + a.Text);
-        IEnumerable<string> information = attention.Where(a => a.Kind == "information").Select(a => a.Text);
+        IEnumerable<string> required = attention.Where(a => a.Kind != "information").Select(a => a.Kind + ": " + Text(a));
+        IEnumerable<string> information = attention.Where(a => a.Kind == "information").Select(Text);
+
+        static string Text(CommunicationAttention item) =>
+            item.Guidance is { } guidance ? item.Text + "\n  " + guidance : item.Text;
         return Section("Required attention (every frequency)", required) + Section("Information", information);
 
         static string Section(string title, IEnumerable<string> items)

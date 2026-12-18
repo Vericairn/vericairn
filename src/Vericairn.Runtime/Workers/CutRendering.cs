@@ -15,6 +15,21 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
+internal enum CutAvailability { Verified, PreparationUnavailable, CustodyUnavailable, CustodyTooLarge, ExportTooLarge, Unavailable }
+
+internal sealed record CutRead(CutRendering? Rendering, CutAvailability Availability, string? Problem = null)
+{
+    internal string Code => Availability switch
+    {
+        CutAvailability.Verified => "verified",
+        CutAvailability.PreparationUnavailable => "preparation-unavailable",
+        CutAvailability.CustodyUnavailable => "custody-unavailable",
+        CutAvailability.CustodyTooLarge => "custody-too-large",
+        CutAvailability.ExportTooLarge => "export-too-large",
+        _ => "unavailable",
+    };
+}
+
 /// <summary>The exact judgment and material the runtime shows to the signer, independent of record id, time and signature.</summary>
 internal sealed record CutRendering(JsonElement Document, string Hash)
 {
@@ -36,23 +51,35 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
 
     internal static CutRendering? Render(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
-        Func<string, byte[]?>? readOpening = null)
+        EffectReviewContext? effectReviews = null) =>
+        Read(model, draft, workspace, readObject, readDocument, history, effectReviews).Rendering;
+
+    internal static CutRead Read(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
+        Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history = null,
+        EffectReviewContext? effectReviews = null)
     {
-        if (draft.Body.ValueKind != JsonValueKind.Object) return null;
+        var unavailable = new CutRead(null, CutAvailability.Unavailable,
+            "The complete rendering could not be verified from its pinned records and custody material.");
+        if (draft.Body.ValueKind != JsonValueKind.Object) return unavailable;
         try
         {
-            return RenderCore(model, draft, workspace, readObject, readDocument, history, readOpening);
+            CutRendering? rendering = RenderCore(model, draft, workspace, readObject, readDocument, history, effectReviews,
+                result => unavailable = result);
+            return rendering is null ? unavailable : new(rendering, CutAvailability.Verified);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-            or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException)
+        catch (Exception error) when (ReadFailure(error))
         {
-            return null;
+            return unavailable;
         }
     }
 
+    private static bool ReadFailure(Exception error) => error is IOException or UnauthorizedAccessException or InvalidOperationException
+        or ArgumentException or JsonException or CanonicalJsonException or ProviderRefusedException or ObjectCorruptedException
+        or KeyNotFoundException or FormatException;
+
     private static CutRendering? RenderCore(EstateModel model, RecordDraft draft, IWorkspaceProvider? workspace,
         Func<string, byte[]?> readObject, Func<string, byte[]> readDocument, WorkspaceHistory? history,
-        Func<string, byte[]?>? readOpening)
+        EffectReviewContext? effectReviews, Action<CutRead> unavailable)
     {
         var records = new SortedDictionary<string, object>(StringComparer.Ordinal);
         var files = new List<RenderedFile>();
@@ -71,13 +98,13 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             return record;
         }
 
-        bool AddObject(string? name, string? hash, Func<string, byte[]?>? read = null)
+        bool AddObject(string? name, string? hash) =>
+            name is not null && ContentHash.IsValid(hash) && readObject(hash!) is { } bytes && AddFile(new(name, hash!, bytes));
+
+        bool AddFile(EffectReviewFile file)
         {
-            if (name is null || !ContentHash.IsValid(hash) || (read ?? readObject)(hash!) is not { } bytes
-                || ContentHash.Sha256(bytes) != hash) return false;
-            string text = StrictUtf8.GetString(bytes);
-            if (text.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t'))) return false;
-            files.Add(new(name, hash!, text));
+            if (file.VerifiedText() is not { } text) return false;
+            files.Add(new(file.Name, file.Hash, text));
             return true;
         }
 
@@ -181,26 +208,102 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                 if (requested.Type == "operation")
                 {
                     JsonElement pins = Property(requested.Body, "target");
-                    if (Text(pins, "contentHash") is string payload && !AddObject("Outward payload", payload,
-                        Text(requested.Body, "action") == "change-open" ? readOpening : null)) return false;
-                    if (Text(pins, "operatorRecord") is string actionRecord
-                        && (Text(pins, "operatorRecordHash") is not { } hash || Add(actionRecord, hash) is null)) return false;
+                    IEffectReviewProvider? provider = effectReviews?.Providers.EffectReview(requested);
+                    bool judging = JudgesEffect(draft);
+                    if (judging && EffectReviewPolicy.PreparationRefusal(requested) is { } preparation)
+                    {
+                        unavailable(new(null, CutAvailability.PreparationUnavailable, EffectReviewText.Bounded(preparation)));
+                        return false;
+                    }
+                    if (judging && effectReviews?.Providers.HasEffectReviewConflict(requested) == true)
+                    {
+                        unavailable(new(null, CutAvailability.CustodyUnavailable, EffectReviewPolicy.ConflictingDeclarationsMessage));
+                        return false;
+                    }
+                    if (judging && (effectReviews?.Providers.UnclassifiedEffectStop(requested) == true
+                        || effectReviews?.MissingHistoricalDeclaration?.Invoke(requested) == true))
+                    {
+                        unavailable(new(null, CutAvailability.CustodyUnavailable, EffectReviewPolicy.CommandLineWithPack));
+                        return false;
+                    }
+                    if (judging && (EffectReviewPolicy.IsRequired(requested) || provider?.Policy(requested) is not null
+                        || effectReviews?.Providers.RequiresEffectHold(requested) == true)
+                        && (provider is null || draft.By != Text(request.Body, "to"))) return false;
+                    if (effectReviews is { } context && !AddEffectMaterial(context, provider, requested, pins, judging))
+                        return false;
                 }
             }
             if (Text(request.Body, "sourceAsk") is string ask && Add(ask, Text(request.Body, "sourceAskHash"), "ask") is null) return false;
             return Items(request.Body, "content").All(item => Text(item, "kind") != "file" || AddObject(Text(item, "name"), Text(item, "hash")));
         }
 
+        bool AddEffectMaterial(EffectReviewContext context, IEffectReviewProvider? provider, RecordEnvelope operation,
+            JsonElement pins, bool judging)
+        {
+            const string unreadable = "The exact effect custody material could not be verified.";
+            const string tooLarge = "The exact effect custody material exceeds this reader's size limit.";
+            if (!EffectReviewMaterialPins.TryRead(pins, out string? inventory, out long? bytes))
+                return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+            if (judging && bytes > EffectReviewPolicy.MaximumCustodyBytes)
+                return Unavailable(CutAvailability.ExportTooLarge, EffectReviewPolicy.ExportCustodyLimitMessage);
+            if (judging && bytes > context.MaximumBytes)
+                return Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
+
+            int maximumBytes = judging && bytes is { } count ? (int)count : context.MaximumBytes;
+            try
+            {
+                if (provider is null) return true;
+                EffectReviewMaterial material = provider.Read(model, context.Home, context.Estate, operation, judging, maximumBytes);
+                if (material.Problem is { } problem)
+                    return Unavailable(CutAvailability.CustodyUnavailable, EffectReviewText.Bounded(problem));
+                long actualBytes = material.Files.Sum(file => (long)file.Bytes.Length);
+                if (judging && inventory is not null && !EffectReviewMaterialPins.Matches(inventory, material)
+                    || judging && bytes is { } declared && actualBytes != declared
+                    || actualBytes > maximumBytes
+                    || material.Records.Any(pin => !ContentHash.IsValid(pin.Hash) || Add(pin.Id, pin.Hash, pin.Type) is null)
+                    || !material.Files.All(AddFile))
+                    return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+                return true;
+            }
+            catch (ObjectReadLimitException)
+            {
+                if (judging && bytes is not null) return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+                return context.MaximumBytes >= EffectReviewPolicy.MaximumCustodyBytes
+                    ? Unavailable(CutAvailability.ExportTooLarge, EffectReviewPolicy.ExportCustodyLimitMessage)
+                    : Unavailable(CutAvailability.CustodyTooLarge, tooLarge);
+            }
+            catch (Exception error) when (ReadFailure(error))
+            {
+                return Unavailable(CutAvailability.CustodyUnavailable, unreadable);
+            }
+
+            bool Unavailable(CutAvailability availability, string reason)
+            {
+                unavailable(new(null, availability, reason));
+                return false;
+            }
+        }
+
         WorkspaceHistory? History(RecordEnvelope resource, string head)
         {
             if (history is { Problem: null } && history.Parents.ContainsKey(head) && RepositoryCommitCoverage.MatchesRepository(resource, history))
                 return history;
-            if (workspace is null || model.Manifest is not { } manifest) return null;
+            if (model.Manifest is not { } manifest) return null;
+            IEnumerable<IWorkspaceProvider> available = workspace is null
+                ? effectReviews?.Providers.Workspaces ?? [] : [workspace];
             IReadOnlyDictionary<string, string> clones = RepositoryClones.All(manifest.Estate);
             string? clone = model.Chain(resource).Reverse().Select(id => clones.GetValueOrDefault(id)).FirstOrDefault(Directory.Exists);
             if (clone is null) return null;
-            WorkspaceHistory local = workspace.CheckCommitHistory(clone, head);
-            return local is { Problem: null } && local.Parents.ContainsKey(head) && RepositoryCommitCoverage.MatchesRepository(resource, local) ? local : null;
+            WorkspaceHistory? match = null;
+            foreach (IWorkspaceProvider provider in available)
+            {
+                WorkspaceHistory local = provider.CheckCommitHistory(clone, head);
+                if (local.Problem is not null || !local.Parents.ContainsKey(head) || !RepositoryCommitCoverage.MatchesRepository(resource, local))
+                    continue;
+                if (match is not null) return null;
+                match = local;
+            }
+            return match;
         }
 
         JsonObject body = JsonNode.Parse(draft.Body.GetRawText())!.AsObject();
@@ -214,6 +317,19 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
             repository,
         }, Protocol.ProtocolJson.Options);
         return new(document, ContentHash.Sha256(CutRenderingJson.SerializeUtf8(document)));
+    }
+
+    private static bool JudgesEffect(RecordDraft draft) =>
+        draft.Type == "review" || draft.Type == "operator-request-close" && Text(draft.Body, "outcome") == "done";
+
+    internal static (RecordEnvelope Request, RecordEnvelope Operation)? JudgedEffect(EstateModel model, RecordDraft draft)
+    {
+        if (!JudgesEffect(draft) || draft.Subject is not { Type: "operator-request" } requestPin
+            || !model.ById.TryGetValue(requestPin.Id, out RecordEnvelope? request) || request.Reference != requestPin
+            || request.Subject is not { Type: "operation" } operationPin
+            || !model.ById.TryGetValue(operationPin.Id, out RecordEnvelope? operation) || operation.Reference != operationPin)
+            return null;
+        return (request, operation);
     }
 
     private sealed record RenderedFile(string Name, string Hash, string Text);

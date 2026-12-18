@@ -338,7 +338,11 @@ public static class OpenApiDocument
                     ["description"] = "One principal's sessions; every principal's when omitted." });
 
             if (method == "GET" && path == "/v1/operator/act")
-                operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." });
+                operation["parameters"] = new JsonArray(
+                    new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." },
+                    new JsonObject { ["name"] = "heldCommands", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "Opt into available held-change commands for the runtime API, command line, or Workbench. The default lists the reasons and directs the operator to the command line." },
+                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held effect request to render. Requires the addressed operator's admitted device over the runtime's local socket." },
+                    new JsonObject { ["name"] = "completeReview", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "With reviewRequest, return the entire verified rendering, including material too large for Workbench. The response pins the request, operation and canonical rendering hash." });
 
             if (method == "GET" && path is "/v1/asks" or "/v1/operator/requests" or "/v1/operator/answers")
             {
@@ -980,9 +984,13 @@ public static class OpenApiDocument
         closeCandidates["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
         // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
-            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"));
+            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"),
+            ("nextStepKind", "string"), ("availability", "string"), ("completeReviewCommand", "string"), ("recoveryCommand", "string"));
+        heldItem["properties"]!["completeReviewCommand"]!["description"] = "The signed command for a verified rendering on an eligible local daemon connection.";
+        heldItem["properties"]!["recoveryCommand"]!["description"] = "The applicable command to recover an interrupted hold with current operator authority.";
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review");
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
+        heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         JsonObject closeResponse = Object(("written", "array"), ("ok", "boolean"), ("problem", "object"));
@@ -1015,9 +1023,14 @@ public static class OpenApiDocument
         actItem["properties"]!["kind"]!["enum"] = new JsonArray("close", "answer", "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance", "request");
         actItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         actItem["properties"]!["basis"]!["items"] = SchemaReference("OperatorClosePin");
-        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"));
+        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"), ("exactReview", "object"));
         actList["properties"]!["items"]!["items"] = SchemaReference("OperatorActItem");
         actList["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
+        actList["properties"]!["exactReview"] = SchemaReference("OperatorHeldReview");
+        JsonObject exactReview = Object(("request", "object"), ("effect", "object"), ("hash", "string"), ("rendering", "object"));
+        exactReview["properties"]!["request"] = SchemaReference("OperatorClosePin");
+        exactReview["properties"]!["effect"] = SchemaReference("OperatorClosePin");
+        exactReview["required"] = new JsonArray("request", "effect", "hash", "rendering");
         JsonObject actChoice = Object(("item", "string"), ("choice", "string"), ("subject", "object"), ("basis", "array"), ("recommendationHash", "string"), ("reason", "string"));
         actChoice["required"] = new JsonArray("item", "choice", "subject", "basis");
         actChoice["properties"]!["choice"]!["enum"] = new JsonArray("sign", "wait", "dismiss");
@@ -1112,7 +1125,9 @@ public static class OpenApiDocument
         JsonObject acknowledgment = Object(("item", "object"), ("problem", "object"), ("ok", "boolean"));
         acknowledgment["properties"]!["item"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("AttentionNotice")) };
         acknowledgment["properties"]!["problem"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("Problem")) };
-        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"));
+        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"),
+            ("nextActionKind", "string"), ("availability", "string"));
+        attentionNotice["properties"]!["nextActionKind"]!["enum"] = new JsonArray("command", "guidance");
         attentionNotice["properties"]!["acknowledgedAt"]!["nullable"] = true;
         JsonObject attentionTarget = Object(("type", "string"), ("id", "string"), ("hash", "string"));
         attentionTarget["nullable"] = true;
@@ -1302,7 +1317,7 @@ public static class OpenApiDocument
             ["RevocationObserver"] = Required(Object(("kind", "string"), ("identity", "string"), ("evidence", "string"), ("at", "string")),
                 "kind", "identity", "evidence", "at"),
             ["DeviceRecoveryRequest"] = Object(("principal", "string"), ("name", "string"), ("output", "string"), ("passphrase", "string")),
-            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string")),
+            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string"), ("recover", "string")),
             ["OperatorRecordRequest"] = operatorRecordRequest,
             ["OperatorFinishRequest"] = operatorFinishRequest,
             ["OperatorAbandonRequest"] = Required(Object(("by", "string"), ("expected", "string"), ("reason", "string")), "by", "expected", "reason"),
@@ -1329,6 +1344,7 @@ public static class OpenApiDocument
             ["OperatorActItem"] = actItem,
             ["OperatorActReview"] = Object(("id", "string"), ("hash", "string"), ("by", "string"), ("outcome", "string"), ("independence", "string"), ("subjectHash", "string")),
             ["OperatorActListResponse"] = actList,
+            ["OperatorHeldReview"] = exactReview,
             ["OperatorActChoice"] = actChoice,
             ["OperatorActRequest"] = actRequest,
             ["OperatorActReceipt"] = actReceipt,
@@ -1691,7 +1707,7 @@ public static class OpenApiDocument
         ("DELETE", "/v1/presence/{lease}") => "From 0.9.4 (ID-11): release a lease when its session ends, by its holder only; a release is no lapse.",
         ("GET", "/v1/presence") => "From 0.9.4 (ID-11): the sessions this runtime registered, live and lapsed, beside liveness and progress claims as a separate fact; never a lease identity. Reading writes nothing.",
         ("POST", "/v1/presence/prompts") => "From 0.9.3 (FIX-124): read the presence notices of operator actions on this machine after a position, waiting up to 25 seconds for one: each action's announcement of every record it will sign, \"Signature k of n\" with what each prompt signs, any signatures it adds and how many it signed. From 0.9.4 an action's presence session announces its terms before the check, then its nonce, each signature under it, any renewal and its end. Local socket only; writes nothing. Not exposed through MCP.",
-        ("POST", "/v1/changes/push") => "Select the checked repository, record intent, scan exactly the commits, and push the pinned head with a remote lease. Repository is required for products with multiple entries. Worktree can name a checkout of the registered clone on the runtime machine. Requires repository-write authority.",
+        ("POST", "/v1/changes/push") => "Record and hold the exact standalone push intent. Bind the outgoing commits, carried payload and checked destination when the installed Domain Pack can inspect them. Records a reason when material is unavailable. Dispatches nothing in 0.9.7. Repository is required for products with multiple entries. Worktree can name a checkout of the registered clone on the runtime machine. Requires repository-write authority.",
         ("GET", "/v1/operator/unfinished") => "Read this clone's unfinished operator action from its local checkpoint and its records: the signed record's id, type and subject, branch, head, pull request and stage, the recorded merge and latest target-run observation, whether its records alone can finish it, and what finishing it needs. Reading signs, observes and writes nothing. Not exposed through MCP.",
         ("POST", "/v1/operator/unfinished") => "Finish this clone's unfinished operator action from its own records: once its merge is recorded, a passing target run at the merge commit, already recorded or observed now under the merge's original identity, completes it and clears the clone's unfinished mark. Nothing is signed, branched, committed, pushed, opened or merged; any other action is refused with what finishing it needs. waitSeconds bounds the wait for pending target checks from 0 to 240 (default 120). Not exposed through MCP.",
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",

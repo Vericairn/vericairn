@@ -8,6 +8,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -80,22 +81,21 @@ internal sealed class RunExposure
 
     private string DescribeFacts() => string.Join(" ", Ordered.Select(fact => $"{fact.Kind} {fact.FactName} is {fact.State} from {fact.Source}."));
 
-    internal (JsonObject Document, Problem? Stop) OutwardEffect(bool rangeReview = false)
+    internal (JsonObject Document, Problem? Stop) OutwardEffect(RequiredEffectReview? requiredReview = null)
     {
-        bool stop = rangeReview || Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
+        bool stop = requiredReview is not null || Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State != "absent"));
         var document = new JsonObject
         {
             ["facts"] = JsonSerializer.SerializeToNode(Ordered.Select(FactValue), ProtocolJson.Options),
             ["verdict"] = stop ? "stop" : "pass",
         };
         if (!stop) return (document, null);
-        string code = rangeReview ? "operation.range-review" : Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
-            ? "operation.exposure" : "operation.exposure-unknown";
+        string code = requiredReview?.Code ?? (Required.All(kind => facts.Any(fact => fact.Kind == kind && fact.State == "present"))
+            ? "operation.exposure" : "operation.exposure-unknown");
         document["code"] = code;
-        string message = rangeReview ? "The incoming commits need a range review before merging. "
-            : "The outward effect holds private material and reads outside text. ";
+        string message = requiredReview?.Reason ?? "The outward effect holds private material and reads outside text.";
         return (document, new Problem(code, message
-            + "It waits for a person to review the exact operation. " + DescribeFacts(), Findings(code)));
+            + " It waits for a person to review the exact operation. " + DescribeFacts(), Findings(code)));
     }
 
     public IReadOnlyList<FindingDto> Findings(string code) => Ordered.Select(fact => new FindingDto("info", code, fact.Source,
@@ -103,6 +103,16 @@ internal sealed class RunExposure
 
     private Fact[] Ordered => facts.OrderBy(fact => fact.Kind, StringComparer.Ordinal).ThenBy(fact => fact.FactName, StringComparer.Ordinal)
         .ThenBy(fact => fact.Source, StringComparer.Ordinal).ThenBy(fact => fact.State, StringComparer.Ordinal).ToArray();
+
+    internal IReadOnlyList<EffectReviewObservation> EffectObservations() =>
+        [.. Ordered.Where(fact => fact.Kind is "holds" or "reads").Select(fact => new EffectReviewObservation(
+            fact.Kind == "holds" ? EffectReviewExposureKind.Holds : EffectReviewExposureKind.Reads,
+            fact.FactName, fact.Source, fact.State switch
+            {
+                "absent" => EffectReviewExposureState.Absent,
+                "present" => EffectReviewExposureState.Present,
+                _ => EffectReviewExposureState.Unknown,
+            }))];
 
     internal MachineDeviceInventory? Custody { get; set; }
 

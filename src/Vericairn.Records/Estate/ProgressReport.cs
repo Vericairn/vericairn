@@ -441,7 +441,7 @@ public static partial class ProgressReport
 
         // From 0.9.4 (OPS-22): the possible todos in their own section, as operator list and status show them; a report without one is
         // unchanged.
-        OperatorRequests.AppendPossibleTodos(text, report.Todos, "  ");
+        OperatorRequests.AppendPossibleTodos(text, report.Todos, "  ", report.Model);
     }
 
     private static JsonObject StandingJson(Report report) => new()
@@ -502,8 +502,9 @@ public static partial class ProgressReport
         {
             json["possibleTodos"] = new JsonArray([.. report.Todos.Select(r =>
             {
-                JsonObject item = OperatorRequests.Item(report.Model, r);
-                item["guide"] = OperatorRequests.Guide(r, optional: true);
+                OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(report.Model, r);
+                JsonObject item = OperatorRequests.WithDisposition(OperatorRequests.ExactItem(report.Model, r), disposition);
+                item["guide"] = OperatorRequests.Guide(r, optional: true, disposition);
                 return (JsonNode)item;
             })]);
         }
