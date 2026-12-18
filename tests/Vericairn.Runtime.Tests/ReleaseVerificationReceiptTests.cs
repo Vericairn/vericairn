@@ -3,7 +3,6 @@
 
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
-using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Workers;
 
@@ -47,12 +46,14 @@ public sealed class ReleaseVerificationReceiptTests
         byte[] original = File.ReadAllBytes(path);
         JsonObject edited = JsonNode.Parse(original)!.AsObject();
         edited["observedAt"] = observed.At;
-        OwnerOnlyState.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(edited));
+        RewritePayload(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(edited));
 
+        Assert.True(WorkerConfigurationStore.HasOwnerOnlyPermissions(path, isDirectory: false));
         Assert.Null(observer.Receipts.Matches(observed));
         AssertOpenWithoutCheck(observer);
 
-        OwnerOnlyState.WriteAllBytes(path, original);
+        RewritePayload(path, original);
+        Assert.NotNull(observer.Receipts.Matches(observed));
         Assert.Equal("done", observer.Step().GetProperty("state").GetString());
     }
 
@@ -77,7 +78,22 @@ public sealed class ReleaseVerificationReceiptTests
         AssertOpenWithoutCheck(observer);
     }
 
-    private static void Copy(string from, string to) => OwnerOnlyState.WriteAllBytes(to, File.ReadAllBytes(from));
+    private static void RewritePayload(string path, byte[] bytes)
+    {
+        // Keep the receipt's owner and permissions so the gate judges the changed bytes.
+        using FileStream stream = File.Open(path, FileMode.Truncate, FileAccess.Write, FileShare.None);
+        stream.Write(bytes);
+    }
+
+    private static void Copy(string from, string to)
+    {
+        byte[] bytes = File.ReadAllBytes(from);
+        using (FileStream stream = WorkerConfigurationStore.CreateOwnerFile(to))
+        {
+            stream.Write(bytes);
+        }
+        Assert.True(WorkerConfigurationStore.HasOwnerOnlyPermissions(to, isDirectory: false));
+    }
 
     private static void AssertOpenWithoutCheck(ReleaseVerificationRuntime observer)
     {
