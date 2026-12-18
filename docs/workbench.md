@@ -124,8 +124,8 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   documents take two thirds and Home's summary scrolls in the top third, where before a busy Home could leave the document no
   height at all. Cmd+2 (Ctrl+2) then focuses the document. Hand-over and resume, communication settings and the operator act are
   the exception: as before, they move the navigation to Work and take the whole center. Home's summary scrolls whenever it is
-  taller than the center. In the headless check at 720 by 480 with the default panels, 41 of the documents' 79 units are available
-  below the strip.
+  taller than the center. In the headless check at 720 by 480 with the default panels and the picker closed, 41 of the documents'
+  79 units are available below the strip.
 - For a run of a flow, the Goals workspace names the flow revision the run pins, its id, version and hash, which `vericairn goal show`
   prints as `Flow: <id> <version> (<hash>)`, and adds that the run is complete once it is, or why it is not run here.
   Only done steps can show a settlement line. A decision step uses its decision record when the position includes one,
