@@ -109,8 +109,7 @@ public static partial class FlowPosition
     {
         internal bool Bound { get; init; } = true;
         internal string? BindingReason { get; init; }
-        internal DateTimeOffset? AsOf { get; init; }
-        internal Func<RecordEnvelope, bool>? Filter { get; init; }
+        internal IReadOnlyList<RecordEnvelope>? Selected { get; init; }
     }
 
     /// <summary>One attempt at a step instance's work, as recorded: a later attempt never removes it (design/flow.md § 7).</summary>
@@ -2399,24 +2398,45 @@ public static partial class FlowPosition
                 }
 
                 JsonElement resolved = FlowRuns.Bind(predicate, combined);
-                // A provider-bound claim must be on record and current at the evaluation time.
                 string evaluatedAt = Time(at);
-                bool Filter(RecordEnvelope record) =>
+                bool CurrentMatch(RecordEnvelope record) =>
                     (EstateModel.BodyString(record, "expires") is not string expires || string.CompareOrdinal(expires, evaluatedAt) > 0)
                     && (values.Matches is null || values.Matches(record));
 
-                GoalPredicates.Verdict verdict = GoalPredicates.Count(model, resolved, admit, at, filter: Filter).Verdict;
-                return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = values.Reason })
+                var receipts = new Dictionary<string, DateTimeOffset?>(StringComparer.Ordinal);
+                bool Filter(RecordEnvelope record)
                 {
-                    BindingReason = values.Reason,
-                    AsOf = at,
-                    Filter = Filter,
+                    if (values.MissingReceipt is not null)
+                    {
+                        DateTimeOffset? observed = model.MatchObservationReceipt?.Invoke(record);
+                        receipts[record.Id] = observed;
+                        if (observed is not DateTimeOffset observedAt || string.CompareOrdinal(Time(observedAt), evaluatedAt) > 0)
+                            return false;
+                    }
+                    return CurrentMatch(record);
+                }
+
+                (GoalPredicates.Verdict verdict, IReadOnlyList<RecordEnvelope> selected) =
+                    GoalPredicates.Count(model, resolved, admit, at, filter: Filter);
+                string reason = values.Reason;
+                if (verdict.Value != "met" && values.MissingReceipt is { } missing)
+                {
+                    RecordEnvelope? elsewhere = GoalPredicates.Count(model, resolved, admit, at, filter: CurrentMatch).Matches
+                        .LastOrDefault(record => receipts.TryGetValue(record.Id, out DateTimeOffset? observed) && observed is null);
+                    if (elsewhere is not null) reason += " " + missing(elsewhere);
+                }
+
+                // The predicate and the output must see the same receipt judgment even if local state changes during this read.
+                return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = reason })
+                {
+                    BindingReason = reason,
+                    Selected = selected,
                 };
             }).ToList();
         }
 
         private IEnumerable<RecordEnvelope> Matches(Check check, Func<RecordEnvelope, bool>? admit) =>
-            check.Bound ? GoalPredicates.Count(model, check.Predicate, admit, check.AsOf, filter: check.Filter).Matches : [];
+            check.Bound ? check.Selected ?? GoalPredicates.Count(model, check.Predicate, admit).Matches : [];
 
         /// <summary>The records a step's done predicates count: for a reserved act only those of a principal who holds it; every record otherwise.</summary>
         private Func<RecordEnvelope, bool>? Admit(FlowStep step) => step.Reserved is null ? null : record => IsReservedAct(model, record);

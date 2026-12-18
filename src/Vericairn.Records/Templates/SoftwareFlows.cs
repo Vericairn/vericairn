@@ -54,7 +54,7 @@ public static class SoftwareFlows
         JsonObject content = JsonNode.Parse(original.Content.GetRawText())!.AsObject();
         content["version"] = ReleaseVerificationVersion;
         JsonObject step = content["steps"]!.AsArray().OfType<JsonObject>().Single(s => (string?)s["key"] == "release-commit");
-        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Record a current passing verification of that commit from the declared CI, including the reviewed exact-checkout workflow and event for GitHub Actions, or record the observed program and arguments of the declared local check when there is no CI.";
+        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. On the observing runtime, use check observe for the declared CI, including the reviewed exact-checkout workflow and event for GitHub Actions, or check run for the declared local program and arguments when there is no CI. The step requires a current pass and its matching local observation receipt.";
         step["done"] = JsonNode.Parse("""
             [
               {
@@ -73,7 +73,7 @@ public static class SoftwareFlows
             ]
             """);
         step["outputs"]!.AsArray().Add(new JsonObject { ["name"] = "check", ["kind"] = "verification", ["required"] = true });
-        step["recovery"] = "Observe or run the declared check at the exact release commit. Renew expired verification with a current observation of the declared check. Fix a failing check in a follow-up change and record the new release commit with its frozen index and verification. A merged commit is never rewritten.";
+        step["recovery"] = "Evaluate the step on the machine that recorded the observation. Observe or run the declared check at the exact release commit to obtain a local receipt. Renew expired verification with a current observation of the declared check. Fix a failing check in a follow-up change and record the new release commit with its frozen index and verification. A merged commit is never rewritten.";
         return TemplateDefinition.Read(JsonSerializer.SerializeToElement(content));
     }
 

@@ -6,8 +6,10 @@ using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -34,9 +36,15 @@ public sealed class GitHubVerificationCheckoutTests
               - run: dotnet test
         """;
 
+    public static class ObservedCheckout
+    {
+        public static (GitHubReleaseProvider Provider, string WorkflowHash) Create(bool dispatch) =>
+            (Provider(dispatch ? "workflow_dispatch" : "pull_request", dispatch ? RunHead : MergeCheckout, []), ContractHash);
+    }
+
     private static string RunHead => ReleaseCommitVerificationFixture.Commit;
 
-    private static string ContractHash => ContentHash.Sha256(Encoding.UTF8.GetBytes($$"""
+    internal static string ContractHash => ContentHash.Sha256(Encoding.UTF8.GetBytes($$"""
         {"{{PrimaryPath}}":"{{Hash(Workflow)}}","{{ReusablePath}}":"{{Hash(ReusableWorkflow)}}"}
         """));
 
@@ -108,6 +116,7 @@ public sealed class GitHubVerificationCheckoutTests
     public void ReleaseCommitRequiresTheApprovedCheckoutContract(string eventName, bool expectedDone, bool changedWorkflow, bool absentReference)
     {
         using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: ContractHash);
+        using var runtime = new ReleaseVerificationRuntime(flow);
         var requests = new List<string>();
         GitHubReleaseProvider provider = Provider(eventName, eventName == "pull_request" ? MergeCheckout : RunHead, requests,
             run =>
@@ -119,13 +128,33 @@ public sealed class GitHubVerificationCheckoutTests
             },
             changedWorkflow ? ReusableWorkflow.Replace("dotnet test", "dotnet build", StringComparison.Ordinal) : ReusableWorkflow);
 
-        JsonObject verification = Verification(provider);
-        verification["evidenceClass"] = "report";
-        verification["observer"] = "provider";
-        flow.Run.Add("verification", verification, builder: true, subject: flow.Repository.Reference);
+        RecordEnvelope verification = Observe(flow, runtime.Receipts, provider);
 
         flow.Run.AssertValid();
-        Assert.Equal(expectedDone, flow.Run.Step("release-commit").State == "done");
+        Assert.Equal(expectedDone, runtime.Step().GetProperty("state").GetString() == "done");
+        if (expectedDone) Assert.NotNull(runtime.Receipts.Matches(verification));
+    }
+
+    internal static RecordEnvelope ObserveDispatch(ReleaseCommitVerificationFixture flow, ObservationReceipts receipts,
+        DateTimeOffset? expires = null) => Observe(flow, receipts, Provider("workflow_dispatch", RunHead, []), expires);
+
+    private static RecordEnvelope Observe(ReleaseCommitVerificationFixture flow, ObservationReceipts receipts,
+        GitHubReleaseProvider provider, DateTimeOffset? expires = null)
+    {
+        JsonObject report = Verification(provider);
+        report["evidenceClass"] = "report";
+        report["observer"] = "provider";
+        report["environment"]!["runProvider"] = provider.Provider;
+        if (expires is DateTimeOffset end) report["expires"] = RecordParser.FormatTimestamp(end);
+
+        DateTimeOffset observedAt = flow.Run.Estate.Clock;
+        RecordEnvelope verification = flow.Run.Add("verification", report, builder: true, subject: flow.Repository.Reference);
+        if (report["environment"]!["runWorkflowHash"] is not null)
+        {
+            receipts.Remember(verification.Reference, flow.Repository.Reference, observedAt, verification.Body);
+        }
+
+        return verification;
     }
 
     private static JsonObject Verification(GitHubReleaseProvider provider) =>

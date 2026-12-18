@@ -3,8 +3,8 @@
 
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
-using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -16,37 +16,53 @@ public sealed class ReleaseCommitGoalNextTests
     public void GoalNextNamesTheCommitAndDeclaredSourceInTextAndJson(bool declareCi, string sourceKind, string sourceName)
     {
         using var flow = new ReleaseCommitVerificationFixture(declareCi);
-        using var service = EstateService.Open(flow.Run.Estate.Root);
+        using var runtime = new ReleaseVerificationRuntime(flow);
 
-        NextResponse next = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
-        AssertWaiting(next, sourceKind, sourceName);
+        AssertWaiting(runtime.Next(), sourceKind, sourceName);
     }
 
     [Fact]
     public void GoalNextNamesTheWaitAgainWhenItsPassingVerificationExpires()
     {
-        using var flow = new ReleaseCommitVerificationFixture();
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
+        using var runtime = new ReleaseVerificationRuntime(flow);
         DateTimeOffset expires = flow.Run.Estate.Clock.AddMinutes(1);
-        flow.VerifyCi(expires: expires);
-        using var service = EstateService.Open(flow.Run.Estate.Root);
+        GitHubVerificationCheckoutTests.ObserveDispatch(flow, runtime.Receipts, expires);
         var clock = new WorkerClock(expires.AddTicks(-1));
-        service.FlowClock = clock;
+        runtime.Service.FlowClock = clock;
 
-        NextResponse before = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
-        Assert.Equal("done", ReleaseCommit(before).GetProperty("state").GetString());
+        Assert.Equal("done", runtime.Step().GetProperty("state").GetString());
 
         clock.Advance(TimeSpan.FromTicks(1));
-        NextResponse after = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
-        AssertWaiting(after, "declared CI", ReleaseCommitVerificationFixture.CiWorkflow);
+        AssertWaiting(runtime.Next(), "declared CI", ReleaseCommitVerificationFixture.CiWorkflow);
     }
 
-    private static JsonElement ReleaseCommit(NextResponse next) =>
-        Assert.Single(next.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
-            s => s.GetProperty("key").GetString() == "release-commit");
+    [Fact]
+    public void GoalNextNamesTheVerificationAndCommitOnAMachineWithoutTheReceipt()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
+        using var observer = new ReleaseVerificationRuntime(flow);
+        RecordEnvelope observed = GitHubVerificationCheckoutTests.ObserveDispatch(flow, observer.Receipts);
+        Assert.Equal("done", observer.Step().GetProperty("state").GetString());
+
+        using var elsewhere = new ReleaseVerificationRuntime(flow);
+        NextResponse next = elsewhere.Next();
+        JsonElement step = ReleaseVerificationRuntime.Step(next);
+        string? state = step.GetProperty("state").GetString();
+        Assert.NotEqual("done", state);
+        Assert.NotEqual("failed", state);
+        Assert.Contains(next.Text.Split('\n'), NamesLocality);
+        Assert.Contains(step.GetProperty("reasons").EnumerateArray(), reason => NamesLocality(reason.GetString()!));
+        Assert.DoesNotContain(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+
+        bool NamesLocality(string reason) => reason.Contains(observed.Id, StringComparison.Ordinal)
+            && reason.Contains(ReleaseCommitVerificationFixture.Commit, StringComparison.Ordinal)
+            && reason.Contains("only on the machine that observed", StringComparison.Ordinal);
+    }
 
     private static void AssertWaiting(NextResponse next, string sourceKind, string sourceName)
     {
-        JsonElement step = ReleaseCommit(next);
+        JsonElement step = ReleaseVerificationRuntime.Step(next);
         Assert.NotEqual("done", step.GetProperty("state").GetString());
         Assert.Contains(next.Text.Split('\n'), NamesWaitingEvidence);
         Assert.Contains(step.GetProperty("reasons").EnumerateArray(), r => NamesWaitingEvidence(r.GetString()!));

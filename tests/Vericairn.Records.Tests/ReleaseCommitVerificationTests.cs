@@ -13,6 +13,18 @@ public sealed class ReleaseCommitVerificationTests
 {
     private const string Step = "release-commit";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnAdmittedAuthorCannotClaimTheReleaseWasObserved(bool declareCi)
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCi);
+        _ = declareCi ? flow.VerifyCi() : flow.VerifyLocal();
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
     [Fact]
     public void FrozenIndexAloneLeavesReleaseCommitOpen()
     {
@@ -28,7 +40,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi(configure: body => body["environment"]!["runEvent"] = "pull_request");
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -38,7 +50,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi();
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Theory]
@@ -52,7 +64,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi(outcome, exactCommit ? ReleaseCommitVerificationFixture.Commit : ReleaseFlowFixture.Commit, workflow);
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -62,7 +74,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi(destination: "https://github.com/example/other");
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -72,7 +84,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyLocal(body => body["command"] = "dotnet build");
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -82,7 +94,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyLocal(body => body["commandArguments"] = new JsonArray(ReleaseCommitVerificationFixture.LocalCommand));
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -97,7 +109,7 @@ public sealed class ReleaseCommitVerificationTests
         });
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Theory]
@@ -115,7 +127,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi(configure: body => body["environment"]![field] = value);
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -125,7 +137,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi(configure: body => body["evidence"] = new JsonArray());
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -138,22 +150,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi();
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
-    }
-
-    [Fact]
-    public void PassingCiOfTheCurrentRepositoryRevisionCompletesTheReleaseCommit()
-    {
-        using var flow = new ReleaseCommitVerificationFixture();
-        JsonObject repository = PolicyFixture.Body(flow.Repository);
-        repository["role"] = "Revised release source role.";
-        RecordEnvelope current = flow.Run.Add("resource", repository, supersedes: flow.Repository.Id);
-        RecordEnvelope verification = flow.VerifyCi(repository: current);
-
-        flow.Run.AssertValid();
-        FlowPosition.StepInstance step = flow.Run.Step(Step);
-        Assert.Equal("done", step.State);
-        Assert.Equal(verification.Id, Assert.Single(step.Outputs, o => o.Name == "check").Carrier.Id);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -163,7 +160,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyCi();
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -173,23 +170,7 @@ public sealed class ReleaseCommitVerificationTests
         flow.VerifyLocal();
 
         flow.Run.AssertValid();
-        AssertOpen(flow);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void PassingVerificationOfTheExactReleaseCommitFromTheDeclaredSourceCompletesTheStep(bool declareCi)
-    {
-        using var flow = new ReleaseCommitVerificationFixture(declareCi);
-        RecordEnvelope verification = declareCi ? flow.VerifyCi() : flow.VerifyLocal();
-
-        flow.Run.AssertValid();
-        FlowPosition.StepInstance step = flow.Run.Step(Step);
-        Assert.Equal("done", step.State);
-        Assert.Equal(flow.Result.Id, Assert.Single(step.Outputs, o => o.Name == "frozen-index").Carrier.Id);
-        FlowPosition.Output check = Assert.Single(step.Outputs, o => o.Name == "check");
-        Assert.Equal(("verification", verification.Id, verification.ComputedHash), (check.Kind, check.Carrier.Id, check.Hash));
+        AssertOpen(flow, testDeclaration: true);
     }
 
     [Fact]
@@ -225,9 +206,13 @@ public sealed class ReleaseCommitVerificationTests
         Assert.Equal("{value.commit}", bound.GetProperty("fields").GetProperty("summary").GetString());
     }
 
-    private static void AssertOpen(ReleaseCommitVerificationFixture flow)
+    private static void AssertOpen(ReleaseCommitVerificationFixture flow, bool testDeclaration = false)
     {
-        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        EstateModel model = flow.Run.Estate.Load();
+        // Exercise the declaration independently of the runtime's receipt store.
+        if (testDeclaration) model.MatchObservationReceipt = record => record.AtTime;
+        FlowPosition.Position position = FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock);
+        FlowPosition.StepInstance step = Assert.Single(position.Steps, step => step.Name == Step);
         Assert.NotEqual("done", step.State);
         Assert.DoesNotContain(step.Outputs, o => o.Kind == "verification");
     }

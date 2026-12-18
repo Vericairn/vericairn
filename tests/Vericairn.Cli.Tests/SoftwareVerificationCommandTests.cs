@@ -2,9 +2,14 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Adapters.Git;
+using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Cli.Tests;
@@ -12,6 +17,86 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class SoftwareVerificationCommandTests
 {
+    [Fact]
+    public void RunningTheDeclaredLocalCheckCompletesTheExactReleaseCommit()
+    {
+        string scratch = CliHarness.TempDirectory("release-check-observation");
+        string checkout = Path.Combine(scratch, "checkout");
+        Directory.CreateDirectory(checkout);
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            ContextJourneyTests.Git(checkout, "init", "-q", "--initial-branch=main");
+            ContextJourneyTests.Git(checkout, "config", "core.autocrlf", "false");
+            ContextJourneyTests.Git(checkout, "remote", "add", "origin", $"https://github.com/{ReleaseFlowFixture.Repository}.git");
+            ContextJourneyTests.Git(checkout, "commit", "-qm", "Release commit fixture", "--allow-empty");
+            string commit = new GitCommandAdapter().Inspect(checkout).Commit;
+            string[] command = ["git", "rev-parse", "HEAD"];
+            using var flow = new ReleaseCommitVerificationFixture(declareCi: false, releaseCommit: commit, localCommand: command);
+            var repository = PolicyFixture.Body(flow.Repository);
+            repository["role"] = "Current source for releases.";
+            RecordEnvelope current = flow.Run.Add("resource", repository, supersedes: flow.Repository.Id);
+            string root = flow.Run.Estate.Root;
+            using var api = EstateService.Open(root);
+            api.KeyStores = [flow.Run.Records.BuilderSigner.Store];
+
+            Assert.NotEqual("done", ReleaseCommit(api, flow.Run.Goal.Id).GetProperty("state").GetString());
+
+            CliHarness.Outcome passed = CliHarness.RunWithApi(api, null, ["--estate", root, "--json", "check", "run",
+                "--by", flow.Run.Estate.BuilderId, "--resource", current.Id, "--in", checkout, "--", .. command]);
+            Assert.True(passed.Code == 0, passed.Out + passed.Err);
+            Assert.Equal("passed", passed.Json.GetProperty("outcome").GetString());
+            Assert.Equal(commit, passed.Json.GetProperty("commit").GetString());
+
+            JsonElement step = ReleaseCommit(api, flow.Run.Goal.Id);
+            Assert.Equal("done", step.GetProperty("state").GetString());
+            JsonElement check = Assert.Single(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+            Assert.Equal(passed.Json.GetProperty("verification").GetProperty("id").GetString(), check.GetProperty("carrier").GetProperty("id").GetString());
+        }
+        finally
+        {
+            WorkspaceCleanup.Delete(scratch);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObservingCIRequiresTheApprovedCheckoutToCompleteTheReleaseCommit(bool dispatch)
+    {
+        string scratch = CliHarness.TempDirectory("release-ci-observation");
+        try
+        {
+            using var home = new CliHarness.IsolatedHome(scratch);
+            var (provider, workflowHash) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch);
+            using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: workflowHash);
+            string root = flow.Run.Estate.Root;
+            using var api = EstateService.Open(root);
+            api.KeyStores = [flow.Run.Records.BuilderSigner.Store];
+            api.Providers = new ProviderRegistry();
+            api.Providers.Register(provider);
+
+            CliHarness.Outcome observed = CliHarness.RunWithApi(api, null, "--estate", root, "--json", "check", "observe",
+                "--by", flow.Run.Estate.BuilderId, "--resource", flow.Repository.Id, "--run", "42",
+                "--workflow", ReleaseCommitVerificationFixture.CiWorkflow);
+            Assert.True(observed.Code == 0, observed.Out + observed.Err);
+            Assert.Equal("success", observed.Json.GetProperty("conclusion").GetString());
+            Assert.Equal(ReleaseCommitVerificationFixture.Commit, observed.Json.GetProperty("commit").GetString());
+            Assert.Equal(dispatch, ReleaseCommit(api, flow.Run.Goal.Id).GetProperty("state").GetString() == "done");
+        }
+        finally
+        {
+            WorkspaceCleanup.Delete(scratch);
+        }
+    }
+
+    private static JsonElement ReleaseCommit(EstateService api, string goal)
+    {
+        NextResponse next = Assert.IsType<NextResponse>(api.GoalNext(goal));
+        return Assert.Single(next.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
+            instance => instance.GetProperty("key").GetString() == "release-commit");
+    }
+
     [Fact]
     public void VerificationCommandsUseTheCurrentRepositoryResourceRevision()
     {

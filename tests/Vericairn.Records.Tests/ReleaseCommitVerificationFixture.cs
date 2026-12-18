@@ -17,15 +17,18 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
     public const string CiWorkflowHash = "sha256:cfad839b34b1ebcab18fc447a3b2a2f65c74325573d7e7e13cb33e6cb84a0582";
     public const string LocalCommand = "dotnet test";
     private const string Destination = "https://github.com/example/example";
-    private static readonly string[] LocalArguments = ["dotnet", "test"];
+    private readonly string[] localArguments;
+    private readonly string releaseCommit;
 
     public static string Commit { get; } = new('a', 40);
 
     public ReleaseCommitVerificationFixture(bool declareCi = true, bool legacy = false, bool nameCommit = true,
-        string? ciWorkflowHash = CiWorkflowHash)
+        string? ciWorkflowHash = CiWorkflowHash, string? releaseCommit = null, string[]? localCommand = null)
     {
+        this.releaseCommit = releaseCommit ?? Commit;
+        localArguments = localCommand ?? ["dotnet", "test"];
         Run = new ReleaseFlowFixture(flow: legacy ? SoftwareFlows.ReleaseFlow : SoftwareFlows.ReleaseFlowWithVerification,
-            productBody: records => Product(records, declareCi, ciWorkflowHash));
+            productBody: records => Product(records, declareCi, ciWorkflowHash, localArguments));
         Repository = Run.Estate.Load().Current("resource").Single();
 
         Run.Accept(Run.First);
@@ -35,7 +38,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
 
         var change = nameCommit ? new JsonObject
         {
-            ["repository"] = Repository.Id, ["base"] = ReleaseFlowFixture.Commit, ["head"] = Commit, ["target"] = "main",
+            ["repository"] = Repository.Id, ["base"] = ReleaseFlowFixture.Commit, ["head"] = this.releaseCommit, ["target"] = "main",
         } : null;
         Result = Run.WorkStep("release-commit", change, ("frozen-index", ReleaseFlowFixture.Hash('3'), "application/json"));
     }
@@ -49,17 +52,17 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
     public RecordEnvelope VerifyCi(string outcome = "passed", string? commit = null, string workflow = CiWorkflow,
         string destination = Destination, RecordEnvelope? repository = null, DateTimeOffset? expires = null,
         Action<JsonObject>? configure = null) =>
-        Verification("github-actions", outcome, commit ?? Commit, workflow, destination, repository ?? Repository, expires, configure);
+        Verification("github-actions", outcome, commit ?? releaseCommit, workflow, destination, repository ?? Repository, expires, configure);
 
     public RecordEnvelope VerifyLocal(Action<JsonObject>? configure = null)
     {
-        string digest = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(LocalArguments)));
-        return Verification("command", "passed", Commit, digest, Destination, Repository, configure: configure);
+        string digest = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(localArguments)));
+        return Verification("command", "passed", releaseCommit, digest, Destination, Repository, configure: configure);
     }
 
     public void Dispose() => Run.Dispose();
 
-    private static JsonObject Product(PolicyFixture records, bool declareCi, string? ciWorkflowHash)
+    private static JsonObject Product(PolicyFixture records, bool declareCi, string? ciWorkflowHash, string[] localArguments)
     {
         RecordEnvelope repository = records.Add("resource", new JsonObject
         {
@@ -69,7 +72,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         var verification = new JsonObject
         {
             ["repository"] = repository.Id,
-            ["local"] = new JsonObject { ["command"] = JsonSerializer.SerializeToNode(LocalArguments) },
+            ["local"] = new JsonObject { ["command"] = JsonSerializer.SerializeToNode(localArguments) },
         };
         if (declareCi)
         {
@@ -99,8 +102,8 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         };
         if (method == "command")
         {
-            body["command"] = LocalCommand;
-            body["commandArguments"] = JsonSerializer.SerializeToNode(LocalArguments);
+            body["command"] = string.Join(' ', localArguments);
+            body["commandArguments"] = JsonSerializer.SerializeToNode(localArguments);
             body["exitCode"] = 0;
             body["evidenceClass"] = "observation";
             body["observer"] = "automation";
@@ -109,6 +112,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         {
             body["evidenceClass"] = "report";
             body["observer"] = "provider";
+            body["environment"]!["runProvider"] = "github-releases";
             body["environment"]!["runId"] = "42";
             body["environment"]!["runWorkflow"] = source;
             body["environment"]!["runHead"] = commit;

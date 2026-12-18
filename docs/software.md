@@ -715,14 +715,31 @@ or, for a local repository with no remote, by its declared root commit.
   the declaration. The local source ID is the SHA-256 of the canonical JSON
   argument array.
 
-The verification's signature authenticates its record author. The gate's
-interpretation of these evidence fields depends on the author's report of where
-they came from.
+The verification's signature authenticates its record author. For the release
+gate, `check observe` or `check run` must also keep a receipt after observing a
+pass and recording the verification. The observing runtime keeps its receipts
+in its private state for the estate clone under the Vericairn home, outside
+the estate repository and run workspaces. The receipt binds the verification
+ID and hash, the exact repository revision, normalized source, full commit,
+outcome and time of observation. It includes the executed argument array for
+a local check or the provider, workflow, run, attempt and checked-out commit
+for CI. The gate checks that the receipt matches the verification and its entry
+in the runtime's local receipt index before applying the declaration. A generic
+record write only records the author's claim.
+
+Use the trusted observing runtime and its provider client. For a local check,
+run the reviewed command and toolchain from the clean release checkout. The
+runtime relies on its local account and filesystem to keep its receipt state
+outside the agent's write access.
 
 The gate can use a verification from the time it was recorded until its
 optional `expires` time. At expiry, the verification stops counting and a
-current passing verification can satisfy the step again. If no current check
-qualifies, `goal next` and `goal next --json` name the commit and declared source.
+current passing verification can satisfy the step again. While the step
+waits, `goal next` and `goal next --json` name the full commit and declared
+source. If an otherwise qualifying verification has no matching local receipt,
+both formats name the verification and commit and say that it can be evaluated
+only on the machine that observed it. The step stays open on a fresh clone or
+another runtime that lacks the receipt.
 
 Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
 [extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned

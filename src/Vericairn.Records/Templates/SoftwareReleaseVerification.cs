@@ -178,7 +178,8 @@ internal static class SoftwareReleaseVerification
                 ["value.source"] = source,
                 ["value.origin"] = origin,
             },
-            $"Waiting for a passing verification of release commit {commit} from {description}.", matches);
+            $"Waiting for a passing verification of release commit {commit} from {description}.", matches,
+            record => $"Verification {record.Id} of release commit {commit} can be evaluated only on the machine that observed it.");
     }
 
     private static bool MatchesLocal(RecordEnvelope record, JsonElement command, string commandLine) =>
@@ -195,6 +196,8 @@ internal static class SoftwareReleaseVerification
         JsonElement body = record.Body;
         JsonElement report = TJson.Object(body, "environment");
         if (TJson.Text(body, "evidenceClass") != "report" || TJson.Text(body, "observer") != "provider"
+            || TJson.Text(report, "runProvider") is not { Length: > 0 } provider
+            || method == "github-actions" && provider != "github-releases"
             || TJson.Text(report, "runWorkflow") != workflow || TJson.Text(report, "runHead") != commit
             || TJson.Text(report, "runStatus") != "completed" || TJson.Text(report, "runConclusion") != "success"
             || TJson.Text(report, "runId") is not { Length: > 0 } runId

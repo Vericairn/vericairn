@@ -117,6 +117,9 @@ public sealed class EstateModel
 
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
+    // Only a local runtime supplies this lookup. A ledger loaded without that runtime has no observation receipts.
+    internal Func<RecordEnvelope, DateTimeOffset?>? MatchObservationReceipt { get; set; }
+
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
         VerifyRecordedCut?.Invoke(record, subject) != false;
 

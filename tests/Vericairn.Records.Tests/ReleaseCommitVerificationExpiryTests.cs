@@ -23,7 +23,7 @@ public sealed class ReleaseCommitVerificationExpiryTests
         flow.Run.AssertValid();
         flow.Run.Estate.SetClock(expires.AddTicks(ticksFromExpiry));
 
-        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        FlowPosition.StepInstance step = EvaluateAtClock(flow);
         if (current)
         {
             Assert.Equal("done", step.State);
@@ -48,12 +48,12 @@ public sealed class ReleaseCommitVerificationExpiryTests
         flow.Run.AssertValid();
 
         flow.Run.Estate.SetClock(renewal.AtTime.AddTicks(-1));
-        FlowPosition.StepInstance before = flow.Run.Step(Step);
+        FlowPosition.StepInstance before = EvaluateAtClock(flow);
         Assert.NotEqual("done", before.State);
         Assert.DoesNotContain(before.Outputs, o => o.Name == "check");
 
         flow.Run.Estate.SetClock(renewal.AtTime);
-        FlowPosition.StepInstance renewed = flow.Run.Step(Step);
+        FlowPosition.StepInstance renewed = EvaluateAtClock(flow);
         Assert.Equal("done", renewed.State);
         Assert.Equal(renewal.Id, Assert.Single(renewed.Outputs, o => o.Name == "check").Carrier.Id);
     }
@@ -68,13 +68,29 @@ public sealed class ReleaseCommitVerificationExpiryTests
         flow.Run.AssertValid();
 
         flow.Run.Estate.SetClock(expires.AddTicks(-1));
-        FlowPosition.StepInstance before = flow.Run.Step(Step);
+        FlowPosition.StepInstance before = EvaluateAtClock(flow);
         Assert.Equal(expiring.Id, Assert.Single(before.Outputs, o => o.Name == "check").Carrier.Id);
 
         flow.Run.Estate.SetClock(expires);
-        FlowPosition.StepInstance after = flow.Run.Step(Step);
+        FlowPosition.StepInstance after = EvaluateAtClock(flow);
         Assert.Equal("done", after.State);
         Assert.Equal(current.Id, Assert.Single(after.Outputs, o => o.Name == "check").Carrier.Id);
+    }
+
+    [Fact]
+    public void TheReceiptMustHaveBeenObservedAtTheEvaluationTime()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        RecordEnvelope verification = flow.VerifyCi();
+        EstateModel model = flow.Run.Estate.Load();
+        DateTimeOffset observedAt = verification.AtTime.AddSeconds(1);
+        model.MatchObservationReceipt = record => record.Id == verification.Id ? observedAt : null;
+
+        Assert.NotEqual("done", Evaluate(verification.AtTime).State);
+        Assert.Equal("done", Evaluate(observedAt).State);
+
+        FlowPosition.StepInstance Evaluate(DateTimeOffset at) =>
+            Assert.Single(FlowPosition.Derive(model, flow.Run.Goal, at).Steps, step => step.Name == Step);
     }
 
     [Fact]
@@ -103,4 +119,14 @@ public sealed class ReleaseCommitVerificationExpiryTests
         Assert.Equal("done", flow.Run.Step(Step).State);
         Assert.Equal("frozen-index", Assert.Single(flow.Run.Step(Step).Outputs).Name);
     }
+
+    private static FlowPosition.StepInstance EvaluateAtClock(ReleaseCommitVerificationFixture flow)
+    {
+        EstateModel model = flow.Run.Estate.Load();
+        // These record-layer tests exercise timing after an opaque receipt match. Runtime tests issue actual receipts.
+        model.MatchObservationReceipt = record => record.AtTime;
+        FlowPosition.Position position = FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock);
+        return Assert.Single(position.Steps, step => step.Name == Step);
+    }
+
 }

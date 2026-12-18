@@ -8,8 +8,11 @@ using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -44,6 +47,7 @@ internal sealed class VerificationOperations(CommandContext context)
                 return context.Fail(exception.Message);
             }
 
+            DateTimeOffset observedAt = DateTimeOffset.UtcNow;
             // The resource can be revised while the command runs.
             if (api.Record(resourceId) is not { Type: "resource", Current: true } resource)
             {
@@ -71,23 +75,29 @@ internal sealed class VerificationOperations(CommandContext context)
 
             string text = summary ?? run.Summary;
             Json.JsonObject body = Checks.VerificationBody("command", observation.Commit, run.Command, Checks.LocalEnvironment(source), role, run.Outcome, text, run.ExitCode, run.DurationMs, run.StartedAt, run.FinishedAt, evidence, limitations);
-            var format = api.Health().RecordFormat;
-            if (format >= 2)
+            HealthResponse health = api.Health();
+            if (health.RecordFormat >= 2)
             {
                 // The command ran here and was seen to finish: an observation by a tool.
                 body["evidenceClass"] = "observation";
                 body["observer"] = "automation";
             }
 
-            if (format >= 3 && source is not null && command.Length <= 64 && command.All(argument => argument.Length > 0))
+            if (health.RecordFormat >= 3 && source is not null && command.Length <= 64 && command.All(argument => argument.Length > 0))
             {
                 body[VerificationType.CommandArguments] = JsonSerializer.SerializeToNode(command);
             }
 
-            WriteOutcome outcome = api.NewRecord(new NewRecordRequest("verification", by, CommandJson.Element(body), $"resource:{resource.Id}:{resource.Hash}"));
+            JsonElement evidenceBody = CommandJson.Element(body);
+            WriteOutcome outcome = api.NewRecord(new NewRecordRequest("verification", by, evidenceBody, $"resource:{resource.Id}:{resource.Hash}"));
             if (!outcome.Ok)
             {
                 return context.ReportOutcome(outcome, json);
+            }
+
+            if (run.Outcome == "passed" && body.ContainsKey(VerificationType.CommandArguments))
+            {
+                Remember(health, outcome.Written!, resource, observedAt, evidenceBody);
             }
 
             if (json)
@@ -146,13 +156,14 @@ internal sealed class VerificationOperations(CommandContext context)
             }
 
             // The provider is the one named, else the one serving the resource's recorded location; the destination likewise.
-            Composition.Register(ProviderRegistry.Current);
+            ProviderRegistry providers = (context.BorrowedApi as EstateService)?.Providers ?? ProviderRegistry.Current;
+            Composition.Register(providers);
             JsonElement location = resource.Envelope.GetProperty("body").TryGetProperty("location", out JsonElement l) && l.ValueKind == JsonValueKind.Object ? l : default;
             IReleaseProvider? provider = null;
             string? destination = repository;
             if (!string.IsNullOrWhiteSpace(providerId))
             {
-                provider = ProviderRegistry.Current.Release(providerId);
+                provider = providers.Release(providerId);
                 if (provider is null)
                 {
                     return context.Fail($"The provider '{providerId}' has no implementation here; nothing selected another.");
@@ -163,7 +174,7 @@ internal sealed class VerificationOperations(CommandContext context)
             {
                 foreach (JsonProperty key in location.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String))
                 {
-                    IReleaseProvider? serving = ProviderRegistry.Current.ReleaseForLocation(key.Name);
+                    IReleaseProvider? serving = providers.ReleaseForLocation(key.Name);
                     if (serving is not null && (provider is null || ReferenceEquals(serving, provider)))
                     {
                         provider ??= serving;
@@ -195,18 +206,35 @@ internal sealed class VerificationOperations(CommandContext context)
                 return context.Fail($"No run {runId} is observable in {destination}.");
             }
 
+            DateTimeOffset observedAt = DateTimeOffset.UtcNow;
             Json.JsonObject observed = Checks.VerificationOfRun(run, workflow);
-            if (api.Health().RecordFormat >= 2)
+            HealthResponse health = api.Health();
+            if (health.RecordFormat >= 2)
             {
                 // A workflow run's conclusion is the host's report of it, not an observation made here.
                 observed["evidenceClass"] = "report";
                 observed["observer"] = "provider";
             }
 
-            WriteOutcome outcome = api.NewRecord(new NewRecordRequest("verification", by, CommandJson.Element(observed), $"resource:{resource.Id}:{resource.Hash}"));
+            if (health.RecordFormat >= 3)
+            {
+                observed["environment"]!["runProvider"] = provider.Provider;
+            }
+
+            JsonElement evidenceBody = CommandJson.Element(observed);
+            WriteOutcome outcome = api.NewRecord(new NewRecordRequest("verification", by, evidenceBody, $"resource:{resource.Id}:{resource.Hash}"));
             if (!outcome.Ok)
             {
                 return context.ReportOutcome(outcome, json);
+            }
+
+            // Only an observed success with an exact checkout can back a release check.
+            if (health.RecordFormat >= 3 && observed["outcome"]?.GetValue<string>() == "passed"
+                && run.Environment?.ContainsKey("repository") == true
+                && run.Environment.ContainsKey("runWorkflow") && run.Environment.ContainsKey("runAttempt")
+                && (provider is not GitHubReleaseProvider || run.Environment.ContainsKey("runWorkflowHash")))
+            {
+                Remember(health, outcome.Written!, resource, observedAt, evidenceBody);
             }
 
             if (json)
@@ -221,5 +249,19 @@ internal sealed class VerificationOperations(CommandContext context)
 
             return Clean;
         });
+    }
+
+    private static void Remember(HealthResponse health, RecordWritten written, RecordResponse resource, DateTimeOffset observedAt, JsonElement body)
+    {
+        var receipts = new ObservationReceipts(health.Root, health.Estate, health.Profile, VericairnHome.Path());
+        try
+        {
+            receipts.Remember(new RecordReference("verification", written.Id, written.Hash),
+                new RecordReference("resource", resource.Id, resource.Hash), observedAt, body);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Verification {written.Id} was recorded, but the observing runtime could not keep its local receipt. The verification cannot complete the release check here. {exception.Message}", exception);
+        }
     }
 }

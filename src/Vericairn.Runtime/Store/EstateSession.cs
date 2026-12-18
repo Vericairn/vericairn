@@ -51,10 +51,14 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
+    private ObservationReceipts? observationReceipts;
+
     private EstateModel AttachLocalVerification(EstateModel model)
     {
         if (VerifyRecordedCut is { } verify) model.VerifyRecordedCut = (record, subject) => verify(model, record, subject);
         if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
+        observationReceipts ??= new ObservationReceipts(Root, Manifest.Estate, Manifest.Profile, home);
+        model.MatchObservationReceipt = observationReceipts.Matches;
         return model;
     }
 
