@@ -129,14 +129,18 @@ internal sealed class OperatorActCommand : Command
                         return refused;
                     }
 
+                    // From 0.9.7 (FIX-220): an act from a saved listing reads the runtime's current listing before it takes anything saved. A
+                    // refused current listing is the answer, with every finding it carries, ahead of any refusal of the saved file or its names.
+                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
+                    if (!live.Ok) return Refused(live.Problem!, true);
+
                     if (listing.Items is null || listing.Items.Any(i => i?.Subject is null || i.Basis is null || i.Basis.Any(b => b is null))
                         || listing.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() != listing.Items.Count || listing.By != actor)
                         return context.Fail("Supply an intact operator act --ready --json listing of --by's items." + Commands(api, asked, bind: true));
 
                     // From 0.9.7 (FIX-202): each name is taken against the listing read, and only when it accepts exactly one item, ready or held.
                     // What a refusal says of held items, and every command it prints, comes from the runtime's own listing, never a saved file.
-                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
-                    IReadOnlyList<OperatorHeldItem> holding = live.Ok ? live.Held ?? [] : [];
+                    IReadOnlyList<OperatorHeldItem> holding = live.Held ?? [];
                     (string Id, string? Key)[] offered = [.. listing.Items.Select(i => (i.Id, i.Key))];
                     var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
                     var unknown = new List<string>();
@@ -154,7 +158,7 @@ internal sealed class OperatorActCommand : Command
                             + string.Join(", ", a.Ids.Select(Describe)) + ". Name the one you mean.")) + " Nothing was written." + Commands(api, asked), []));
                     if (unknown.Count > 0)
                     {
-                        (string Id, string? Key)[] readyIds = [.. (live.Ok ? live.Items : listing.Items).Select(i => (i.Id, i.Key))];
+                        (string Id, string? Key)[] readyIds = [.. live.Items.Select(i => (i.Id, i.Key))];
                         var text = new System.Text.StringBuilder();
                         foreach (string name in unknown)
                         {
@@ -182,7 +186,6 @@ internal sealed class OperatorActCommand : Command
                         .Where(c => every || c.Choice != "wait")];
                     if (saved is not null)
                     {
-                        if (!live.Ok) return Refused(live.Problem!, true);
                         // A saved file supplies pins, not trusted prose: what each signature records must be the current words too.
                         foreach (OperatorActItem item in listing.Items.Where(i => choices.Any(c => c.Item == i.Id)))
                         {

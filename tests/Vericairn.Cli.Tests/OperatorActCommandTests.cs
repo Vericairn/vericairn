@@ -170,6 +170,58 @@ public sealed class OperatorActCommandTests
         Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
     }
 
+    [Theory]
+    [InlineData("unknown", false)]
+    [InlineData("unknown", true)]
+    [InlineData("ambiguous", false)]
+    [InlineData("ambiguous", true)]
+    [InlineData("dismissal", false)]
+    [InlineData("dismissal", true)]
+    [InlineData("repeated", false)]
+    [InlineData("repeated", true)]
+    public void ASavedActWhoseNamesCannotBeTakenStillPrintsTheCurrentListingsFindings(string form, bool json)
+    {
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        var milestone = f.Add("MS-1", kind: "milestone");
+        f.Estate.Add("work-status", f.Estate.OperatorId, """{"status":"submitted","note":"Ready for acceptance."}""", milestone.Order.Reference);
+        f.Estate.Add("review", f.Estate.BuilderId, JsonSerializer.Serialize(new { independence = "independent-agent", outcome = "pass",
+            summary = "Inspected the exact milestone.", findings = Array.Empty<string>() }), milestone.Order.Reference);
+        string listing = Save(f), op = f.Estate.OperatorId;
+        // A stored record that cannot be read after the listing was saved: the current listing is refused with its finding.
+        string directory = Directory.CreateDirectory(Path.Combine(f.Estate.Root, "records", "operator-request", f.Estate.Operator.At[..7])).FullName;
+        string invalid = Path.Combine(directory, Records.Identity.Ulid.NewUlid().Value + ".json");
+        File.WriteAllText(invalid, "{");
+        CliHarness.Outcome current = Run(f, "--ready", "--by", op, "--json");
+        Assert.Equal(CommandContext.HasErrors, current.Code);
+        FindingDto[] expected = current.Json.GetProperty("problem").GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!;
+        Assert.Contains(expected, finding => finding.Location.EndsWith(Path.GetFileName(invalid), StringComparison.Ordinal));
+        // Each names something the saved listing cannot take: no item, two items, a dismissal of no request, or one item twice.
+        string[] names = form switch
+        {
+            "unknown" => ["--select", "STEP-9"],
+            "ambiguous" => ["--select", "MS-1"],
+            "dismissal" => ["--dismiss", "close:STEP-1=Not this."],
+            _ => ["--select", "STEP-1", "--select", "close:STEP-1"],
+        };
+
+        CliHarness.Outcome refused = Run(f, ["--ready", "--by", op, "--from", listing, .. names, .. (json ? (string[])["--json"] : [])]);
+
+        Assert.Equal(CommandContext.HasErrors, refused.Code);
+        if (json)
+        {
+            Assert.Empty(refused.Json.GetProperty("written").EnumerateArray());
+            Assert.Equal(expected, refused.Json.GetProperty("problem").GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!);
+        }
+        else
+        {
+            foreach (FindingDto finding in expected)
+                Assert.Contains($"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}", refused.Out, StringComparison.Ordinal);
+        }
+        Assert.Empty(f.Estate.Load().OfType("acceptance"));
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+    }
+
     [Fact]
     public void ARefusedReadyListingPrintsEveryFinding()
     {
