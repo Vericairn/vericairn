@@ -3876,28 +3876,43 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             FindingList relevant = Invalid(proposed, records, permitCheckedChangeForks);
             AttemptWaits(proposed, records, relevant);
             ConcurrentPathsStart(proposed, records, relevant);
+            // From 0.9.7 (FIX-220): each item's instruction, cut and inventory diagnostic joins the findings already gathered for the batch,
+            // the generic incomplete one included. The first specific refusal keeps its own code and message, and carries every finding.
+            Problem? named = null;
             foreach (AuthoredRecord record in records)
             {
                 if (InstructionClosureProblem(proposed, record.Envelope) is not string problem) continue;
-                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionRequest(record, problem);
-                if (!relevant.HasErrors) relevant.Error("operator-request.instructions", record.RelativePath, problem);
+                relevant.Error("operator-request.instructions", record.RelativePath, problem);
+                if (problem != InstructionReviewUpgrade.IncompleteMessage) named ??= RefuseInstructionRequest(record, problem);
             }
 
             if (!relevant.HasErrors)
             {
                 foreach (AuthoredRecord record in records)
                 {
-                    if (CutBasisProblem(proposed, record.Envelope) is { } invalidCutBasis) return invalidCutBasis;
+                    if (CutBasisProblem(proposed, record.Envelope) is { } invalidCutBasis)
+                    {
+                        foreach (FindingDto finding in invalidCutBasis.Findings) relevant.Error(finding.Code, finding.Location, finding.Message);
+                        named ??= invalidCutBasis;
+                        continue;
+                    }
+
                     if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
                         && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
                         && !InstructionInventoryMatches(proposed, record.Envelope))
-                        return RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(record.Envelope)} Use the exact inventory from the registered clones, then retry the request.");
+                    {
+                        Problem mismatch = RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(record.Envelope)} Use the exact inventory from the registered clones, then retry the request.");
+                        relevant.Error("operator-request.instructions", record.RelativePath, mismatch.Message);
+                        named ??= mismatch;
+                    }
+
                     if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,
                             "A baseline names the exact head captured at repository registration or release adoption. Supply a base to review any other range.");
                 }
             }
+            if (named is not null) return named with { Findings = ToFindings(relevant, named.Code).Findings };
             return relevant.HasErrors
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
                 : JudgePolicySources(records, proposed);
