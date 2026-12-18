@@ -52,22 +52,22 @@ public sealed partial class EstateService
         return cuts.Length == 0 ? null : cuts;
     }
 
-    private Problem? CutBasisProblem(EstateModel model, RecordEnvelope proposed)
+    private Problem? CutBasisProblem(EstateModel model, RecordEnvelope proposed, bool checkInstructions = true)
     {
         if (proposed.Format < 3) return null;
-        if ((proposed.Type == "operator-request-close" || proposed.Type == "observation" && EstateModel.BodyString(proposed, "kind") == "operator-request")
+        if (Vericairn.Records.Estate.OperatorRequests.IsClosure(proposed)
             && proposed.Subject is { Type: "operator-request" } requestPin
             && model.ById.GetValueOrDefault(requestPin.Id) is { } request && request.Reference == requestPin
             && EstateModel.BodyString(proposed, CutRendering.Field) is null && !RecordedCutCounts(model, proposed, request))
         {
-            if (InstructionClosureProblem(model, proposed) is string instructions)
+            if (checkInstructions && InstructionClosureProblem(model, proposed) is string instructions)
                 return new("rejected", instructions, [new("error", "operator-request.instructions", proposed.ExpectedPath, instructions)]);
             const string reason = "Closing this exposure request requires the exact rendering and verified presence from its signing device.";
             return new("presence-required", reason, [new("error", "operator-request.cut-required", proposed.ExpectedPath, reason)]);
         }
 
         if (proposed.Type == "acceptance" && proposed.Subject is { } subject
-            && model.ById.GetValueOrDefault(subject.Id) is { } target
+            && model.ById.GetValueOrDefault(subject.Id) is { } target && target.Reference == subject
             && proposed.Body.TryGetProperty("basis", out JsonElement basis) && basis.ValueKind == JsonValueKind.Array)
         {
             if (AcceptanceType.BasisOutcomeFinding(model, proposed, proposed.ExpectedPath) is { } outcome)

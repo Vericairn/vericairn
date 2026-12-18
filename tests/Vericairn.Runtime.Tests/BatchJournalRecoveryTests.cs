@@ -59,6 +59,43 @@ public class BatchJournalRecoveryTests
         Assert.Equal(count, estate.Load().Records.Count);
     }
 
+    [Fact]
+    public void ASecondGeneratedBatchReadFailureKeepsTheFirstJournalFinding()
+    {
+        using var estate = new TestEstate();
+        using EstateService service = EstateService.Open(estate.Root);
+        UnrecoverableGeneratedBatch(service.Session, estate.OperatorId);
+        UnrecoverableGeneratedBatch(service.Session, estate.OperatorId);
+        IReadOnlyList<BatchJournal> journals = BatchJournal.All(service.Session).Journals;
+        Assert.Equal(2, journals.Count);
+        string first = journals[0].Id, second = journals[1].Id;
+        FindingDto expected = Assert.Single(service.Check().Findings, finding => finding.Location == "batch-journal:" + first
+            && finding.Code == "batch.outputs-incomplete");
+        AuthoredRecord[] proposed =
+        [
+            Author("""{"kind":"human","name":"First reviewer","roles":["contributor"]}"""),
+            Author("""{"kind":"human","name":"Second reviewer","roles":["contributor"]}"""),
+        ];
+        int count = estate.Load().Records.Count;
+        int loads = 0;
+        service.Session.Loaded = _ =>
+        {
+            // One load for the write boundary and then one for each generated journal.
+            if (++loads == 3) throw new IOException("The estate could not be read during the second recovery check.");
+        };
+
+        Problem problem = BatchValidationTests.Refusal(service, proposed);
+
+        Assert.Equal(3, loads);
+        Assert.Equal("reconcile-required", problem.Code);
+        Assert.Contains(expected, problem.Findings);
+        Assert.Contains(problem.Findings, finding => finding.Code == "validation.interrupted" && finding.Severity == "error"
+            && finding.Location == "batch-journal:" + second && finding.Message.Contains("generated batches", StringComparison.Ordinal));
+        Assert.Equal(count, estate.Load().Records.Count);
+
+        AuthoredRecord Author(string body) => RecordAuthor.Create(new RecordDraft("principal", estate.OperatorId, RunEstate.Json(body)));
+    }
+
     // From 0.9.7 (FIX-220): a generated batch that cannot recover, because a record it lists was never stored.
     public static string UnrecoverableGeneratedBatch(EstateSession session, string by)
     {

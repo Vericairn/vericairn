@@ -142,38 +142,54 @@ public sealed partial class EstateService
         draft.Type == "work-order" && (PolicyInputs.Get(draft.Body, "placement").ValueKind != JsonValueKind.Undefined || PolicyInputs.Get(draft.Body, "releasePlan").ValueKind != JsonValueKind.Undefined);
 
     // Called from the common authoring boundary, so generic record authoring receives the same evaluation.
-    private Problem? JudgePolicySources(IReadOnlyList<AuthoredRecord> records, EstateModel proposed)
+    private Problem? JudgePolicySources(IReadOnlyList<AuthoredRecord> records, EstateModel proposed, Action<string, string, Action>? validate = null)
     {
         if (!records.Any(r => r.Envelope.Type is "estate-policy" or "policy-exception" or "writing-exception" or "review" || r.Envelope.Type == "result" && HasDuties(r.Envelope.Body) ||
             r.Envelope.Type == "work-order" && PolicyInputs.Get(r.Envelope.Body, "placement").ValueKind != JsonValueKind.Undefined)) return null;
         PolicyKindRegistry registry = PolicySources.Registry();
-        PolicyBasis basis = PolicySnapshot(proposed, registry);
-        PolicyEvaluation evaluation = PolicyEvaluator.Evaluate(basis, registry);
-        _ = WritingEvaluation.Evaluate(basis);
-        List<FindingDto> errors = evaluation.Diagnostics.Where(f => f.Severity == Severity.Error && f.Code == "policy.parameters" &&
-            records.Any(r => f.Location.StartsWith(r.RelativePath + "#", StringComparison.Ordinal))).Select(PolicyDiagnostic).ToList();
+        var errors = new List<FindingDto>();
+        Check("checking policy sources", EstateLayout.RecordsDirectory, () =>
+        {
+            PolicyBasis basis = PolicySnapshot(proposed, registry);
+            PolicyEvaluation evaluation = PolicyEvaluator.Evaluate(basis, registry);
+            errors.AddRange(evaluation.Diagnostics.Where(f => f.Severity == Severity.Error && f.Code == "policy.parameters" &&
+                records.Any(r => f.Location.StartsWith(r.RelativePath + "#", StringComparison.Ordinal))).Select(PolicyDiagnostic));
+            _ = WritingEvaluation.Evaluate(basis);
+        });
         foreach (RecordEnvelope exception in records.Select(r => r.Envelope).Where(r => r.Type == "policy-exception" && EstateModel.BodyString(r, "state") == "granted"))
         foreach (JsonElement target in PolicyInputs.Items(PolicyInputs.Get(exception.Body, "targets")))
         {
-            JsonElement selected = PolicyInputs.Get(target, "submission");
-            PolicySubmission? submission = null;
-            if (selected.ValueKind == JsonValueKind.Object)
+            Check("checking policy exception evidence", exception.ExpectedPath, () =>
             {
-                RecordEnvelope release = PolicyInputs.Exact(proposed, PolicyInputs.Get(selected, "release"));
-                submission = new(release.Reference, PolicyInputs.Text(selected, "product")!, PolicyInputs.Text(selected, "version")!, EstateModel.BodyString(release, "commit")!);
-            }
-            PolicyBasis targetBasis = PolicySnapshot(proposed, registry, exception.At, submission, preview: true);
-            PolicyEvaluation targetEvaluation = PolicyEvaluator.Evaluate(targetBasis, registry);
-            if (!targetEvaluation.Findings.Any(f => f.Policy.Id == exception.Subject!.Id && f.Rule == EstateModel.BodyString(exception, "rule") &&
-                f.Verdict == "unmet" && PolicyExceptions.TargetMatches(targetBasis, target, f)))
-                errors.Add(new("error", "policy.exception-target", exception.ExpectedPath, "The target is not a current unmet finding in the server's exact source snapshot; repair unavailable inputs or prepare a fresh target."));
+                JsonElement selected = PolicyInputs.Get(target, "submission");
+                PolicySubmission? submission = null;
+                if (selected.ValueKind == JsonValueKind.Object)
+                {
+                    RecordEnvelope release = PolicyInputs.Exact(proposed, PolicyInputs.Get(selected, "release"));
+                    submission = new(release.Reference, PolicyInputs.Text(selected, "product")!, PolicyInputs.Text(selected, "version")!, EstateModel.BodyString(release, "commit")!);
+                }
+                PolicyBasis targetBasis = PolicySnapshot(proposed, registry, exception.At, submission, preview: true);
+                PolicyEvaluation targetEvaluation = PolicyEvaluator.Evaluate(targetBasis, registry);
+                if (!targetEvaluation.Findings.Any(f => f.Policy.Id == exception.Subject?.Id && f.Rule == EstateModel.BodyString(exception, "rule") &&
+                    f.Verdict == "unmet" && PolicyExceptions.TargetMatches(targetBasis, target, f)))
+                    errors.Add(new("error", "policy.exception-target", exception.ExpectedPath, "The target is not a current unmet finding in the server's exact source snapshot; repair unavailable inputs or prepare a fresh target."));
+            });
         }
         foreach (RecordEnvelope order in records.Select(r => r.Envelope).Where(r => r.Type == "work-order" && PolicyInputs.Text(PolicyInputs.Get(r.Body, "placement"), "kind") == "release"))
         {
-            var placement = PolicyWork.ReleasePlacement(proposed, order, order.AtTime);
-            if (placement.Verdict != "satisfied") errors.Add(new("error", "policy.placement", order.ExpectedPath, placement.Reason));
+            Check("checking release placement", order.ExpectedPath, () =>
+            {
+                var placement = PolicyWork.ReleasePlacement(proposed, order, order.AtTime);
+                if (placement.Verdict != "satisfied") errors.Add(new("error", "policy.placement", order.ExpectedPath, placement.Reason));
+            });
         }
         return errors.Count == 0 ? null : new("rejected", "The server rejected the proposed policy change after re-evaluating its sources.", errors);
+
+        void Check(string stage, string location, Action check)
+        {
+            if (validate is null) check();
+            else validate(stage, location, check);
+        }
     }
 
     /// <inheritdoc />
