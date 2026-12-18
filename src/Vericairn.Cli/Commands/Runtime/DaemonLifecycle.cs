@@ -255,9 +255,10 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
             startup.CancelAfter(TimeSpan.FromSeconds(30));
-            return WaitForLaunch(launch, address, kind, launchAddress,
-                () => DaemonHost.Discover(root), AcceptsLocalConnection,
-                (endpoint, token) => ServingRuntime.Probe(endpoint, token).Health,
+            DaemonLaunchProcess verified = launch;
+            return WaitForLaunch(verified, address, kind, launchAddress,
+                () => DaemonHost.Discover(root), (endpoint, token) => AcceptsLaunchConnection(endpoint, verified, token),
+                (endpoint, token) => ReadLaunchHealth(endpoint, verified, token),
                 () => process.HasExited ? ExitedBeforeServing(process, log, logStart) : null, out ready, startup.Token);
         }
         finally
@@ -341,6 +342,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                 Task.Delay(200, startup).GetAwaiter().GetResult();
             }
         }
+        catch (Exception exception) when (LocalPeerException.Find(exception) is { } refusal)
+        {
+            // Another process answered the launch's private address: nothing it said is reported as this launch's readiness.
+            return $"Daemon {launch.Receipt.ProcessId}'s start was refused at the {stage} stage: {refusal.Message}.";
+        }
         catch (Exception exception) when (!context.CancellationToken.IsCancellationRequested && startup.IsCancellationRequested
             && exception is OperationCanceledException or IOException or SocketException or TimeoutException or HttpRequestException)
         {
@@ -349,7 +355,11 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
         }
     }
 
-    private static bool AcceptsLocalConnection(DaemonEndpoint endpoint, CancellationToken startup)
+    /// <summary>
+    /// Whether the launch's private address accepts a connection. A connection whose operating-system peer is not the launched
+    /// process throws <see cref="LocalPeerException"/>: it is refused, not retried.
+    /// </summary>
+    internal static bool AcceptsLaunchConnection(DaemonEndpoint endpoint, DaemonLaunchProcess launch, CancellationToken startup)
     {
         try
         {
@@ -357,19 +367,26 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
             {
                 using var pipe = new NamedPipeClientStream(".", endpoint.Address, PipeDirection.InOut, PipeOptions.Asynchronous);
                 pipe.ConnectAsync(200, startup).GetAwaiter().GetResult();
+                launch.RequirePeer(pipe);
             }
             else
             {
                 using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 socket.ConnectAsync(new UnixDomainSocketEndPoint(endpoint.Address), startup).AsTask().GetAwaiter().GetResult();
+                launch.RequirePeer(socket);
             }
             return true;
         }
-        catch (Exception exception) when (!startup.IsCancellationRequested && exception is IOException or SocketException or TimeoutException)
+        catch (Exception exception) when (!startup.IsCancellationRequested && exception is not LocalPeerException
+            && exception is IOException or SocketException or TimeoutException)
         {
             return false;
         }
     }
+
+    /// <summary>The launched daemon's health, read only over streams whose operating-system peer is the launched process.</summary>
+    internal static HealthResponse? ReadLaunchHealth(DaemonEndpoint endpoint, DaemonLaunchProcess launch, CancellationToken startup) =>
+        ServingRuntime.Probe(endpoint, startup, launch: launch).Health;
 
     private static string ExitedBeforeServing(Process process, string log, long logStart) =>
         $"The daemon exited with code {process.ExitCode} before serving{LogSince(log, logStart)}. Its log is {log}.";

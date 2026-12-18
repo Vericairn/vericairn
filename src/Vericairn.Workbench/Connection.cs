@@ -57,20 +57,35 @@ public sealed class DaemonConnection : IEstateConnection
     internal const string LaunchReceiptRefusal = "The local launch receipt is missing, unreadable, or does not identify the requested daemon";
 
     private VericairnClient? client;
+    // The launched process a launch-address client verifies every stream against, held for as long as that client.
+    private DaemonLaunchProcess? clientLaunch;
     private readonly Func<string, DaemonEndpoint?> discover;
-    private readonly Func<DaemonEndpoint, VericairnClient> connect;
+    private readonly Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect;
 
     /// <summary>A connection for an estate root.</summary>
-    public DaemonConnection(string root) : this(root, DaemonDiscovery.Discover, endpoint => new VericairnClient(endpoint))
+    public DaemonConnection(string root) : this(root, DaemonDiscovery.Discover, Connect)
     {
     }
 
     internal DaemonConnection(string root, Func<string, DaemonEndpoint?> discover, Func<DaemonEndpoint, VericairnClient> connect)
+        : this(root, discover, (endpoint, _) => connect(endpoint))
+    {
+    }
+
+    internal DaemonConnection(string root, Func<string, DaemonEndpoint?> discover,
+        Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect)
     {
         Root = root;
         this.discover = discover;
         this.connect = connect;
     }
+
+    /// <summary>
+    /// The production transport. A launch's private address is reached only through streams whose operating-system peer is the
+    /// launched process (Unix socket peer credentials on macOS and Linux, the named pipe's server process on Windows).
+    /// </summary>
+    internal static VericairnClient Connect(DaemonEndpoint endpoint, DaemonLaunchProcess? launch) =>
+        launch is null ? new VericairnClient(endpoint) : VericairnClient.ForLaunch(endpoint, launch);
 
     /// <inheritdoc />
     public string Root { get; }
@@ -97,9 +112,10 @@ public sealed class DaemonConnection : IEstateConnection
     private async Task<(LaunchReconnect, StatusResponse?)> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
     {
         Dispose();
+        DaemonLaunchProcess? process = null;
         try
         {
-            using DaemonLaunchProcess? process = launch is { } expected ? OpenLaunch(expected) : null;
+            process = launch is { } expected ? OpenLaunch(expected) : null;
             if (launch.HasValue && process is null) return RefuseLaunchReceipt();
 
             DaemonEndpoint? endpoint = discover(Root);
@@ -127,7 +143,8 @@ public sealed class DaemonConnection : IEstateConnection
             }
 
             Where = $"waiting for health at the {endpoint.Kind} endpoint for process {endpoint.ProcessId}";
-            VericairnClient? probe = connect(address);
+            // Each stream to the launch address is refused unless its operating-system peer is the launched process.
+            VericairnClient? probe = connect(address, process);
             try
             {
                 HealthResponse? health = await probe.HealthAsync(cancellationToken).ConfigureAwait(false);
@@ -175,15 +192,26 @@ public sealed class DaemonConnection : IEstateConnection
 
                 client = probe;
                 probe = null;
+                clientLaunch = process;
+                process = null;
                 return (LaunchReconnect.Connected, status);
             }
             finally { probe?.Dispose(); }
+        }
+        catch (Exception exception) when (LocalPeerException.Find(exception) is { } refusal)
+        {
+            Where = refusal.Message;
+            return (LaunchReconnect.Mismatch, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException
             or ClientTimeoutException or JsonException or System.ComponentModel.Win32Exception)
         {
             Where = exception.Message;
             return (LaunchReconnect.Unavailable, null);
+        }
+        finally
+        {
+            process?.Dispose();
         }
     }
 
@@ -216,6 +244,8 @@ public sealed class DaemonConnection : IEstateConnection
     {
         client?.Dispose();
         client = null;
+        clientLaunch?.Dispose();
+        clientLaunch = null;
     }
 }
 

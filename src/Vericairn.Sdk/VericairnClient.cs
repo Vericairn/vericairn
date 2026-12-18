@@ -12,6 +12,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
 
 namespace Vericairn.Sdk;
 
@@ -34,7 +35,22 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     }
 
     /// <summary>Connects over the published local socket, optionally signing explicit Workbench handoff requests with the named device.</summary>
-    public VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer)
+    public VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer) : this(endpoint, signer, launch: null)
+    {
+    }
+
+    /// <summary>
+    /// Connects to a launched daemon's private local address. Every stream this client opens is refused unless the operating system
+    /// names the launched process as its peer while the held reference still identifies that process; a refusal carries a
+    /// <see cref="LocalPeerException"/>. The packable surface is unchanged: this is an internal hook for the runtime's own launchers.
+    /// </summary>
+    internal static VericairnClient ForLaunch(DaemonEndpoint endpoint, DaemonLaunchProcess launch, Func<string, TimeSpan?>? operationTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return new VericairnClient(endpoint, signer: null, launch) { OperationTimeout = operationTimeout };
+    }
+
+    private VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer, DaemonLaunchProcess? launch)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (signer is not null && endpoint.Kind is not ("unix" or "pipe"))
@@ -52,6 +68,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                     try
                     {
                         await pipe.ConnectAsync(5000, cancellationToken).ConfigureAwait(false);
+                        launch?.RequirePeer(pipe);
                         return pipe;
                     }
                     catch
@@ -65,7 +82,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                 try
                 {
                     await socket.ConnectAsync(new UnixDomainSocketEndPoint(endpoint.Address), cancellationToken).ConfigureAwait(false);
-                    return new NetworkStream(socket, ownsSocket: true);
+                    if (launch is null) return new NetworkStream(socket, ownsSocket: true);
+                    launch.RequirePeer(socket);
+                    return launch.WatchPeer(socket, new NetworkStream(socket, ownsSocket: true));
                 }
                 catch
                 {

@@ -154,10 +154,11 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         int discoveries = 0;
         DaemonLaunchProcess? daemon = null;
         DaemonEndpoint? connectedEndpoint = null;
-        using var connection = new DaemonConnection(root, Discover, endpoint =>
+        // The production transport, so every stream to the launch address is checked against the real daemon process.
+        using var connection = new DaemonConnection(root, Discover, (endpoint, launch) =>
         {
             connectedEndpoint = endpoint;
-            return new VericairnClient(endpoint);
+            return DaemonConnection.Connect(endpoint, launch);
         });
         var shell = new ShellViewModel(_ => connection, runtime, new Preferences(Seed.Temp("wb-prefs-real-runtime")));
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -240,7 +241,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         }
     }
 
-    private static CliRuntimeManager CreateRuntimeManager()
+    internal static CliRuntimeManager CreateRuntimeManager()
     {
         string cli = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "vericairn.exe" : "vericairn");
         Assert.True(File.Exists(cli), "Missing prerequisite: the built vericairn CLI beside the Workbench tests.");
@@ -251,7 +252,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         });
     }
 
-    private static void ConfigureCliEnvironment(ProcessStartInfo start)
+    internal static void ConfigureCliEnvironment(ProcessStartInfo start)
     {
         string[] names =
         [

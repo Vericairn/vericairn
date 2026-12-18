@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Diagnostics;
+using System.Text.Json;
+using Vericairn.Daemon;
+using Vericairn.Protocol;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Tests;
+
+namespace Vericairn.Cli.Tests;
+
+/// <summary>
+/// The launcher's readiness probes reach the launch's private address only through streams whose operating-system peer is the
+/// launched process: Unix socket peer credentials on macOS and Linux, the named pipe's server process on Windows.
+/// </summary>
+public class LaunchProbeTests
+{
+    [Fact]
+    public async Task TheLaunchProbesRefuseAnotherProcessAtThePrivateAddress()
+    {
+        CliHarness.RequireDaemonTransport(tls: false);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var estate = new TestEstate();
+        using Process child = StartIdleChild();
+        try
+        {
+            Guid instanceId = Guid.NewGuid();
+            string kind = OperatingSystem.IsWindows() ? "pipe" : "unix";
+            string address = DaemonLaunchReceipt.LaunchAddress(kind, DaemonHost.DefaultEndpoint(estate.Root), instanceId)!;
+            using DaemonLaunchProcess launch = DaemonLaunchProcess.Capture(child, instanceId, kind == "unix" ? address : null);
+            byte[] health = JsonSerializer.SerializeToUtf8Bytes(new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root,
+                "repository-synced", estate.RecordFormat, DateTimeOffset.UtcNow.ToString("O"), child.Id), ProtocolJson.Options);
+            Func<string, byte[]?> answer = path => path == "/v1/health" ? health : null;
+            using LocalResponder impostor = kind == "pipe" ? LocalResponder.OnPipe(address, answer) : LocalResponder.AtSocket(address, answer);
+            try
+            {
+                var launched = new DaemonEndpoint(kind, address, child.Id, "2026-12-18T00:00:00Z", estate.Root, ApiVersion.Current);
+                string refusal = $"Process {Environment.ProcessId}, not launched daemon {child.Id}, answered the launch's private address";
+
+                LocalPeerException accepting = Assert.Throws<LocalPeerException>(
+                    () => DaemonLifecycle.AcceptsLaunchConnection(launched, launch, cancellationToken));
+                Assert.Equal(refusal, accepting.Message);
+                Exception? reading = Record.Exception(() => DaemonLifecycle.ReadLaunchHealth(launched, launch, cancellationToken));
+                Assert.Equal(refusal, LocalPeerException.Find(reading)?.Message);
+
+                // The launcher's wait reports the refusal at once; it neither retries the address nor times out.
+                using var output = new StringWriter();
+                using var error = new StringWriter();
+                var lifecycle = new DaemonLifecycle(new CommandContext(output, error, cancellationToken));
+                var publication = launched with { Address = "ordinary" };
+                string? failure = lifecycle.WaitForLaunch(launch, "ordinary", kind, address, () => publication,
+                    (endpoint, token) => DaemonLifecycle.AcceptsLaunchConnection(endpoint, launch, token),
+                    (endpoint, token) => DaemonLifecycle.ReadLaunchHealth(endpoint, launch, token),
+                    () => null, out var ready, cancellationToken);
+
+                Assert.Null(ready);
+                string stage = kind == "pipe" ? "pipe accepting" : "socket accepting";
+                Assert.Equal($"Daemon {child.Id}'s start was refused at the {stage} stage: {refusal}.", failure);
+                Assert.True(await impostor.SettledAsync(3, TestTiming.HangTimeout, cancellationToken), "The impostor did not see each stream.");
+                Assert.Empty(impostor.Requests);
+            }
+            finally
+            {
+                if (kind == "unix") File.Delete(address);
+            }
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill();
+            child.WaitForExit(5000);
+        }
+    }
+
+    private static Process StartIdleChild()
+    {
+        var start = new ProcessStartInfo("git") { UseShellExecute = false, RedirectStandardInput = true };
+        start.ArgumentList.Add("hash-object");
+        start.ArgumentList.Add("--stdin");
+        start.Environment.Clear();
+        foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "HOME", "USERPROFILE" })
+        {
+            if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
+        }
+        start.Environment["VERICAIRN_TEST_MARKER"] = "runtime-start-peer";
+        return Process.Start(start)!;
+    }
+}
