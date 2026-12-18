@@ -17,7 +17,6 @@ public class GoalNextPlacedWorkBoundsTests
     [InlineData("paused", "paused", "Change the work state")]
     [InlineData("submitted", "submitted", "Change the work state")]
     [InlineData("retired", "retired", "Move the placement")]
-    [InlineData("accepted", "accepted", "Move the placement")]
     [InlineData("accepted (earlier revision)", "accepted (earlier revision)", "Accept the current revision")]
     [InlineData(null, "planned", "Move the placement")]
     public void AnExceededMaximumShowsTheCountedOrderAndHowItCanStopCounting(
@@ -25,15 +24,12 @@ public class GoalNextPlacedWorkBoundsTests
     {
         using var run = new ReleaseFlowFixture();
         RecordEnvelope order = run.Second;
-        if (state is "accepted" or "accepted (earlier revision)")
+        if (state == "accepted (earlier revision)")
         {
             run.Accept(order);
-            if (state == "accepted (earlier revision)")
-            {
-                JsonObject revised = PolicyFixture.Body(order);
-                revised["intent"] = "Review the revised ending.";
-                order = run.Add("work-order", revised, supersedes: order.Id);
-            }
+            JsonObject revised = PolicyFixture.Body(order);
+            revised["intent"] = "Review the revised ending.";
+            order = run.Add("work-order", revised, supersedes: order.Id);
         }
         else if (state is not null and not "planned")
         {
@@ -49,7 +45,7 @@ public class GoalNextPlacedWorkBoundsTests
 
         switch (state)
         {
-            case null or "accepted" or "retired":
+            case null or "retired":
                 JsonObject moved = PolicyFixture.Body(order);
                 moved["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "editorial" };
                 run.Add("work-order", moved, supersedes: order.Id);
@@ -63,6 +59,34 @@ public class GoalNextPlacedWorkBoundsTests
         }
 
         run.AssertValid();
+        JsonElement cleared = ReadStep(run, goal);
+        Assert.Empty(cleared.GetProperty("waitingWork").EnumerateArray());
+        Assert.Equal("done", cleared.GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData(null)]
+    public void ACurrentAcceptanceCountsTowardAnExceededMaximumWithoutAWaitingRow(string? state)
+    {
+        using var run = new ReleaseFlowFixture();
+        run.Accept(run.Second);
+        RecordEnvelope goal = EditorialGoal(run, state, max: 0);
+        run.AssertValid();
+
+        JsonElement next = ReadGoalNext(run, goal);
+        JsonElement verdict = Assert.Single(EditorialStep(next.GetProperty("flow")).GetProperty("done").EnumerateArray());
+        Assert.Equal("not-met", verdict.GetProperty("verdict").GetString());
+        Assert.Contains($"1 current record matches ({run.Second.Id})", verdict.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        JsonElement initial = EditorialStep(next);
+        Assert.NotEqual("done", initial.GetProperty("status").GetString());
+        Assert.Empty(initial.GetProperty("waitingWork").EnumerateArray());
+
+        JsonObject moved = PolicyFixture.Body(run.Second);
+        moved["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "editorial" };
+        run.Add("work-order", moved, supersedes: run.Second.Id);
+        run.AssertValid();
+
         JsonElement cleared = ReadStep(run, goal);
         Assert.Empty(cleared.GetProperty("waitingWork").EnumerateArray());
         Assert.Equal("done", cleared.GetProperty("status").GetString());
@@ -98,8 +122,37 @@ public class GoalNextPlacedWorkBoundsTests
         Assert.Equal("done", cleared.GetProperty("status").GetString());
     }
 
+    [Theory]
+    [InlineData("active", "Change the work state to active")]
+    [InlineData("accepted", "Accept the current revision")]
+    public void AnUnmetMinimumShowsTheRetiredOrderThatCanEnterTheCountedState(string state, string clearAction)
+    {
+        using var run = new ReleaseFlowFixture();
+        AddStatus(run, run.Second, "retired");
+        RecordEnvelope goal = EditorialGoal(run, state, min: 1);
+        run.AssertValid();
+
+        JsonElement initial = ReadStep(run, goal);
+        Assert.NotEqual("done", initial.GetProperty("status").GetString());
+        AssertWaiting(initial, "retired", clearAction);
+
+        if (state == "accepted")
+        {
+            run.Accept(run.Second);
+        }
+        else
+        {
+            AddStatus(run, run.Second, state);
+        }
+
+        run.AssertValid();
+        JsonElement cleared = ReadStep(run, goal);
+        Assert.Empty(cleared.GetProperty("waitingWork").EnumerateArray());
+        Assert.Equal("done", cleared.GetProperty("status").GetString());
+    }
+
     [Fact]
-    public void AMinimumOfEarlierAcceptancesShowsTheAcceptedOrderThatCanBeRevised()
+    public void AMinimumOfEarlierAcceptancesOmitsTheCurrentlyAcceptedOrder()
     {
         using var run = new ReleaseFlowFixture();
         run.Accept(run.Second);
@@ -108,7 +161,7 @@ public class GoalNextPlacedWorkBoundsTests
 
         JsonElement initial = ReadStep(run, goal);
         Assert.NotEqual("done", initial.GetProperty("status").GetString());
-        AssertWaiting(initial, "accepted", "Revise the work order's content after acceptance");
+        Assert.Empty(initial.GetProperty("waitingWork").EnumerateArray());
 
         JsonObject revised = PolicyFixture.Body(run.Second);
         revised["intent"] = "Review the revised ending.";
@@ -174,12 +227,16 @@ public class GoalNextPlacedWorkBoundsTests
         return goal;
     }
 
-    private static JsonElement ReadStep(ReleaseFlowFixture run, RecordEnvelope goal)
+    private static JsonElement ReadStep(ReleaseFlowFixture run, RecordEnvelope goal) => EditorialStep(ReadGoalNext(run, goal));
+
+    private static JsonElement ReadGoalNext(ReleaseFlowFixture run, RecordEnvelope goal)
     {
         using EstateService service = EstateService.OpenReadOnly(run.Estate.Root);
-        return Assert.Single(service.GoalNext(goal.Id)!.Json.GetProperty("steps").EnumerateArray(),
-            step => step.GetProperty("key").GetString() == "editorial-clearance");
+        return service.GoalNext(goal.Id)!.Json;
     }
+
+    private static JsonElement EditorialStep(JsonElement next) =>
+        Assert.Single(next.GetProperty("steps").EnumerateArray(), step => step.GetProperty("key").GetString() == "editorial-clearance");
 
     private static void AssertWaiting(JsonElement step, string expectedState, string clearAction)
     {

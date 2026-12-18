@@ -119,7 +119,6 @@ public static class GoalPredicates
         Accept,
         ChangeState,
         MovePlacement,
-        ReviseAccepted,
     }
 
     internal sealed record PlacedWorkBlocker(RecordEnvelope Order, string State, PlacedWorkChange Change, string? TargetState = null)
@@ -128,7 +127,6 @@ public static class GoalPredicates
         {
             PlacedWorkChange.Accept => "Accept the current revision",
             PlacedWorkChange.MovePlacement => "Move the placement out of this carrier",
-            PlacedWorkChange.ReviseAccepted => "Revise the work order's content after acceptance",
             PlacedWorkChange.ChangeState when TargetState is not null => $"Change the work state to {TargetState}",
             PlacedWorkChange.ChangeState when State == "submitted" => "Change the work state from submitted, for example by accepting the current revision",
             _ => $"Change the work state from {State}",
@@ -230,31 +228,31 @@ public static class GoalPredicates
         {
             if (max is long limit && matches.Count > limit)
             {
-                // Every match contributes to the excess, including accepted and retired orders if the predicate counts them.
-                // An unqualified maximum counts regardless of state, so its matches must leave the carrier to lower the count.
+                // All matches still count. A currently accepted match never becomes a waiting row.
+                // Changing state cannot clear an unqualified maximum. Its matching orders must leave the carrier.
                 StateReader workStates = states ?? new StateReader(model, type);
                 PlacedWorkChange change = state switch
                 {
-                    null or "retired" or "accepted" => PlacedWorkChange.MovePlacement,
+                    null or "retired" => PlacedWorkChange.MovePlacement,
                     "accepted (earlier revision)" => PlacedWorkChange.Accept,
                     _ => PlacedWorkChange.ChangeState,
                 };
-                waiting.AddRange(matches.Select(order => new PlacedWorkBlocker(order, workStates.WorkOrderState(order), change)));
+                waiting.AddRange(matches.Select(order => (Order: order, State: workStates.WorkOrderState(order)))
+                    .Where(work => work.State != "accepted")
+                    .Select(work => new PlacedWorkBlocker(work.Order, work.State, change)));
             }
             else if (state is not null && states is not null && known < min)
             {
-                // A shortfall names an existing candidate only when its derived state can change to the one the predicate needs.
-                // Shortfalls without such a candidate have no rows, including an unqualified minimum that needs more placements.
+                // Use the same candidates and derived states as the verdict. A status change or acceptance of the current
+                // revision can add a match. An earlier acceptance cannot be entered by either of those acts.
                 foreach (RecordEnvelope order in candidates)
                 {
                     string derived = states.WorkOrderState(order);
                     PlacedWorkChange? change = (state, derived) switch
                     {
-                        _ when derived == state => null,
-                        ("accepted", not "retired") => PlacedWorkChange.Accept,
-                        ("accepted (earlier revision)", "accepted") => PlacedWorkChange.ReviseAccepted,
-                        (not ("accepted" or "accepted (earlier revision)"), not ("accepted" or "accepted (earlier revision)" or "retired")) =>
-                            PlacedWorkChange.ChangeState,
+                        _ when derived == "accepted" || derived == state => null,
+                        ("accepted", _) => PlacedWorkChange.Accept,
+                        (not "accepted (earlier revision)", not "accepted (earlier revision)") => PlacedWorkChange.ChangeState,
                         _ => null,
                     };
                     if (change is PlacedWorkChange needed)

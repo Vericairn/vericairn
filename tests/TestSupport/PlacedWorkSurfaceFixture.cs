@@ -13,7 +13,7 @@ internal sealed class PlacedWorkSurfaceFixture : IDisposable
 {
     private const string Version = "1.0.0";
 
-    public PlacedWorkSurfaceFixture(bool reviews = false)
+    public PlacedWorkSurfaceFixture(bool reviews = false, JsonObject? timing = null)
     {
         JsonNode Predicate(string state, int? maximum)
         {
@@ -27,8 +27,13 @@ internal sealed class PlacedWorkSurfaceFixture : IDisposable
 
         JsonObject flow = FlowFixture.Timed(null);
         JsonArray? outputs = reviews ? new JsonArray(Reviewable("mix", "independent"), Reviewable("art", "person")) : null;
-        flow["steps"] = new JsonArray(FlowFixture.Step("placed-work", reviews ? "work" : "operation", "writer",
-            outputs: outputs, done: new JsonArray(Predicate("accepted", null), Predicate("planned", 0))));
+        JsonObject step = FlowFixture.Step("placed-work", reviews ? "work" : "operation", "writer", optional: timing is null ? null : "on",
+            outputs: outputs, done: new JsonArray(Predicate("accepted", null), Predicate("planned", 0)));
+        if (timing is not null)
+        {
+            step["when"] = timing;
+        }
+        flow["steps"] = new JsonArray(step);
         Run = new FlowFixture(flow);
         RecordEnvelope product = Run.Add("product", JsonNode.Parse("""
             {"name":"Example Music","slug":"music","summary":"A recording.","editions":[{"name":"Album","slug":"album","summary":"The album."}],"surfaces":[{"name":"Audio","slug":"audio","summary":"Recorded audio."}]}

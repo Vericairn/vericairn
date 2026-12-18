@@ -447,6 +447,12 @@ public static partial class FlowPosition
         // From 0.9.4 (PROC-19) a decision that ended the run turns off every step not done, whatever their order.
         List<StepInstance> derivedSteps = deriving.Ended();
         IReadOnlyList<StepInstance> steps = closing is null ? derivedSteps : Unsettle(derivedSteps, closing);
+        // An ended run keeps its derived step history, while only a live run can wait on placed work.
+        if (steps.Any(step => step.WaitingWork.Count > 0) && !GoalRules.IsLiveRunStatus(GoalRules.Status(model, current)))
+        {
+            steps = steps.Select(step => step.WaitingWork.Count == 0 ? step : step with { WaitingWork = [] }).ToList();
+        }
+
         var position = new Position(current, flow, null, configuration, work, steps) { RunAttention = closing is null ? deriving.RunAttention() : [], At = at, Closing = closing };
         if (includeTransitionInputs) position = position with { TransitionInputs = deriving.TransitionInputs(steps) };
         position = position with { Stops = FlowStops.Of(model, position, at) };
@@ -1503,13 +1509,14 @@ public static partial class FlowPosition
                     ? addressee : null;
             }
 
-            // A placement or content revision names no next actor in the work-order routing rules.
-            if (work.Change is GoalPredicates.PlacedWorkChange.MovePlacement or GoalPredicates.PlacedWorkChange.ReviseAccepted)
+            // A placement move names no next actor in the work-order routing rules.
+            if (work.Change == GoalPredicates.PlacedWorkChange.MovePlacement)
             {
                 return null;
             }
 
-            if (work.State is "submitted" or "accepted (earlier revision)")
+            if (work.State is "submitted" or "accepted (earlier revision)" ||
+                work.State == "retired" && work.Change == GoalPredicates.PlacedWorkChange.Accept)
             {
                 string? root = Routing.RootOperator(model);
                 return HoldsReservedAct(model, root) ? root : null;

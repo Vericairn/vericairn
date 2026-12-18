@@ -550,7 +550,10 @@ public static class OpenApiDocument
         }
         else if (path is "/v1/status" or "/v1/progress" or "/v1/asks" or "/v1/goals/{id}")
         {
-            responses["200"] = new JsonObject { ["description"] = "What the runtime observed. From 0.9.2 the response adds eventsCursor, the event journal's position as of this read sealed for the reader, when the runtime keeps a journal: GET /v1/events from it leaves no gap." };
+            var observed = new JsonObject { ["description"] = "What the runtime observed. From 0.9.2 the response adds eventsCursor, the event journal's position as of this read sealed for the reader, when the runtime keeps a journal: GET /v1/events from it leaves no gap." };
+            if (path == "/v1/status")
+                observed["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = StatusResponseSchema() } };
+            responses["200"] = observed;
         }
         else if (path is "/v1/attention" or "/v1/attention/acknowledge")
         {
@@ -1594,7 +1597,7 @@ public static class OpenApiDocument
         ("POST", "/v1/communication") => "Replace or reset one scoped communication profile with its expected prior hash. Only its owner or an explicit delegate may change it; stale edits return conflict.",
         ("POST", "/v1/communication/delegations") => "A person grants or revokes permission to change one scope of their communication setting, with the expected prior hash.",
         ("GET", "/v1/health") => "The daemon's identity and what it serves.",
-        ("GET", "/v1/status") => "Current status as human text and canonical JSON. Its compact attention references are derived from records alone. Run exposure intervals and stops also use this runtime's local evidence. From 0.9.7, json.runs[].waitingSteps lists steps with outstanding placed work by name and title, with the same waitingWork rows as goal next.",
+        ("GET", "/v1/status") => "Current status as human text and canonical JSON. Its compact attention references are derived from records alone. Run exposure intervals and stops also use this runtime's local evidence. From 0.9.7, liveWaitingWork gives current rows at the runtime read time used by goal next. Canonical json.runs[].waitingSteps gives the record-time snapshot, labeled with waitingStepsBasis and the run’s asOf.",
         ("POST", "/v1/status/observations") => "Record a person's explicit observation of estate status, with runtime-supplied timestamp and hashes of the record set, pin and status. Agents cannot author it; ordinary reads remain read-only.",
         ("POST", "/v1/resume") => "Compare a retained hand-over with current records, including every addition and supersession, missing or changed originals, the full estate pin and observed state. The world may have moved; grants no authority and restarts nothing.",
         ("GET", "/v1/handoff/desktop") => "DesktopHandoffsResponse: desktop handoffs prepared for this person, with observations of opening and current revision.",
@@ -2013,7 +2016,7 @@ public static class OpenApiDocument
     {
         JsonObject step = Object(("waitingWork", "array"));
         step["properties"]!["waitingWork"]!["items"] = SchemaReference("WaitingWorkOrder");
-        step["properties"]!["waitingWork"]!["description"] = "Placed orders that contribute to an unmet done predicate, ordered by work order key. The list appears once per step instance, even with several review routes. An unmet predicate can have an empty list, for example when it requires one placement and the carrier has none. Older runtimes and steps outside a flow may omit this field.";
+        step["properties"]!["waitingWork"]!["description"] = "Current waiting placed work, ordered by work order key and shown once per step instance in a live run. Current acceptances count toward the verdict and stay out of the list. Retired orders can appear when they exceed a maximum or can enter the state needed by a minimum. An unmet predicate can have an empty list. Older runtimes and steps outside a flow may omit this field.";
 
         JsonObject next = Object(("format", "string"), ("steps", "array"));
         next["properties"]!["format"]!["enum"] = new JsonArray("vericairn.next/1");
@@ -2023,15 +2026,45 @@ public static class OpenApiDocument
         return response;
     }
 
+    private static JsonObject StatusResponseSchema()
+    {
+        JsonObject historical = Object(("asOf", "string"), ("waitingStepsBasis", "string"), ("waitingSteps", "array"));
+        historical["properties"]!["asOf"]!["description"] = "The time of the newest record used to derive this run's canonical snapshot.";
+        historical["properties"]!["waitingStepsBasis"]!["enum"] = new JsonArray("record-time");
+        historical["properties"]!["waitingSteps"]!["items"] = WaitingStepSchema(live: false);
+        historical["properties"]!["waitingSteps"]!["description"] = "Waiting steps as of the run's record-time snapshot. The rows and actors can differ from a later live read.";
+
+        JsonObject canonical = Object(("runs", "array"));
+        canonical["properties"]!["runs"]!["items"] = historical;
+        JsonObject live = Required(Object(("asOf", "string"), ("steps", "array")), "asOf", "steps");
+        live["description"] = "Optional live waiting work alongside canonical JSON. An empty steps array means there are no current rows.";
+        live["properties"]!["asOf"]!["description"] = "The runtime clock at this read, the same basis as goal next.";
+        live["properties"]!["steps"]!["items"] = WaitingStepSchema(live: true);
+
+        JsonObject response = Required(Object(("text", "string"), ("json", "object"), ("hasErrors", "boolean"),
+            ("eventsCursor", "string"), ("requestedProgress", "array"), ("exposureRefusals", "array")), "text", "json", "hasErrors");
+        response["properties"]!["json"] = canonical;
+        response["properties"]!["liveWaitingWork"] = live;
+        return response;
+    }
+
+    private static JsonObject WaitingStepSchema(bool live)
+    {
+        JsonObject step = Object(("name", "string"), ("title", "string"), ("waitingWork", "array"));
+        step["properties"]!["waitingWork"]!["items"] = SchemaReference("WaitingWorkOrder");
+        if (live) step["properties"]!["goalTitle"] = new JsonObject { ["type"] = "string" };
+        return step;
+    }
+
     private static JsonObject WaitingWorkOrderSchema()
     {
         JsonObject work = Required(Object(("key", "string"), ("title", "string"), ("state", "string"),
             ("waitsOn", "string"), ("waitsOnName", "string"), ("action", "string")), "key", "title", "state");
         work["properties"]!["state"]!["description"] = "The order's state as evaluated by the predicate, including accepted (earlier revision) when acceptance is for an earlier revision.";
         work["properties"]!["waitsOn"]!["nullable"] = true;
-        work["properties"]!["waitsOn"]!["description"] = "Principal id of the authorized next actor, when the records establish one.";
+        work["properties"]!["waitsOn"]!["description"] = "Principal id of the next actor authorized on the projection’s time basis, when one is known.";
         work["properties"]!["waitsOnName"]!["nullable"] = true;
-        work["properties"]!["waitsOnName"]!["description"] = "Display name of the authorized next actor, when the records establish one.";
+        work["properties"]!["waitsOnName"]!["description"] = "Display name of the next actor authorized on the projection’s time basis, when one is known.";
         work["properties"]!["action"]!["description"] = "A change that can clear this order's contribution to the unmet predicate. Older runtimes may omit this field.";
         return work;
     }

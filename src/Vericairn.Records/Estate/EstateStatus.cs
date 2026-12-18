@@ -190,7 +190,9 @@ public static class EstateStatus
     public static string Render(EstateModel model, FindingList checks) => Render(model, checks, DateTimeOffset.UtcNow);
 
     /// <summary>Human-readable status, a run's position and the delivery of its operator requests derived at a time, as a live read does.</summary>
-    public static string Render(EstateModel model, FindingList checks, DateTimeOffset at)
+    public static string Render(EstateModel model, FindingList checks, DateTimeOffset at) => Render(model, checks, at, null);
+
+    internal static string Render(EstateModel model, FindingList checks, DateTimeOffset at, IReadOnlyList<FlowPosition.Position>? runs)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(checks);
@@ -303,7 +305,7 @@ public static class EstateStatus
         if (queue.Open.Count > 0 || queue.Withdrawn.Count > 0 || queue.Optional.Count > 0) text.Append(OperatorRequests.RenderText(model, null, at));
 
         // A run's position and its stops (design/flow.md § 8), as a live read shows them.
-        text.Append(FlowStops.RunsText(model, FlowStops.Runs(model, at)));
+        text.Append(FlowStops.RunsText(model, runs ?? FlowStops.Runs(model, at)));
         // From 0.9.4 (GOAL-07; design/standing-agents.md § 11), each standing agent's state, next occurrence, deferrals and period spend.
         IReadOnlyList<StandingAgents.Agent> standing = Standing(model, at);
         if (standing.Count > 0)

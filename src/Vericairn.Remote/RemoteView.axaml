@@ -798,7 +798,9 @@
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasWaitingSteps}" Text="Placed work that run steps wait on" />
-              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding WaitingSteps}" IsVisible="{Binding HasWaitingSteps}" AutomationProperties.Name="Placed work that run steps wait on">
+              <TextBlock Classes="muted" IsVisible="{Binding HasWaitingSteps}" Text="{Binding WaitingStepsAsOf}" TextWrapping="Wrap" />
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding WaitingSteps}" IsVisible="{Binding HasWaitingSteps}"
+                                AutomationProperties.Name="Placed work that run steps wait on" AutomationProperties.HelpText="{Binding WaitingStepsAsOf}">
                 <vm:RemoteListBox.Styles>
                   <Style Selector="ListBoxItem" x:DataType="p:WaitingStepRow">
                     <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />

@@ -341,12 +341,16 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
 
-    /// <summary>Run steps with waiting placed work from the last canonical status observation.</summary>
+    /// <summary>Run steps with placed work from the last runtime observation.</summary>
     public IReadOnlyList<WaitingStepRow> WaitingSteps { get => waitingSteps; private set { if (Set(ref waitingSteps, value)) Raise(nameof(HasWaitingSteps)); } }
     private IReadOnlyList<WaitingStepRow> waitingSteps = [];
 
     /// <summary>True while the last observation reports steps with waiting placed work.</summary>
     public bool HasWaitingSteps => WaitingSteps.Count > 0;
+
+    /// <summary>The time and basis of the waiting-work rows shown.</summary>
+    public string WaitingStepsAsOf { get => waitingStepsAsOf; private set => Set(ref waitingStepsAsOf, value); }
+    private string waitingStepsAsOf = string.Empty;
 
     private IReadOnlyList<string> readingRuns = [];
 
@@ -662,7 +666,18 @@ public sealed partial class RemoteViewModel : Observable
         SelectedAssignment = Assignments.FirstOrDefault(a => a.Id == assignmentId);
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
-        WaitingSteps = view?.WaitingSteps ?? [];
+        if (view?.LiveWaitingWork is { } live)
+        {
+            WaitingSteps = live.Steps;
+            WaitingStepsAsOf = live.AsOf is string readAt ? $"Last runtime read at {readAt}." : "Last runtime read.";
+        }
+        else
+        {
+            WaitingSteps = view?.WaitingSteps ?? [];
+            string? recordedAt = view?.Runs.FirstOrDefault(run => run.WaitingSteps.Count > 0)?.AsOf;
+            WaitingStepsAsOf = recordedAt is null ? "Historical rows from the estate's newest record."
+                : $"Historical as of {recordedAt}, the estate's newest record.";
+        }
         ExposureStops = view?.ExposureStops ?? [];
         ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];

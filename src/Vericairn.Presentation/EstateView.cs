@@ -53,7 +53,7 @@ public sealed record FlowRunRow(string Goal, string Title, string Status, string
     public string Heading => $"{Title}: {StateLanguage.Label("goal", Status)}; {Flow}, {Done.ToString(System.Globalization.CultureInfo.InvariantCulture)} of {Steps.ToString(System.Globalization.CultureInfo.InvariantCulture)} steps done; next: {(Next.Count == 0 ? "none" : string.Join(", ", Next))}{(AsOf is null ? string.Empty : $"; as of {AsOf}, the newest record")}";
 }
 
-/// <summary>A run step and its waiting work, as shown from canonical status.</summary>
+/// <summary>A run step and its waiting work, as reported by the runtime.</summary>
 public sealed record WaitingStepRow(string GoalTitle, string Name, string Title, IReadOnlyList<WaitingWorkRow> WaitingWork)
 {
     /// <summary>The goal and the step that waits.</summary>
@@ -268,6 +268,9 @@ public sealed class EstateView
     /// <summary>The steps with waiting placed work across all runs in canonical status.</summary>
     public IReadOnlyList<WaitingStepRow> WaitingSteps => Runs.SelectMany(r => r.WaitingSteps).ToList();
 
+    /// <summary>The runtime's live waiting steps and their read time, when that runtime supplies a live projection.</summary>
+    public (string? AsOf, IReadOnlyList<WaitingStepRow> Steps)? LiveWaitingWork { get; private set; }
+
     /// <summary>
     /// When the stops were derived, in words: canonical status gives them as of the estate's newest record and leaves a reserved step's
     /// command to a live read; empty without runs.
@@ -283,7 +286,12 @@ public sealed class EstateView
     public static EstateView From(StatusResponse status, string asOf)
     {
         ArgumentNullException.ThrowIfNull(status);
-        return From(status.Json, asOf);
+        EstateView view = From(status.Json, asOf);
+        if (status.LiveWaitingWork is { ValueKind: JsonValueKind.Object } live)
+        {
+            view.LiveWaitingWork = (Str(live, "asOf"), Rows(live, "steps", step => WaitingStep(step, Str(step, "goalTitle") ?? "?")));
+        }
+        return view;
     }
 
     /// <summary>Builds the view from the canonical status document.</summary>
@@ -335,7 +343,7 @@ public sealed class EstateView
             {
                 Due = DueRow.From(e.TryGetProperty("due", out JsonElement due) ? due : default),
                 Decisions = DecisionRow.From(e.TryGetProperty("decisions", out JsonElement decisions) ? decisions : default),
-                WaitingSteps = Rows(e, "waitingSteps", step => new WaitingStepRow(goalTitle, Str(step, "name") ?? "?", Str(step, "title") ?? "?", WaitingWorkRow.From(step))),
+                WaitingSteps = Rows(e, "waitingSteps", step => WaitingStep(step, goalTitle)),
             };
         });
         view.ExposureStops = ExposureStopView.From(document);
@@ -408,6 +416,9 @@ public sealed class EstateView
 
         return items;
     }
+
+    private static WaitingStepRow WaitingStep(JsonElement step, string goalTitle) =>
+        new(goalTitle, Str(step, "name") ?? "?", Str(step, "title") ?? "?", WaitingWorkRow.From(step));
 
     private static List<T> Rows<T>(JsonElement document, string name, Func<JsonElement, T> map) =>
         document.TryGetProperty(name, out JsonElement array) && array.ValueKind == JsonValueKind.Array ? array.EnumerateArray().Select(map).ToList() : [];
