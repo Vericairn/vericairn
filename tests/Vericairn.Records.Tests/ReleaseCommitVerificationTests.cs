@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -111,6 +112,19 @@ public sealed class ReleaseCommitVerificationTests
         var original = new TemplatePin(SoftwareFlows.Release, "1.0.0", "sha256:cbfa443ffc197d9112f4249d0ac20adceb76a2da2746f3d2b1c9a410d10e8390");
 
         Assert.Equal(original.Hash, TemplateCatalog.Resolve(estate.Load(), original).Hash);
+    }
+
+    [Fact]
+    public void AnOrdinaryPredicateStillComparesLiteralTextThatResemblesAProviderValue()
+    {
+        JsonObject template = JsonNode.Parse(StarterFlows.Definitions.Single().Content.GetRawText())!.AsObject();
+        JsonNode predicate = JsonNode.Parse("""{"type":"result","fields":{"summary":"{value.commit}"}}""")!;
+        template["steps"]![0]!["done"] = new JsonArray(predicate);
+
+        Assert.Empty(TemplateDefinition.Validate(JsonSerializer.SerializeToElement(template)));
+        JsonElement bound = FlowRuns.Bind(JsonSerializer.SerializeToElement(predicate),
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["value.commit"] = ReleaseCommitVerificationFixture.Commit });
+        Assert.Equal("{value.commit}", bound.GetProperty("fields").GetProperty("summary").GetString());
     }
 
     private static void AssertOpen(ReleaseCommitVerificationFixture flow)

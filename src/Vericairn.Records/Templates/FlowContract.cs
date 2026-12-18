@@ -1000,7 +1000,8 @@ public static partial class FlowContract
                 {
                     fields.Error("body.type", field.Name, "A predicate compares a body field with a string value.");
                 }
-                else if (Binding().IsMatch(field.Value.GetString()!) && !Binds(field.Value.GetString()!, subject, extension, instance, record: false, inputs, values: values))
+                else if (PredicateBinding(field.Value.GetString()!, values is not null).Success
+                    && !Binds(field.Value.GetString()!, subject, extension, instance, record: false, inputs, values: values))
                 {
                     fields.Error("flow.binding", field.Name, "A binding names a record or text field of the subject, {instance} in an each step, {goal}, {work}, {input.<its input>.id} or a value from an installed binding provider.");
                 }
@@ -1033,7 +1034,7 @@ public static partial class FlowContract
     private static bool Binds(string value, IReadOnlyDictionary<string, string> subject, bool extension, bool instance, bool record,
         IReadOnlySet<string>? inputs = null, bool request = false, IReadOnlySet<string>? values = null)
     {
-        Match match = Binding().Match(value);
+        Match match = PredicateBinding(value, values is not null);
         if (!match.Success)
         {
             return false;
@@ -1148,8 +1149,18 @@ public static partial class FlowContract
     }
 
     /// <summary>The binding a predicate value names: {subject.&lt;field&gt;}, {instance}, {goal}, {work}, {input.&lt;name&gt;.id}, {request} or {previous}.</summary>
-    [GeneratedRegex(@"^\{(?<name>subject\.[a-z0-9]+(?:-[a-z0-9]+)*|value\.[a-z0-9]+(?:-[a-z0-9]+)*|instance|goal|work|request|previous|input\.[a-z0-9]+(?:-[a-z0-9]+)*\.id)\}\z")]
+    [GeneratedRegex(@"^\{(?<name>subject\.[a-z0-9]+(?:-[a-z0-9]+)*|instance|goal|work|request|previous|input\.[a-z0-9]+(?:-[a-z0-9]+)*\.id)\}\z")]
     internal static partial Regex Binding();
+
+    [GeneratedRegex(@"^\{(?<name>value\.[a-z0-9]+(?:-[a-z0-9]+)*)\}\z")]
+    private static partial Regex ValueBinding();
+
+    // An earlier contract can compare literal text that looks like a provider value.
+    internal static Match PredicateBinding(string text, bool suppliedValues)
+    {
+        Match match = Binding().Match(text);
+        return match.Success || !suppliedValues ? match : ValueBinding().Match(text);
+    }
 
     /// <summary>A check or objection a step's action runs: lower-case words joined by dots, hyphens or a slash, such as release.client-build.</summary>
     [GeneratedRegex(@"^[a-z0-9]+([.\-/][a-z0-9]+)*$")]
