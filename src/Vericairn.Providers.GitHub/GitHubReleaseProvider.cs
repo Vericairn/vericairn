@@ -12,7 +12,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub provider for releases, over the GitHub CLI on the PATH, logged in by the user; Vericairn never sees or stores the token.</summary>
-public sealed class GitHubReleaseProvider : IReleaseProvider
+public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 

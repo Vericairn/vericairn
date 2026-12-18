@@ -603,13 +603,48 @@ Declare the release repository and its check in the format-3 product record's
 the declaration. Set `repository` to the original ID of the repository resource. Set `ci.workflow` to the
 GitHub Actions workflow's numeric ID as a string and `ci.method` to `github-actions`.
 `gh api repos/owner/name/actions/workflows/ci.yml --jq .id` shows that ID for `ci.yml`.
+Set `ci.event` to `workflow_dispatch` and `ci.workflowHash` to the hash of the
+reviewed workflow manifest. Review the dispatch path before pinning it. It must run
+the qualifying checks on a checkout of the dispatch commit in that repository and
+require them to pass for the run to succeed. Review any same-repository reusable
+workflows it calls at the same commit, along with actions, inputs and scripts that
+can change the checkout or skip checks. Review workflow changes before updating the
+pin.
+
+The manifest maps the entry workflow and each same-commit reusable workflow's
+repository-relative path to the SHA-256 of its bytes. Hash that map as canonical
+JSON. For example, calculate the pin for a reviewed `ci.yml` that calls
+`package.yml` by passing their paths and the reviewed commit to this command.
+
+```sh
+python3 - "$reviewed_commit" .github/workflows/ci.yml .github/workflows/package.yml <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+
+commit, *paths = sys.argv[1:]
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+manifest = {path: sha256(subprocess.check_output(["git", "show", f"{commit}:{path}"]))
+            for path in paths}
+print(sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()))
+PY
+```
+
 For a product without declared CI, set `local.command` to the program and its arguments
 as an array. If both are present, the flow requires the declared CI.
 
 ```json
 {
   "repository": "<original repository resource ID>",
-  "ci": { "method": "github-actions", "workflow": "12345" },
+  "ci": {
+    "method": "github-actions",
+    "workflow": "12345",
+    "event": "workflow_dispatch",
+    "workflowHash": "sha256:cfad839b34b1ebcab18fc447a3b2a2f65c74325573d7e7e13cb33e6cb84a0582"
+  },
   "local": { "command": ["dotnet", "test"] }
 }
 ```
@@ -666,13 +701,23 @@ or, for a local repository with no remote, by its declared root commit.
 
 - CI evidence is a provider report of a completed, successful run. The reported
   workflow, run ID, commit, status, conclusion and URL are recorded in
-  `environment`. The evidence cites that run's URL. For GitHub Actions, the
-  gate checks that the URL names the declared repository and the reported run.
+  `environment`. The evidence cites that run's URL. For GitHub Actions,
+  `check observe` reads the dispatch run and its attempt from GitHub, checks the
+  repository and commit, and hashes the workflow definitions from that commit.
+  The gate compares the resulting workflow hash and the event with the
+  declaration, and checks that the URL names the declared repository and run.
+  Pull request runs can build a synthetic merge whose commit differs from the
+  reported branch head. Use a dispatch of the reviewed workflow at the full
+  release commit for this gate.
 - Local evidence is an automated observation with exit code 0 and
   `body.commandArguments` containing the executed program and each argument in
   order. The gate checks that array and the displayed `body.command` against
   the declaration. The local source ID is the SHA-256 of the canonical JSON
   argument array.
+
+The verification's signature authenticates its record author. The gate's
+interpretation of these evidence fields depends on the author's report of where
+they came from.
 
 The gate can use a verification from the time it was recorded until its
 optional `expires` time. At expiry, the verification stops counting and a

@@ -889,7 +889,9 @@ names the same commit in `body.commit` and comes from the source declared by
 the product for that repository. The predicate's installed
 `vericairn.software/release-verification` binding provider reads the result and
 the declaration, supplies the `{value.*}` strings the predicate compares, and
-checks the observed command arguments or the provider's report of the CI run.
+checks the recorded command arguments or the provider report fields. For a
+GitHub Actions report it matches the event and the reviewed workflow hash for
+the dispatch that checks out the release commit.
 An expired verification stops satisfying the predicate and cannot supply the
 `check` output. Use
 [the release check procedure](software.md#verifying-the-release-commit-in-101)

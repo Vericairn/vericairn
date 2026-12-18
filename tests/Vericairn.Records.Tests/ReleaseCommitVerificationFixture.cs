@@ -14,16 +14,18 @@ namespace Vericairn.Records.Tests;
 public sealed class ReleaseCommitVerificationFixture : IDisposable
 {
     public const string CiWorkflow = "12345";
+    public const string CiWorkflowHash = "sha256:cfad839b34b1ebcab18fc447a3b2a2f65c74325573d7e7e13cb33e6cb84a0582";
     public const string LocalCommand = "dotnet test";
     private const string Destination = "https://github.com/example/example";
     private static readonly string[] LocalArguments = ["dotnet", "test"];
 
     public static string Commit { get; } = new('a', 40);
 
-    public ReleaseCommitVerificationFixture(bool declareCi = true, bool legacy = false, bool nameCommit = true)
+    public ReleaseCommitVerificationFixture(bool declareCi = true, bool legacy = false, bool nameCommit = true,
+        string? ciWorkflowHash = CiWorkflowHash)
     {
         Run = new ReleaseFlowFixture(flow: legacy ? SoftwareFlows.ReleaseFlow : SoftwareFlows.ReleaseFlowWithVerification,
-            productBody: records => Product(records, declareCi));
+            productBody: records => Product(records, declareCi, ciWorkflowHash));
         Repository = Run.Estate.Load().Current("resource").Single();
 
         Run.Accept(Run.First);
@@ -57,7 +59,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
 
     public void Dispose() => Run.Dispose();
 
-    private static JsonObject Product(PolicyFixture records, bool declareCi)
+    private static JsonObject Product(PolicyFixture records, bool declareCi, string? ciWorkflowHash)
     {
         RecordEnvelope repository = records.Add("resource", new JsonObject
         {
@@ -71,7 +73,14 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         };
         if (declareCi)
         {
-            verification["ci"] = new JsonObject { ["method"] = "github-actions", ["workflow"] = CiWorkflow };
+            var ci = new JsonObject { ["method"] = "github-actions", ["workflow"] = CiWorkflow };
+            if (ciWorkflowHash is not null)
+            {
+                ci["event"] = SoftwareReleaseVerification.GitHubReleaseEvent;
+                ci["workflowHash"] = ciWorkflowHash;
+            }
+
+            verification["ci"] = ci;
         }
 
         JsonObject product = ReleaseLineFixture.ProductBody();
@@ -105,6 +114,9 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
             body["environment"]!["runHead"] = commit;
             body["environment"]!["runUrl"] = $"{destination}/actions/runs/42";
             body["environment"]!["runStatus"] = outcome == "unknown" ? "in_progress" : "completed";
+            body["environment"]!["runEvent"] = SoftwareReleaseVerification.GitHubReleaseEvent;
+            body["environment"]!["runAttempt"] = "1";
+            body["environment"]!["runWorkflowHash"] = CiWorkflowHash;
             if (outcome != "unknown")
             {
                 body["environment"]!["runConclusion"] = outcome == "passed" ? "success" : "failure";

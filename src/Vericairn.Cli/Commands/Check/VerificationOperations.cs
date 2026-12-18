@@ -6,6 +6,7 @@ using System.Text.Json;
 using Json = System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
@@ -180,7 +181,9 @@ internal sealed class VerificationOperations(CommandContext context)
             RunObservation? run;
             try
             {
-                run = provider.ObserveRun(destination, runId);
+                run = provider is GitHubReleaseProvider github
+                    ? github.ObserveVerificationRun(destination, runId)
+                    : provider.ObserveRun(destination, runId);
             }
             catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
             {

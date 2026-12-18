@@ -54,7 +54,7 @@ public static class SoftwareFlows
         JsonObject content = JsonNode.Parse(original.Content.GetRawText())!.AsObject();
         content["version"] = ReleaseVerificationVersion;
         JsonObject step = content["steps"]!.AsArray().OfType<JsonObject>().Single(s => (string?)s["key"] == "release-commit");
-        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Record a current passing verification of that commit with the provider's report of the declared CI run, or the observed program and arguments of the declared local check when there is no CI.";
+        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Record a current passing verification of that commit from the declared CI, including the reviewed exact-checkout workflow and event for GitHub Actions, or record the observed program and arguments of the declared local check when there is no CI.";
         step["done"] = JsonNode.Parse("""
             [
               {

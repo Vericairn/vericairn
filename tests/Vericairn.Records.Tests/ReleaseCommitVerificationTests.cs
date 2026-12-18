@@ -21,6 +21,26 @@ public sealed class ReleaseCommitVerificationTests
         AssertOpen(flow);
     }
 
+    [Fact]
+    public void TheReleaseGateDoesNotCountAPullRequestRunsHeadAsItsCheckout()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(configure: body => body["environment"]!["runEvent"] = "pull_request");
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void TheReleaseGateWaitsForAReviewedGitHubWorkflowContract()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: null);
+        flow.VerifyCi();
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
     [Theory]
     [InlineData("failed", true, ReleaseCommitVerificationFixture.CiWorkflow)]
     [InlineData("unknown", true, ReleaseCommitVerificationFixture.CiWorkflow)]
@@ -87,6 +107,8 @@ public sealed class ReleaseCommitVerificationTests
     [InlineData("runUrl", "https://github.com/example/other/actions/runs/42")]
     [InlineData("runStatus", "in_progress")]
     [InlineData("runConclusion", "failure")]
+    [InlineData("runAttempt", "0")]
+    [InlineData("runWorkflowHash", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     public void AProviderRunReportMustAgreeWithTheDeclaredCheckAndVerification(string field, string value)
     {
         using var flow = new ReleaseCommitVerificationFixture();

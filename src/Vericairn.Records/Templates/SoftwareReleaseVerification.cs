@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 
@@ -13,6 +14,7 @@ namespace Vericairn.Records.Templates;
 internal static class SoftwareReleaseVerification
 {
     internal const string BindingId = "vericairn.software/release-verification";
+    internal const string GitHubReleaseEvent = "workflow_dispatch";
     private const string Field = "verification";
 
     internal static FlowDoneBindings Bindings { get; } = new(
@@ -43,10 +45,19 @@ internal static class SoftwareReleaseVerification
                 ci.Error("product.release-verification", "method", "The command method belongs to a local check.");
             }
 
-            if (method == "github-actions" && workflow is not null
-                && !SoftwareVerificationSource.IsGitHubId(workflow))
+            if (method == "github-actions")
             {
-                ci.Error("product.release-verification", "workflow", "Use GitHub Actions' positive workflow database ID as a string.");
+                if (workflow is not null && !SoftwareVerificationSource.IsGitHubId(workflow))
+                {
+                    ci.Error("product.release-verification", "workflow", "Use GitHub Actions' positive workflow database ID as a string.");
+                }
+
+                string? trigger = ci.Text("event", ci.Has("workflowHash"), 40);
+                ci.Hash("workflowHash", ci.Has("event"));
+                if (trigger is not null && trigger != GitHubReleaseEvent)
+                {
+                    ci.Error("product.release-verification", "event", "Use workflow_dispatch for a release workflow with a reviewed exact-checkout contract.");
+                }
             }
 
             ci.NoOtherKeys();
@@ -126,6 +137,18 @@ internal static class SoftwareReleaseVerification
         {
             if (TJson.Text(ci, "method") is string method && method != "command" && TJson.Text(ci, "workflow") is string workflow)
             {
+                if (method == "github-actions")
+                {
+                    if (TJson.Text(ci, "event") != GitHubReleaseEvent || TJson.Text(ci, "workflowHash") is not string workflowHash
+                        || !ContentHash.IsValid(workflowHash))
+                    {
+                        return new(null, $"Waiting for a passing verification of release commit {commit} from the declared CI ({method} workflow {workflow} in {origin}). The declaration needs its reviewed {GitHubReleaseEvent} workflow hash.");
+                    }
+
+                    return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} on {GitHubReleaseEvent} in {origin})",
+                        record => MatchesCi(record, method, origin, commit, workflow) && MatchesGitHubCheckout(record, workflowHash));
+                }
+
                 return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} in {origin})",
                     record => MatchesCi(record, method, origin, commit, workflow));
             }
@@ -185,5 +208,14 @@ internal static class SoftwareReleaseVerification
             && (method == "github-actions"
                 ? SoftwareVerificationSource.GitHubRunRepository(runUrl, runId) == origin
                 : Uri.TryCreate(runUrl, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    private static bool MatchesGitHubCheckout(RecordEnvelope record, string workflowHash)
+    {
+        JsonElement report = TJson.Object(record.Body, "environment");
+        return TJson.Text(report, "runEvent") == GitHubReleaseEvent
+            && TJson.Text(report, "runWorkflowHash") == workflowHash
+            && TJson.Text(report, "runAttempt") is string attempt
+            && SoftwareVerificationSource.IsGitHubId(attempt);
     }
 }
