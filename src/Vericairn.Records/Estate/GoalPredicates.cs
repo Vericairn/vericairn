@@ -204,12 +204,14 @@ public static class GoalPredicates
     private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf, IReadOnlyCollection<RecordEnvelope>? within)
     {
         string? subject = Text(predicate, "subject");
+        string? subjectHash = Text(predicate, "subjectHash");
         string? product = Text(predicate, "product");
         List<(string Name, string Value)> fields = Fields(predicate);
         // A subject is followed across its revisions, as a product is: by the first record of its chain.
         string? subjectIdentity = subject is null ? null : LivingDocuments.ProductIdentity(model, subject);
         List<RecordEnvelope> candidates = (within is null ? model.Current(type) : within.Where(r => r.Type == type))
             .Where(r => subjectIdentity is null || (r.Subject is not null && LivingDocuments.ProductIdentity(model, r.Subject.Id) == subjectIdentity))
+            .Where(r => subjectHash is null || r.Subject?.Hash == subjectHash)
             .Where(r => product is null || (type == "living-document" && LivingDocuments.NamesProduct(model, r, product)))
             .Where(r => fields.All(f => FieldString(r, f.Name) == f.Value))
             .Where(r => asOf is null || r.AtTime <= asOf)

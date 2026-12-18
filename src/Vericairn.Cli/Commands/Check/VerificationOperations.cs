@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using Json = System.Text.Json.Nodes;
-using Vericairn.Protocol;
-using Vericairn.Runtime.Providers;
 using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -15,11 +18,18 @@ internal sealed class VerificationOperations(CommandContext context)
     public int CheckRun(string root, string resourceId, string by, string path, string role, string? summary, int timeoutSeconds, string[] command, bool json)
     {
         RepositoryObservation observation;
+        RepositoryObservation? after = null;
         CheckRun run;
         try
         {
-            observation = (CommandProviders.Git(context, out int failure) ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.")).Inspect(path);
+            ISourceAdapter git = CommandProviders.Git(context, out _)
+                ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
+            observation = git.Inspect(path);
             run = Checks.Run(path, command, TimeSpan.FromSeconds(timeoutSeconds));
+            if (observation.Clean && run.Outcome == "passed")
+            {
+                after = InspectAfter(git, path);
+            }
         }
         catch (ProviderRefusedException exception)
         {
@@ -47,8 +57,14 @@ internal sealed class VerificationOperations(CommandContext context)
                 limitations.Add($"The working tree had {observation.Modified} modified and {observation.Untracked} untracked files; the result may not reproduce from the commit alone.");
             }
 
+            IReadOnlyDictionary<string, string>? source = LocalSource(resource, observation, after, command);
+            if (run.Outcome == "passed" && source is null)
+            {
+                limitations.Add("The check did not establish an unchanged, clean checkout of the named repository from its root.");
+            }
+
             string text = summary ?? run.Summary;
-            Json.JsonObject body = Checks.VerificationBody("command", observation.Commit, run.Command, Checks.LocalEnvironment(), role, run.Outcome, text, run.ExitCode, run.DurationMs, run.StartedAt, run.FinishedAt, evidence, limitations);
+            Json.JsonObject body = Checks.VerificationBody("command", observation.Commit, run.Command, Checks.LocalEnvironment(source), role, run.Outcome, text, run.ExitCode, run.DurationMs, run.StartedAt, run.FinishedAt, evidence, limitations);
             if (api.Health().RecordFormat >= 2)
             {
                 // The command ran here and was seen to finish: an observation by a tool.
@@ -74,6 +90,35 @@ internal sealed class VerificationOperations(CommandContext context)
 
             return Clean;
         });
+    }
+
+    private static RepositoryObservation? InspectAfter(ISourceAdapter git, string path)
+    {
+        // A command declared by argument vector runs from the working-tree root.
+        string marker = Path.Combine(path, ".git");
+        if (!File.Exists(marker) && !Directory.Exists(marker)) return null;
+        try { return git.Inspect(path); }
+        catch (ProviderRefusedException) { return null; }
+    }
+
+    private static Dictionary<string, string>? LocalSource(RecordResponse resource, RepositoryObservation before, RepositoryObservation? after, string[] command)
+    {
+        if (after is not { Clean: true } || before.Commit != after.Commit || before.RootCommit != after.RootCommit
+            || before.Remote != after.Remote
+            || RecordParser.Parse(Encoding.UTF8.GetBytes(resource.Envelope.GetRawText()), resource.Path, new FindingList(), checkFormatting: false) is not { } record
+            || SoftwareVerificationSource.Repository(record) is not string declared
+            || (RepositoryReviewRange.RootOf(record) is string root && before.RootCommit != root)) return null;
+
+        string? observed = RepositoryReviewRange.NormalizeRemote(before.Remote);
+        if (observed is null && !SourceAdoption.IsNetworkRemote(before.Remote))
+        {
+            observed = SoftwareVerificationSource.LocalRepository(before.RootCommit);
+        }
+        return observed != declared ? null : new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["repository"] = declared,
+            ["checkSource"] = SoftwareVerificationSource.Command(JsonSerializer.SerializeToElement(command)),
+        };
     }
 
     public int CheckObserve(string root, string resourceId, string? repository, string? providerId, string runId, string workflow, string by, bool json)

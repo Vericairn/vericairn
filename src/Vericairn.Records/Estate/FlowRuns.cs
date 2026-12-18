@@ -724,7 +724,7 @@ public static class FlowRuns
     {
         ArgumentNullException.ThrowIfNull(bindings);
         JsonNode node = JsonNode.Parse(predicate.GetRawText())!;
-        foreach (string name in new[] { "subject", "product" })
+        foreach (string name in new[] { "subject", "subjectHash", "product" })
         {
             if (node[name] is JsonValue value && value.TryGetValue(out string? text))
             {

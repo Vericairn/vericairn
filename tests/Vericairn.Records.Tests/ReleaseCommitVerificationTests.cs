@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json.Nodes;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
+
+namespace Vericairn.Records.Tests;
+
+public sealed class ReleaseCommitVerificationTests
+{
+    private const string Step = "release-commit";
+
+    [Fact]
+    public void FrozenIndexAloneLeavesReleaseCommitOpen()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Theory]
+    [InlineData("failed", true, ReleaseCommitVerificationFixture.CiWorkflow)]
+    [InlineData("unknown", true, ReleaseCommitVerificationFixture.CiWorkflow)]
+    [InlineData("passed", false, ReleaseCommitVerificationFixture.CiWorkflow)]
+    [InlineData("passed", true, "98765")]
+    public void ReleaseCommitRejectsResultsFromTheWrongRun(string outcome, bool exactCommit, string workflow)
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(outcome, exactCommit ? ReleaseCommitVerificationFixture.Commit : ReleaseFlowFixture.Commit, workflow);
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void PassingCiInAnotherRepositoryLeavesReleaseCommitOpen()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(destination: "https://github.com/example/other");
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void PassingCiOfThePreviousRepositoryRevisionLeavesReleaseCommitOpen()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        JsonObject repository = PolicyFixture.Body(flow.Repository);
+        repository["role"] = "Revised release source role.";
+        flow.Run.Add("resource", repository, supersedes: flow.Repository.Id);
+        flow.VerifyCi();
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void PassingCiOfAnUnspecifiedReleaseCommitLeavesTheStepOpen()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(nameCommit: false);
+        flow.VerifyCi();
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void PassingLocalCheckLeavesReleaseCommitOpenWhenCiIsDeclared()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyLocal();
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PassingVerificationOfTheExactReleaseCommitFromTheDeclaredSourceCompletesTheStep(bool declareCi)
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCi);
+        RecordEnvelope verification = declareCi ? flow.VerifyCi() : flow.VerifyLocal();
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        Assert.Equal("done", step.State);
+        Assert.Equal(flow.Result.Id, Assert.Single(step.Outputs, o => o.Name == "frozen-index").Carrier.Id);
+        FlowPosition.Output check = Assert.Single(step.Outputs, o => o.Name == "check");
+        Assert.Equal(("verification", verification.Id, verification.ComputedHash), (check.Kind, check.Carrier.Id, check.Hash));
+    }
+
+    [Fact]
+    public void FrozenIndexAloneStillCompletesReleaseCommitWhenPinnedToTheOriginalFlow()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(legacy: true, nameCommit: false);
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        Assert.Equal("done", step.State);
+        Assert.Equal("frozen-index", Assert.Single(step.Outputs).Name);
+    }
+
+    [Fact]
+    public void TheOriginalReleaseFlowStillResolvesByItsPublishedHash()
+    {
+        using var estate = new TestEstate(3);
+        var original = new TemplatePin(SoftwareFlows.Release, "1.0.0", "sha256:cbfa443ffc197d9112f4249d0ac20adceb76a2da2746f3d2b1c9a410d10e8390");
+
+        Assert.Equal(original.Hash, TemplateCatalog.Resolve(estate.Load(), original).Hash);
+    }
+
+    private static void AssertOpen(ReleaseCommitVerificationFixture flow)
+    {
+        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        Assert.NotEqual("done", step.State);
+        Assert.DoesNotContain(step.Outputs, o => o.Kind == "verification");
+    }
+}

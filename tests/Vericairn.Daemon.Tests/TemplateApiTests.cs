@@ -86,7 +86,7 @@ public sealed class TemplateApiTests
         using var handler = new RouteHandler(service);
         using var sdk = new VericairnClient(new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") });
         var catalogue = (await sdk.TemplatesAsync(TestContext.Current.CancellationToken)).Templates;
-        Assert.Equal(17, catalogue.Count);
+        Assert.Equal(18, catalogue.Count);
         Assert.Equal(Vericairn.Records.Templates.PresentationTemplates.Definitions.Concat(Vericairn.Records.Templates.FirstPartyTemplates.Definitions)
                 .Concat(Vericairn.Records.Templates.SoftwareFlows.Definitions).Concat(Vericairn.Records.Templates.StandingRoleFlows.Definitions)
                 .Concat(Vericairn.Records.Templates.StarterFlows.Definitions).Select(d => d.Hash).Order(StringComparer.Ordinal),

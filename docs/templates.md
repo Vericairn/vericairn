@@ -856,10 +856,11 @@ options, the narrowest winning; one the flow fixes is refused
 
 ### The software pack's flows (0.9.2)
 
-The software pack ships two flows as built-in template versions, available
-through `templates list` and `templates show` without copying files into an
-estate: `vericairn.software/release` 1.0.0, a software product's release from
-its placed work to its closed carrier with its `withdraw` branch, and
+The software pack ships two flows, available through `templates list` and
+`templates show` without copying files into an estate.
+`vericairn.software/release` takes a software product's release from placed
+work to its closed carrier, with a `withdraw` branch. Its built-in versions
+are 1.0.0 and, from 0.9.7 (FIX-224), 1.0.1. The pack also ships
 `vericairn.software/upgrade` 1.0.0, an estate's upgrade to a published
 Vericairn release. Their steps, owners, reserved acts, done predicates and
 traps are in the
@@ -881,6 +882,17 @@ release flow's `review` option
 `none` by default) sets the review of the set's and the merge's items, which the
 candidate's release review covers.
 
+In release flow 1.0.1, `release-commit` collects two required outputs, the
+`frozen-index` file by hash and a passing verification. The signed result's
+`change.head` identifies the release commit for that index. The verification
+names the same commit in `body.commit` and comes from the source declared by
+the product for that repository. The predicate's installed
+`vericairn.software/release-verification` binding provider reads the result and
+the declaration, then supplies the `{value.*}` strings the predicate compares.
+Use
+[the release check procedure](software.md#verifying-the-release-commit-in-101)
+to declare and record that evidence.
+
 An estate extends them in its own `docs/templates`, as Vericairn's estate does
 with `vericairn.first-party/release`: a flow that names the shipped pin in
 `extends` and adds steps `following` a named step, such as a package
@@ -890,6 +902,14 @@ observation after `observe`, a reserved `publish` step after `publish` whose
 or a document review after `docs-after`. Such an extension names its estate's
 own destinations, so it stays that estate's content and pins the base it
 extends by hash.
+
+An existing 1.0.0 pin continues to complete `release-commit` on the frozen
+index alone. For a new goal on the software pack's 1.0.1 contract, use
+`--flow vericairn.software/release@1.0.1`. An estate with its own extension
+publishes a new version of the extension with `extends` naming the 1.0.1
+base by ID, version and hash, then pins that new extension on the goal. Use
+`templates show vericairn.software/release --version 1.0.1` to see the base
+pin. Retain the previous extension and base for goals that pin them.
 
 
 ### The first standing roles (0.9.4)

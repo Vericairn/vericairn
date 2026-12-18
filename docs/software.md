@@ -560,8 +560,9 @@ The progress report uses the same classification for each published release.
 ## The release and upgrade flows (0.9.2)
 
 From 0.9.2 (PROC-07) the software pack declares a release and an estate's upgrade as flows, built-in template versions every
-estate has without copying files: `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0. A release runs as a
-goal on the release flow, from its placed work to its closed carrier; each step's state is read from the records, so a step
+estate has without copying files. It ships `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0.
+From 0.9.7 (FIX-224), the release flow also has version 1.0.1. A release runs as a goal on the release flow, from its placed
+work to its closed carrier. Each step's state is read from the records, so a step
 done by hand outside the run counts once its record exists, and a restored clone derives the same position. The
 [operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) has every step, its owner and its traps.
 
@@ -591,6 +592,55 @@ it. Both supersede their earlier verification of the same check and version, so 
 ([CLI](cli.md#vericairn-docs-pass---before-092)). Accepting, publishing and deleting a withdrawn draft remain the operator's:
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
 complete it.
+
+### Verifying the release commit in 1.0.1
+
+Declare the release repository and its check in the format-3 product record's
+`release.verification`. An operator or a principal with the `administer` scope records
+the declaration. Set `repository` to the original ID of the repository resource. Set `ci.workflow` to the
+GitHub Actions workflow's numeric ID as a string and `ci.method` to `github-actions`.
+`gh workflow view ci.yml --repo owner/name --json id --jq .id` shows that ID for `ci.yml`.
+For a product without declared CI, set `local.command` to the program and its arguments
+as an array. If both are present, the flow requires the declared CI.
+
+```json
+{
+  "repository": "<repository resource ID>",
+  "ci": { "method": "github-actions", "workflow": "12345" },
+  "local": { "command": ["dotnet", "test"] }
+}
+```
+
+After the merge, record the frozen index from the release checkout as the `frozen-index`
+output with its SHA-256 and media type `application/json`. In the same result,
+`change.repository` names that repository and `change.head` names the full merge commit.
+The result binds the index hash to the release commit.
+
+Use `check observe` with the release repository resource and the workflow **run** ID to
+record the CI verification. For a product with only a local check, use `check run` with
+the same resource, the root of a clean checkout of the release commit, and the declared
+program and arguments in order. The checkout must be clean at the same commit when the
+check finishes.
+
+```sh
+vericairn check observe --resource <repository resource ID> --run <workflow run ID> --by <principal>
+vericairn check run --resource <repository resource ID> --in <release checkout> --by <principal> -- dotnet test
+```
+
+The step's verification must have outcome `passed`, name the release repository as
+its subject at the current resource hash, and give the exact release commit in
+`body.commit`. Its method and
+`environment.checkSource` identify the source. For CI, the source is the workflow ID
+reported by the host. For a local check, it is the SHA-256 of the canonical JSON array of
+the command and arguments. `environment.repository` identifies the observed repository
+by its canonical origin or, for a local repository with no remote, its declared root commit.
+`goal next` and `goal next --json` name the commit and the declared CI or local check
+while the step waits.
+
+Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
+[extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned
+to release flow 1.0.0 still completes this step on the frozen index alone. The tally example
+uses 1.0.0.
 
 ### Worked example of releasing tally 0.2.0
 

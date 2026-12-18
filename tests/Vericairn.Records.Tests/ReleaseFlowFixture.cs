@@ -22,7 +22,8 @@ public sealed class ReleaseFlowFixture : IDisposable
 
     public const string Commit = "0123456789abcdef0123456789abcdef01234567";
 
-    public ReleaseFlowFixture(bool firstParty = false, JsonObject? options = null, Func<ReleaseFlowFixture, JsonObject>? policy = null, Action<JsonObject>? extension = null, string? until = null)
+    public ReleaseFlowFixture(bool firstParty = false, JsonObject? options = null, Func<ReleaseFlowFixture, JsonObject>? policy = null, Action<JsonObject>? extension = null, string? until = null,
+        TemplateDefinition? flow = null, Func<PolicyFixture, JsonObject>? productBody = null)
     {
         Records = new PolicyFixture();
         RecordEnvelope basis = Add("decision", Records.DecisionBody());
@@ -30,7 +31,7 @@ public sealed class ReleaseFlowFixture : IDisposable
         {
             ["grantee"] = Estate.BuilderId, ["scope"] = new JsonArray("local-engineering"), ["reserved"] = new JsonArray("publication"), ["conditions"] = new JsonArray(), ["basis"] = basis.Id,
         });
-        Product = Add("product", ReleaseLineFixture.ProductBody());
+        Product = Add("product", productBody?.Invoke(Records) ?? ReleaseLineFixture.ProductBody());
         Carrier = Add("work-order", Order("REL-1", releasePlan: true));
         First = Add("work-order", Order("WORK-1", placed: true));
         Second = Add("work-order", Order("WORK-2", placed: true));
@@ -46,7 +47,7 @@ public sealed class ReleaseFlowFixture : IDisposable
             Records.Policy(policy(this));
         }
 
-        Flow = firstParty ? InstallFirstParty(Estate, extension) : SoftwareFlows.ReleaseFlow;
+        Flow = flow ?? (firstParty ? InstallFirstParty(Estate, extension) : SoftwareFlows.ReleaseFlow);
         Goal = Add("goal", GoalBody(Version, options, until: until));
         Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activated for the test." }, subject: Goal.Reference);
     }
@@ -163,7 +164,10 @@ public sealed class ReleaseFlowFixture : IDisposable
     }
 
     /// <summary>An assignment of a work step to the builder and its completed result naming its outputs.</summary>
-    public RecordEnvelope WorkStep(string step, params (string Name, string Hash, string? MediaType)[] outputs)
+    public RecordEnvelope WorkStep(string step, params (string Name, string Hash, string? MediaType)[] outputs) => WorkStep(step, null, outputs);
+
+    /// <summary>Also pins the repository change whose outputs the result names.</summary>
+    public RecordEnvelope WorkStep(string step, JsonObject? change, params (string Name, string Hash, string? MediaType)[] outputs)
     {
         RecordEnvelope assignment = Add("assignment", new JsonObject
         {
@@ -184,11 +188,13 @@ public sealed class ReleaseFlowFixture : IDisposable
             named.Add(output);
         }
 
-        return Add("result", new JsonObject
+        var body = new JsonObject
         {
             ["outcome"] = "completed", ["summary"] = "Carried the step.", ["outputs"] = named, ["evidence"] = new JsonArray(), ["checks"] = new JsonArray(),
             ["limitations"] = new JsonArray(), ["unresolvedEffects"] = new JsonArray(), ["nextStep"] = "Hand it on.",
-        }, builder: true, subject: attempt.Reference);
+        };
+        if (change is not null) body["change"] = change;
+        return Add("result", body, builder: true, subject: attempt.Reference);
     }
 
     /// <summary>release submit's intent, recorded before its dispatch.</summary>
