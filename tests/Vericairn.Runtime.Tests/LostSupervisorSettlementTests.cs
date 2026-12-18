@@ -278,6 +278,7 @@ public sealed class LostSupervisorSettlementTests
         state.SettlementPrepared = false;
         state.Settled = null;
         state.Problem = null;
+        state.SettlementProblem = null;
         state.Stop = null;
         state.Supervisor = supervisor;
         state.ProcessId = harness;
