@@ -14,6 +14,8 @@ internal sealed partial class DaemonLaunchProcess(Process process, DaemonLaunchR
 {
     private const int NoSuchProcess = 3, Interrupted = 4, NotImplemented = 38, PermissionDenied = 1, KillSignal = 9;
     private const short PollReadable = 1, PollHangup = 16;
+    // Set once Dispose releases the process reference. Clients can check streams against this launch from other threads.
+    private int released;
     internal DaemonLaunchReceipt Receipt => receipt;
 
     internal static DaemonLaunchProcess Capture(Process child, Guid instanceId, string? socketPath = null) =>
@@ -100,20 +102,50 @@ internal sealed partial class DaemonLaunchProcess(Process process, DaemonLaunchR
     // Signal 0 only asks the kernel whether the PID exists. Access denied and other errors prove nothing.
     private static bool PidIsMissing(int pid) => Kill(pid, 0) == -1 && Marshal.GetLastPInvokeError() == NoSuchProcess;
 
-    internal bool IsAlive => descriptor is not null ? !DescriptorExited(descriptor)
-        : OperatingSystem.IsWindows() ? !process.HasExited
-        : macIdentity is { } identity ? MacSignalIdentity.Read(receipt.ProcessId) == identity : MatchesLivePid();
+    /// <summary>
+    /// Whether the held reference still identifies the launched process. A released launch identifies no process, so a stream checked
+    /// against it after its client's connection let it go is refused.
+    /// </summary>
+    internal bool IsAlive
+    {
+        get
+        {
+            if (Volatile.Read(ref released) != 0) return false;
+            try
+            {
+                return descriptor is not null ? !DescriptorExited(descriptor)
+                    : OperatingSystem.IsWindows() ? !process.HasExited
+                    : macIdentity is { } identity ? MacSignalIdentity.Read(receipt.ProcessId) == identity : MatchesLivePid();
+            }
+            catch (InvalidOperationException) when (Volatile.Read(ref released) != 0)
+            {
+                return false; // Released while it was asked.
+            }
+        }
+    }
 
     private static bool DescriptorExited(SafeFileHandle descriptor)
     {
-        var poll = new PollDescriptor { Descriptor = (int)descriptor.DangerousGetHandle(), Events = PollReadable };
-        int result;
-        do { result = Poll(ref poll, 1, 0); }
-        while (result < 0 && Marshal.GetLastPInvokeError() == Interrupted);
-        if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        if (result == 0) return false;
-        if ((poll.ReturnedEvents & (PollReadable | PollHangup)) != 0) return true;
-        throw new IOException("The daemon's process descriptor reported an unexpected poll result.");
+        // Hold the descriptor while it is polled, so a concurrent Dispose cannot close it and let another file take its number.
+        bool held = false;
+        try { descriptor.DangerousAddRef(ref held); }
+        catch (ObjectDisposedException) { return true; }
+
+        try
+        {
+            var poll = new PollDescriptor { Descriptor = (int)descriptor.DangerousGetHandle(), Events = PollReadable };
+            int result;
+            do { result = Poll(ref poll, 1, 0); }
+            while (result < 0 && Marshal.GetLastPInvokeError() == Interrupted);
+            if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            if (result == 0) return false;
+            if ((poll.ReturnedEvents & (PollReadable | PollHangup)) != 0) return true;
+            throw new IOException("The daemon's process descriptor reported an unexpected poll result.");
+        }
+        finally
+        {
+            if (held) descriptor.DangerousRelease();
+        }
     }
 
     internal bool TryKill()
@@ -171,6 +203,7 @@ internal sealed partial class DaemonLaunchProcess(Process process, DaemonLaunchR
 
     public void Dispose()
     {
+        Volatile.Write(ref released, 1);
         descriptor?.Dispose();
         if (ownsProcess) process.Dispose();
     }

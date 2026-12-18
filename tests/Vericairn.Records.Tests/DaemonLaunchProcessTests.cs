@@ -9,6 +9,20 @@ namespace Vericairn.Records.Tests;
 public sealed class DaemonLaunchProcessTests
 {
     [Fact]
+    public void AReleasedLaunchIdentifiesNoLiveProcess()
+    {
+        using Process current = Process.GetCurrentProcess();
+        DaemonLaunchProcess launch = DaemonLaunchProcess.Capture(current, Guid.NewGuid());
+        Assert.True(launch.IsAlive);
+
+        launch.Dispose();
+
+        // A client can check a stream against this launch after its connection released it. The launch must then identify no
+        // process at all, rather than judge one through a reference that was closed and whose number another file may hold.
+        Assert.False(launch.IsAlive);
+    }
+
+    [Fact]
     public async Task MacSignalHonorsThePidVersionCapturedForTheLaunch()
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS() && DaemonLaunchProcess.MacSignalIdentity.IsAvailable,
