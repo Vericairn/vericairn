@@ -28,6 +28,8 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     private readonly HttpClient asyncHttp;
     private readonly LocalNetworkCredential? credential;
     private readonly string transport;
+    // The launched process that a client of a launch's private address checks every stream against; null for every other client.
+    private readonly DaemonLaunchProcess? launch;
 
     /// <summary>Connects over the local socket of a published endpoint.</summary>
     public VericairnClient(DaemonEndpoint endpoint) : this(endpoint, signer: null)
@@ -50,6 +52,16 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
         return new VericairnClient(endpoint, signer: null, launch) { OperationTimeout = operationTimeout };
     }
 
+    /// <summary>
+    /// A client for this client's local endpoint that signs explicit Workbench requests with the named device. A client of a launch's
+    /// private address hands on its launch, so the signed client checks every stream it opens there against the same process.
+    /// </summary>
+    internal VericairnClient WithSigner(IRequestSigner signer)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        return new VericairnClient(Endpoint, signer, launch);
+    }
+
     private VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer, DaemonLaunchProcess? launch)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -57,6 +69,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
             throw new ArgumentException("A local socket endpoint is required.", nameof(endpoint));
         Endpoint = endpoint;
         transport = endpoint.Kind;
+        this.launch = launch;
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,

@@ -900,7 +900,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
     private VericairnClient? DesktopHandoffDevice(IEstateApi estate, string principal) =>
         ReferenceEquals(connection?.Api, estate) && estate is VericairnClient runtimeClient && SelectedActing is { } device && device.Principal == principal &&
-        DeviceRequestSigner.Find(device.Id) is { } signer ? new VericairnClient(runtimeClient.Endpoint, signer) : null;
+        DeviceRequestSigner.Find(device.Id) is { } signer ? DaemonConnection.Signing(runtimeClient, signer) : null;
 
     private async Task RefreshWorkObservationsAsync(IEstateApi api, CancellationToken cancellationToken)
     {

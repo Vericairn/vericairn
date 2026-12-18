@@ -134,6 +134,78 @@ public class LaunchPeerTests
         }
     }
 
+    [Fact]
+    public async Task ASignedRequestOnALaunchedConnectionRefusesADifferentProcessAtThePrivateAddress()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A named pipe's name cannot be handed to another server; a second pipe server is refused above.");
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var estate = new TestEstate();
+        // The launched process is this test process: it answers health and the first status at the launch's private address itself.
+        using Process current = Process.GetCurrentProcess();
+        Launch launch = Publish(estate, current);
+        byte[] health = Json(new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
+            estate.RecordFormat, launch.Endpoint.StartedAt, current.Id));
+        byte[] status = Json(new StatusResponse("Launched Estate", JsonSerializer.SerializeToElement(new { estate = new { name = "Launched Estate" } }), false));
+
+        // The different process is a real daemon for another estate, started through the command line.
+        string other = Seed.Temp("wb-signed-responder");
+        Seed.Init(other, "Other Estate");
+        CliRuntimeManager runtime = RealRuntimeTests.CreateRuntimeManager();
+        string aside = Path.Combine(Path.GetDirectoryName(launch.Address)!, "h" + Guid.NewGuid().ToString("N")[..10]);
+        try
+        {
+            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                startup.CancelAfter(TestTiming.HangTimeout);
+                RuntimeOutcome started = await runtime.StartAsync(other, startup.Token);
+                Assert.True(started.Ok, started.Output);
+            }
+            DaemonEndpoint different = Assert.IsType<DaemonEndpoint>(DaemonDiscovery.Discover(other));
+            Assert.Equal("unix", different.Kind);
+            Assert.NotEqual(current.Id, different.ProcessId);
+
+            using LocalResponder launchedResponder = LocalResponder.AtSocket(launch.Address,
+                path => path switch { "/v1/health" => health, "/v1/status" => status, _ => null });
+            using var connection = new DaemonConnection(estate.Root);
+            (LaunchReconnect result, StatusResponse? read) = await connection.ReconnectAsync(new DaemonInstance(current.Id, launch.InstanceId), cancellationToken);
+            Assert.True(result == LaunchReconnect.Connected, connection.Where);
+            Assert.NotNull(read);
+
+            // After the first view the address is handed to the different process: the launched listener moves aside and the name
+            // now leads to the other daemon's socket. An explicit desktop handoff signs its request with the acting device through a
+            // client for the same address, which must refuse that process before it writes the signed request.
+            File.Move(launch.Address, aside);
+            File.CreateSymbolicLink(launch.Address, different.Address);
+            using VericairnClient signed = DaemonConnection.Signing(Assert.IsType<VericairnClient>(connection.Api), new UnusedSigner());
+
+            Exception refused = await Assert.ThrowsAnyAsync<Exception>(() => signed.HealthAsync(cancellationToken));
+
+            Assert.Contains($"Process {different.ProcessId}, not launched daemon {current.Id}, answered the launch's private address",
+                Messages(refused), StringComparison.Ordinal);
+            Assert.Equal(["/v1/health", "/v1/status"], launchedResponder.Requests);
+            launch.AssertUnchanged();
+        }
+        finally
+        {
+            try
+            {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await runtime.StopAsync(other, stop.Token);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                foreach (string path in new[] { launch.Address, aside })
+                {
+                    if (File.Exists(path) || new FileInfo(path).LinkTarget is not null) File.Delete(path);
+                }
+            }
+        }
+    }
+
     private sealed record Launch(Guid InstanceId, string Kind, string Address, DaemonEndpoint Endpoint,
         string ReceiptPath, byte[] Receipt, string PublicationPath, byte[] Publication)
     {
@@ -162,6 +234,22 @@ public class LaunchPeerTests
     }
 
     private static byte[] Json<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, ProtocolJson.Options);
+
+    // Every message along an exception's chain of causes.
+    private static string Messages(Exception? exception)
+    {
+        var messages = new List<string>();
+        for (; exception is not null; exception = exception.InnerException) messages.Add(exception.Message);
+        return string.Join(" | ", messages);
+    }
+
+    // A device signer whose signatures nothing accepts: the request it signs must be refused before it is written.
+    private sealed class UnusedSigner : IRequestSigner
+    {
+        public string DeviceId => "01M00000000000000000000000";
+
+        public byte[] Sign(ReadOnlySpan<byte> digest) => new byte[64];
+    }
 
     private static Process StartIdleChild()
     {

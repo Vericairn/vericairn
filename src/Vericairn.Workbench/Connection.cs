@@ -87,6 +87,13 @@ public sealed class DaemonConnection : IEstateConnection
     internal static VericairnClient Connect(DaemonEndpoint endpoint, DaemonLaunchProcess? launch) =>
         launch is null ? new VericairnClient(endpoint) : VericairnClient.ForLaunch(endpoint, launch);
 
+    /// <summary>
+    /// The client that signs an explicit Workbench request, such as a desktop handoff, with the acting device, for the address of a
+    /// connection's client. A client of a launch's private address hands on its launch, so the signed client checks every stream it
+    /// opens there against the launched process too.
+    /// </summary>
+    internal static VericairnClient Signing(VericairnClient client, IRequestSigner signer) => client.WithSigner(signer);
+
     /// <inheritdoc />
     public string Root { get; }
 
