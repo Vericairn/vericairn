@@ -615,9 +615,37 @@ as an array. If both are present, the flow requires the declared CI.
 ```
 
 After the merge, record the frozen index from the release checkout as the `frozen-index`
-output with its SHA-256 and media type `application/json`. In the same result, set
-`change.repository` to the original repository resource ID from the declaration.
-Set `change.head` to the full merge commit. The result binds the index hash to the release commit.
+output with its SHA-256 and media type `application/json`. In the same result, name
+the original repository resource ID from the declaration, the full base commit before
+the release change, the full merged release commit and the target branch that received it.
+
+Use this result body with the repository ID, commits, branch and index digest from
+your release. Record it against the exact ID and hash of the `release-commit` attempt.
+
+```json
+{
+  "outcome": "completed",
+  "summary": "Froze the index at the merged release commit.",
+  "outputs": [
+    {
+      "name": "frozen-index",
+      "hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "mediaType": "application/json"
+    }
+  ],
+  "evidence": [],
+  "checks": [],
+  "limitations": [],
+  "unresolvedEffects": [],
+  "nextStep": "Record the passing release check.",
+  "change": {
+    "repository": "<original repository resource ID>",
+    "base": "0123456789abcdef0123456789abcdef01234567",
+    "head": "89abcdef0123456789abcdef0123456789abcdef",
+    "target": "main"
+  }
+}
+```
 
 Give both verification commands the ID of the **current** resource record in that
 repository's revision history. Use `check observe` with the workflow **run** ID to
