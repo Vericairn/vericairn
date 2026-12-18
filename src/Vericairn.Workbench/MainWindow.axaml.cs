@@ -22,6 +22,9 @@ public partial class MainWindow : Window
     // Two 24-unit scroll buttons leave a 72-unit viewport for the title, padding and 24-unit close control.
     private const double MinimumCenterWidth = 120;
     private const double SideSplitterWidth = 4;
+    // Beside Home, two thirds of 60 units leaves 40 for the 38-unit strip and its document.
+    private const double MinimumCenterHeight = 60;
+    private const double BottomSplitterHeight = 4;
 
     private readonly ShellViewModel shell;
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
@@ -29,6 +32,7 @@ public partial class MainWindow : Window
     private ScrollViewer? documentTabScroll;
     private double appliedLeftWidth;
     private double appliedRightWidth;
+    private double appliedBottomHeight;
     private bool rememberingPaneSizes;
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
@@ -59,6 +63,7 @@ public partial class MainWindow : Window
         shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
         TargetBar.SizeChanged += OnTargetBarSized;
         Body.ColumnDefinitions[2].MinWidth = MinimumCenterWidth;
+        Body.RowDefinitions[0].MinHeight = MinimumCenterHeight;
         SizeChanged += (_, change) =>
         {
             if (change.WidthChanged)
@@ -66,10 +71,20 @@ public partial class MainWindow : Window
                 ApplySideWidths();
             }
         };
-        LeftSplitter.DragCompleted += OnSideSplitterDragCompleted;
-        RightSplitter.DragCompleted += OnSideSplitterDragCompleted;
+        // The surrounding status and update text can also change the height available to the body.
+        Body.SizeChanged += (_, change) =>
+        {
+            if (change.HeightChanged)
+            {
+                ApplyActivityHeight();
+            }
+        };
+        LeftSplitter.DragCompleted += OnPaneSplitterDragCompleted;
+        RightSplitter.DragCompleted += OnPaneSplitterDragCompleted;
+        BottomSplitter.DragCompleted += OnPaneSplitterDragCompleted;
         LeftSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
         RightSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
+        BottomSplitter.AddHandler(KeyDownEvent, OnBottomSplitterKeyDown, handledEventsToo: true);
         ApplyLayout();
         ApplyCenter();
         // Home's lists sit in a scroll viewer from 0.9.7 (FIX-205); its content joins the visual tree when its template is applied, so apply it
@@ -205,7 +220,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape)
         {
             if (shell.IsBusy) shell.CancelCurrentRequest();
-            else FocusRegion(Navigation);
+            else FocusRegion(Navigation, NavigationMethod.Tab);
         }
         else if (e.Key == Key.Enter && ReferenceEquals(e.Source, this))
         {
@@ -396,9 +411,17 @@ public partial class MainWindow : Window
     private void ApplyLayout()
     {
         ApplySideWidths();
+        ApplyActivityHeight();
+    }
+
+    private void ApplyActivityHeight()
+    {
         ShellLayout layout = shell.Layout;
-        Body.RowDefinitions[2].Height = new GridLength(layout.BottomVisible ? layout.BottomHeight : 0);
-        Body.RowDefinitions[1].Height = new GridLength(layout.BottomVisible ? 4 : 0);
+        double splitter = layout.BottomVisible ? BottomSplitterHeight : 0;
+        double available = Math.Max(0, Body.Bounds.Height - MinimumCenterHeight - splitter);
+        appliedBottomHeight = layout.BottomVisible ? Math.Clamp(layout.BottomHeight, 0, available) : 0;
+        Body.RowDefinitions[1].Height = new GridLength(splitter);
+        Body.RowDefinitions[2].Height = new GridLength(appliedBottomHeight);
     }
 
     private void ApplySideWidths()
@@ -449,34 +472,39 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSideSplitterDragCompleted(object? sender, VectorEventArgs e) => RememberPaneSizes(shell.Layout.BottomHeight);
+    private void OnPaneSplitterDragCompleted(object? sender, VectorEventArgs e) => RememberPaneSizes();
 
     private void OnSideSplitterKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key is Key.Left or Key.Right)
         {
-            RememberPaneSizes(shell.Layout.BottomHeight);
+            RememberPaneSizes();
         }
     }
 
-    private void OnClosing(object? sender, WindowClosingEventArgs e)
+    private void OnBottomSplitterKeyDown(object? sender, KeyEventArgs e)
     {
-        double bottom = Body.RowDefinitions[2].ActualHeight;
-        RememberPaneSizes(shell.Layout.BottomVisible && bottom > 0 ? bottom : shell.Layout.BottomHeight);
+        if (e.Key is Key.Up or Key.Down)
+        {
+            RememberPaneSizes();
+        }
     }
 
-    private void RememberPaneSizes(double bottom)
+    private void OnClosing(object? sender, WindowClosingEventArgs e) => RememberPaneSizes();
+
+    private void RememberPaneSizes()
     {
         ShellLayout layout = shell.Layout;
         double left = Body.ColumnDefinitions[0].Width.Value;
         double right = Body.ColumnDefinitions[4].Width.Value;
-        // A splitter changes a column's pixel length. Window fitting only changes the lengths we last applied ourselves.
-        // Keep the last usable width when a pane is dragged to zero, and leave the on-screen layout in place after the drag.
+        double bottom = Body.RowDefinitions[2].Height.Value;
+        // Save positive sizes changed by a splitter. Fitting a pane leaves its preference available for a larger window.
         rememberingPaneSizes = true;
         try
         {
             shell.RememberSizes(left > 0 && left != appliedLeftWidth ? left : layout.LeftWidth,
-                right > 0 && right != appliedRightWidth ? right : layout.RightWidth, bottom);
+                right > 0 && right != appliedRightWidth ? right : layout.RightWidth,
+                bottom > 0 && bottom != appliedBottomHeight ? bottom : layout.BottomHeight);
         }
         finally
         {
@@ -484,6 +512,7 @@ public partial class MainWindow : Window
         }
         appliedLeftWidth = left;
         appliedRightWidth = right;
+        appliedBottomHeight = bottom;
     }
 
     private async void OnOpenPairedEstate(object? sender, RoutedEventArgs e)

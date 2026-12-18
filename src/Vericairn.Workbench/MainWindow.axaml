@@ -57,11 +57,9 @@
 
     <!-- From 0.9.7 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
          (MainWindow.OnTargetBarSized), so Cmd+G (Ctrl+G) always lands in a box in view; the context beside it takes two short rows: the
-         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. At the default width the usual
-         context shows in full; where a part does not fit it shortens with an ellipsis, the last in its row first, and its tooltip gives it
-         whole. The acting line leads with what happens to writes, and it is a Tab stop that shows its whole text in the inspector. The
-         freshness uses tabular figures, so "current as of <time>" takes the same width at every time of day, and the acting line stops at
-         380 units, so at the default width the freshness shows in full beside the longest acting line whatever the clock says. -->
+         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. Shortened text with a
+         pointer target has a full-text tooltip. The acting line has a 380-unit cap and a Tab stop that shows its full text in the
+         inspector. The freshness uses tabular figures so "current as of <time>" takes the same width at every time of day. -->
     <Border DockPanel.Dock="Top" Name="TargetBar" Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1" AutomationProperties.Name="Target context">
       <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
         <DockPanel Grid.Row="0" Grid.Column="0" Name="TargetContext" LastChildFill="False" VerticalAlignment="Center">

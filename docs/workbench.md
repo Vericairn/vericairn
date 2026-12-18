@@ -91,19 +91,27 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
 - The record box stays at the right of the target bar, 300 units wide, or 200 in a narrow window, so Cmd+G (Ctrl+G on Windows and
   Linux) lands in a box in view at any window width; type a record's id, or a work order's key, and press Enter. Beside it the
   context takes two short rows: the estate, its runtime and its pinned release, then the acting principal's chooser, who acts and
-  the freshness. The usual context shows in full at the default window width; a part that does not fit, such as a long acting line
-  or any part in a narrower window, shortens with an ellipsis, the last in its row first, and its tooltip gives it whole.
-- The acting line for a principal named with `--as` leads with what happens to its writes, such as `Sample Approver: writes will be
-  refused (named with --as; …)`, so a shortened line keeps that part. It is a Tab stop, after the chooser and before the record box:
-  focused, it shows the whole line in the inspector (Cmd+3, or Ctrl+3, reaches the inspector), and a screen reader reads it whole.
+  the freshness. Shortened labels that retain a pointer target show their full text on hover. A later label can have zero width
+  and no hover target. For example, a long acting line can leave no room for freshness at 720 by 480.
+- When a local principal is named with `--as` and has no admitted device held here, its name comes before the write disposition.
+  With a long name, the write disposition can be clipped. Tab from the acting chooser reaches the acting line before the record
+  box. Focusing the acting line puts its full text in the inspector (Cmd+3 or Ctrl+3 focuses the inspector). The acting line’s automation name
+  also contains its full text. The native macOS announcement check is pending.
 - Center tabs expose their title and the name `Close <title>` on their × control to assistive technology. The native macOS
   announcement check is pending. Hover a shortened title or its close control to see its tooltip. Tabs scroll in one row.
   The center keeps at least 120 layout units across, including a 24-unit ‹ button, a 24-unit › button and room to show the
   selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
   this space, Workbench fits their widths proportionally and restores their requested widths when the window widens
-  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, and
-  at the minimum with requested widths of 332/320, 350/350 and 340/330, both side splitters dragged inward, and a saved
-  350/350 layout reopened at the minimum. With focus on a tab, Left Arrow and Right Arrow select neighboring tabs and bring them into view. Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
+  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. Workbench
+  also reserves 60 layout units above the Activity splitter, giving documents at least 40 units beside Home for the full
+  38-unit strip and its pointer controls. Workbench fits Activity into the remaining height on restore and resize, and the bottom splitter
+  stops at the reserve. Fitting leaves the preferred Activity height available as the window grows.
+  Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, requested widths of 332/320, 350/350 and 340/330
+  at the minimum, both side splitters dragged inward, and a saved 350/350 layout reopened at the minimum. With default side
+  panes, they also cover saved Activity heights of 260 and 400 on shrink to 720 by 480 and on reopening at that size, and an
+  upward drag of the Activity splitter at the minimum. The tests verify that preferred sizes return in the larger window.
+  With focus on a tab, Left Arrow and Right Arrow select neighboring tabs and bring them into view.
+  Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
   The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
   and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the
   reconciliation notice under the status line until its original operation is reconciled; the activity log says so when such a
@@ -223,7 +231,7 @@ Escape and Tab are the same everywhere.
 | Send the open document's request, then its second request | Ctrl+Enter, Ctrl+Shift+Enter | Cmd+Enter, Cmd+Shift+Enter |
 | Refresh | F5 | F5 |
 | Open the selected item | Enter | Enter |
-| Return to the navigation, or cancel a request in flight | Escape | Escape |
+| Return focus to visible navigation with a keyboard focus indicator, or cancel a request in flight | Escape | Escape |
 
 Enter opens the selected item: an attention item, a row of the progress summary, an inbox row, an assignment, an attempt's result
 or a release destination's candidate. The Estate, Work, Runtime and View menus carry the same actions, and every pointer

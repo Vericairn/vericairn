@@ -29,7 +29,7 @@ namespace Vericairn.Workbench.Tests;
 public sealed class TargetBarAndTabsTestGroup;
 
 [Collection(nameof(TargetBarAndTabsTests))]
-public class TargetBarAndTabsTests(HeadlessFixture fixture)
+public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper output)
 {
     [Theory]
     [InlineData(1200, 800)]
@@ -67,7 +67,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 Assert.True(parts.Count >= 6, $"the target bar shows {parts.Count} parts");
                 Assert.All(parts, part => AssertInWindow(window, part));
 
-                // Each text's tooltip gives it whole; at the default width the estate, its runtime, its pin and the freshness show in full.
+                // Each tooltip binds the full text. At the default width these fixture labels fit beside the acting line.
                 foreach (TextBlock text in new[] { window.EstateNameText, window.RuntimeText, window.PinText, window.FreshnessText, window.ActingText })
                 {
                     Assert.Equal(text.Text, ToolTip.GetTip(text));
@@ -88,7 +88,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 }
                 Assert.Equal(Freshness("2044-04-04T04:04:04Z"), Freshness("2011-11-11T11:11:11Z"), 0.5);
 
-                // The acting line leads with what happens to writes, and keeps room for that part whole, at the default and the smallest width.
+                // The sample name and write disposition fit at both widths.
                 string acting = window.ActingText.Text!;
                 Assert.StartsWith("Sample Approver: ", acting, StringComparison.Ordinal);
                 string consequence = acting[..acting.IndexOf(" (named with --as", StringComparison.Ordinal)];
@@ -123,6 +123,75 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             await fixture.Ui(window.Close);
         }
     }
+
+    [Fact]
+    public async Task TheGuideDescribesNarrowTargetBarTextAndPendingNativeAnnouncements()
+    {
+        string root = Seed.Temp("wb-target-long");
+        string op = Seed.Init(root, "Example Services");
+        string name = string.Join(" ", Enumerable.Repeat("Sample Approver", 10));
+        string approver = Seed.Admit(root, op, Seed.Temp("wb-target-long-device"), name, "human", "contributor");
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-target-long-prefs")))
+        {
+            ActingOverride = approver,
+            Clock = new FixedClock(WidestTime),
+        };
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = 720, Height = 480 };
+            window.Show();
+            try
+            {
+                await shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken);
+                SettleLayout(window);
+                string acting = Assert.IsType<string>(window.ActingText.Text);
+                Assert.StartsWith(name + ": writes will be ", acting, StringComparison.Ordinal);
+                Assert.False(string.IsNullOrEmpty(window.FreshnessText.Text));
+                Assert.Equal(0, window.FreshnessText.Bounds.Width);
+                var nameOnly = new TextBlock { Text = name, FontFamily = window.ActingText.FontFamily, FontSize = window.ActingText.FontSize };
+                nameOnly.Measure(Size.Infinity);
+                Assert.True(nameOnly.DesiredSize.Width > window.ActingText.Bounds.Width);
+                output.WriteLine($"Acting width {window.ActingText.Bounds.Width}, name width {nameOnly.DesiredSize.Width}, freshness width {window.FreshnessText.Bounds.Width}");
+                Assert.Equal(acting, ToolTip.GetTip(window.ActingText));
+                Assert.Equal(acting, AutomationProperties.GetName(window.ActingText));
+                Assert.True(window.ActingText.Focus(NavigationMethod.Tab));
+                Assert.Contains("Who acts: " + acting, shell.Inspector, StringComparison.Ordinal);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        foreach (string path in new[] { "docs/workbench.md", "docs/changes/0.9.7/FIX-205.md" })
+        {
+            string document = File.ReadAllText(Path.Combine(RepositoryRoot(), path));
+            Assert.Contains("retain a pointer target", document, StringComparison.Ordinal);
+            Assert.Contains("write disposition can be clipped", document, StringComparison.Ordinal);
+            Assert.Contains("acting line’s automation name", document, StringComparison.Ordinal);
+            Assert.Contains("native macOS announcement check is pending", document, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public Task IdleEscapeReturnsToNavigationWithKeyboardFocusVisible() =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            shell.Open(documents[0]);
+            SettleLayout(window);
+            window.KeyPress(Key.D2, RawInputModifiers.Meta, PhysicalKey.Digit2, null);
+            Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+            Assert.False(shell.IsBusy);
+
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            var home = Assert.IsType<ListBoxItem>(window.Navigation.ContainerFromIndex(0));
+            Assert.True(home.IsFocused);
+            Assert.True(home.Classes.Contains(":focus-visible"), "Idle Escape did not request the keyboard focus indicator.");
+
+            window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+            Assert.Equal(1, window.Navigation.SelectedIndex);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+        });
 
     // In proportional figures 4 is the widest digit and 0 the next, so this is the widest time each field can show.
     private static readonly DateTimeOffset WidestTime = new(2044, 4, 4, 4, 4, 4, TimeSpan.Zero);
@@ -379,6 +448,130 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             Assert.DoesNotContain(documents[0], shell.Documents);
             AssertSelectedTabInView(window, shell, documents[2]);
         });
+
+    [Theory]
+    [InlineData(260)]
+    [InlineData(400)]
+    public async Task SavedActivityHeightKeepsTheTabCloseTargetClickableWhenNarrowed(int height)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-saved-activity"));
+        ShellLayout saved = ShellLayout.Default with { BottomHeight = height };
+        preferences.SaveLayout(saved);
+        int unobstructedHits = 0;
+        await WithTabsBesideHome(1200, 800, (window, shell, documents) =>
+        {
+            Document document = documents[2];
+            shell.Open(document);
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+            Button wideClose = CloseControl(window, document);
+            Rect wideTarget = BoundsInWindow(window, wideClose);
+            unobstructedHits = CountPointerHits(window, wideClose, wideTarget);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(new Size(720, 480), window.ClientSize);
+            Assert.Equal(152, window.Center.Bounds.Width);
+            AssertWholeCloseTargetAndClick(window, shell, document, unobstructedHits);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+        }, preferences);
+
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            shell.Open(documents[2]);
+            SettleLayout(window);
+            AssertWholeCloseTargetAndClick(window, shell, documents[2], unobstructedHits);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+        await WithTabsBesideHome(1200, 800, (window, _, _) =>
+        {
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+        }, preferences);
+    }
+
+    [Fact]
+    public Task DraggingActivityUpKeepsTheTabStripReachable() =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            foreach (Document document in documents)
+            {
+                shell.Open(document);
+            }
+            SettleLayout(window);
+            GridSplitter splitter = window.BottomSplitter;
+            Point start = BoundsInWindow(window, splitter).Center;
+            Point end = start - new Vector(0, 150);
+            window.MouseMove(start, RawInputModifiers.None);
+            var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
+            Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
+            window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            SettleLayout(window);
+            Rect duringDrag = BoundsInWindow(window, splitter);
+            window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
+            SettleLayout(window);
+
+            Assert.Equal(duringDrag, BoundsInWindow(window, splitter));
+            Assert.True(window.Center.Bounds.Height >= 60, $"The center is {window.Center.Bounds.Height} units tall after dragging Activity up.");
+            Assert.True(shell.Layout.BottomHeight > ShellLayout.Default.BottomHeight);
+            Assert.Equal(shell.Layout.BottomHeight, window.BottomPanel.Bounds.Height);
+            AssertSelectedTabInView(window, shell, documents[^1]);
+            // The drag must also leave a working pointer route to tabs at both ends.
+            foreach (Document document in documents)
+            {
+                BringTabIntoViewByPointer(window, document, shell.Documents.Count);
+                ClickAt(window, CloseControl(window, document), CloseControl(window, document));
+                Assert.DoesNotContain(document, shell.Documents);
+            }
+            Assert.Empty(shell.Documents);
+        });
+
+    private void AssertWholeCloseTargetAndClick(MainWindow window, ShellViewModel shell, Document document, int unobstructedHits)
+    {
+        Button close = CloseControl(window, document);
+        Rect target = BoundsInWindow(window, close);
+        Rect strip = VisibleTabStrip(window).Intersect(BoundsInWindow(window, window.DocumentTabs));
+        Rect header = BoundsInWindow(window, TabHeader(window, document));
+        Assert.Same(document, shell.SelectedDocument);
+        int hits = CountPointerHits(window, close, target);
+        var layout = $"center {window.Center.Bounds.Size}, Home {window.HomePanel.Bounds.Height}, documents {window.DocumentTabs.Bounds.Size}, " +
+            $"strip {strip}, close {target}, Activity {window.BottomPanel.Bounds.Height}, pointer hits {hits}/{target.Width * target.Height} (wide: {unobstructedHits})";
+        output.WriteLine(layout);
+        bool midpointHit = HitsControl(window, close, target.Center);
+        window.MouseDown(target.Center, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(target.Center, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+
+        // The button template can miss at rounded corners. Compare to the same button with room for its entire target.
+        Assert.True(strip.Contains(header) && strip.Contains(target) && hits == unobstructedHits && midpointHit && !shell.Documents.Contains(document), layout);
+        Assert.Empty(shell.Documents);
+    }
+
+    private static int CountPointerHits(MainWindow window, Control control, Rect target)
+    {
+        window.MouseMove(target.Center, RawInputModifiers.None);
+        int hits = 0;
+        for (double y = target.Top + 0.5; y < target.Bottom; y++)
+        {
+            for (double x = target.Left + 0.5; x < target.Right; x++)
+            {
+                if (HitsControl(window, control, new Point(x, y)))
+                {
+                    hits++;
+                }
+            }
+        }
+        return hits;
+    }
+
+    private static bool HitsControl(MainWindow window, Control control, Point point) =>
+        window.InputHitTest(point) is Visual hit && hit.GetSelfAndVisualAncestors().Contains(control);
 
     [Theory]
     [InlineData(332, 320)] // The former 60-unit center.
