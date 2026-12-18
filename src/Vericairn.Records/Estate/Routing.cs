@@ -181,8 +181,15 @@ public static partial class Routing
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(action);
-        return principal is not null && (model.HasRole(principal, Roles.Operator) || (action != "decision" && model.HasScope(principal, action, at)));
+        return principal is not null && Holds(model, principal, action, at, null);
     }
+
+    private static bool Holds(EstateModel model, string principal, string action, DateTimeOffset at, RecordEnvelope? record) =>
+        (record is null ? model.HasRole(principal, Roles.Operator) : model.HasRoleAt(principal, Roles.Operator, record))
+        || action != "decision" && InScope(model, principal, action, at, record);
+
+    private static bool InScope(EstateModel model, string principal, string action, DateTimeOffset at, RecordEnvelope? record) =>
+        record is null ? model.HasScope(principal, action, at) : model.HasScopeAt(principal, action, record);
 
     /// <summary>
     /// The grant in force at a time that gives a principal a scope, such as publication: the latest current authority record, among those
@@ -249,13 +256,15 @@ public static partial class Routing
             return false;
         }
 
-        // Judge the proposed assignment at the observation time, after the records already present in that second.
-        // Its in-memory envelope has no witness or anchor in history.
-        record ??= new RecordEnvelope("assignment", "\uFFFF", RecordParser.FormatTimestamp(at), principal, order?.Reference,
-            null, default, string.Empty, string.Empty, [], model.Manifest?.RecordFormat ?? RecordFormats.Current);
+        record ??= ProposedAct(model, principal, "assignment", order?.Reference, at);
         return model.HasRoleAt(principal, Roles.Operator, record) || model.HasScopeAt(principal, Scopes.LocalEngineering, record)
             || record.Format >= 2 && order is not null && DecidesForStep(model, principal, order, record);
     }
+
+    // Judge an unwritten act after the records already present in that second. It has no witness or anchor in history.
+    private static RecordEnvelope ProposedAct(EstateModel model, string by, string type, RecordReference? subject, DateTimeOffset at) =>
+        new(type, "\uFFFF", RecordParser.FormatTimestamp(at), by, subject, null, default, string.Empty, string.Empty, [],
+            model.Manifest?.RecordFormat ?? RecordFormats.Current);
 
     /// <summary>
     /// When an assignment is a hand-over (design/goals.md § 6, step 4), the assignment it takes the step over from: the latest assignment
@@ -432,23 +441,28 @@ public static partial class Routing
         }
 
         string kind = EstateModel.BodyString(record, "kind") ?? "?";
-        return RecordedRoleRefusal(model, principal, kind, role, at) is null
-            && !DispatchAuthority.DispatcherAt(model, principal, RecordParser.FormatTimestamp(at))
+        RecordEnvelope act = kind == "agent"
+            ? ProposedAct(model, principal, "attempt", assignment.Reference, at)
+            : ProposedAct(model, principal, "work-status", assignment.Subject, at);
+        return RecordedRoleRefusal(model, principal, kind, role, at, act) is null
+            && model.Trust.GrantRefuser(act) is null
+            && model.Trust.UnsignedRoleRefuser(act) is null
+            && !DispatchAuthority.DispatcherAt(model, principal, act)
             && (kind != "agent" || AdmittedDevicesOf(model, principal).Any())
             ? principal : null;
     }
 
-    private static string? RecordedRoleRefusal(EstateModel model, string principal, string kind, string role, DateTimeOffset at)
+    private static string? RecordedRoleRefusal(EstateModel model, string principal, string kind, string role, DateTimeOffset at, RecordEnvelope? act = null)
     {
         string? action = ReservedAction(role);
         return kind switch
         {
-            "human" when role == "decider" && !model.HasRole(principal, Roles.Operator) =>
+            "human" when role == "decider" && !Holds(model, principal, "decision", at, act) =>
                 "the decider role is an operator's, and it holds the operator role no longer",
-            "human" when action is not null && !Holds(model, principal, action, at) =>
+            "human" when action is not null && !Holds(model, principal, action, at, act) =>
                 $"the step is a reserved action, {Describe(action)}, and it holds neither the operator role nor a grant of {action} in force",
             "agent" when action == "decision" => "the step is a decision, which only an operator makes, never an agent",
-            "agent" when action is not null && !model.HasScope(principal, action, at) =>
+            "agent" when action is not null && !InScope(model, principal, action, at, act) =>
                 $"the step is a reserved action, {action}, and no grant of {action} in force covers it",
             "human" or "agent" => null,
             _ => $"a {kind} principal carries no step",

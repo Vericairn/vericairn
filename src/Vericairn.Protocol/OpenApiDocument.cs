@@ -3,6 +3,8 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Vericairn.Protocol;
 
@@ -1101,6 +1103,9 @@ public static class OpenApiDocument
         JsonObject progressClaim = Object(("attempt", "string"), ("by", "string"), ("phase", "string"), ("note", "string"), ("at", "string"), ("completed", "boolean"), ("record", "string"));
         progressClaim["properties"]!["progress"] = ProgressSchemas.Value();
         progressClaim["properties"]!["statusText"] = ProgressSchemas.StatusText();
+        DescribeWireNulls<WorkProgressClaim>(progressClaim);
+        // Both claim references point to fields that can contain null. OpenAPI 3.0 reads nullability on the referenced type.
+        progressClaim["nullable"] = true;
         JsonObject progressResponse = Object(("claim", "object"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
         progressResponse["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
         JsonObject companionPage = Object(("number", "integer"), ("total", "integer"), ("items", "array"));
@@ -2091,7 +2096,25 @@ public static class OpenApiDocument
             ("run", "string"), ("claim", "object"), ("request", "object"), ("source", "object"), ("freshness", "string"),
             ("asOf", "string"), ("quietSeconds", "integer"), ("cadenceSeconds", "integer"), ("overdue", "boolean"),
             ("closed", "boolean"), ("liveness", "object"), ("workerObserved", "boolean"), ("problem", "string"), ("claimPin", "string"));
-        schema["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
+        schema["properties"]!["claim"] = SchemaReference("WorkProgressClaim");
+        schema["properties"]!["claimPin"]!["description"] = "Exact pin of the current interim claim, omitted when no pin is retained.";
+        DescribeWireNulls<RequestedProgress>(schema);
         return schema;
+    }
+
+    private static void DescribeWireNulls<T>(JsonObject schema)
+    {
+        JsonObject properties = schema["properties"]!.AsObject();
+        foreach (JsonPropertyInfo member in ProtocolJson.Options.GetTypeInfo(typeof(T)).Properties)
+        {
+            // A reference takes its nullability from its target. OpenAPI 3.0 requires an explicit type beside nullable.
+            if (!member.IsGetNullable || properties[member.Name] is not JsonObject property || !property.ContainsKey("type"))
+                continue;
+            var ignore = member.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: false)
+                .OfType<JsonIgnoreAttribute>().SingleOrDefault();
+            if (ignore?.Condition is not (JsonIgnoreCondition.Always or JsonIgnoreCondition.WhenWriting
+                or JsonIgnoreCondition.WhenWritingDefault or JsonIgnoreCondition.WhenWritingNull))
+                property["nullable"] = true;
+        }
     }
 }

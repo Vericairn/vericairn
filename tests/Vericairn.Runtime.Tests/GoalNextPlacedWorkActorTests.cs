@@ -4,11 +4,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.History;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -113,6 +115,129 @@ public class GoalNextPlacedWorkActorTests
             ["grantee"] = sponsor.Id, ["scope"] = new JsonArray(scope), ["reserved"] = new JsonArray(),
             ["conditions"] = new JsonArray(), ["basis"] = run.Records.Decision.Id,
         };
+    }
+
+    [Fact]
+    public void ClosingTheAssignedPublishersUnexpiredGrantClearsTheActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        run.Accept(run.Second);
+        RecordEnvelope publisher = run.Add("principal", new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Assigned Publisher", ["roles"] = new JsonArray("contributor"),
+        });
+        DateTimeOffset expires = run.Estate.Clock.AddHours(1);
+        RecordEnvelope grant = run.Add("authority", new JsonObject
+        {
+            ["grantee"] = publisher.Id, ["scope"] = new JsonArray(Scopes.Publication), ["reserved"] = new JsonArray(),
+            ["conditions"] = new JsonArray(), ["basis"] = run.Records.Decision.Id, ["expires"] = RecordParser.FormatTimestamp(expires),
+        });
+        JsonObject body = PolicyFixture.Body(run.First);
+        body["role"] = "publisher";
+        RecordEnvelope order = run.Add("work-order", body, supersedes: run.First.Id);
+        Assign(run, order, publisher.Id);
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+        Assert.True(SignedHistory.Adopted(run.Estate.Load()));
+
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", publisher.Id, "Assigned Publisher"));
+        string canonicalBeforeClosing = service.Status().Json.GetRawText();
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("grant", grant.Id));
+        RecordEnvelope after = run.Add("decision", run.Records.DecisionBody());
+        run.AssertValid();
+        Assert.True(after.AtTime < expires);
+        EstateModel closed = run.Estate.Load();
+        Assert.False(closed.HasRole(publisher.Id, Roles.Operator));
+        Assert.False(closed.HasScopeAt(publisher.Id, Scopes.Publication, closed.ById[after.Id]));
+        Assert.Contains(SignedHistory.Of(closed).Heads, head => head.Id == closing.Id);
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
+        string canonicalAfterClosing = service.Status().Json.GetRawText();
+        Assert.NotEqual(canonicalBeforeClosing, canonicalAfterClosing);
+        CheckActors(service, run.Goal, ("WORK-1", null, null));
+        service.FlowClock = new WorkerClock(expires.AddMinutes(1));
+        Assert.Equal(canonicalAfterClosing, service.Status().Json.GetRawText());
+        CheckActors(service, run.Goal, ("WORK-1", null, null));
+    }
+
+    [Fact]
+    public void ClosingTheAssignedFormerOperatorsRoleClearsTheActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        run.Accept(run.Second);
+        var contributor = new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Assigned Contributor", ["roles"] = new JsonArray(Roles.Operator, "contributor"),
+        };
+        RecordEnvelope person = run.Add("principal", contributor);
+        var signer = run.Records.AdmitSigner(person.Id);
+        Assign(run, run.First, person.Id);
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", person.Id, "Assigned Contributor"));
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("role", person.Id));
+        contributor["roles"] = new JsonArray("contributor");
+        RecordEnvelope successor = run.Add("principal", contributor, supersedes: person.Id);
+        run.AssertValid();
+        EstateModel closed = run.Estate.Load();
+        Assert.Equal(successor.Id, closed.CurrentPrincipal(person.Id)!.Id);
+        Assert.True(closed.HasRole(person.Id, "contributor"));
+
+        // Test the write on a separate in-memory record basis so the waiting projection reads the valid fixture.
+        AuthoredRecord attempted = RecordAuthor.Create(new RecordDraft("work-status", person.Id,
+            PolicyFixture.Element(new JsonObject { ["status"] = "active", ["note"] = "The assigned person starts." }),
+            run.First.Reference, null, run.Estate.Clock.AddSeconds(1), null, run.Estate.RecordFormat), [signer]);
+        EstateModel refused = EstateLoader.Load(run.Estate.Root, [.. EstateLoader.EnumerateRecordFiles(run.Estate.Root),
+            new RecordFile(attempted.RelativePath, attempted.Bytes)]);
+        Assert.Contains(refused.Findings, finding => finding.Code == "history.after-closing" &&
+            finding.Location.StartsWith(attempted.RelativePath, StringComparison.Ordinal) && finding.Message.Contains(closing.Id, StringComparison.Ordinal));
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
+        CheckActors(service, run.Goal, ("WORK-1", null, null));
+    }
+
+    [Fact]
+    public void AnUnrelatedAskDoesNotReplaceTheEligibleAssignee()
+    {
+        using var run = new ReleaseFlowFixture();
+        run.Accept(run.Second);
+        RecordEnvelope assignee = run.Add("principal", new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Assigned Contributor", ["roles"] = new JsonArray("contributor"),
+        });
+        RecordEnvelope secondOperator = run.Add("principal", new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Second Operator", ["roles"] = new JsonArray(Roles.Operator),
+        });
+        Assign(run, run.First, assignee.Id);
+        RecordEnvelope workGoal = OrdinaryGoal(run);
+        run.Add("ask", new JsonObject
+        {
+            ["to"] = secondOperator.Id, ["question"] = "Would an optional summary help?",
+            ["recommendation"] = "Add the summary later.", ["consequence"] = "No optional summary.", ["state"] = "open",
+        }, subject: run.First.Reference);
+        run.AssertValid();
+
+        EstateModel model = run.Estate.Load();
+        NextEligible.GoalStep routed = Assert.Single(NextEligible.Routes(model, workGoal, Machine(run)).Steps);
+        Assert.True(routed.Planned!.Eligible);
+        Assert.Equal("assigned", routed.Route!.State);
+        Assert.Equal(assignee.Id, routed.Route.Principal);
+        Assert.Null(routed.Route.Ask);
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", assignee.Id, "Assigned Contributor"));
+    }
+
+    private static void Assign(ReleaseFlowFixture run, RecordEnvelope order, string contributor)
+    {
+        JsonObject assignment = FlowFixture.AssignmentBody("carry-work", contributor);
+        assignment.Remove("step");
+        run.Add("assignment", assignment, subject: order.Reference);
     }
 
     private static EstateService Open(ReleaseFlowFixture run)

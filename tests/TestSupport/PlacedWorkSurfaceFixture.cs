@@ -13,7 +13,7 @@ internal sealed class PlacedWorkSurfaceFixture : IDisposable
 {
     private const string Version = "1.0.0";
 
-    public PlacedWorkSurfaceFixture(bool reviews = false, JsonObject? timing = null)
+    public PlacedWorkSurfaceFixture(bool reviews = false, JsonObject? timing = null, JsonArray? done = null)
     {
         JsonNode Predicate(string state, int? maximum)
         {
@@ -28,7 +28,7 @@ internal sealed class PlacedWorkSurfaceFixture : IDisposable
         JsonObject flow = FlowFixture.Timed(null);
         JsonArray? outputs = reviews ? new JsonArray(Reviewable("mix", "independent"), Reviewable("art", "person")) : null;
         JsonObject step = FlowFixture.Step("placed-work", reviews ? "work" : "operation", "writer", optional: timing is null ? null : "on",
-            outputs: outputs, done: new JsonArray(Predicate("accepted", null), Predicate("planned", 0)));
+            outputs: outputs, done: done ?? new JsonArray(Predicate("accepted", null), Predicate("planned", 0)));
         if (timing is not null)
         {
             step["when"] = timing;

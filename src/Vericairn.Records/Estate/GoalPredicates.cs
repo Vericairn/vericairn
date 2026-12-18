@@ -126,6 +126,7 @@ public static class GoalPredicates
     {
         internal string Action => Change switch
         {
+            PlacedWorkChange.Accept when EarlierRevision is { Type: "result" } result => $"Accept the earlier result {result.Id}",
             PlacedWorkChange.Accept when EarlierRevision is not null => $"Accept the earlier revision {EarlierRevision.Id}",
             PlacedWorkChange.Accept => "Accept the current revision",
             PlacedWorkChange.MovePlacement => "Move the placement out of this carrier",
@@ -245,8 +246,8 @@ public static class GoalPredicates
             }
             else if (state is not null && states is not null && known < min)
             {
-                // Use the same candidates and derived states as the verdict. An earlier-acceptance minimum needs an exact
-                // acceptance of a revision outside the current revision's placement equivalence.
+                // Use the same candidates and derived states as the verdict. For an earlier-acceptance minimum, status
+                // identifies an exact earlier subject whose acceptance would put the order in that state.
                 foreach (RecordEnvelope order in candidates)
                 {
                     string derived = states.WorkOrderState(order);
@@ -254,7 +255,7 @@ public static class GoalPredicates
                     {
                         _ when derived == "accepted" || derived == state => null,
                         ("accepted", _) => new(order, derived, PlacedWorkChange.Accept, state),
-                        ("accepted (earlier revision)", _) => WorkOrderRevisions.EarlierAcceptanceSubject(model, order) is { } earlier
+                        ("accepted (earlier revision)", _) => EstateStatus.EarlierAcceptanceSubject(model, order) is { } earlier
                             ? new(order, derived, PlacedWorkChange.Accept, state, earlier) : null,
                         (_, not "accepted (earlier revision)") => new(order, derived, PlacedWorkChange.ChangeState, state),
                         _ => null,

@@ -1500,16 +1500,7 @@ public static partial class FlowPosition
 
             IReadOnlyList<RecordEnvelope> holding = Routing.Holding(model, work.Order);
             RecordEnvelope? holder = holding.Count == 0 ? null : holding[^1];
-            IEnumerable<string> subjects = model.Chain(work.Order);
-            if (holder is not null)
-            {
-                subjects = subjects.Concat(model.Chain(holder));
-            }
-
-            RecordEnvelope? ask = subjects.SelectMany(id => model.About(id, "ask"))
-                .Where(a => model.IsCurrent(a) && Asks.IsWaiting(Asks.State(model, a).State))
-                .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-            if (ask is not null)
+            if (NextEligible.OrdinaryWaitingAsk(model, goal, work.Order, holding, holder, runs) is RecordEnvelope ask)
             {
                 return PlacedWorkAnswerer(ask);
             }
