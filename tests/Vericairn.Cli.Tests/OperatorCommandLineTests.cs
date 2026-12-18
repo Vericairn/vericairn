@@ -27,7 +27,6 @@ public sealed class OperatorCommandLineTests
     public OperatorCommandLineTests() => _ = CliHarness.BuiltExecutable;
 
     [Theory]
-    [InlineData("no-ready")]
     [InlineData("all-and-select")]
     [InlineData("twice")]
     [InlineData("no-operator")]
@@ -50,7 +49,6 @@ public sealed class OperatorCommandLineTests
         string requestId = "request:" + request.Id;
         (string[] Arguments, int Code, string Message) Case() => form switch
         {
-            "no-ready" => (["--select", "STEP-1", "--by", op, "--from", listing], 2, "operator act needs --ready"),
             "all-and-select" => (["--ready", "--all", "--select", "close:STEP-1", "--by", op, "--from", listing], 2, "Use either --select or --all."),
             "twice" => (["--ready", "--select", "STEP-1", "--select", "close:STEP-1", "--by", op, "--from", listing], 1, "Name each item once"),
             "no-operator" => (["--ready", "--select", "close:STEP-1", "--from", listing], 2, "An act requires --by <operator>"),
@@ -75,6 +73,75 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(before, f.Estate.Load().Records.Count);
         CliHarness.Outcome ran = Execute(run, f.Estate.Root);
         Assert.True(ran.Code == 0, ran.Out + ran.Err);
+        Assert.Equal(before, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void MissingReadyPrintsAWorkingCommandWithOnlyReadyAdded()
+    {
+        using var f = new OperatorCloseFixture();
+        var step = f.Add("STEP-1");
+        string listing = Save(f), op = f.Estate.OperatorId;
+        byte[] original = File.ReadAllBytes(listing);
+
+        CliHarness.Outcome refused = Act(f, "--select", "STEP-1", "--by", op, "--from", listing);
+
+        Assert.Equal(2, refused.Code);
+        Assert.Contains("operator act needs --ready", refused.Err, StringComparison.Ordinal);
+        string replay = FirstRun(refused.Err);
+        Assert.Equal($"{ActPrefix(f, op)} {Option("--from", listing)} --select=STEP-1", replay);
+        Assert.Empty(f.Estate.Load().OfType("acceptance"));
+        CliHarness.Outcome acted = Execute(replay, f.Estate.Root);
+        Assert.True(acted.Code == 0, acted.Out + acted.Err);
+        Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
+        Assert.Equal(original, File.ReadAllBytes(listing));
+    }
+
+    [Theory]
+    [InlineData("act", "listing")]
+    [InlineData("act", "signer")]
+    [InlineData("act", "choice")]
+    [InlineData("close", "listing")]
+    [InlineData("close", "signer")]
+    [InlineData("close", "choice")]
+    public void ListingsAndMissingInputsShowANonSigningFormForTheVerb(string verb, string scenario)
+    {
+        using var f = new OperatorCloseFixture();
+        f.Add("STEP-1");
+        bool act = verb == "act";
+        string listing = Path.Combine(f.Estate.Root, "listing.json"), op = f.Estate.OperatorId;
+        File.WriteAllText(listing, (act ? Act(f, "--ready", "--json") : Close(f, "--json")).Out);
+        string[] arguments = scenario switch
+        {
+            "signer" => ["--from", listing, "--select", "STEP-1"],
+            "choice" => ["--from", listing, "--by", op],
+            _ => [],
+        };
+        CliHarness.Outcome result = act ? Act(f, ["--ready", .. arguments]) : Close(f, arguments);
+        Assert.Equal(scenario == "listing" ? 0 : 2, result.Code);
+        string display = scenario == "listing" ? result.Out : result.Err;
+        string save = AssertSaveOnly(display, act ? ActPrefix(f, scenario == "choice" ? op : null) : $"{Prefix(f)} operator close");
+        string label = "Form (replace both placeholders): ";
+        string form = Assert.Single(display.ReplaceLineEndings("\n").Split('\n'),
+            line => line.StartsWith(label, StringComparison.Ordinal))[label.Length..];
+        string from = SaveArgument(save).Replace("--out=", "--from=", StringComparison.Ordinal);
+        Assert.Contains(from, form, StringComparison.Ordinal);
+        Assert.Contains(Option("--by", "<operator-id>"), form, StringComparison.Ordinal);
+        Assert.Contains(Option("--select", act ? "<item-id>" : "<work-order-key>"), form, StringComparison.Ordinal);
+        Assert.Contains(act ? "--all to act" : "--all to close", display, StringComparison.Ordinal);
+        if (act)
+        {
+            Assert.Contains("--skip to leave items waiting", display, StringComparison.Ordinal);
+            Assert.Contains("--dismiss with its item ID, an equals sign, and your reason", display, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("--skip", display, StringComparison.Ordinal);
+            Assert.DoesNotContain("--dismiss", display, StringComparison.Ordinal);
+        }
+        int before = f.Estate.Load().Records.Count;
+        Assert.Equal(0, Execute(save, f.Estate.Root).Code);
+        Assert.NotEqual(0, Execute(form, f.Estate.Root).Code);
         Assert.Equal(before, f.Estate.Load().Records.Count);
     }
 
@@ -597,8 +664,10 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(held.Review.Id, Assert.Single(listed.GetProperty("reviews").EnumerateArray()).GetProperty("id").GetString());
     }
 
-    [Fact]
-    public void AnActOnAListingThatChangedPrintsHowToReadItAgainAndActFromIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnActOnAListingThatChangedPrintsHowToReadItAgainAndActFromIt(bool missingReady)
     {
         using var f = new OperatorCloseFixture();
         var step = f.Add("STEP-1");
@@ -607,15 +676,17 @@ public sealed class OperatorCommandLineTests
         f.Review(step.Result, supersedes: step.Review.Id);
         byte[] original = File.ReadAllBytes(listing);
 
-        CliHarness.Outcome refused = Act(f, "--ready", "--select", "step-1", "--by", op, "--from", listing);
+        string[] readiness = missingReady ? [] : ["--ready"];
+        CliHarness.Outcome refused = Act(f, [.. readiness, "--select", "step-1", "--by", op, "--from", listing]);
 
-        Assert.Equal(1, refused.Code);
+        Assert.Equal(missingReady ? 2 : 1, refused.Code);
         string save = FirstRun(refused.Err);
         Assert.StartsWith(ActPrefix(f, op) + " --json ", save, StringComparison.Ordinal);
         string destination = SaveArgument(save);
         Assert.NotEqual(Option("--out", listing), destination);
-        string then = $"{ActPrefix(f, op)} {destination.Replace("--out=", "--from=", StringComparison.Ordinal)} --select=step-1";
-        Assert.Contains($"\nthen: {then}", refused.Err, StringComparison.Ordinal);
+        string then = Assert.Single(refused.Err.ReplaceLineEndings("\n").Split('\n'),
+            line => line.StartsWith("then: ", StringComparison.Ordinal))["then: ".Length..];
+        Assert.StartsWith($"{ActPrefix(f, op)} {destination.Replace("--out=", "--from=", StringComparison.Ordinal)} --select=step-1", then, StringComparison.Ordinal);
         Assert.Empty(f.Estate.Load().OfType("acceptance"));
         CliHarness.Outcome read = Execute(save, f.Estate.Root);
         Assert.True(read.Code == 0, read.Out + read.Err);
@@ -623,6 +694,35 @@ public sealed class OperatorCommandLineTests
         Assert.Equal(original, File.ReadAllBytes(listing));
         Assert.Equal(0, Execute(then, f.Estate.Root).Code);
         Assert.Equal(step.Result.Id, Assert.Single(f.Estate.Load().OfType("acceptance")).Subject!.Id);
+    }
+
+    [Fact]
+    public void ARefreshCannotRebindAWorkOrderKeyToADifferentItem()
+    {
+        using var f = new OperatorCloseFixture();
+        var step = f.Add("MS-1", kind: "milestone");
+        string listing = Save(f), op = f.Estate.OperatorId;
+        Assert.Equal("close:MS-1", Assert.Single(f.Api.OperatorActItems(op).Items).Id);
+        f.Review(step.Result, supersedes: step.Review.Id);
+
+        CliHarness.Outcome refused = Act(f, "--ready", "--select", "MS-1", "--by", op, "--from", listing);
+        Assert.Equal(1, refused.Code);
+        string save = FirstRun(refused.Err);
+        string replay = Assert.Single(refused.Err.ReplaceLineEndings("\n").Split('\n'),
+            line => line.StartsWith("then: ", StringComparison.Ordinal))["then: ".Length..];
+
+        f.Accept(step.Result);
+        f.Estate.Add("work-status", op, """{"status":"submitted","note":"Ready for acceptance."}""", step.Order.Reference);
+        f.Estate.Add("review", f.Estate.BuilderId, JsonSerializer.Serialize(new { independence = "independent-agent", outcome = "pass",
+            summary = "Inspected the exact milestone.", findings = Array.Empty<string>() }), step.Order.Reference);
+        Assert.Equal("milestone-acceptance:" + step.Order.Id, Assert.Single(f.Api.OperatorActItems(op).Items).Id);
+        Assert.Equal(0, Execute(save, f.Estate.Root).Code);
+        CliHarness.Outcome retried = Execute(replay, f.Estate.Root);
+
+        Assert.DoesNotContain(f.Estate.Load().OfType("acceptance"), a => a.Subject?.Id == step.Order.Id);
+        Assert.Equal(1, retried.Code);
+        Assert.Contains("now names a different item", retried.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("\nthen: ", retried.Err, StringComparison.Ordinal);
     }
 
     [Theory]

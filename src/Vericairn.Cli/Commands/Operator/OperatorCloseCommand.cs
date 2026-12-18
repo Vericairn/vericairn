@@ -85,7 +85,7 @@ internal sealed class OperatorCloseCommand : Command
                         {
                             Show(context.Output, candidates.Items);
                             OperatorCommandLines.ShowHeld(context.Output, candidates.Held, "Held");
-                            if (candidates.Ok && candidates.Items is { Count: > 0 })
+                            if (candidates.Ok)
                                 context.Output.WriteLine(Guidance(api, live: candidates).TrimStart('\n'));
                         }
 

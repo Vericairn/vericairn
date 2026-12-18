@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
@@ -26,6 +27,14 @@ internal static class OperatorCommandLines
         string key = (close ? name["close:".Length..] : name).ToUpperInvariant();
         return !key.Contains(':', StringComparison.Ordinal) && Patterns.WorkKey.IsMatch(key) ? key : null;
     }
+
+    internal const string ReplayItemsOption = "--replay-items";
+
+    internal static bool IsWorkKeyAlias(string name) => KeyOf(name, out bool close) is not null && !close;
+
+    internal static string ReplayItems(OperatorSelection selection) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            selection.Names.OrderBy(pair => pair.Key, StringComparer.Ordinal))));
 
     /// <summary>The work-order key a name means for operator close: a key in any case, or the act's close item id <c>close:&lt;key&gt;</c>.</summary>
     internal static string StepKey(string name) => KeyOf(name, out _) ?? name;
@@ -127,14 +136,14 @@ internal static class OperatorCommandLines
         + (root is null ? string.Empty : " The root operator is " + Plain(root) + ".");
 
     /// <summary>
-    /// The only route to a printed operator command. A signing retry is the typed action with one replacement input:
-    /// the new listing saved by the first line. Resolve the names to check the action, never to construct it.
+    /// The only route to a printed operator command. A signing retry keeps the typed choice. It uses the original file when
+    /// only --ready is missing and its pins still work, or a new file for a refresh of an explicit choice.
     /// </summary>
     internal static OperatorReplayAdvice Replay<TItem>(IOperatorReplayLine line, IReadOnlyList<TItem>? live,
         IReadOnlyList<OperatorHeldItem> held, string defaultFile, Func<IReadOnlyList<TItem>?>? readSource,
         Func<IReadOnlyList<TItem>, IReadOnlyList<OperatorHeldItem>, OperatorSelection> select,
         Func<TItem, string> id, Func<OperatorHeldItem, string?> heldId,
-        string? request, bool allowReplay, string? destination, bool unreadable)
+        string? request, bool allowReplay, string? destination, bool unreadable, bool addReady = false)
     {
         IReadOnlyList<TItem>? source = live;
         if (readSource is not null && !unreadable)
@@ -150,11 +159,21 @@ internal static class OperatorCommandLines
         OperatorSelection current = select(live, held);
         OperatorSelection original = ReferenceEquals(source, live) || source is null ? current : select(source, []);
         string[] changes = source is null ? [] : SelectionChanges(line.All, original, current, source, live, held, id, heldId);
-        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0;
+        // A later save can include items that were absent even when the two listings have the same membership now.
+        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0 || line.All;
         string? input = Join(request, unreadable ? UnreadableListing(line.From) : null,
             string.Join("\n", current.Problems.Concat(changes).Distinct(StringComparer.Ordinal)),
+            line.All && source is not null ? ChangedEvidence(source, live, id) : null,
+            line.All ? "--all acts on the items in the listing you read." : null,
             choose ? "Choose again from the fresh listing." : null);
         bool signing = allowReplay && line.Signing && line.By is not null && destination is null && !unreadable && !choose;
+
+        if (signing && addReady && line.From is string originalFile && originalFile != "-" && source is not null
+            && !PinsChanged(false, original.Names.Values, source, live, id))
+        {
+            string? problem = line.Reading(originalFile).TryRender(out string corrected);
+            return problem is null ? new(input, corrected) : new(Join(input, problem));
+        }
 
         // A change in the filesystem after printing can still refuse the save. The save itself never replaces a file.
         string? file = destination ?? OperatorShellCommand.NewListingFile(line.From is null or "-" ? defaultFile : line.From);
@@ -164,7 +183,7 @@ internal static class OperatorCommandLines
         string? failure = line.Listing(file).TryRender(out string save);
         if (failure is not null) return new(Join(input, failure));
         string? retry = null;
-        if (signing && line.Reading(file).TryRender(out retry) is string renderFailure)
+        if (signing && line.Reading(file, original).TryRender(out retry) is string renderFailure)
         {
             input = Join(input, renderFailure);
             retry = null;
@@ -172,8 +191,21 @@ internal static class OperatorCommandLines
 
         if (!OperatorShellCommand.ListingStillNew(file))
             return new(Join(input, OperatorShellCommand.NewOutputRequest));
-        return retry is null ? new(input ?? "Read the fresh listing and choose the items to act on.", save)
-            : new(Join(input, "Read the fresh listing before running the signing command."), save + "\nthen: " + retry);
+        if (retry is not null)
+            return new(Join(input, "Read the fresh listing before running the signing command."), save + "\nthen: " + retry);
+
+        string? form = null;
+        if ((line.All || !line.Signing || line.By is null) && line.ChoiceForm(file).TryRender(out string template) is null)
+            form = line.ChoiceInstructions + "\nForm (replace both placeholders): " + template;
+        return new(input, save, form);
+    }
+
+    private static string ChangedEvidence<T>(IReadOnlyList<T> source, IReadOnlyList<T> live, Func<T, string> id)
+    {
+        if (ReferenceEquals(source, live)) return string.Empty;
+        Dictionary<string, T> before = source.ToDictionary(id, StringComparer.Ordinal);
+        return string.Join("\n", live.Where(item => before.TryGetValue(id(item), out T? saved) && !SameItem(saved, item))
+            .Select(item => $"{Plain(id(item))} has different evidence in the current listing."));
     }
 
     private static string? Join(params string?[] parts)
@@ -311,10 +343,11 @@ internal static class OperatorCommandLines
 
 internal sealed record OperatorSelection(IReadOnlyDictionary<string, string> Names, IReadOnlyList<string> Problems);
 
-internal sealed record OperatorReplayAdvice(string? Request, string? Command = null)
+internal sealed record OperatorReplayAdvice(string? Request, string? Command = null, string? Form = null)
 {
     public override string ToString() => (string.IsNullOrEmpty(Request) ? string.Empty : "\n" + Request)
-        + (Command is null ? string.Empty : "\nRun: " + Command);
+        + (Command is null ? string.Empty : "\nRun: " + Command)
+        + (Form is null ? string.Empty : "\n" + Form);
 }
 
 internal interface IOperatorReplayLine
@@ -324,18 +357,30 @@ internal interface IOperatorReplayLine
     bool Signing { get; }
     string? From { get; }
     OperatorShellCommand Listing(string file);
-    OperatorShellCommand Reading(string file);
+    OperatorShellCommand Reading(string file, OperatorSelection? refreshed = null);
+    OperatorShellCommand ChoiceForm(string file);
+    string ChoiceInstructions { get; }
 }
 
 internal sealed record OperatorActLine(string? Estate, string? By, bool All, IReadOnlyList<string> Select, IReadOnlyList<string> Skip,
-    IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json, bool Embedded, string? AllArgument, string? EmbeddedArgument) : IOperatorReplayLine
+    IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json, bool Embedded, string? AllArgument,
+    string? EmbeddedArgument, string? ExpectedItems = null) : IOperatorReplayLine
 {
     public bool Signing => All || Select.Count > 0 || Dismiss.Count > 0;
 
-    public OperatorShellCommand Listing(string file) =>
-        (this with { All = false, AllArgument = null, Select = [], Skip = [], Dismiss = [], Stake = null, From = null }).Shell(file);
+    public string ChoiceInstructions => "Read the saved listing. Use --select to act on listed items or --all to act on the entire listing. "
+        + "With --all, use --skip to leave items waiting. To dismiss a request, use --dismiss with its item ID, an equals sign, and your reason.";
 
-    public OperatorShellCommand Reading(string file) => (this with { From = file }).Shell();
+    public OperatorShellCommand Listing(string file) =>
+        (this with { All = false, AllArgument = null, Select = [], Skip = [], Dismiss = [], Stake = null, From = null, ExpectedItems = null }).Shell(file);
+
+    public OperatorShellCommand Reading(string file, OperatorSelection? refreshed = null) =>
+        (this with { From = file, ExpectedItems = refreshed is not null && Select.Any(OperatorCommandLines.IsWorkKeyAlias)
+            ? OperatorCommandLines.ReplayItems(refreshed) : ExpectedItems }).Shell();
+
+    public OperatorShellCommand ChoiceForm(string file) =>
+        (this with { By = "<operator-id>", All = false, AllArgument = null, Select = ["<item-id>"], Skip = [], Dismiss = [],
+            Stake = null, From = file, Json = false, ExpectedItems = null }).Shell();
 
     private OperatorShellCommand Shell(string? output = null)
     {
@@ -349,6 +394,7 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
         foreach (string item in Skip) line.Option("--skip", item);
         foreach (KeyValuePair<string, string> dismissal in Dismiss) line.Option("--dismiss", dismissal.Key + "=" + dismissal.Value);
         line.Option("--stake", Stake);
+        line.Option(OperatorCommandLines.ReplayItemsOption, ExpectedItems);
         if (Json || output is not null) line.Add("--json");
         line.Option("--out", output);
         return line;
@@ -362,7 +408,12 @@ internal sealed record OperatorCloseLine(string? Estate, string? By, bool All, I
 
     public OperatorShellCommand Listing(string file) => (this with { From = null, All = false, AllArgument = null, Select = [] }).Shell(file);
 
-    public OperatorShellCommand Reading(string file) => (this with { From = file }).Shell();
+    public string ChoiceInstructions => "Read the saved listing. Use --select to close listed work orders or --all to close the entire listing.";
+
+    public OperatorShellCommand Reading(string file, OperatorSelection? refreshed = null) => (this with { From = file }).Shell();
+
+    public OperatorShellCommand ChoiceForm(string file) =>
+        (this with { By = "<operator-id>", All = false, AllArgument = null, Select = ["<work-order-key>"], From = file, Json = false }).Shell();
 
     private OperatorShellCommand Shell(string? output = null)
     {

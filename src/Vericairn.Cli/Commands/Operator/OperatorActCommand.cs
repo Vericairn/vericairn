@@ -28,7 +28,8 @@ internal sealed class OperatorActCommand : Command
         stake.AcceptOnlyFromAmong("low", "medium", "high", "critical");
         var from = new Option<string?>("--from") { Description = "The saved operator act --ready --json listing you read, or '-' for standard input; the act signs only its exact pins. Required to act unless you confirm in a terminal." };
         var output = OperatorShellCommand.OutputOption();
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, output }) Options.Add(option);
+        var replayItems = new Option<string?>(OperatorCommandLines.ReplayItemsOption) { Hidden = true };
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, output, replayItems }) Options.Add(option);
         var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss);
         SetAction(parse =>
         {
@@ -65,6 +66,7 @@ internal sealed class OperatorActCommand : Command
             if (string.IsNullOrWhiteSpace(actor)) actor = null;
             string? saved = Decode(parse.GetValue(from));
             string? destination = Decode(parse.GetValue(output));
+            string? expectedItems = parse.GetValue(replayItems);
             bool terminal = context.OperatorStandardInput is null && !Console.IsInputRedirected;
             bool json = parse.GetValue(context.JsonOption) || destination is not null;
             string estate = Decode(parse.GetValue(context.EstateOption))!;
@@ -73,7 +75,7 @@ internal sealed class OperatorActCommand : Command
                 actor, every, selected, skipped, dismissals,
                 parse.GetResult(stake) is { Implicit: false } ? parse.GetValue(stake) : null, saved, json, context.UseEmbedded,
                 parse.GetResult(all)?.Tokens is [var allArgument] ? allArgument.Value : null,
-                parse.GetResult(context.EmbeddedOption)?.Tokens is [var embeddedArgument] ? embeddedArgument.Value : null);
+                parse.GetResult(context.EmbeddedOption)?.Tokens is [var embeddedArgument] ? embeddedArgument.Value : null, expectedItems);
             string[] named = [.. selected, .. skipped, .. dismissed.Keys];
             // From the review of OPS-24: an act binds to a listing the operator read, a saved one (--from) or the one shown here and confirmed
             // in a terminal; never to a listing this command fetches and signs at once.
@@ -84,8 +86,7 @@ internal sealed class OperatorActCommand : Command
                     + " Provide each dismissal as its item id followed by an equals sign and the reason."
                 : dismissalInput.Length > 0 ? dismissalInput
                 : !usable ? "Supply the operator, item names and paths using valid Unicode text." : null;
-            string? refusal = request ?? (!parse.GetValue(ready) ? "operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them."
-                : destination is not null && acting ? "Use --out to save a listing before choosing items."
+            string? refusal = request ?? (destination is not null && acting ? "Use --out to save a listing before choosing items."
                 : twice ? "Dismiss each item once."
                 : every && selected.Length > 0 ? "Use either --select or --all."
                 : skipped.Length > 0 && !every ? "--skip leaves items waiting from --all; without --all, an unselected item waits. Choose with --select or explicitly use --all."
@@ -94,6 +95,9 @@ internal sealed class OperatorActCommand : Command
                 : acting && actor is null ? "An act requires --by <operator>, the operator acting on their own admitted device; without it the listing is the root operator's."
                 : null);
             if (request is not null && !usable) return context.Fail(request);
+            if (request is null && !parse.GetValue(ready))
+                return AdviseEarly("operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.",
+                    canReplay: refusal is null && acting && saved is not null, addReady: true);
             if (refusal is not null) return AdviseEarly(refusal, canReplay: false);
             if (confirm && !terminal)
                 return AdviseEarly("An act signs the listing you read: save it, read it, and pass it with --from; or run the act in a terminal and confirm the listing it shows.", canReplay: true);
@@ -105,13 +109,13 @@ internal sealed class OperatorActCommand : Command
                 : OperatorCommandLines.WithListing<OperatorActListResponse>(context, estate, saved,
                     api => Guidance(api, unreadable: true), Execute);
 
-            int AdviseEarly(string message, bool canReplay)
+            int AdviseEarly(string message, bool canReplay, bool addReady = false)
             {
                 string? hint = null;
                 if (CommandContext.IsEstate(estate))
                     context.WithApi(estate, api =>
                     {
-                        hint = Guidance(api, allowReplay: canReplay, output: destination);
+                        hint = Guidance(api, allowReplay: canReplay, output: destination, addReady: addReady);
                         return CommandContext.Clean;
                     }, readOnly: true);
                 hint ??= OperatorCommandLines.InputRequestWhenUnavailable<OperatorActListResponse>(saved, destination) is string input ? "\n" + input : null;
@@ -132,7 +136,7 @@ internal sealed class OperatorActCommand : Command
                         {
                             Show(context.Output, listing, null);
                             OperatorCommandLines.ShowHeld(context.Output, listing.Held, "Held for " + listing.By);
-                            if (listing.Ok && listing.Items is { Count: > 0 })
+                            if (listing.Ok)
                                 context.Output.WriteLine(Guidance(api, live: listing).TrimStart('\n'));
                         }
 
@@ -223,11 +227,17 @@ internal sealed class OperatorActCommand : Command
                 && listing.Items.All(i => i?.Subject is not null && !string.IsNullOrWhiteSpace(i.Id) && i.Basis is not null && i.Basis.All(b => b is not null))
                 && listing.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() == listing.Items.Count;
 
-            OperatorSelection Select(IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorHeldItem> held) =>
-                OperatorCommandLines.SelectAct(named, dismissals, items, held);
+            OperatorSelection Select(IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorHeldItem> held)
+            {
+                OperatorSelection choice = OperatorCommandLines.SelectAct(named, dismissals, items, held);
+                // A bare work-order key can refer to a different item by the time the printed save runs.
+                if (expectedItems is not null && choice.Problems.Count == 0 && expectedItems != OperatorCommandLines.ReplayItems(choice))
+                    return choice with { Problems = ["A work-order key now names a different item than it did when the replay was printed. Choose an exact item ID."] };
+                return choice;
+            }
 
             string Guidance(IEstateApi api, OperatorActListResponse? source = null, OperatorActListResponse? live = null,
-                bool allowReplay = false, string? request = null, string? output = null, bool unreadable = false)
+                bool allowReplay = false, string? request = null, string? output = null, bool unreadable = false, bool addReady = false)
             {
                 live ??= api.OperatorActItems(actor);
                 OperatorActLine line = asked;
@@ -248,7 +258,7 @@ internal sealed class OperatorActCommand : Command
 
                 return OperatorCommandLines.Replay(line, live.Ok ? live.Items : null, live.Held ?? [], "listing.json",
                     saved is not null || source is not null ? Read : null, Select, i => i.Id, h => h.Id,
-                    request, allowReplay, output, unreadable).ToString();
+                    request, allowReplay, output, unreadable, addReady).ToString();
             }
         });
     }

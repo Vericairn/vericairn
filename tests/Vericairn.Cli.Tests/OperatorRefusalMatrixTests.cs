@@ -39,7 +39,7 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
         {
             var cases = new TheoryData<Verb, Selection, Listing, Live>();
             foreach (Verb verb in Enum.GetValues<Verb>())
-            foreach (Selection choice in Enum.GetValues<Selection>())
+            foreach (Selection choice in verb == Verb.Act ? Enum.GetValues<Selection>() : [Selection.Select, Selection.All, Selection.NoChoice])
             foreach (Listing listing in Enum.GetValues<Listing>())
             foreach (Live live in Enum.GetValues<Live>())
                 cases.Add(verb, choice, listing, live);
@@ -53,6 +53,11 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
     {
         Scenario scenario = estates.For(live);
         OperatorCloseFixture fixture = scenario.Fixture;
+        JsonElement current = scenario.Fresh(verb);
+        Assert.Equal(current.GetRawText(), ReadLive(fixture, verb).GetRawText());
+        JsonElement snapshot = scenario.ReadListing(verb, listing);
+        ExpectedWrite[]? expected = ExpectedWrites(verb, choice, listing, live, scenario, snapshot, current);
+        bool signsDirectly = expected is not null && (listing == Listing.Fresh || choice is Selection.DismissOne or Selection.DismissTwo);
         DirectoryInfo directory = Directory.CreateTempSubdirectory("operator-replay-");
         string previous = Directory.GetCurrentDirectory();
         Directory.SetCurrentDirectory(directory.FullName);
@@ -67,7 +72,6 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
             string[] originalChoice = ChoiceArguments(verb, choice, live, scenario);
             string[] args = [.. prefix, .. mode, "--by", fixture.Estate.OperatorId, .. originalChoice,
                 "--from", listing == Listing.Stdin ? "-" : source];
-            JsonElement snapshot = scenario.ReadListing(verb, listing);
             string saved = snapshot.GetRawText();
             if (listing is not (Listing.Missing or Listing.Stdin))
                 File.WriteAllText(source, listing == Listing.Unreadable ? "{incomplete" : saved);
@@ -80,24 +84,18 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
                 ? CliHarness.RunWithOperatorInput(fixture.Api, Encoding.UTF8.GetBytes(saved), args)
                 : CliHarness.RunWithApi(fixture.Api, null, args);
             CheckProtection();
-            ExpectedWrite[]? expected = ExpectedWrites(verb, choice, listing, live, scenario, snapshot);
-            if (outcome.Code == 0)
+            if (signsDirectly)
             {
+                Assert.True(outcome.Code == 0, outcome.Out + outcome.Err);
                 CheckWrites(expected);
                 return;
             }
 
+            Assert.NotEqual(0, outcome.Code);
             CheckNoSignature();
             string refusal = CliHarness.Unfold(outcome.Err);
-            bool unsupported = verb == Verb.Close && (choice is Selection.Skip or Selection.AllSkip or Selection.SelectSkip
-                or Selection.DismissOne or Selection.DismissTwo);
             bool inputUnreadable = listing is Listing.Missing or Listing.Unreadable;
-            // Close's multi-value --select can consume an unknown --skip as another selected name. In that
-            // form the handler can reach the listing read, so either refusal still has to sign nothing.
-            bool checksListing = !unsupported || choice == Selection.SelectSkip;
-            if (unsupported && (choice != Selection.SelectSkip || !inputUnreadable))
-                Assert.Contains(choice is Selection.DismissOne or Selection.DismissTwo ? "--dismiss" : "--skip", refusal, StringComparison.Ordinal);
-            if (checksListing && inputUnreadable)
+            if (inputUnreadable)
                 Assert.Contains("readable UTF-8 JSON listing", refusal, StringComparison.Ordinal);
             if (choice == Selection.NoChoice)
                 Assert.Contains(verb == Verb.Act ? "Use --from with a choice." : "Use --from with --select or --all.", refusal, StringComparison.Ordinal);
@@ -105,8 +103,8 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
                 Assert.Contains("--all", refusal, StringComparison.Ordinal);
 
             bool targetWasReady = Items(snapshot).ContainsKey(CloseId(verb, Target)) && !inputUnreadable;
-            bool targetChosen = checksListing && (choice is Selection.Select or Selection.SelectSkip
-                || (choice is Selection.All or Selection.AllSkip) && targetWasReady);
+            bool targetChosen = choice is Selection.Select or Selection.SelectSkip
+                || (choice is Selection.All or Selection.AllSkip) && targetWasReady;
             if (targetChosen && scenario.Hold(verb) is { } hold)
             {
                 Assert.Contains(Target, refusal, StringComparison.OrdinalIgnoreCase);
@@ -135,7 +133,7 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
                 Assert.Contains("Item close:" + Target + " is not a request", refusal, StringComparison.Ordinal);
                 Assert.Contains("Choose again from the fresh listing.", refusal, StringComparison.Ordinal);
             }
-            if (!unsupported && (choice is Selection.All or Selection.AllSkip) && listing == Listing.StaleNewItem)
+            if ((choice is Selection.All or Selection.AllSkip) && listing == Listing.StaleNewItem)
                 Assert.Contains(CloseId(verb, Added) + " is newly ready.", refusal, StringComparison.Ordinal);
 
             var saves = new HashSet<string>();
@@ -158,14 +156,15 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
                     string? refreshed = Option(words, "--from");
                     Assert.NotNull(refreshed);
                     Assert.Contains(Path.GetFullPath(refreshed), saves);
+                    Assert.NotNull(expected);
                     CliHarness.Outcome replayed = CliHarness.RunWithApi(fixture.Api, null, words[1..]);
-                    if (replayed.Code == 0) CheckWrites(expected);
-                    else CheckNoSignature();
+                    Assert.True(replayed.Code == 0, replayed.Out + replayed.Err);
+                    CheckWrites(expected);
                 }
                 else if (Option(words, "--out") is string output)
                 {
                     string path = Path.GetFullPath(output);
-                    Assert.Equal(directory.FullName, Path.GetDirectoryName(path));
+                    Assert.Equal(WorkspacePaths.Canonical(directory.FullName), WorkspacePaths.Canonical(Path.GetDirectoryName(path)!));
                     Assert.NotEqual(source, path);
                     Assert.False(File.Exists(path) || Directory.Exists(path), "An emitted save must name a fresh destination.");
                     // Simulate another writer claiming the name after the CLI printed it.
@@ -191,15 +190,9 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
                 CheckProtection();
             }
 
-            Assert.InRange(signingLines, 0, 1);
-            if (expected is null) Assert.Equal(0, signingLines);
-            if (live == Live.Ready && (listing is Listing.StaleSameItems or Listing.Stdin)
-                && (choice is Selection.Select or Selection.All || (verb == Verb.Act && choice == Selection.AllSkip)))
-            {
-                Assert.Single(saves);
-                Assert.Equal(1, signingLines);
-                CheckWrites(expected);
-            }
+            Assert.Equal(expected is null ? 0 : 1, signingLines);
+            if (expected is null) CheckNoSignature();
+            else Assert.Single(saves);
 
             void CheckProtection()
             {
@@ -231,17 +224,70 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
         finally
         {
             fixture.Api.BeforeSigningRecord = null;
-            // These are fixture records. Restore the same live state even after an assertion fails.
-            try
-            {
-                foreach (RecordEnvelope record in scenario.NewRecords())
-                    File.Delete(Path.Combine(fixture.Estate.Root, record.ExpectedPath));
-            }
+            // Reuse only untouched estates. A later row never has to wait for a prior signed record to disappear.
+            try { if (expected is not null || signatures > 0) estates.Discard(live); }
             finally
             {
                 Directory.SetCurrentDirectory(previous);
                 directory.Delete(recursive: true);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(Verb.Act, Selection.All)]
+    [InlineData(Verb.Act, Selection.AllSkip)]
+    [InlineData(Verb.Close, Selection.All)]
+    public void StaleAllReplayCannotSignAnItemMadeReadyAfterTheRefusal(Verb verb, Selection choice)
+    {
+        using var fixture = new OperatorCloseFixture();
+        var first = fixture.Add("ONE-1");
+        fixture.Add("TWO-2");
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("operator-all-replay-");
+        try
+        {
+            string listing = Path.Combine(directory.FullName, "listing read.json");
+            string[] prefix = ["--estate", fixture.Estate.Root, "--embedded", "--json", "operator", verb == Verb.Act ? "act" : "close"];
+            string[] ready = verb == Verb.Act ? ["--ready"] : [];
+            string[] all = choice == Selection.AllSkip ? ["--all", "--skip", CloseId(verb, "TWO-2")] : ["--all"];
+            CliHarness.Outcome saved = CliHarness.RunWithApi(fixture.Api, null,
+                [.. prefix, .. ready, "--by", fixture.Estate.OperatorId, "--out", listing]);
+            Assert.True(saved.Code == 0, saved.Out + saved.Err);
+            byte[] original = File.ReadAllBytes(listing);
+            Assert.Equal(new[] { CloseId(verb, "ONE-1"), CloseId(verb, "TWO-2") }, Items(JsonSerializer.Deserialize<JsonElement>(original)).Keys);
+
+            fixture.Review(first.Result, supersedes: first.Review.Id);
+            int signatures = 0;
+            fixture.Api.BeforeSigningRecord = () => signatures++;
+            CliHarness.Outcome refusal = CliHarness.RunWithApi(fixture.Api, null,
+                [.. prefix, .. ready, .. all, "--by", fixture.Estate.OperatorId, "--from", listing]);
+            Assert.NotEqual(0, refusal.Code);
+            Assert.Equal("conflict", refusal.Json.GetProperty("problem").GetProperty("code").GetString());
+            Assert.Equal(0, signatures);
+
+            var newlyReady = fixture.Add("NEW-3");
+            string lateId = CloseId(verb, "NEW-3");
+            Assert.Contains(lateId, Items(ReadLive(fixture, verb)).Keys);
+            string[][] commands = [.. PrintedCommands(refusal).Select(LiteralWords)];
+            foreach (string[] words in commands)
+            {
+                CliHarness.Outcome run = CliHarness.RunWithApi(fixture.Api, null, words[1..]);
+                Assert.True(run.Code == 0, run.Out + run.Err);
+            }
+
+            Assert.DoesNotContain(fixture.Estate.Load().Records, record => record.Type == "acceptance" && record.Subject == newlyReady.Result.Reference);
+            Assert.Equal(0, signatures);
+            Assert.Contains(CloseId(verb, "ONE-1") + " has different evidence", refusal.Err, StringComparison.Ordinal);
+            Assert.Contains("Choose again from the fresh listing.", refusal.Err, StringComparison.Ordinal);
+            string[] save = Assert.Single(commands);
+            string? freshFile = Option(save, "--out");
+            Assert.NotNull(freshFile);
+            Assert.Contains(lateId, Items(JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(freshFile))).Keys);
+            Assert.Equal(original, File.ReadAllBytes(listing));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 
@@ -263,21 +309,21 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
         };
     }
 
-    private static ExpectedWrite[]? ExpectedWrites(Verb verb, Selection choice, Listing listing, Live state, Scenario scenario, JsonElement snapshot)
+    private static ExpectedWrite[]? ExpectedWrites(Verb verb, Selection choice, Listing listing, Live state, Scenario scenario,
+        JsonElement snapshot, JsonElement live)
     {
-        Dictionary<string, JsonElement> current = Items(scenario.Fresh(verb));
+        Dictionary<string, JsonElement> current = Items(live);
         Dictionary<string, JsonElement> saved = Items(snapshot);
         string target = CloseId(verb, Target), waiting = CloseId(verb, Waiting);
-        bool all = choice == Selection.All || (verb == Verb.Act && choice == Selection.AllSkip);
         if (listing is Listing.Unreadable or Listing.Missing) return null;
-        if (all && !current.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(saved.Keys)) return null;
-        if ((choice is Selection.DismissOne or Selection.DismissTwo) && (verb == Verb.Close || state == Live.DismissalNoLongerOffered)) return null;
+        if ((choice is Selection.All or Selection.AllSkip) && listing != Listing.Fresh) return null;
+        if ((choice is Selection.DismissOne or Selection.DismissTwo) && state == Live.DismissalNoLongerOffered) return null;
 
         (string Id, string? Reason)[] selected = choice switch
         {
             Selection.Select => [(target, null)],
             Selection.All => [.. saved.Keys.Select(id => (id, (string?)null))],
-            Selection.AllSkip when all => [.. saved.Keys.Where(id => id != waiting).Select(id => (id, (string?)null))],
+            Selection.AllSkip => [.. saved.Keys.Where(id => id != waiting).Select(id => (id, (string?)null))],
             Selection.DismissOne => [("request:" + scenario.FirstRequest.Id, FirstReason)],
             Selection.DismissTwo => [("request:" + scenario.FirstRequest.Id, FirstReason), ("request:" + scenario.SecondRequest.Id, SecondReason)],
             _ => [],
@@ -296,6 +342,10 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
 
     private static Dictionary<string, JsonElement> Items(JsonElement listing) => listing.GetProperty("items").EnumerateArray()
         .ToDictionary(item => (item.TryGetProperty("id", out JsonElement id) ? id : item.GetProperty("key")).GetString()!, StringComparer.Ordinal);
+
+    private static JsonElement ReadLive(OperatorCloseFixture fixture, Verb verb) => verb == Verb.Act
+        ? JsonSerializer.SerializeToElement(fixture.Api.OperatorActItems(fixture.Estate.OperatorId), ProtocolJson.Options)
+        : JsonSerializer.SerializeToElement(fixture.Api.OperatorCloseCandidates(), ProtocolJson.Options);
 
     private static string CloseId(Verb verb, string key) => verb == Verb.Act ? "close:" + key : key;
 
@@ -388,11 +438,19 @@ public sealed class OperatorRefusalMatrixTests(OperatorRefusalMatrixTests.Estate
     {
         private readonly Dictionary<Live, Scenario> scenarios = [];
 
+        // Admit fixture devices after the CLI has selected its isolated signing home.
+        public Estates() => CliHarness.EnsureHome();
+
         internal Scenario For(Live state)
         {
             if (!scenarios.TryGetValue(state, out Scenario? scenario))
                 scenarios.Add(state, scenario = new(state));
             return scenario;
+        }
+
+        internal void Discard(Live state)
+        {
+            if (scenarios.Remove(state, out Scenario? scenario)) scenario.Fixture.Dispose();
         }
 
         public void Dispose()
