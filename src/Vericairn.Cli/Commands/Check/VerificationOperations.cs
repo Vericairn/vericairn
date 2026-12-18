@@ -250,7 +250,7 @@ internal sealed class VerificationOperations(CommandContext context)
         });
     }
 
-    private static void Remember(HealthResponse health, RecordWritten written, RecordResponse resource, DateTimeOffset observedAt, JsonElement body)
+    private void Remember(HealthResponse health, RecordWritten written, RecordResponse resource, DateTimeOffset observedAt, JsonElement body)
     {
         var receipts = new ObservationReceipts(health.Root, health.Estate, health.Profile, VericairnHome.Path());
         try
@@ -260,7 +260,7 @@ internal sealed class VerificationOperations(CommandContext context)
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new IOException($"Verification {written.Id} was recorded, but the observing runtime could not keep its local receipt. The verification cannot complete the release check here. {exception.Message}", exception);
+            context.Error.WriteLine($"Verification {written.Id} was recorded. The observing runtime could not keep its local receipt. The release check will wait for a receipt. {exception.Message}");
         }
     }
 }

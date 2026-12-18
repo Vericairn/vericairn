@@ -9,6 +9,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 
@@ -17,8 +18,10 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class SoftwareVerificationCommandTests
 {
-    [Fact]
-    public void RunningTheDeclaredLocalCheckCompletesTheExactReleaseCommit()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheDeclaredLocalCheckWritesItsRecordAndCompletesOnlyWithAReceipt(bool canKeepReceipt)
     {
         string scratch = CliHarness.TempDirectory("release-check-observation");
         string checkout = Path.Combine(scratch, "checkout");
@@ -39,6 +42,11 @@ public sealed class SoftwareVerificationCommandTests
             string root = flow.Run.Estate.Root;
             using var api = EstateService.Open(root);
             api.KeyStores = [flow.Run.Records.BuilderSigner.Store];
+            if (!canKeepReceipt)
+            {
+                var receipts = new ObservationReceipts(root, api.Session.Manifest.Estate, api.Session.Profile, api.Session.Home);
+                File.WriteAllText(Path.GetDirectoryName(receipts.IndexPath)!, "Receipt directory unavailable in this fixture.");
+            }
 
             Assert.NotEqual("done", ReleaseCommit(api, flow.Run.Goal.Id).GetProperty("state").GetString());
 
@@ -48,10 +56,21 @@ public sealed class SoftwareVerificationCommandTests
             Assert.Equal("passed", passed.Json.GetProperty("outcome").GetString());
             Assert.Equal(commit, passed.Json.GetProperty("commit").GetString());
 
+            string verification = passed.Json.GetProperty("verification").GetProperty("id").GetString()!;
+            Assert.NotNull(api.Record(verification));
             JsonElement step = ReleaseCommit(api, flow.Run.Goal.Id);
-            Assert.Equal("done", step.GetProperty("state").GetString());
-            JsonElement check = Assert.Single(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
-            Assert.Equal(passed.Json.GetProperty("verification").GetProperty("id").GetString(), check.GetProperty("carrier").GetProperty("id").GetString());
+            Assert.Equal(canKeepReceipt, step.GetProperty("state").GetString() == "done");
+            var outputs = step.GetProperty("outputs").EnumerateArray();
+            if (canKeepReceipt)
+            {
+                JsonElement check = Assert.Single(outputs, output => output.GetProperty("name").GetString() == "check");
+                Assert.Equal(verification, check.GetProperty("carrier").GetProperty("id").GetString());
+            }
+            else
+            {
+                Assert.Contains("could not keep its local receipt", passed.Err, StringComparison.Ordinal);
+                Assert.DoesNotContain(outputs, output => output.GetProperty("name").GetString() == "check");
+            }
         }
         finally
         {

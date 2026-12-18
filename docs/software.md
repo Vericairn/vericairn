@@ -725,7 +725,9 @@ outcome and time of observation. It includes the executed argument array for
 a local check or the provider, workflow, run, attempt and checked-out commit
 for CI. The gate checks that the receipt matches the verification and its entry
 in the runtime's local receipt index before applying the declaration. A generic
-record write only records the author's claim.
+record write only records the author's claim. If the runtime cannot keep the
+receipt, the check still returns the recorded verification and prints a warning
+to standard error. The release step waits for a matching receipt.
 
 Use the trusted observing runtime and its provider client. For a local check,
 run the reviewed command and toolchain from the clean release checkout. The
