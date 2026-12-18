@@ -114,8 +114,9 @@ public static class GoalPredicates
         return Text(predicate, "type") is string type && RecordTypeRegistry.Find(type) is not null ? Select(model, predicate, type, asOf, null) : [];
     }
 
-    private static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches) Count(EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
-        IReadOnlyCollection<RecordEnvelope>? within = null)
+    /// <summary>A candidate filter applies to both count bounds. Admission limits what counts toward the minimum.</summary>
+    internal static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches) Count(EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
+        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         string? type = Text(predicate, "type");
@@ -126,7 +127,7 @@ public static class GoalPredicates
 
         string? state = Text(predicate, "state");
         (long min, long? max) = Bounds(predicate);
-        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within);
+        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within, filter);
 
         // A rule's admission judges the record of an act itself; a derived state rests on other records, the act's or not, so a
         // predicate that names one never holds under a rule (a reserved step's done predicates name no state: FlowContract).
@@ -201,7 +202,8 @@ public static class GoalPredicates
     /// The records of a type a predicate counts among, oldest first: the current ones, or only those given, about its subject (any revision
     /// of it), of its product, with its fields, made at or before a time when one is given, and never a release carrier among its own work.
     /// </summary>
-    private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf, IReadOnlyCollection<RecordEnvelope>? within)
+    private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf, IReadOnlyCollection<RecordEnvelope>? within,
+        Func<RecordEnvelope, bool>? filter = null)
     {
         string? subject = Text(predicate, "subject");
         string? subjectHash = Text(predicate, "subjectHash");
@@ -215,6 +217,7 @@ public static class GoalPredicates
             .Where(r => product is null || (type == "living-document" && LivingDocuments.NamesProduct(model, r, product)))
             .Where(r => fields.All(f => FieldString(r, f.Name) == f.Value))
             .Where(r => asOf is null || r.AtTime <= asOf)
+            .Where(r => filter is null || filter(r))
             .DistinctBy(r => r.Id)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();

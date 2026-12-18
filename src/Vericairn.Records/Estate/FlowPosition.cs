@@ -109,6 +109,8 @@ public static partial class FlowPosition
     {
         internal bool Bound { get; init; } = true;
         internal string? BindingReason { get; init; }
+        internal DateTimeOffset? AsOf { get; init; }
+        internal Func<RecordEnvelope, bool>? Filter { get; init; }
     }
 
     /// <summary>One attempt at a step instance's work, as recorded: a later attempt never removes it (design/flow.md § 7).</summary>
@@ -2397,16 +2399,24 @@ public static partial class FlowPosition
                 }
 
                 JsonElement resolved = FlowRuns.Bind(predicate, combined);
-                GoalPredicates.Verdict verdict = GoalPredicates.EvaluatePredicate(model, resolved, admit);
+                // A provider-bound claim must be on record and current at the evaluation time.
+                string evaluatedAt = Time(at);
+                bool Filter(RecordEnvelope record) =>
+                    (EstateModel.BodyString(record, "expires") is not string expires || string.CompareOrdinal(expires, evaluatedAt) > 0)
+                    && (values.Matches is null || values.Matches(record));
+
+                GoalPredicates.Verdict verdict = GoalPredicates.Count(model, resolved, admit, at, filter: Filter).Verdict;
                 return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = values.Reason })
                 {
                     BindingReason = values.Reason,
+                    AsOf = at,
+                    Filter = Filter,
                 };
             }).ToList();
         }
 
         private IEnumerable<RecordEnvelope> Matches(Check check, Func<RecordEnvelope, bool>? admit) =>
-            check.Bound ? GoalPredicates.Matching(model, check.Predicate, admit) : [];
+            check.Bound ? GoalPredicates.Count(model, check.Predicate, admit, check.AsOf, filter: check.Filter).Matches : [];
 
         /// <summary>The records a step's done predicates count: for a reserved act only those of a principal who holds it; every record otherwise.</summary>
         private Func<RecordEnvelope, bool>? Admit(FlowStep step) => step.Reserved is null ? null : record => IsReservedAct(model, record);

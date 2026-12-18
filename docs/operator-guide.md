@@ -3526,7 +3526,7 @@ vericairn goal propose --by <sponsor> --title "Release 1.2.0" --objective "Relea
 | `placed-work` | release manager | Every work order placed in the carrier accepted, none planned, active, paused, submitted or revised since acceptance; from 0.9.3 the carrier itself is never among its own placed work | |
 | `docs-before-freeze` | release manager | `docs pass --before --record` passed both checks for this version | `prior-version-tokens`, `preparation-wording` |
 | `docs-set` | release manager, work | Its result hands on the set's manifest and notes by hash | `guides-revised`, `notes-window`, `security-section` |
-| `release-commit` | release manager, work | Its result hands on the frozen index at the merge commit. On 1.0.1, a passing verification from the product's declared check must name that same commit. | |
+| `release-commit` | release manager, work | Its result hands on the frozen index at the merge commit. On 1.0.1, a current passing verification with evidence of the product's declared check must name that same commit. | |
 | `reviews-at-commit` | release manager | The submission's intent is recorded | `documents-cleared` |
 | `gate` | release manager | The submission's intent is recorded | `client-build`, `default-head`, `document-hold` (checked by `release submit --check`), `withdrawn-draft` |
 | `submit` | submitter | The submission dispatched, neither not started, uncertain, failed nor canceled | `uncertain-submission` |

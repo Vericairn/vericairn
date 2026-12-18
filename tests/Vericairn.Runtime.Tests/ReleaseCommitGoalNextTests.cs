@@ -19,8 +19,34 @@ public sealed class ReleaseCommitGoalNextTests
         using var service = EstateService.Open(flow.Run.Estate.Root);
 
         NextResponse next = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
-        JsonElement step = Assert.Single(next.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
+        AssertWaiting(next, sourceKind, sourceName);
+    }
+
+    [Fact]
+    public void GoalNextNamesTheWaitAgainWhenItsPassingVerificationExpires()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        DateTimeOffset expires = flow.Run.Estate.Clock.AddMinutes(1);
+        flow.VerifyCi(expires: expires);
+        using var service = EstateService.Open(flow.Run.Estate.Root);
+        var clock = new WorkerClock(expires.AddTicks(-1));
+        service.FlowClock = clock;
+
+        NextResponse before = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
+        Assert.Equal("done", ReleaseCommit(before).GetProperty("state").GetString());
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        NextResponse after = Assert.IsType<NextResponse>(service.GoalNext(flow.Run.Goal.Id));
+        AssertWaiting(after, "declared CI", ReleaseCommitVerificationFixture.CiWorkflow);
+    }
+
+    private static JsonElement ReleaseCommit(NextResponse next) =>
+        Assert.Single(next.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
             s => s.GetProperty("key").GetString() == "release-commit");
+
+    private static void AssertWaiting(NextResponse next, string sourceKind, string sourceName)
+    {
+        JsonElement step = ReleaseCommit(next);
         Assert.NotEqual("done", step.GetProperty("state").GetString());
         Assert.Contains(next.Text.Split('\n'), NamesWaitingEvidence);
         Assert.Contains(step.GetProperty("reasons").EnumerateArray(), r => NamesWaitingEvidence(r.GetString()!));

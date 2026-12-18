@@ -324,6 +324,9 @@ destination is the one named, else the location's value. Continuous integration 
 result is observed and recorded by the CLI, under the user's own login with the host; the logs are not
 inspected by this command and the record says so.
 
+Both commands take the current repository resource record ID in `--resource` and pin
+that ID and hash in the verification's subject.
+
 In an estate at record format 2 or 3, `check run` records its verification as an observation by automation
 (`evidenceClass: observation`, `observer: automation`), and `check observe` records its verification as the
 provider's report (`evidenceClass: report`, `observer: provider`).
@@ -605,37 +608,48 @@ as an array. If both are present, the flow requires the declared CI.
 
 ```json
 {
-  "repository": "<repository resource ID>",
+  "repository": "<original repository resource ID>",
   "ci": { "method": "github-actions", "workflow": "12345" },
   "local": { "command": ["dotnet", "test"] }
 }
 ```
 
 After the merge, record the frozen index from the release checkout as the `frozen-index`
-output with its SHA-256 and media type `application/json`. In the same result,
-`change.repository` names that repository and `change.head` names the full merge commit.
-The result binds the index hash to the release commit.
+output with its SHA-256 and media type `application/json`. In the same result, set
+`change.repository` to the original repository resource ID from the declaration.
+Set `change.head` to the full merge commit. The result binds the index hash to the release commit.
 
-Use `check observe` with the release repository resource and the workflow **run** ID to
+Give both verification commands the ID of the **current** resource record in that
+repository's revision history. Use `check observe` with the workflow **run** ID to
 record the CI verification. For a product with only a local check, use `check run` with
-the same resource, the root of a clean checkout of the release commit, and the declared
-program and arguments in order. The checkout must be clean at the same commit when the
-check finishes.
+the root of a clean checkout of the release commit and the declared program and arguments
+in order. The checkout must be clean at the same commit when the check finishes.
 
 ```sh
-vericairn check observe --resource <repository resource ID> --run <workflow run ID> --by <principal>
-vericairn check run --resource <repository resource ID> --in <release checkout> --by <principal> -- dotnet test
+vericairn check observe --resource <current repository resource ID> --run <workflow run ID> --by <principal>
+vericairn check run --resource <current repository resource ID> --in <release checkout> --by <principal> -- dotnet test
 ```
 
-The step's verification must have outcome `passed`, name the release repository as
-its subject at the current resource hash, and give the exact release commit in
-`body.commit`. Its method and
-`environment.checkSource` identify the source. For CI, the source is the workflow ID
-reported by the host. For a local check, it is the SHA-256 of the canonical JSON array of
-the command and arguments. `environment.repository` identifies the observed repository
-by its canonical origin or, for a local repository with no remote, its declared root commit.
-`goal next` and `goal next --json` name the commit and the declared CI or local check
-while the step waits.
+The verification must have outcome `passed`, pin the current resource revision by
+ID and hash as its subject, and give the exact release commit in `body.commit`.
+The gate matches the method, `environment.checkSource` and the observed repository
+in `environment.repository`. That repository is identified by its canonical origin
+or, for a local repository with no remote, by its declared root commit.
+
+- CI evidence is a provider report of a completed, successful run. The reported
+  workflow, run ID, commit, status, conclusion and URL are recorded in
+  `environment`. The evidence cites that run's URL. For GitHub Actions, the
+  gate checks that the URL names the declared repository and the reported run.
+- Local evidence is an automated observation with exit code 0 and
+  `body.commandArguments` containing the executed program and each argument in
+  order. The gate checks that array and the displayed `body.command` against
+  the declaration. The local source ID is the SHA-256 of the canonical JSON
+  argument array.
+
+The gate can use a verification from the time it was recorded until its
+optional `expires` time. At expiry, the verification stops counting and a
+current passing verification can satisfy the step again. If no current check
+qualifies, `goal next` and `goal next --json` name the commit and declared source.
 
 Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
 [extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned

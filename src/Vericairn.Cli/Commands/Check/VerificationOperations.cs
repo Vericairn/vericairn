@@ -17,31 +17,36 @@ internal sealed class VerificationOperations(CommandContext context)
 {
     public int CheckRun(string root, string resourceId, string by, string path, string role, string? summary, int timeoutSeconds, string[] command, bool json)
     {
-        RepositoryObservation observation;
-        RepositoryObservation? after = null;
-        CheckRun run;
-        try
-        {
-            ISourceAdapter git = CommandProviders.Git(context, out _)
-                ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
-            observation = git.Inspect(path);
-            run = Checks.Run(path, command, TimeSpan.FromSeconds(timeoutSeconds));
-            if (observation.Clean && run.Outcome == "passed")
-            {
-                after = InspectAfter(git, path);
-            }
-        }
-        catch (ProviderRefusedException exception)
-        {
-            return context.Fail(exception.Message);
-        }
-
         return context.WithApi(root, api =>
         {
-            RecordResponse? resource = api.Record(resourceId);
-            if (resource is null || resource.Type != "resource" || !resource.Current)
+            if (api.Record(resourceId) is not { Type: "resource", Current: true })
             {
-                return context.Fail($"No current resource has id {resourceId}.");
+                return RefuseResource(resourceId);
+            }
+
+            RepositoryObservation observation;
+            RepositoryObservation? after = null;
+            CheckRun run;
+            try
+            {
+                ISourceAdapter git = CommandProviders.Git(context, out _)
+                    ?? throw new ProviderRefusedException("No git adapter is available in this distribution; repositories cannot be observed here.");
+                observation = git.Inspect(path);
+                run = Checks.Run(path, command, TimeSpan.FromSeconds(timeoutSeconds));
+                if (observation.Clean && run.Outcome == "passed")
+                {
+                    after = InspectAfter(git, path);
+                }
+            }
+            catch (ProviderRefusedException exception)
+            {
+                return context.Fail(exception.Message);
+            }
+
+            // The resource can be revised while the command runs.
+            if (api.Record(resourceId) is not { Type: "resource", Current: true } resource)
+            {
+                return RefuseResource(resourceId);
             }
 
             var evidence = new List<Checks.Evidence>();
@@ -65,11 +70,17 @@ internal sealed class VerificationOperations(CommandContext context)
 
             string text = summary ?? run.Summary;
             Json.JsonObject body = Checks.VerificationBody("command", observation.Commit, run.Command, Checks.LocalEnvironment(source), role, run.Outcome, text, run.ExitCode, run.DurationMs, run.StartedAt, run.FinishedAt, evidence, limitations);
-            if (api.Health().RecordFormat >= 2)
+            var format = api.Health().RecordFormat;
+            if (format >= 2)
             {
                 // The command ran here and was seen to finish: an observation by a tool.
                 body["evidenceClass"] = "observation";
                 body["observer"] = "automation";
+            }
+
+            if (format >= 3 && source is not null && command.Length <= 64 && command.All(argument => argument.Length > 0))
+            {
+                body[VerificationType.CommandArguments] = JsonSerializer.SerializeToNode(command);
             }
 
             WriteOutcome outcome = api.NewRecord(new NewRecordRequest("verification", by, CommandJson.Element(body), $"resource:{resource.Id}:{resource.Hash}"));
@@ -91,6 +102,9 @@ internal sealed class VerificationOperations(CommandContext context)
             return Clean;
         });
     }
+
+    private int RefuseResource(string resourceId) =>
+        context.Fail($"No current resource has id {resourceId}. Use the current repository resource record ID with --resource.");
 
     private static RepositoryObservation? InspectAfter(ISourceAdapter git, string path)
     {
@@ -125,10 +139,9 @@ internal sealed class VerificationOperations(CommandContext context)
     {
         return context.WithApi(root, api =>
         {
-            RecordResponse? resource = api.Record(resourceId);
-            if (resource is null || resource.Type != "resource" || !resource.Current)
+            if (api.Record(resourceId) is not { Type: "resource", Current: true } resource)
             {
-                return context.Fail($"No current resource has id {resourceId}.");
+                return RefuseResource(resourceId);
             }
 
             // The provider is the one named, else the one serving the resource's recorded location; the destination likewise.

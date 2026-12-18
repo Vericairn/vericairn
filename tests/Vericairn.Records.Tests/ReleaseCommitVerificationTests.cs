@@ -46,6 +46,67 @@ public sealed class ReleaseCommitVerificationTests
     }
 
     [Fact]
+    public void ALocalVerificationCannotUseTheDeclaredDigestToClaimAnotherCommand()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCi: false);
+        flow.VerifyLocal(body => body["command"] = "dotnet build");
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void ALocalVerificationMustHaveTheDeclaredArgumentBoundaries()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCi: false);
+        flow.VerifyLocal(body => body["commandArguments"] = new JsonArray(ReleaseCommitVerificationFixture.LocalCommand));
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void AnAgentAttestationCannotStandInForAProviderRunReport()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(configure: body =>
+        {
+            body["evidenceClass"] = "attestation";
+            body["observer"] = "agent";
+            body["evidence"] = new JsonArray();
+        });
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Theory]
+    [InlineData("runId", "43")]
+    [InlineData("runWorkflow", "98765")]
+    [InlineData("runHead", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")]
+    [InlineData("runUrl", "https://github.com/example/other/actions/runs/42")]
+    [InlineData("runStatus", "in_progress")]
+    [InlineData("runConclusion", "failure")]
+    public void AProviderRunReportMustAgreeWithTheDeclaredCheckAndVerification(string field, string value)
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(configure: body => body["environment"]![field] = value);
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
+    public void ProviderReportMustHandOnTheObservedRun()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(configure: body => body["evidence"] = new JsonArray());
+
+        flow.Run.AssertValid();
+        AssertOpen(flow);
+    }
+
+    [Fact]
     public void PassingCiOfThePreviousRepositoryRevisionLeavesReleaseCommitOpen()
     {
         using var flow = new ReleaseCommitVerificationFixture();
@@ -56,6 +117,21 @@ public sealed class ReleaseCommitVerificationTests
 
         flow.Run.AssertValid();
         AssertOpen(flow);
+    }
+
+    [Fact]
+    public void PassingCiOfTheCurrentRepositoryRevisionCompletesTheReleaseCommit()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        JsonObject repository = PolicyFixture.Body(flow.Repository);
+        repository["role"] = "Revised release source role.";
+        RecordEnvelope current = flow.Run.Add("resource", repository, supersedes: flow.Repository.Id);
+        RecordEnvelope verification = flow.VerifyCi(repository: current);
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = flow.Run.Step(Step);
+        Assert.Equal("done", step.State);
+        Assert.Equal(verification.Id, Assert.Single(step.Outputs, o => o.Name == "check").Carrier.Id);
     }
 
     [Fact]

@@ -54,7 +54,7 @@ public static class SoftwareFlows
         JsonObject content = JsonNode.Parse(original.Content.GetRawText())!.AsObject();
         content["version"] = ReleaseVerificationVersion;
         JsonObject step = content["steps"]!.AsArray().OfType<JsonObject>().Single(s => (string?)s["key"] == "release-commit");
-        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Record a passing verification of that commit from the product's declared CI, or its declared local check if it has no CI.";
+        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Record a current passing verification of that commit with the provider's report of the declared CI run, or the observed program and arguments of the declared local check when there is no CI.";
         step["done"] = JsonNode.Parse("""
             [
               {
@@ -73,7 +73,7 @@ public static class SoftwareFlows
             ]
             """);
         step["outputs"]!.AsArray().Add(new JsonObject { ["name"] = "check", ["kind"] = "verification", ["required"] = true });
-        step["recovery"] = "Observe or run the declared check at the exact release commit. Fix a failing check in a follow-up change and record the new release commit with its frozen index and verification. A merged commit is never rewritten.";
+        step["recovery"] = "Observe or run the declared check at the exact release commit. Renew expired verification with a current observation of the declared check. Fix a failing check in a follow-up change and record the new release commit with its frozen index and verification. A merged commit is never rewritten.";
         return TemplateDefinition.Read(JsonSerializer.SerializeToElement(content));
     }
 

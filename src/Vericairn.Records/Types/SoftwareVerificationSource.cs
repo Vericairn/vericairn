@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -24,4 +25,28 @@ internal static class SoftwareVerificationSource
 
     // An argument vector has distinct argument boundaries even when two display strings look the same.
     internal static string Command(JsonElement argv) => ContentHash.Sha256(CanonicalJson.SerializeUtf8(argv));
+
+    internal static bool IsGitHubId(string id) =>
+        long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out long number)
+        && number > 0 && id == number.ToString(CultureInfo.InvariantCulture);
+
+    internal static string? GitHubRunRepository(string location, string runId)
+    {
+        if (!IsGitHubId(runId) || !Uri.TryCreate(location, UriKind.Absolute, out Uri? run)
+            || run.Scheme != Uri.UriSchemeHttps || !run.IsDefaultPort || run.UserInfo.Length != 0
+            || run.Query.Length != 0 || run.Fragment.Length != 0
+            || !run.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string[] path = run.AbsolutePath.Split('/');
+        if (path is not ["", var owner, var name, "actions", "runs", var reportedId] || reportedId != runId)
+        {
+            return null;
+        }
+
+        string repository = owner + "/" + name;
+        return Patterns.GitHubRepository.IsMatch(repository) ? RepositoryReviewRange.NormalizeRemote("https://github.com/" + repository) : null;
+    }
 }

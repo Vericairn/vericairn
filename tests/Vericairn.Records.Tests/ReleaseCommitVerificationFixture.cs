@@ -45,13 +45,14 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
     public RecordEnvelope Result { get; }
 
     public RecordEnvelope VerifyCi(string outcome = "passed", string? commit = null, string workflow = CiWorkflow,
-        string destination = Destination, RecordEnvelope? repository = null) =>
-        Verification("github-actions", outcome, commit ?? Commit, workflow, destination, repository ?? Repository);
+        string destination = Destination, RecordEnvelope? repository = null, DateTimeOffset? expires = null,
+        Action<JsonObject>? configure = null) =>
+        Verification("github-actions", outcome, commit ?? Commit, workflow, destination, repository ?? Repository, expires, configure);
 
-    public RecordEnvelope VerifyLocal()
+    public RecordEnvelope VerifyLocal(Action<JsonObject>? configure = null)
     {
         string digest = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(LocalArguments)));
-        return Verification("command", "passed", Commit, digest, Destination, Repository);
+        return Verification("command", "passed", Commit, digest, Destination, Repository, configure: configure);
     }
 
     public void Dispose() => Run.Dispose();
@@ -78,7 +79,8 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         return product;
     }
 
-    private RecordEnvelope Verification(string method, string outcome, string commit, string source, string destination, RecordEnvelope repository)
+    private RecordEnvelope Verification(string method, string outcome, string commit, string source, string destination, RecordEnvelope repository,
+        DateTimeOffset? expires = null, Action<JsonObject>? configure = null)
     {
         var body = new JsonObject
         {
@@ -89,6 +91,8 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         if (method == "command")
         {
             body["command"] = LocalCommand;
+            body["commandArguments"] = JsonSerializer.SerializeToNode(LocalArguments);
+            body["exitCode"] = 0;
             body["evidenceClass"] = "observation";
             body["observer"] = "automation";
         }
@@ -96,8 +100,29 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
         {
             body["evidenceClass"] = "report";
             body["observer"] = "provider";
+            body["environment"]!["runId"] = "42";
+            body["environment"]!["runWorkflow"] = source;
+            body["environment"]!["runHead"] = commit;
+            body["environment"]!["runUrl"] = $"{destination}/actions/runs/42";
+            body["environment"]!["runStatus"] = outcome == "unknown" ? "in_progress" : "completed";
+            if (outcome != "unknown")
+            {
+                body["environment"]!["runConclusion"] = outcome == "passed" ? "success" : "failure";
+            }
+
+            body["evidence"] = new JsonArray(new JsonObject
+            {
+                ["summary"] = "Workflow run 42",
+                ["location"] = $"{destination}/actions/runs/42",
+            });
         }
 
+        if (expires is DateTimeOffset end)
+        {
+            body["expires"] = RecordParser.FormatTimestamp(end);
+        }
+
+        configure?.Invoke(body);
         return Run.Add("verification", body, builder: true, subject: repository.Reference);
     }
 }

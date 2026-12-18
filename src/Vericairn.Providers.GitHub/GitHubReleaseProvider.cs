@@ -132,27 +132,27 @@ public sealed class GitHubReleaseProvider : IReleaseProvider
 
         using JsonDocument document = JsonDocument.Parse(output);
         JsonElement root = document.RootElement;
+        if (!root.TryGetProperty("databaseId", out JsonElement id) || id.ValueKind != JsonValueKind.Number
+            || !id.TryGetInt64(out long databaseId) || databaseId.ToString(CultureInfo.InvariantCulture) != runId
+            || !SoftwareVerificationSource.IsGitHubId(runId))
+        {
+            return null;
+        }
+
         string? conclusion = root.TryGetProperty("conclusion", out JsonElement c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Length > 0 ? c.GetString() : null;
         string url = root.GetProperty("url").GetString() ?? string.Empty;
         var environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" };
         if (root.TryGetProperty("workflowDatabaseId", out JsonElement workflow) && workflow.ValueKind == JsonValueKind.Number
-            && workflow.TryGetInt64(out long workflowId) && workflowId > 0 && RunRepository(url) is string repository)
+            && workflow.TryGetInt64(out long workflowId) && workflowId > 0
+            && SoftwareVerificationSource.GitHubRunRepository(url, runId) is string repository)
         {
-            environment["checkSource"] = workflowId.ToString(CultureInfo.InvariantCulture);
+            string observedWorkflow = workflowId.ToString(CultureInfo.InvariantCulture);
+            environment["runWorkflow"] = observedWorkflow;
+            environment["checkSource"] = observedWorkflow;
             environment["repository"] = repository;
         }
         return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty,
             url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
-    }
-
-    private static string? RunRepository(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? run) || run.Scheme != Uri.UriSchemeHttps || !run.IsDefaultPort
-            || !run.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return null;
-        string[] path = run.AbsolutePath.Split('/');
-        if (path is not ["", var owner, var name, "actions", "runs", _]) return null;
-        string repository = owner + "/" + name;
-        return Patterns.GitHubRepository.IsMatch(repository) ? RepositoryReviewRange.NormalizeRemote("https://github.com/" + repository) : null;
     }
 
     /// <inheritdoc />

@@ -42,6 +42,24 @@ public sealed class ProviderProcessTests
         Assert.Equal("passed", verification["outcome"]!.GetValue<string>());
         Assert.Equal("98", verification["environment"]!["checkSource"]!.GetValue<string>());
         Assert.Equal("https://github.com/example/other", verification["environment"]!["repository"]!.GetValue<string>());
+        Assert.Equal("98", verification["environment"]!["runWorkflow"]!.GetValue<string>());
+        Assert.Equal("42", verification["environment"]!["runId"]!.GetValue<string>());
+        Assert.Equal(commit, verification["environment"]!["runHead"]!.GetValue<string>());
+        Assert.Equal("completed", verification["environment"]!["runStatus"]!.GetValue<string>());
+        Assert.Equal("success", verification["environment"]!["runConclusion"]!.GetValue<string>());
+        const string runUrl = "https://github.com/Example/Other/actions/runs/42";
+        Assert.Equal(runUrl, verification["environment"]!["runUrl"]!.GetValue<string>());
+        Assert.Equal(runUrl, verification["evidence"]![0]!["location"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void GitHubRefusesAReportForADifferentRunId()
+    {
+        var provider = new GitHubReleaseProvider(_ => new(ProcessOutcome.Exited, true, 0,
+            """{"databaseId":43,"status":"completed","conclusion":"success","url":"https://github.com/Example/Widget/actions/runs/43","workflowDatabaseId":98}""",
+            string.Empty));
+
+        Assert.Null(provider.ObserveRun("Example/Widget", "42"));
     }
 
     [Theory]

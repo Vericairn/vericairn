@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Globalization;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -45,8 +44,7 @@ internal static class SoftwareReleaseVerification
             }
 
             if (method == "github-actions" && workflow is not null
-                && (!long.TryParse(workflow, NumberStyles.None, CultureInfo.InvariantCulture, out long id)
-                    || id <= 0 || workflow != id.ToString(CultureInfo.InvariantCulture)))
+                && !SoftwareVerificationSource.IsGitHubId(workflow))
             {
                 ci.Error("product.release-verification", "workflow", "Use GitHub Actions' positive workflow database ID as a string.");
             }
@@ -128,22 +126,26 @@ internal static class SoftwareReleaseVerification
         {
             if (TJson.Text(ci, "method") is string method && method != "command" && TJson.Text(ci, "workflow") is string workflow)
             {
-                return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} in {origin})");
+                return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} in {origin})",
+                    record => MatchesCi(record, method, origin, commit, workflow));
             }
 
             return new(null, $"Release commit {commit} needs a complete CI declaration.");
         }
 
         JsonElement command = TJson.Object(TJson.Object(declaration, "local"), "command");
-        if (command.ValueKind == JsonValueKind.Array)
+        if (command.ValueKind == JsonValueKind.Array && command.GetArrayLength() > 0
+            && command.EnumerateArray().All(argument => argument.ValueKind == JsonValueKind.String))
         {
+            string commandLine = string.Join(' ', command.EnumerateArray().Select(argument => argument.GetString()));
             return Bound("command", SoftwareVerificationSource.Command(command),
-                $"the declared local check ({CanonicalJson.Serialize(command)} in {origin})");
+                $"the declared local check ({CanonicalJson.Serialize(command)} in {origin})",
+                record => MatchesLocal(record, command, commandLine));
         }
 
         return new(null, $"Release commit {commit} needs a declared local check because the product declares no CI.");
 
-        FlowDoneBindings.Values Bound(string method, string source, string description) => new(
+        FlowDoneBindings.Values Bound(string method, string source, string description, Func<RecordEnvelope, bool> matches) => new(
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["value.commit"] = commit,
@@ -153,6 +155,35 @@ internal static class SoftwareReleaseVerification
                 ["value.source"] = source,
                 ["value.origin"] = origin,
             },
-            $"Waiting for a passing verification of release commit {commit} from {description}.");
+            $"Waiting for a passing verification of release commit {commit} from {description}.", matches);
+    }
+
+    private static bool MatchesLocal(RecordEnvelope record, JsonElement command, string commandLine) =>
+        TJson.Text(record.Body, "evidenceClass") == "observation"
+        && TJson.Text(record.Body, "observer") == "automation"
+        && TJson.Text(record.Body, "command") == commandLine
+        && record.Body.TryGetProperty("exitCode", out JsonElement exitCode)
+        && exitCode.ValueKind == JsonValueKind.Number && exitCode.TryGetInt32(out int code) && code == 0
+        && record.Body.TryGetProperty(VerificationType.CommandArguments, out JsonElement observed)
+        && JsonElement.DeepEquals(observed, command);
+
+    private static bool MatchesCi(RecordEnvelope record, string method, string origin, string commit, string workflow)
+    {
+        JsonElement body = record.Body;
+        JsonElement report = TJson.Object(body, "environment");
+        if (TJson.Text(body, "evidenceClass") != "report" || TJson.Text(body, "observer") != "provider"
+            || TJson.Text(report, "runWorkflow") != workflow || TJson.Text(report, "runHead") != commit
+            || TJson.Text(report, "runStatus") != "completed" || TJson.Text(report, "runConclusion") != "success"
+            || TJson.Text(report, "runId") is not { Length: > 0 } runId
+            || TJson.Text(report, "runUrl") is not string runUrl)
+        {
+            return false;
+        }
+
+        return TJson.Array(body, "evidence").Any(item =>
+            TJson.Text(item, "location") == runUrl)
+            && (method == "github-actions"
+                ? SoftwareVerificationSource.GitHubRunRepository(runUrl, runId) == origin
+                : Uri.TryCreate(runUrl, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps);
     }
 }

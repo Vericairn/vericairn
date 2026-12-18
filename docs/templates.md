@@ -883,13 +883,15 @@ release flow's `review` option
 candidate's release review covers.
 
 In release flow 1.0.1, `release-commit` collects two required outputs, the
-`frozen-index` file by hash and a passing verification. The signed result's
+`frozen-index` file by hash and a current passing verification. The signed result's
 `change.head` identifies the release commit for that index. The verification
 names the same commit in `body.commit` and comes from the source declared by
 the product for that repository. The predicate's installed
 `vericairn.software/release-verification` binding provider reads the result and
-the declaration, then supplies the `{value.*}` strings the predicate compares.
-Use
+the declaration, supplies the `{value.*}` strings the predicate compares, and
+checks the observed command arguments or the provider's report of the CI run.
+An expired verification stops satisfying the predicate and cannot supply the
+`check` output. Use
 [the release check procedure](software.md#verifying-the-release-commit-in-101)
 to declare and record that evidence.
 
