@@ -103,8 +103,8 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
   this space, Workbench fits their widths proportionally and restores their requested widths when the window widens
   enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. Workbench
-  also reserves 60 layout units above the Activity splitter, giving documents at least 40 units beside Home for the full
-  38-unit strip and its pointer controls. Workbench fits Activity into the remaining height on restore and resize, and the bottom splitter
+  also reserves 60 layout units above the Activity splitter. With the estate picker closed, documents beside Home get at least
+  40 units for the full 38-unit strip and its pointer controls. Workbench fits Activity into the remaining height on restore and resize, and the bottom splitter
   stops at the reserve. Fitting leaves the preferred Activity height available as the window grows.
   Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, requested widths of 332/320, 350/350 and 340/330
   at the minimum, both side splitters dragged inward, and a saved 350/350 layout reopened at the minimum. With default side
