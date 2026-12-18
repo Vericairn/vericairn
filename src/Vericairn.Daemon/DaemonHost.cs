@@ -364,12 +364,10 @@ public sealed class DaemonHost : IAsyncDisposable
             throw new InvalidOperationException("The launch receipt does not match the daemon's local listener.");
         }
 
+        // This daemon binds its own Unix listeners unless a test supplies the transport. Nothing at the estate's address is removed
+        // here: the binding takes a free address, moves aside only a socket that refuses connections, and refuses anything else.
         string? launchSocketDirectory = !pipe && options.LocalTransport is null ? Path.GetDirectoryName(address) : null;
         DaemonLaunchReceipt.ReclaimStale(directory, launchSocketDirectory, options.Log);
-        if (!pipe && File.Exists(address))
-        {
-            File.Delete(address);
-        }
 
         RuntimeCertificates? certificates = null;
         RuntimeIdentity? identity = null;
@@ -433,12 +431,16 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         WebApplicationBuilder builder = host.CreateApplicationBuilder();
-        if (launchSocketDirectory is not null && launchAddress is not null && options.Launch is { } socketLaunch)
+        if (launchSocketDirectory is not null)
         {
-            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint =>
-                endpoint is UnixDomainSocketEndPoint unix && unix.ToString() == launchAddress
-                    ? BindLaunchSocket(unix, directory, launchSocketDirectory, socketLaunch)
-                    : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
+            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint => endpoint switch
+            {
+                UnixDomainSocketEndPoint unix when unix.ToString() == address =>
+                    LocalSocketBinding.Bind(address, moveStaleAside: true, options.Log),
+                UnixDomainSocketEndPoint unix when launchAddress is not null && options.Launch is { } socketLaunch && unix.ToString() == launchAddress =>
+                    BindLaunchSocket(unix, directory, launchSocketDirectory, socketLaunch),
+                _ => SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint),
+            });
         }
         if (options.LocalTransport is { } localTransport)
             builder.Services.AddSingleton(localTransport.Factory);
@@ -567,12 +569,8 @@ public sealed class DaemonHost : IAsyncDisposable
         try
         {
             host.Authenticator.StartAccepting();
+            // The binding restricts the estate's Unix socket to its owner before the socket takes its address.
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
-            // Restrict the local socket before the optional listener starts.
-            if (!pipe && File.Exists(address))
-            {
-                File.SetUnixFileMode(address, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
 
             if (host.Relay?.GatewayListener is { } gateway)
             {
@@ -1630,9 +1628,10 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.Delete(endpointFile);
             }
 
-            if (Endpoint.Kind == "unix")
+            if (launchSocketDirectory is not null)
             {
-                if (File.Exists(Endpoint.Address)) File.Delete(Endpoint.Address);
+                // No operation on macOS or Linux removes a name only while it still holds the socket this daemon bound.
+                Log($"Left this daemon's socket {Endpoint.Address} in place: no operation on this platform removes exactly the socket it bound, so the next daemon for this estate moves it aside.");
             }
 
             options.Launch?.RemoveArtifacts(directory, launchSocketDirectory, Log);
