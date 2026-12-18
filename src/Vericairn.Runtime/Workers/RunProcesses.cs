@@ -71,15 +71,15 @@ internal static partial class RunProcesses
         DateTimeOffset.TryParseExact(value, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out time);
 
     internal static ProcessObservation Supervisor(RunObservedState state, DateTimeOffset launched) =>
-        Observe(state, state.Supervisor, state.SupervisorStartedUtcTicks, state.SupervisorStartedBootTicks, launched);
+        Observe(state, state.Supervisor, state.SupervisorStartedUtcTicks, state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode, launched);
 
     internal static ProcessObservation Harness(RunObservedState state, DateTimeOffset launched) =>
-        Observe(state, state.ProcessId.GetValueOrDefault(), state.ProcessStartedUtcTicks, state.ProcessStartedBootTicks, launched);
+        Observe(state, state.ProcessId.GetValueOrDefault(), state.ProcessStartedUtcTicks, state.ProcessStartedBootTicks, state.ProcessLinuxPidInode, launched);
 
-    private static ProcessObservation Observe(RunObservedState state, int pid, long? utc, long? ticks, DateTimeOffset launched)
+    private static ProcessObservation Observe(RunObservedState state, int pid, long? utc, long? ticks, ulong? inode, DateTimeOffset launched)
     {
         if (pid <= 0 || utc is <= 0 || utc > DateTime.MaxValue.Ticks || ticks is < 0) return new(ProcessJudgment.Unresolved);
-        return OperatingSystem.IsLinux() ? ObserveLinux(state, pid, utc, ticks, launched) : ObserveUtc(pid, utc, launched);
+        return OperatingSystem.IsLinux() ? ObserveLinux(state, pid, ticks, inode) : ObserveUtc(pid, utc, launched);
     }
 
     private static ProcessObservation ObserveUtc(int pid, long? utc, DateTimeOffset launched)
@@ -115,15 +115,15 @@ internal static partial class RunProcesses
         ProcessObservation harness = Harness(state, launched);
         if (harness.Judgment != ProcessJudgment.Gone || OperatingSystem.IsWindows()) return harness.Judgment;
         if (OperatingSystem.IsLinux())
-            return LinuxBoundary(harness, !harness.GroupGone && ContainedProcess.UnixGroupGone(state.ProcessId!.Value));
+            return LinuxBoundary(harness, !harness.GroupGone && ContainedProcess.UnixGroupGone(state.ProcessId!.Value), boundaryExited);
 
         return (harness.Reused && boundaryExited || ContainedProcess.UnixGroupGone(state.ProcessId!.Value))
             ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
     }
 
-    internal static ProcessJudgment LinuxBoundary(ProcessObservation harness, bool groupGone)
+    internal static ProcessJudgment LinuxBoundary(ProcessObservation harness, bool groupGone, bool boundaryExited = false)
     {
         if (harness.Judgment != ProcessJudgment.Gone) return harness.Judgment;
-        return harness.GroupGone || groupGone ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
+        return harness.GroupGone || groupGone || (harness.Reused && boundaryExited) ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
     }
 }

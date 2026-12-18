@@ -422,19 +422,23 @@ public sealed class WorkerJourneyTests : IDisposable
                 Assert.NotNull(OperatingSystem.IsLinux() ? retained.ProcessStartedBootTicks : retained.ProcessStartedUtcTicks);
                 Assert.NotNull(OperatingSystem.IsLinux() ? retained.SupervisorStartedBootTicks : retained.SupervisorStartedUtcTicks);
                 retained.SupervisorStartedUtcTicks -= TimeSpan.TicksPerSecond;
+                retained.SupervisorLinuxPidInode = null;
                 retained.SupervisorStartedBootTicks -= 1;
                 directory.Write(retained);
 
                 CliHarness.Outcome live = await Settle();
                 Assert.True(live.Code == 2, live.Out + live.Err);
                 Assert.Equal("in-flight", live.Json.GetProperty("problem").GetProperty("code").GetString());
-                Assert.Contains("Its harness is still running", live.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+                string blocked = OperatingSystem.IsLinux() && retained.ProcessLinuxPidInode is null
+                    ? "Its harness boundary cannot be established gone" : "Its harness is still running";
+                Assert.Contains(blocked, live.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
                 Assert.Null(directory.Read()!.Settled);
 
                 if (reused)
                 {
                     // Model PID reuse by retaining the same PID with an earlier start.
                     retained.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
+                    retained.ProcessLinuxPidInode = null;
                     retained.ProcessStartedBootTicks -= 1;
                     directory.Write(retained);
                     Assert.False(harness.HasExited);

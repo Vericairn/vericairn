@@ -18,15 +18,8 @@ public sealed class LinuxRunTimeNamespaceTests
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux procfs reports field 22 in the reading process's time namespace.");
 
-        bool hosted = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
-        Assert.SkipUnless(hosted || File.Exists("/usr/bin/unshare") && File.Exists("/usr/bin/timeout"),
-            "This Linux host lacks the util-linux namespace launcher or coreutils timeout.");
-        bool privileged = (await InTimeNamespace(Start("/usr/bin/true"), privileged: false)).Exit != 0;
-        if (privileged)
-        {
-            Assert.SkipUnless(hosted, "This Linux host does not allow an unprivileged time namespace.");
-            Assert.Equal(0, (await InTimeNamespace(Start("/usr/bin/true"), privileged: true)).Exit);
-        }
+        string[] options = ["--time", "--boottime", "300"];
+        bool privileged = await RequireNamespace("time", options);
 
         using Process harness = Process.Start(Child("silent"))!;
         DateTimeOffset launched = DateTimeOffset.UtcNow;
@@ -50,7 +43,7 @@ public sealed class LinuxRunTimeNamespaceTests
             }.Concat(recorder.ArgumentList))
                 probe.ArgumentList.Add(argument);
 
-            (int exit, string output) = await InTimeNamespace(probe, privileged);
+            (int exit, string output) = await InNamespace(probe, privileged, options);
             Assert.Equal(0, exit);
             using var lines = new StringReader(output);
             Assert.Equal(new FileInfo("/proc/self/ns/pid").LinkTarget, lines.ReadLine());
@@ -70,7 +63,9 @@ public sealed class LinuxRunTimeNamespaceTests
             Assert.NotNull(offsetView.BootOffsetNanoseconds);
             Assert.NotEqual(originalView.BootOffsetNanoseconds, offsetView.BootOffsetNanoseconds);
 
-            Assert.Equal(new ProcessObservation(ProcessJudgment.Alive), RunProcesses.Harness(original, launched));
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true") Assert.NotNull(original.ProcessLinuxPidInode);
+            Assert.Equal(original.ProcessLinuxPidInode.HasValue ? ProcessJudgment.Alive : ProcessJudgment.Unresolved,
+                RunProcesses.Harness(original, launched).Judgment);
             Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved), RunProcesses.Harness(sample.State, launched));
             Assert.Equal(ProcessJudgment.Gone, RunProcesses.Supervisor(sample.State, launched).Judgment);
 
@@ -87,19 +82,87 @@ public sealed class LinuxRunTimeNamespaceTests
                 Directory.Delete(home, recursive: true);
             }
         }
-        finally
+        finally { await StopFixture(harness); }
+    }
+
+    [Fact]
+    public async Task ALegacySnapshotCannotProveLocalAbsenceInAnotherPidNamespace()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires a Linux PID namespace with its own procfs and a live outer process group.");
+        string[] options = ["--pid", "--mount-proc"];
+        bool privileged = await RequireNamespace("PID", options);
+        string parentView = Assert.IsType<string>(new FileInfo("/proc/self/ns/pid").LinkTarget);
+
+        string home = Directory.CreateTempSubdirectory("vericairn-pid-run-").FullName;
+        ProcessStartInfo hold = Start("/usr/bin/sleep");
+        hold.WorkingDirectory = Environment.CurrentDirectory;
+        hold.ArgumentList.Add("60");
+        try
         {
+            ContainedProcess harness = ContainedProcess.Start(hold);
             try
             {
-                if (!harness.HasExited) harness.Kill();
+                RunObservedState legacy;
+                using (Process supervisor = Process.Start(hold)!)
+                {
+                    try
+                    {
+                        using Process process = Process.GetProcessById(harness.Id);
+                        legacy = new RunObservedState
+                        {
+                            ProcessId = harness.Id,
+                            ProcessStartedUtcTicks = process.StartTime.ToUniversalTime().Ticks,
+                            Supervisor = supervisor.Id,
+                            SupervisorStartedUtcTicks = supervisor.StartTime.ToUniversalTime().Ticks,
+                            LaunchedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+                        };
+                    }
+                    finally { await StopFixture(supervisor); }
+                }
+
+                string run = Directory.CreateDirectory(Path.Combine(home, "estates", "fixture", "runs", "pid-view")).FullName;
+                string path = Path.Combine(run, "state.json");
+                File.WriteAllText(path, JsonSerializer.Serialize(legacy, ProtocolJson.Options));
+                ProcessStartInfo reader = Child("observe-legacy-pid-view");
+                reader.ArgumentList.Add(home);
+                reader.ArgumentList.Add(path);
+
+                (int code, string output) = await InNamespace(reader, privileged, options);
+                Assert.Equal(0, code);
+                Assert.False(harness.WaitForExit(TimeSpan.Zero));
+                Assert.False(ContainedProcess.UnixGroupGone(harness.Id));
+                var report = Assert.IsType<ProcessHarness.LegacyPidViewReport>(
+                    JsonSerializer.Deserialize<ProcessHarness.LegacyPidViewReport>(output, ProtocolJson.Options));
+                Assert.NotNull(report.PidNamespace);
+                Assert.NotEqual(parentView, report.PidNamespace);
+                Assert.True(report.SupervisorAbsent);
+                Assert.True(report.HarnessAbsent);
+                Assert.True(report.GroupAbsent);
+                Assert.Equal(ProcessJudgment.Unresolved, report.Supervisor);
+                Assert.Equal(ProcessJudgment.Unresolved, report.Boundary);
+                Assert.True(report.CustodyHeld);
             }
-            catch (InvalidOperationException) when (harness.HasExited)
+            finally
             {
-                // The process exited before the signal.
+                try { harness.Signal(force: true); }
+                finally { harness.Close(); }
             }
-            CancellationToken cancellation = TestContext.Current.CancellationToken;
-            await harness.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
         }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    private static async Task StopFixture(Process process)
+    {
+        try
+        {
+            if (!process.HasExited) process.Kill();
+        }
+        catch (InvalidOperationException) when (process.HasExited)
+        {
+            // The process exited before the signal.
+        }
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        await process.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
     }
 
     private static long RawTick(string stat) =>
@@ -124,15 +187,30 @@ public sealed class LinuxRunTimeNamespaceTests
         return start;
     }
 
-    private static async Task<(int Exit, string Output)> InTimeNamespace(ProcessStartInfo command, bool privileged)
+    private static async Task<bool> RequireNamespace(string name, string[] options)
+    {
+        bool hosted = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+        Assert.SkipUnless(hosted || File.Exists("/usr/bin/unshare") && File.Exists("/usr/bin/timeout"),
+            "This Linux host lacks the util-linux namespace launcher or coreutils timeout.");
+        bool privileged = (await InNamespace(Start("/usr/bin/true"), privileged: false, options)).Exit != 0;
+        if (privileged)
+        {
+            Assert.SkipUnless(hosted, $"This Linux host does not allow an unprivileged {name} namespace.");
+            Assert.Equal(0, (await InNamespace(Start("/usr/bin/true"), privileged: true, options)).Exit);
+        }
+        return privileged;
+    }
+
+    private static async Task<(int Exit, string Output)> InNamespace(ProcessStartInfo command, bool privileged, string[] options)
     {
         // The timeout, unshare's parent-death signal and the original runner identity bound the recorder's lifetime and access.
         ProcessStartInfo start = Start(privileged ? "/usr/bin/sudo" : "/usr/bin/timeout");
         if (privileged)
             foreach (string argument in new[] { "-n", "/usr/bin/timeout" }) start.ArgumentList.Add(argument);
 
-        foreach (string argument in new[] { "--signal=KILL", "30s", "/usr/bin/unshare", "--time", "--fork", "--kill-child", "--boottime", "300" })
+        foreach (string argument in new[] { "--signal=KILL", "30s", "/usr/bin/unshare", "--fork", "--kill-child" })
             start.ArgumentList.Add(argument);
+        foreach (string argument in options) start.ArgumentList.Add(argument);
 
         if (privileged)
         {

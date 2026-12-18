@@ -14,27 +14,75 @@ public sealed class LinuxRunProcessesTests
     private static readonly DateTimeOffset Launched = new(2026, 12, 18, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
-    [InlineData(-60, 30, true)]
-    [InlineData(30, null, true)]
-    [InlineData(-60, 0, false)]
-    [InlineData(-60, 1, false)]
-    public void LegacyStartUsesOnlyOneSidedEvidence(int bootOffsetSeconds, int? startOffsetSeconds, bool gone)
+    [InlineData(100)]
+    [InlineData(6100)]
+    public void ARealtimeStepCannotEstablishLegacySupervisorReuse(long startTick)
     {
-        var actual = new LinuxProcessReading(Boot, View, (100, false),
-            EarliestStartUtcTicks: startOffsetSeconds is int seconds ? Launched.AddSeconds(seconds).UtcTicks : null,
-            EarliestBootUtcTicks: Launched.AddSeconds(bootOffsetSeconds).UtcTicks);
+        // A forward realtime step while the original is live and a backward step after reuse
+        // both leave valid boot-relative starts. The legacy supervisor retained neither.
+        var actual = new LinuxProcessReading(Boot, View, (startTick, false));
 
-        ProcessObservation result = RunProcesses.JudgeLinux(Launched.AddTicks(-1).UtcTicks, null, null, null, Launched, actual);
+        ProcessObservation supervisor = RunProcesses.JudgeLinux(null, Boot, View, actual);
 
-        Assert.Equal(gone ? ProcessJudgment.Gone : ProcessJudgment.Unresolved, result.Judgment);
-        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(result, groupGone: false));
+        Assert.Equal(ProcessJudgment.Unresolved, supervisor.Judgment);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LegacyPidNumbersCannotProveExitOrAbsenceInTheReadersView(bool missing)
+    {
+        var actual = new LinuxProcessReading(Boot, View, (missing ? null : 100, true), MissingConfirmed: missing);
+
+        ProcessObservation original = RunProcesses.JudgeLinux(null, null, null, actual);
+
+        Assert.Equal(ProcessJudgment.Unresolved, original.Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(original, groupGone: true));
+    }
+
+    [Fact]
+    public void AValidRetainedExitAndProvenReuseResolveTheOldBoundary()
+    {
+        var replacement = new ProcessObservation(ProcessJudgment.Gone, Reused: true);
+        var exitedLeader = new ProcessObservation(ProcessJudgment.Gone);
+
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false, boundaryExited: true));
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(replacement, groupGone: false));
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(exitedLeader, groupGone: false, boundaryExited: true));
+    }
+
+    [Fact]
+    public void EqualKernelTicksWithoutADiscriminatorCannotProveLiveIdentity()
+    {
+        var actual = new LinuxProcessReading(Boot, View, (100, false));
+
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, OtherBoot, View, actual).Judgment);
+    }
+
+    [Fact]
+    public void PidInodesResolveASameTickCollisionOnlyInTheSameBootAndViews()
+    {
+        var actual = new LinuxProcessReading(Boot, View, (100, false), PidInode: 81);
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Alive),
+            RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
+            RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 80));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
+            RunProcesses.JudgeLinux(101, Boot, View, actual, inode: 81));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
+            RunProcesses.JudgeLinux(100, OtherBoot, View, actual, inode: 80));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
+            RunProcesses.JudgeLinux(100, Boot, new("pid:[100]", 1), actual, inode: 80));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
+            RunProcesses.JudgeLinux(100, Boot, new("pid:[101]", 0), actual, inode: 80));
     }
 
     [Fact]
     public void AComparableReplacementProvesTheOriginalGroupIsGoneWithoutAnExit()
     {
-        ProcessObservation replacement = RunProcesses.JudgeLinux(null, 100, Boot, View, Launched, new(Boot, View, (200, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(null, 100, Boot, View, Launched, new(Boot, View, (100, true)));
+        ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (200, false)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (100, true)));
 
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(exited, groupGone: false));
@@ -50,14 +98,14 @@ public sealed class LinuxRunProcessesTests
         var actual = new LinuxProcessReading(Boot, new(pidNamespace, offset), (200, false));
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
-            RunProcesses.JudgeLinux(null, 100, Boot, View, Launched, actual));
+            RunProcesses.JudgeLinux(100, Boot, View, actual));
     }
 
     [Fact]
     public void AConflictingBootIdCannotOverrideTheLiveProcessOrGroup()
     {
-        ProcessObservation live = RunProcesses.JudgeLinux(null, 100, OtherBoot, View, Launched, new(Boot, View, (100, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(null, 100, OtherBoot, View, Launched, new(Boot, View, (100, true)));
+        ProcessObservation live = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, false)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, true)));
 
         Assert.Equal(ProcessJudgment.Unresolved, live.Judgment);
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(live, groupGone: false));
@@ -77,17 +125,54 @@ public sealed class LinuxRunProcessesTests
     }
 
     [Fact]
-    public void LinuxLegacyStartDoesNotHoldAProcessThatStartedAfterTheLaunchWindow()
+    public void LinuxLegacyStartCannotProveReuseAfterTheLaunchWindow()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "This case reads the actual Linux process start and boot clocks.");
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "This case reads the actual Linux procfs against a legacy UTC-only snapshot.");
         using Process process = Process.GetCurrentProcess();
         DateTimeOffset actualStart = process.StartTime.ToUniversalTime();
         var state = new RunObservedState { ProcessId = process.Id, ProcessStartedUtcTicks = actualStart.UtcTicks };
+        RunProcesses.ReadStarts(state);
+        Assert.NotNull(state.LinuxView?.PidNamespace);
+        state.ProcessStartedBootTicks = null;
+        state.ProcessLinuxPidInode = null;
 
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(state, actualStart).Judgment);
         DateTimeOffset oldLaunch = actualStart.AddMinutes(-1);
         state.ProcessStartedUtcTicks = oldLaunch.UtcTicks;
-        Assert.Equal(ProcessJudgment.Gone, RunProcesses.Harness(state, oldLaunch).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(state, oldLaunch).Judgment);
+    }
+
+    [Fact]
+    public void LinuxPidInodesStayStableAcrossOpensAndDistinguishProcesses()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Pidfds and pidfs are Linux kernel interfaces.");
+        using Process child = Process.Start(Child("/usr/bin/sleep", "30"))!;
+        try
+        {
+            ulong? supervisorInode = LinuxPidInode.Read(Environment.ProcessId);
+            ulong? childInode = LinuxPidInode.Read(child.Id);
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+                Assert.SkipUnless(supervisorInode.HasValue && childInode.HasValue, "This kernel or libc does not expose pidfs inodes.");
+
+            Assert.NotNull(supervisorInode);
+            Assert.NotNull(childInode);
+            Assert.NotEqual(supervisorInode, childInode);
+            Assert.Equal(supervisorInode, LinuxPidInode.Read(Environment.ProcessId));
+            Assert.Equal(childInode, LinuxPidInode.Read(child.Id));
+
+            var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = child.Id };
+            RunProcesses.ReadStarts(state);
+            Assert.Equal(childInode, state.ProcessLinuxPidInode);
+            Assert.Equal(ProcessJudgment.Alive, RunProcesses.Harness(state, Launched).Judgment);
+            state.ProcessLinuxPidInode = supervisorInode;
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
+                RunProcesses.Harness(state, Launched));
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill();
+            Assert.True(child.WaitForExit(TestTiming.HangTimeoutMilliseconds));
+        }
     }
 
     [Fact]

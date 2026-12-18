@@ -51,7 +51,9 @@ public sealed class RunProcessesTests
 
             Assert.NotNull(recorded);
             Assert.False(harness.HasExited);
-            Assert.Equal(ProcessJudgment.Alive, RunProcesses.Harness(recorded, launched).Judgment);
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true") Assert.NotNull(recorded.ProcessLinuxPidInode);
+            Assert.Equal(recorded.ProcessLinuxPidInode.HasValue ? ProcessJudgment.Alive : ProcessJudgment.Unresolved,
+                RunProcesses.Harness(recorded, launched).Judgment);
             Assert.Equal(FakeHarness.ProcessStart(harness.Id), recorded.ProcessStartedBootTicks);
             Assert.NotNull(recorded.LinuxBootId);
         }
@@ -103,13 +105,16 @@ public sealed class RunProcessesTests
         var state = new RunObservedState { ProcessId = Environment.ProcessId, Supervisor = Environment.ProcessId };
         RunProcesses.ReadStarts(state);
 
-        Assert.Equal(new ProcessObservation(ProcessJudgment.Alive), RunProcesses.Harness(state, launched));
+        ProcessJudgment expected = OperatingSystem.IsLinux() && state.ProcessLinuxPidInode is null
+            ? ProcessJudgment.Unresolved : ProcessJudgment.Alive;
+        Assert.Equal(new ProcessObservation(expected), RunProcesses.Harness(state, launched));
 
         if (OperatingSystem.IsLinux())
         {
             Assert.Null(state.ProcessStartedUtcTicks);
             long start = Assert.IsType<long>(state.ProcessStartedBootTicks);
             Guid boot = Assert.IsType<Guid>(state.LinuxBootId);
+            state.ProcessLinuxPidInode = null;
             state.ProcessStartedBootTicks = start + 1;
             Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true), RunProcesses.Harness(state, launched));
             state.ProcessStartedBootTicks = start;
@@ -143,7 +148,7 @@ public sealed class RunProcessesTests
     }
 
     [Fact]
-    public async Task AnExitedProcessIsGoneWithEitherRecordedRepresentation()
+    public async Task AnExitedProcessRequiresRecordedPidProvenanceOnLinux()
     {
         DateTimeOffset launched = DateTimeOffset.UtcNow;
         using Process process = Process.Start(Child("silent"))!;
@@ -160,18 +165,20 @@ public sealed class RunProcessesTests
         }
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), RunProcesses.Harness(current, launched));
-        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), RunProcesses.Harness(legacy, launched));
+        Assert.Equal(OperatingSystem.IsLinux() ? ProcessJudgment.Unresolved : ProcessJudgment.Gone,
+            RunProcesses.Harness(legacy, launched).Judgment);
     }
 
     [Fact]
-    public void AStateWithoutAStartUsesTheFiveSecondLaunchWindow()
+    public void AStateWithoutAStartUsesTheFiveSecondLaunchWindowOnMacOSAndWindows()
     {
         using Process process = Process.GetCurrentProcess();
         DateTimeOffset processStart = process.StartTime.ToUniversalTime();
         var state = new RunObservedState { ProcessId = process.Id };
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved), RunProcesses.Harness(state, processStart.AddSeconds(-4)));
-        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true), RunProcesses.Harness(state, processStart.AddSeconds(-6)));
+        Assert.Equal(OperatingSystem.IsLinux() ? new ProcessObservation(ProcessJudgment.Unresolved) : new(ProcessJudgment.Gone, Reused: true),
+            RunProcesses.Harness(state, processStart.AddSeconds(-6)));
     }
 
     private static RunObservedState LegacyState(int pid, long utc) =>

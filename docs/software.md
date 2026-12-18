@@ -1442,26 +1442,35 @@ from intent.
 
 An unconfined reading run stays open for exposure after settlement. Signatures from its listed devices count as
 outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
-recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
-that the worker's recorded processes are gone. It compares process identities and start times when the state file
-records both. From 0.9.7 on Linux, the worker records each kernel start tick, including a tick read from an exited
-child that has yet to be reaped. A comparison uses the boot ID, PID namespace and reader's boot-time
-offset. Incompatible views or a matching live start with a conflicting boot ID leave the check unresolved.
-A different start in a comparable view on the same boot proves PID reuse and that the original group is
-gone. If the leader is absent or has exited, the runtime checks the group too. An older Linux UTC snapshot
-can establish that the original process is gone when the kernel puts the current process's earliest
-possible start or the current boot after the run's latest possible start. This comparison depends on a
-comparable process view and continuous wall time on the same machine. Overlapping times and missing
-evidence leave a visible PID unresolved. State without a recorded start uses a five-second window after
-the recorded launch, with the approximate UTC start on Linux. A settlement is eligible regardless of who wrote it if the runtime
-can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
-tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
-or a process that escaped the worker's tracking is outside that protection.
+recorded exit observation and the result of the runtime's process-liveness check. An eligible settlement
+enters the batch when the runtime can establish that the recorded boundary is gone on the worker's machine.
+
+From 0.9.7 on Linux, the worker records each kernel start tick, including a valid tick from an exited child
+that has yet to be reaped. It also records the boot ID, PID namespace, and reader's boot-time offset.
+On 64-bit Linux it retains a process descriptor's inode when the kernel and C library expose verified
+pidfs identity. A matching live tick and inode on the same boot in compatible views establish that the
+recorded process is alive. Equal ticks with different verified inodes on the same boot establish reuse.
+Different ticks in compatible views can also establish reuse. An unavailable discriminator or a
+conflicting boot ID leaves an equal tick unresolved. A conflicting tick for the same verified inode, or
+conflicting starts in unverified or incompatible views, leave identity unresolved. macOS and Windows
+continue to use native UTC process starts.
+
+On Linux, proven PID reuse in the same view establishes that the old group is gone even if a replacement
+leads a new group with the same number. Reconciliation also accepts independently established reuse with
+a valid retained boundary exit. A leader that is merely absent or exited still requires a group check.
+A legacy Linux snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time
+therefore cannot establish reuse. Process or group absence or exit requires proof that the retained PID
+numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved.
+
+An unconfined agent runs as the same user and can alter the tracking record in the run's `state.json`.
+The check protects against a crashed or honest worker. A hostile agent or a process that escaped the
+worker's tracking is outside that protection.
 
 Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
-presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
-unconfined run. The command defaults to the estate's root operator, and `--by <person>` selects another
-person. The signed observation pins each exact settlement and closes those runs for every reader. A later run
+presence check. The runtime excludes live and unresolved boundaries and checks eligibility again when preparing,
+signing, and storing the batch. The signing device must be unlisted by every open unconfined run. The command
+defaults to the estate's root operator, and `--by <person>` selects another person. The signed observation pins
+each exact settlement and closes those runs for every reader. A later run
 that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
 that pin or trustworthy write order treat the two records as possibly overlapping.
 
@@ -1475,11 +1484,13 @@ device for the same person and sign with that locally enrolled presence device t
 cannot create a presence device. Reading runs stay open until a batch is signed or the runs are reconciled
 individually.
 
-To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
-Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
-paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
-admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started.
-Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
+To reconcile a run outside the batch, independently confirm that its whole boundary ended and explain how you
+confirmed it in `reconciliation`. Keep the original subject and recorded facts, and supersede the current
+operation with a terminal revision. Authenticate as a paired request device for the same person and use
+`DeviceSignedRecords.WriteWithPresenceAsync` to sign with an admitted presence device created on the runtime's Mac
+with the Secure Enclave helper after the runs started. Create it with `vericairn devices create` and make sure it
+is unlisted by every open unconfined run. The individual decision preserves any extra local presence checks
+that apply while a local observation remains unresolved.
 
 The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
 for batch and individual run reconciliation. Use the SDK or the desktop command line for these operations.
@@ -1605,9 +1616,9 @@ for longer than its stall limit (the `stallSeconds` its intent pinned, and at le
 worker process is gone; and the harness's whole boundary is gone. On Linux and macOS no member of its process group may
 remain from that run. On Windows its Job Object closed with the worker's last handle, which ended every member.
 From 0.9.7 the lost-worker check also uses the recorded process starts when available. A live or
-unresolved supervisor or harness boundary keeps the run in flight and its branch reserved. On Linux, proven
-reuse of the leader's PID in the same process view also proves the original group is gone. An absent or
-exited leader still requires a group check.
+unresolved supervisor or harness boundary keeps the run in flight, charged at its cap, with its branch reserved.
+On Linux, proven reuse of the leader's PID in the same process view also proves the original group is gone.
+An absent or exited leader still requires a group check.
 
 The settlement is `known-failure`. Its observed summary and evidence say that the exit was not observed; its scope and
 attempt audits are unverified, with an `audit-unverified` warning; a stop asked of the run is recorded with the facts
@@ -1618,9 +1629,13 @@ no launcher reads a price. The settlement releases the branch and leaves the wor
 uncommitted files, for the next attempt; no branch is fetched into the registered clone. It is recorded once, like any
 settlement; a later stop, settle or start finds it settled.
 
-Anything less keeps the earlier answer: the run stays in flight, charged at its cap, and the stop or settle reply says
-what is missing. On Linux and macOS a harness can outlive its worker, and no worker then transmits a stop to it; its run
-settles once its process group has exited, so end it yourself if it must stop sooner.
+The stop or settle reply says what evidence is missing. While either process check remains alive or
+unresolved, the local presence guard keeps its extra checks. On Linux and macOS a harness can outlive its
+worker. A stop request in that case can remain queued without a worker to transmit it.
+Retry `worker settle` with a valid retained whole-boundary exit or once the supervisor and whole boundary can be
+proven gone in the recorded PID view. If the original PID view is unproven, absence in the current view leaves
+the run unresolved. The individually signed reconciliation procedure is available after a person independently
+verifies that the whole boundary ended.
 
 The same principals who may stop a run may request settlement. Startup uses the original run author's current
 standing; record validation and signing still apply. A run still being observed, or already settled, is refused

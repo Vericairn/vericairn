@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
-using System.Runtime.InteropServices;
 using Vericairn.Runtime.Events;
 
 namespace Vericairn.Runtime.Workers;
@@ -10,7 +9,7 @@ namespace Vericairn.Runtime.Workers;
 internal readonly record struct LinuxProcessView(string? PidNamespace, long? BootOffsetNanoseconds);
 internal readonly record struct LinuxProcessReading(Guid? BootId, LinuxProcessView View,
     (long? StartTicks, bool Exited)? Stat, bool MissingConfirmed = false,
-    long? EarliestStartUtcTicks = null, long? EarliestBootUtcTicks = null);
+    ulong? PidInode = null);
 
 internal static partial class RunProcesses
 {
@@ -19,85 +18,73 @@ internal static partial class RunProcesses
         LinuxProcessView view = ReadLinuxView();
         state.LinuxView = view;
         state.LinuxBootId = SleepCountingClock.CurrentBootId;
-        if (view.PidNamespace is null) return;
+        (state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode) = Capture(state.Supervisor);
+        (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) = Capture(state.ProcessId.GetValueOrDefault());
 
-        state.SupervisorStartedBootTicks = ReadLinuxStart(state.Supervisor);
-        state.ProcessStartedBootTicks = ReadLinuxStart(state.ProcessId.GetValueOrDefault());
+        (long?, ulong?) Capture(int pid)
+        {
+            if (pid <= 0 || view.PidNamespace is null) return (null, null);
+            var (stat, inode) = ReadLinuxProcess(pid);
+            return (CapturedLinuxStart(stat), inode);
+        }
     }
-
-    private static long? ReadLinuxStart(int pid) => pid > 0 ? CapturedLinuxStart(ReadLinuxStat(StatPath(pid))) : null;
 
     internal static long? CapturedLinuxStart((long? StartTicks, bool Exited)? stat) => stat?.StartTicks;
 
     private static string StatPath(int pid) => FormattableString.Invariant($"/proc/{pid}/stat");
 
-    private static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? utc, long? ticks, DateTimeOffset launched)
+    private static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode)
     {
         LinuxProcessView view = ReadLinuxView();
         if (!ComparablePidView(state.LinuxView, view)) return new(ProcessJudgment.Unresolved);
 
-        var stat = ReadLinuxStat(StatPath(pid));
+        var (stat, currentInode) = ReadLinuxProcess(pid, readInode: inode.HasValue);
         bool absent = stat is { StartTicks: null, Exited: true } && ContainedProcess.UnixProcessGone(pid);
-        var reading = new LinuxProcessReading(SleepCountingClock.CurrentBootId, view, stat, absent);
-        if (ticks is null && stat is { StartTicks: long start, Exited: false })
-        {
-            if (utc.HasValue)
-            {
-                (long? process, long? boot) = LinuxWallBounds(start, view.BootOffsetNanoseconds);
-                reading = reading with { EarliestStartUtcTicks = process, EarliestBootUtcTicks = boot };
-            }
-            else if (state.LinuxView is null || state.LinuxView.Value.BootOffsetNanoseconds is long time && time == view.BootOffsetNanoseconds)
-            {
-                // Compatibility for snapshots with no start at all. The existing launch window uses approximate UTC.
-                reading = reading with { EarliestStartUtcTicks = ReadUtcStart(pid) };
-            }
-        }
-
-        return JudgeLinux(utc, ticks, state.LinuxBootId, state.LinuxView, launched, reading);
+        return JudgeLinux(ticks, state.LinuxBootId, state.LinuxView,
+            new(SleepCountingClock.CurrentBootId, view, stat, absent, currentInode), inode);
     }
 
-    internal static ProcessObservation JudgeLinux(long? utc, long? ticks, Guid? boot, LinuxProcessView? view,
-        DateTimeOffset launched, LinuxProcessReading actual)
+    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid, bool readInode = true)
+    {
+        ulong? before = readInode ? LinuxPidInode.Read(pid) : null;
+        var stat = ReadLinuxStat(StatPath(pid));
+        if (before is null || stat is not { StartTicks: not null }) return (stat, null);
+
+        // A PID can be reassigned between the pidfd and procfs reads. A repeat open must still
+        // identify the same process before we attach the inode to the stat observation.
+        return before == LinuxPidInode.Read(pid) ? (stat, before) : (null, null);
+    }
+
+    internal static ProcessObservation JudgeLinux(long? ticks, Guid? boot, LinuxProcessView? view,
+        LinuxProcessReading actual, ulong? inode = null)
     {
         if (!ComparablePidView(view, actual.View)) return new(ProcessJudgment.Unresolved);
         if (actual.Stat is not { } stat) return new(ProcessJudgment.Unresolved);
         if (stat.StartTicks is not long start)
             return new(actual.MissingConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
 
-        // Matching field 22 readings require the same boot-time offset and both boot IDs. A differing
-        // tick in the same process view establishes a replacement even if the retained boot ID is wrong.
-        // With matching ticks, a conflicting boot ID leaves live identity unresolved.
+        // Field 22 comparisons require a shared time view. A UTC-only snapshot has no historical
+        // realtime offset to verify a projection, and equal kernel ticks alone cannot prove identity.
         if (ticks is long recorded && view?.BootOffsetNanoseconds is long time && time == actual.View.BootOffsetNanoseconds
             && boot is Guid recordedBoot && recordedBoot != Guid.Empty
             && actual.BootId is Guid currentBoot && currentBoot != Guid.Empty)
         {
-            if (start != recorded)
-                return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
-            if (!stat.Exited)
-                return new(recordedBoot == currentBoot ? ProcessJudgment.Alive : ProcessJudgment.Unresolved);
+            if (recordedBoot == currentBoot && inode is > 0 && actual.PidInode is > 0)
+            {
+                if (inode != actual.PidInode) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
+                if (start != recorded) return new(ProcessJudgment.Unresolved);
+                return new(stat.Exited ? ProcessJudgment.Gone : ProcessJudgment.Alive);
+            }
+
+            // A conflicting boot ID alone cannot override a present process with the same tick.
+            if (start != recorded) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
         }
 
-        if (stat.Exited) return new(ProcessJudgment.Gone);
-        if (ticks.HasValue) return new(ProcessJudgment.Unresolved);
-
-        if (utc is long legacy)
-        {
-            // The worker samples launch after spawning the harness and records it at second precision.
-            // Only a lower wall-time bound beyond that second and the retained UTC sample can rule it out.
-            long latestLaunch = Math.Max(launched.UtcTicks + TimeSpan.TicksPerSecond, legacy);
-            // UTC-only snapshots carry neither the launch clock history nor the original PID view.
-            // Even with a later boot projection, require the independent group check for containment.
-            if (actual.EarliestBootUtcTicks > latestLaunch) return new(ProcessJudgment.Gone);
-            if (actual.EarliestStartUtcTicks > latestLaunch) return new(ProcessJudgment.Gone, Reused: true);
-            return new(ProcessJudgment.Unresolved);
-        }
-
-        return actual.EarliestStartUtcTicks - launched.UtcTicks > StartTolerance.Ticks
-            ? new(ProcessJudgment.Gone, Reused: true) : new(ProcessJudgment.Unresolved);
+        return new(stat.Exited ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
     }
 
     private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual) =>
-        actual.PidNamespace is string pid && (recorded is null || recorded.Value.PidNamespace == pid);
+        actual.PidNamespace is string pid && recorded?.PidNamespace == pid;
 
     private static LinuxProcessView ReadLinuxView()
     {
@@ -145,36 +132,6 @@ internal static partial class RunProcesses
         return offset >= long.MinValue && offset <= long.MaxValue ? (long)offset : null;
     }
 
-    private static (long? Start, long? Boot) LinuxWallBounds(long start, long? timeView)
-    {
-        if (timeView is not long offset) return (null, null);
-
-        try
-        {
-            // The kernel floors btime to seconds after subtracting the reader's boot-time offset.
-            // Adding the floored field 22 duration cancels that offset. For the host boot bound,
-            // add the offset back. These are lower projections on a continuous wall clock.
-            string? bootLine = File.ReadLines("/proc/stat").FirstOrDefault(line => line.StartsWith("btime ", StringComparison.Ordinal));
-            const int ticksPerSecond = 2; // _SC_CLK_TCK on Linux
-            long frequency = sysconf(ticksPerSecond);
-            if (bootLine is null || !long.TryParse(bootLine.AsSpan(6), NumberStyles.None, CultureInfo.InvariantCulture, out long btime)
-                || frequency <= 0) return (null, null);
-
-            Int128 boot = DateTime.UnixEpoch.Ticks + (Int128)btime * TimeSpan.TicksPerSecond;
-            Int128 process = boot + (Int128)start * TimeSpan.TicksPerSecond / frequency;
-            // Integer division rounds toward zero. For a negative nonintegral offset, round down instead.
-            boot += offset / 100 - (offset % 100 < 0 ? 1 : 0);
-            long now = DateTime.UtcNow.Ticks;
-            return (ValidWallBound(process, now), ValidWallBound(boot, now));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return (null, null);
-        }
-    }
-
-    private static long? ValidWallBound(Int128 bound, long now) => bound > 0 && bound <= now ? (long)bound : null;
-
     internal static (long? StartTicks, bool Exited)? ReadLinuxStat(string path)
     {
         try
@@ -210,7 +167,4 @@ internal static partial class RunProcesses
 
         return (ticks, tail[fields[0]][0] is 'Z' or 'X' or 'x');
     }
-
-    [DllImport("libc")]
-    private static extern nint sysconf(int name);
 }

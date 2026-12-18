@@ -43,6 +43,9 @@ public sealed class RunObservedState
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal long? SupervisorStartedBootTicks { get; set; }
 
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ulong? SupervisorLinuxPidInode { get; set; }
+
     /// <summary>How often the worker observes the harness, in seconds.</summary>
     public double HeartbeatSeconds { get; set; }
 
@@ -54,6 +57,9 @@ public sealed class RunObservedState
 
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal long? ProcessStartedBootTicks { get; set; }
+
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ulong? ProcessLinuxPidInode { get; set; }
 
     /// <summary>When the harness started.</summary>
     public string? LaunchedAt { get; set; }

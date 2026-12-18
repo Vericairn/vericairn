@@ -25,6 +25,47 @@ public sealed class LostSupervisorSettlementTests
     private const string CurrencyBudget = """{"wallMinutes":60,"tokens":5000,"currency":{"amount":1000,"unit":"USD"},"attemptsPerStep":3,"concurrency":2}""";
     private const string Draft = "uncommitted work kept for inspection\n";
 
+    [Fact]
+    public async Task LinuxUnprovenLegacyClockDoesNotRecoverWhileTheSupervisorIsLive()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The legacy projection reads the live supervisor's Linux procfs start.");
+        using var run = new RunEstate(Budget);
+        Lost lost = Abandon(run, "legacy-clock");
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        // A later local start models the projection after a forward clock step without setting the host clock.
+        TimeSpan untilProjectionIsLater = lost.LaunchedAt.AddSeconds(4) - DateTimeOffset.UtcNow;
+        if (untilProjectionIsLater > TimeSpan.Zero) await Task.Delay(untilProjectionIsLater, cancellation);
+
+        var start = new ProcessStartInfo("/usr/bin/sleep", "30") { UseShellExecute = false };
+        start.Environment.Clear();
+        start.Environment["VERICAIRN_PROCESS_TEST_CHILD"] = "1";
+        using Process supervisor = Process.Start(start)!;
+        try
+        {
+            Write(lost, supervisor.Id, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
+            lost.State.SupervisorStartedBootTicks = null;
+            lost.State.SupervisorLinuxPidInode = null;
+            lost.State.SupervisorStartedUtcTicks = lost.LaunchedAt.UtcTicks;
+            lost.Directory.Write(lost.State);
+            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(lost.State, lost.LaunchedAt));
+            Assert.False(supervisor.HasExited);
+
+            foreach (string path in new[] { "settle", "startup", "stop" })
+            {
+                string? message = Act(run, lost, path);
+                Assert.Equal("dispatched", run.Row(lost.Run).Status);
+                Assert.Equal(2, Revisions(run, lost.Run));
+                Assert.Null(lost.Directory.Read()!.Settled);
+                if (message is not null) Assert.Contains("supervised it cannot be established gone", message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (!supervisor.HasExited) supervisor.Kill();
+            await supervisor.WaitForExitAsync(cancellation).WaitAsync(TestTiming.HangTimeout, cancellation);
+        }
+    }
+
     [Theory]
     [InlineData("stop")]
     [InlineData("settle")]
@@ -53,7 +94,17 @@ public sealed class LostSupervisorSettlementTests
             Assert.True(run.Row(lost.Run).Status == "dispatched", live.Case);
             Assert.Equal(2, Revisions(run, lost.Run));
             if (message is not null)
-                Assert.Contains(live.Case == "heartbeat" ? "within its stall limit" : live.Case == "harness" ? "harness is still running" : "worker process that supervised it is still running", message, StringComparison.Ordinal);
+            {
+                string reason = live.Case switch
+                {
+                    "heartbeat" => "within its stall limit",
+                    "harness" when OperatingSystem.IsLinux() && lost.State.ProcessLinuxPidInode is null => "harness boundary cannot be established gone",
+                    "harness" => "harness is still running",
+                    _ when OperatingSystem.IsLinux() && lost.State.SupervisorLinuxPidInode is null => "worker process that supervised it cannot be established gone",
+                    _ => "worker process that supervised it is still running",
+                };
+                Assert.Contains(reason, message, StringComparison.Ordinal);
+            }
             if (path == "stop") Assert.Contains("stays in flight, charged at its cap", message, StringComparison.Ordinal);
         }
 
@@ -141,6 +192,7 @@ public sealed class LostSupervisorSettlementTests
                 changed.Until(condition, "the stand-in supervisor", TestTiming.ParallelHangTimeout, TestContext.Current.CancellationToken);
             });
             var absent = new RunObservedState { ProcessId = killed };
+            RunProcesses.ReadStarts(absent);
             Assert.Equal(ProcessJudgment.Gone, RunProcesses.Harness(absent, now).Judgment);
             Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(absent, now));
             // This process started before now, so it may be the recorded one.
@@ -148,7 +200,8 @@ public sealed class LostSupervisorSettlementTests
             Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(live, now).Judgment);
             Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Boundary(live, now));
             using Process current = Process.GetCurrentProcess();
-            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Harness(live, current.StartTime.ToUniversalTime().AddDays(-1)).Judgment);
+            Assert.Equal(OperatingSystem.IsLinux() ? ProcessJudgment.Unresolved : ProcessJudgment.Gone,
+                RunProcesses.Harness(live, current.StartTime.ToUniversalTime().AddDays(-1)).Judgment);
             Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Harness(new(), now).Judgment);
         }
         finally

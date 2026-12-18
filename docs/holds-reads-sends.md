@@ -254,17 +254,24 @@ vericairn run reconcile --settled --check
 vericairn run reconcile --settled --connection <connection-id> --check
 ```
 
-The first command previews locally. A paired CLI connection can preview remotely. The runtime checks that the
-recorded processes and process boundary are gone on the worker's machine and accepts an eligible settlement
-regardless of its author. It compares process IDs and recorded starts. From 0.9.7 on Linux the runtime compares kernel start ticks in
-a compatible PID namespace and boot-time view. A matching live start with a conflicting boot ID leaves the
-check unresolved. Proven PID reuse establishes that the original group is gone. If the leader is absent or
-has exited, the runtime also checks the group. Older Linux UTC state can establish that the original process
-is gone when the kernel puts the current process's start or the current boot after the latest possible
-start of the recorded process. Overlapping times leave a visible PID unconfirmed. State without a recorded
-start uses a launch-time window. A process that escaped tracking is
-outside the check, and a hostile same-user process can change the worker's `state.json`. A run without
-sufficient recorded liveness evidence stays open.
+The first command previews locally. A paired CLI connection can preview remotely. The runtime accepts an
+eligible settlement regardless of its author once it establishes that the recorded boundary is gone on
+the worker's machine. From 0.9.7 on Linux, the worker records the kernel start tick, boot ID, PID namespace,
+and reader's boot-time offset. On 64-bit Linux it also retains a stable pidfs inode when the kernel and C
+library support it. Matching live ticks and inodes on the same boot in compatible views establish that an
+identity is alive. Different verified inodes on the same boot can prove reuse even when the ticks match.
+Different ticks in compatible views can also establish reuse. Equal ticks with an unavailable discriminator
+or a conflicting boot ID leave identity unresolved. A conflicting tick for the same verified inode, or
+conflicting starts in unverified or incompatible views, leave identity unresolved. macOS and Windows
+continue to compare native UTC starts.
+
+Proven Linux PID reuse in the same view establishes that the original group is gone. Reconciliation also
+uses a valid retained boundary exit together with independently established reuse. A leader that is merely
+absent or exited still requires a group check. A legacy Linux snapshot cannot prove that its wall clock ran
+continuously. A UTC start or the launch time therefore cannot establish reuse. Process or group absence
+or exit requires proof that the retained PID numbers belong to the reader's PID view. Legacy state without
+that proof leaves the check unresolved. A process that escaped tracking is outside the check, and a hostile
+same-user process can change the worker's `state.json`. A live or unresolved boundary stays out of the batch.
 
 In 0.9.5, sign on the runtime's Mac with the Secure Enclave helper. Create the person's presence-required
 device there without pairing, after the runs started, and have it admitted. Confirm that every open
@@ -289,10 +296,12 @@ on the Mac. At the API boundary, POST to `/v1/runs/reconcile` with the exact `se
 `presenceDevice` and submit the signed preparation to `POST /v1/records/signed`. An ordinary paired CLI
 connection declares presence and cannot sign the batch.
 
-When process evidence is insufficient, confirm the harness and its processes have exited. Through a paired
-request device for the same person, use `DeviceSignedRecords.WriteWithPresenceAsync` with that same locally
-enrolled Mac presence device to supersede the current operation revision. Keep the exact subject and recorded
-facts, and explain how you verified exit in `reconciliation`. This is the reviewed individual signing route.
+When automatic process evidence remains unresolved, independently confirm that the whole boundary exited.
+Through a paired request device for the same person, use `DeviceSignedRecords.WriteWithPresenceAsync` with
+that same locally enrolled Mac presence device to supersede the current operation with a terminal revision.
+Keep the exact subject and recorded facts, and explain how you verified exit in `reconciliation`. This
+individual decision preserves any extra local presence checks that apply while a local observation remains
+unresolved.
 
 The runtime also accepts verified Android presence signatures on batch and individual reconciliations
 through the SDK, subject to the same checks on the signer and open runs. Use the SDK or the desktop command line

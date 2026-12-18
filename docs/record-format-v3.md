@@ -686,17 +686,27 @@ from intent and restore the machine inventory.
 
 For an unconfined reading interval, an admitted person's verified-presence device must be unlisted by
 every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the
-worker-recorded process boundaries are gone on this machine. It compares process ids and start times
-when both are available. From 0.9.7 the worker's local Linux state keeps the kernel tick, boot ID, PID
-namespace and reader's boot-time offset. Eligible settlements enter the batch only once a compatible
-reading establishes that the original process boundary is gone. On Linux, proven PID reuse in the same
-view establishes that the original group is gone. For older UTC state, a kernel-derived lower bound for
-a later process start or boot can establish loss when it falls after the latest possible recorded start.
-Overlapping times or missing evidence leave the check unresolved. State without a recorded start uses a
-launch-time window.
-Eligible terminal revisions can have another author. A person can instead confirm an exit and sign an
-individual reconciliation. See the [reconciliation procedure](holds-reads-sends.md) for the supported
-signing paths.
+worker-recorded process boundaries are gone on this machine. From 0.9.7 the worker's local Linux state
+keeps the kernel tick, boot ID, PID namespace, and reader's boot-time offset. On 64-bit Linux it can also
+keep a verified pidfs inode when the kernel and C library provide one. A matching tick and inode on the
+same boot in compatible views identify a live process. Different verified inodes on the same boot can
+prove reuse even at equal ticks. Different ticks in compatible views can also establish reuse. An equal
+tick with an unavailable discriminator or a conflicting boot ID leaves identity unresolved. A conflicting
+tick for the same verified inode, or conflicting starts in unverified or incompatible views, leave identity
+unresolved. macOS and Windows continue to use native UTC process starts.
+
+Proven Linux PID reuse in the same view establishes that the original group is gone. Reconciliation
+also uses a valid retained boundary exit together with independently established reuse. A leader that
+is merely absent or exited still requires a group check. A legacy Linux snapshot cannot prove that its
+wall clock ran continuously. A UTC start or the launch time therefore cannot establish reuse. Process
+or group absence or exit requires proof that the retained PID numbers belong to the reader's PID view.
+Legacy state without that proof leaves the check unresolved. Live or unresolved boundaries stay out
+of the batch.
+
+Eligible terminal revisions can have another author. A person who independently verifies that the
+whole boundary exited can sign an individual terminal reconciliation. The individual decision preserves
+extra local presence checks while the local observation stays unresolved. See the supported signing
+paths in the [reconciliation procedure](holds-reads-sends.md).
 
 A valid signed batch closes the exact pinned runs for readers without the worker's local exit receipts
 or write stamps. Exact prior-closure pins let later intents or reconciliations carry the ordering evidence.

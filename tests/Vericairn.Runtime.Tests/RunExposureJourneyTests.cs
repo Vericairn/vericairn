@@ -837,7 +837,10 @@ public sealed class RunExposureJourneyTests
 
         // The current PID has been reused by another process. Its exact start time distinguishes the recorded one.
         if (OperatingSystem.IsLinux())
+        {
+            state.ProcessLinuxPidInode = null;
             state.ProcessStartedBootTicks += 1;
+        }
         else
             state.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
         directory.Write(state);
