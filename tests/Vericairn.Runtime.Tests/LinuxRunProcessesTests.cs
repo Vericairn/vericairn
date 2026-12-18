@@ -61,7 +61,7 @@ public sealed class LinuxRunProcessesTests
     }
 
     [Fact]
-    public void PidInodesResolveASameTickCollisionOnlyInTheSameBootAndViews()
+    public void PidInodesResolveASameTickCollisionInTheSameBootAndPidView()
     {
         var actual = new LinuxProcessReading(Boot, View, (100, false), PidInode: 81);
         Assert.Equal(new ProcessObservation(ProcessJudgment.Alive),
@@ -73,16 +73,65 @@ public sealed class LinuxRunProcessesTests
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
             RunProcesses.JudgeLinux(100, OtherBoot, View, actual, inode: 80));
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
-            RunProcesses.JudgeLinux(100, Boot, new("pid:[100]", 1), actual, inode: 80));
-        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
             RunProcesses.JudgeLinux(100, Boot, new("pid:[101]", 0), actual, inode: 80));
+    }
+
+    [Theory]
+    [InlineData(1L)]
+    [InlineData(null)]
+    public void VerifiedInodeReuseProvesTheOriginalGroupGoneAcrossTimeViews(long? readerOffset)
+    {
+        var actual = new LinuxProcessReading(Boot, new(View.PidNamespace, readerOffset), (100, false), PidInode: 81);
+
+        ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 80);
+
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true), replacement);
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false, boundaryExited: true));
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81).Judgment);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(81UL)]
+    public void AnExitedLeaderWithoutWholeProcessEvidenceIsUnresolved(ulong? retainedInode)
+    {
+        var actual = new LinuxProcessReading(Boot, View, (100, true), PidInode: 81);
+
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
+            RunProcesses.JudgeLinux(100, Boot, View, actual, retainedInode));
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone),
+            RunProcesses.JudgeLinux(100, Boot, View, actual with { ExitConfirmed = true }, retainedInode));
+    }
+
+    [Fact]
+    public void OwnedChildStartSurvivesAnUnavailableCorroboratingDescriptor()
+    {
+        const int childPid = 42;
+        var inodes = new Queue<ulong?>([80, null]);
+
+        var captured = RunProcesses.CaptureOwnedLinuxStart(childPid,
+            pid =>
+            {
+                Assert.Equal(childPid, pid);
+                Assert.Single(inodes);
+                return (100, true);
+            },
+            pid =>
+            {
+                Assert.Equal(childPid, pid);
+                return inodes.Dequeue();
+            });
+
+        Assert.Empty(inodes);
+        Assert.Equal((100L, (ulong?)null), captured);
     }
 
     [Fact]
     public void AComparableReplacementProvesTheOriginalGroupIsGoneWithoutAnExit()
     {
         ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (200, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (100, true)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (100, true), ExitConfirmed: true));
 
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(exited, groupGone: false));
@@ -105,7 +154,7 @@ public sealed class LinuxRunProcessesTests
     public void AConflictingBootIdCannotOverrideTheLiveProcessOrGroup()
     {
         ProcessObservation live = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, true)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, true), ExitConfirmed: true));
 
         Assert.Equal(ProcessJudgment.Unresolved, live.Judgment);
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(live, groupGone: false));
@@ -149,16 +198,16 @@ public sealed class LinuxRunProcessesTests
         using Process child = Process.Start(Child("/usr/bin/sleep", "30"))!;
         try
         {
-            ulong? supervisorInode = LinuxPidInode.Read(Environment.ProcessId);
-            ulong? childInode = LinuxPidInode.Read(child.Id);
+            ulong? supervisorInode = LinuxProcessDescriptor.ReadInode(Environment.ProcessId);
+            ulong? childInode = LinuxProcessDescriptor.ReadInode(child.Id);
             if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
                 Assert.SkipUnless(supervisorInode.HasValue && childInode.HasValue, "This kernel or libc does not expose pidfs inodes.");
 
             Assert.NotNull(supervisorInode);
             Assert.NotNull(childInode);
             Assert.NotEqual(supervisorInode, childInode);
-            Assert.Equal(supervisorInode, LinuxPidInode.Read(Environment.ProcessId));
-            Assert.Equal(childInode, LinuxPidInode.Read(child.Id));
+            Assert.Equal(supervisorInode, LinuxProcessDescriptor.ReadInode(Environment.ProcessId));
+            Assert.Equal(childInode, LinuxProcessDescriptor.ReadInode(child.Id));
 
             var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = child.Id };
             RunProcesses.ReadStarts(state);
@@ -176,6 +225,93 @@ public sealed class LinuxRunProcessesTests
     }
 
     [Fact]
+    public async Task LinuxZombieSupervisorLeaderCanHaveALiveSibling()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux leader stat and process-descriptor readiness.");
+        const string compiler = "/usr/bin/cc";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" || File.Exists(compiler),
+            "Requires the native C compiler installed on hosted Linux.");
+        string scratch = Directory.CreateTempSubdirectory("vc-zombie-").FullName;
+        try
+        {
+            string source = Path.Combine(scratch, "supervisor.c");
+            string program = Path.Combine(scratch, "supervisor");
+            string release = Path.Combine(scratch, "release");
+            await File.WriteAllTextAsync(source, """
+                #include <pthread.h>
+                #include <stdio.h>
+                #include <unistd.h>
+
+                static void *supervise(void *release) {
+                    puts("ready");
+                    fflush(stdout);
+                    while (access(release, F_OK) != 0)
+                        usleep(10000);
+                    return NULL;
+                }
+
+                int main(int argc, char **argv) {
+                    pthread_t worker;
+                    alarm(60);
+                    if (argc != 2 || pthread_create(&worker, NULL, supervise, argv[1]) != 0)
+                        return 1;
+                    pthread_exit(NULL);
+                }
+                """, TestContext.Current.CancellationToken);
+            ProcessStartInfo compile = Child(compiler, "-pthread");
+            compile.Environment["PATH"] = "/usr/bin:/bin";
+            compile.Environment["TMPDIR"] = scratch;
+            foreach (string argument in new[] { source, "-o", program }) compile.ArgumentList.Add(argument);
+            using (Process build = Process.Start(compile)!)
+            {
+                if (!build.WaitForExit(TestTiming.HangTimeoutMilliseconds))
+                {
+                    build.Kill(entireProcessTree: true);
+                    build.WaitForExit();
+                    Assert.Fail("Compiling the supervisor fixture timed out.");
+                }
+                Assert.Equal(0, build.ExitCode);
+            }
+
+            ContainedProcess supervisor = ContainedProcess.Start(Child(program, release));
+            try
+            {
+                CancellationToken cancellation = TestContext.Current.CancellationToken;
+                Assert.Equal("ready", await supervisor.StandardOutput.ReadLineAsync(cancellation).AsTask()
+                    .WaitAsync(TestTiming.HangTimeout, cancellation));
+                string stat = FormattableString.Invariant($"/proc/{supervisor.Id}/stat");
+                Assert.True(SpinWait.SpinUntil(() => RunProcesses.ReadLinuxStat(stat) is { StartTicks: not null, Exited: true },
+                    TestTiming.HangTimeout));
+                Assert.False(supervisor.WaitForExit(TimeSpan.Zero));
+                var state = new RunObservedState { Supervisor = supervisor.Id };
+                RunProcesses.ReadStarts(state);
+                Assert.NotNull(state.SupervisorStartedBootTicks);
+                if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+                    Assert.NotNull(state.SupervisorLinuxPidInode);
+
+                Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Supervisor(state, Launched).Judgment);
+                // Check the path without a retained inode as well.
+                state.SupervisorLinuxPidInode = null;
+                Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Supervisor(state, Launched).Judgment);
+
+                File.WriteAllText(release, "");
+                Assert.True(supervisor.WaitForExit(TestTiming.HangTimeout));
+                Assert.Equal(0, supervisor.ExitCode);
+                Assert.Equal(ProcessJudgment.Gone, RunProcesses.Supervisor(state, Launched).Judgment);
+            }
+            finally
+            {
+                try
+                {
+                    if (!supervisor.WaitForExit(TimeSpan.Zero)) supervisor.Signal(force: true);
+                }
+                finally { supervisor.Close(); }
+            }
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
     public void LinuxRecordsAnExitedChildBeforeReaping()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux procfs retains the unreaped child's state and kernel start.");
@@ -186,9 +322,21 @@ public sealed class LinuxRunProcessesTests
             var stat = RunProcesses.ReadLinuxStat($"/proc/{child.Id}/stat");
             Assert.True(stat is { Exited: true });
             var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = child.Id };
-            RunProcesses.ReadStarts(state);
+            RunProcesses.ReadStarts(state, child);
             Assert.NotNull(state.ProcessStartedBootTicks);
             Assert.Equal(stat!.Value.StartTicks, state.ProcessStartedBootTicks);
+
+            ulong? actualInode = LinuxProcessDescriptor.ReadInode(child.Id);
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true") Assert.NotNull(actualInode);
+            if (actualInode.HasValue)
+            {
+                var inodes = new Queue<ulong?>([actualInode, null]);
+                var captured = RunProcesses.CaptureOwnedLinuxStart(child.Id,
+                    pid => RunProcesses.ReadLinuxStat(FormattableString.Invariant($"/proc/{pid}/stat")),
+                    _ => inodes.Dequeue());
+                Assert.Empty(inodes);
+                Assert.Equal((stat.Value.StartTicks, (ulong?)null), captured);
+            }
         }
         finally
         {

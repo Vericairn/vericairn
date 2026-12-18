@@ -194,7 +194,7 @@ public sealed class RunSupervisor
             LaunchedAt = RecordParser.FormatTimestamp(launchedAt),
             Heartbeat = RecordParser.FormatTimestamp(launchedAt),
         };
-        RunProcesses.ReadStarts(state);
+        RunProcesses.ReadStarts(state, process);
         try
         {
             var supervisor = new RunSupervisor(process, launcher, directory, options, state, launchedAt, wallMinutes, tokenCap, limits, stallLimit ?? launcher.StallLimit, attention, workspace, permitted ?? [], watchSettings ?? launcher.WatchDefaults, historyRate, signalAttention, execution, environment);

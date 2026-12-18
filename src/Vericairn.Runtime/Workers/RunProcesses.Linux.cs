@@ -9,21 +9,24 @@ namespace Vericairn.Runtime.Workers;
 internal readonly record struct LinuxProcessView(string? PidNamespace, long? BootOffsetNanoseconds);
 internal readonly record struct LinuxProcessReading(Guid? BootId, LinuxProcessView View,
     (long? StartTicks, bool Exited)? Stat, bool MissingConfirmed = false,
-    ulong? PidInode = null);
+    ulong? PidInode = null, bool ExitConfirmed = false);
 
 internal static partial class RunProcesses
 {
-    private static void ReadLinuxStarts(RunObservedState state)
+    private static void ReadLinuxStarts(RunObservedState state, int? ownedChildId)
     {
         LinuxProcessView view = ReadLinuxView();
         state.LinuxView = view;
         state.LinuxBootId = SleepCountingClock.CurrentBootId;
-        (state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode) = Capture(state.Supervisor);
-        (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) = Capture(state.ProcessId.GetValueOrDefault());
+        (state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode) = Capture(state.Supervisor, ownsChild: false);
+        (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) =
+            Capture(state.ProcessId.GetValueOrDefault(), ownsChild: state.ProcessId == ownedChildId);
 
-        (long?, ulong?) Capture(int pid)
+        (long?, ulong?) Capture(int pid, bool ownsChild)
         {
             if (pid <= 0 || view.PidNamespace is null) return (null, null);
+            if (ownsChild) return CaptureOwnedLinuxStart(pid, ReadStat, LinuxProcessDescriptor.ReadInode);
+
             var (stat, inode) = ReadLinuxProcess(pid);
             return (CapturedLinuxStart(stat), inode);
         }
@@ -31,7 +34,8 @@ internal static partial class RunProcesses
 
     internal static long? CapturedLinuxStart((long? StartTicks, bool Exited)? stat) => stat?.StartTicks;
 
-    private static string StatPath(int pid) => FormattableString.Invariant($"/proc/{pid}/stat");
+    private static (long? StartTicks, bool Exited)? ReadStat(int pid) =>
+        ReadLinuxStat(FormattableString.Invariant($"/proc/{pid}/stat"));
 
     private static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode)
     {
@@ -40,19 +44,32 @@ internal static partial class RunProcesses
 
         var (stat, currentInode) = ReadLinuxProcess(pid, readInode: inode.HasValue);
         bool absent = stat is { StartTicks: null, Exited: true } && ContainedProcess.UnixProcessGone(pid);
+        // Field 3 describes the leader. A process descriptor confirms exit only after all threads end.
+        bool exitConfirmed = stat is { StartTicks: not null, Exited: true } && LinuxProcessDescriptor.HasExited(pid);
         return JudgeLinux(ticks, state.LinuxBootId, state.LinuxView,
-            new(SleepCountingClock.CurrentBootId, view, stat, absent, currentInode), inode);
+            new(SleepCountingClock.CurrentBootId, view, stat, absent, currentInode, exitConfirmed), inode);
+    }
+
+    internal static (long? StartTicks, ulong? PidInode) CaptureOwnedLinuxStart(int pid,
+        Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?> readInode)
+    {
+        // The launch owner pins the child's PID until reaping, so losing the corroborating
+        // descriptor cannot invalidate a successfully read start tick.
+        ulong? before = readInode(pid);
+        long? start = CapturedLinuxStart(readStat(pid));
+        ulong? inode = start.HasValue && before.HasValue && before == readInode(pid) ? before : null;
+        return (start, inode);
     }
 
     private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid, bool readInode = true)
     {
-        ulong? before = readInode ? LinuxPidInode.Read(pid) : null;
-        var stat = ReadLinuxStat(StatPath(pid));
+        ulong? before = readInode ? LinuxProcessDescriptor.ReadInode(pid) : null;
+        var stat = ReadStat(pid);
         if (before is null || stat is not { StartTicks: not null }) return (stat, null);
 
         // A PID can be reassigned between the pidfd and procfs reads. A repeat open must still
         // identify the same process before we attach the inode to the stat observation.
-        return before == LinuxPidInode.Read(pid) ? (stat, before) : (null, null);
+        return before == LinuxProcessDescriptor.ReadInode(pid) ? (stat, before) : (null, null);
     }
 
     internal static ProcessObservation JudgeLinux(long? ticks, Guid? boot, LinuxProcessView? view,
@@ -63,24 +80,30 @@ internal static partial class RunProcesses
         if (stat.StartTicks is not long start)
             return new(actual.MissingConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
 
+        bool haveBootIds = boot is Guid recordedBoot && recordedBoot != Guid.Empty
+            && actual.BootId is Guid currentBoot && currentBoot != Guid.Empty;
+        bool comparableInodes = haveBootIds && boot == actual.BootId && inode is > 0 && actual.PidInode is > 0;
+        // A verified pidfs inode identifies the PID object independently of the reader's time view.
+        if (comparableInodes && inode != actual.PidInode)
+            return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
+
+        ProcessJudgment exit = stat.Exited && actual.ExitConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
         // Field 22 comparisons require a shared time view. A UTC-only snapshot has no historical
         // realtime offset to verify a projection, and equal kernel ticks alone cannot prove identity.
-        if (ticks is long recorded && view?.BootOffsetNanoseconds is long time && time == actual.View.BootOffsetNanoseconds
-            && boot is Guid recordedBoot && recordedBoot != Guid.Empty
-            && actual.BootId is Guid currentBoot && currentBoot != Guid.Empty)
+        if (haveBootIds && ticks is long recorded && view?.BootOffsetNanoseconds is long time
+            && time == actual.View.BootOffsetNanoseconds)
         {
-            if (recordedBoot == currentBoot && inode is > 0 && actual.PidInode is > 0)
+            if (comparableInodes)
             {
-                if (inode != actual.PidInode) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
                 if (start != recorded) return new(ProcessJudgment.Unresolved);
-                return new(stat.Exited ? ProcessJudgment.Gone : ProcessJudgment.Alive);
+                return new(stat.Exited ? exit : ProcessJudgment.Alive);
             }
 
             // A conflicting boot ID alone cannot override a present process with the same tick.
             if (start != recorded) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
         }
 
-        return new(stat.Exited ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
+        return new(exit);
     }
 
     private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual) =>

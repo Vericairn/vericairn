@@ -120,6 +120,7 @@ public sealed class RunReconciliationApiTests
             observed.ProcessStartedUtcTicks = legacy.ProcessStartedUtcTicks;
             observed.LaunchedAt = legacy.LaunchedAt;
             observed.ExitedAt = legacy.ExitedAt;
+            ulong? liveInode = observed.ProcessLinuxPidInode;
             observed.ProcessLinuxPidInode = null;
             observed.ProcessStartedBootTicks -= 1;
             new RunDirectory(harness.Estate.Estate.Id, run).Write(observed);
@@ -128,6 +129,30 @@ public sealed class RunReconciliationApiTests
             Assert.Equal(run, Assert.Single(proven.Runs).Run);
             Assert.False(live.HasExited);
             Assert.False(ContainedProcess.UnixGroupGone(live.Id));
+
+            // The old inode can also prove reuse when the retained reader's clock offset differs.
+            RunObservedState reader = new() { Supervisor = Environment.ProcessId };
+            RunProcesses.ReadStarts(reader);
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+            {
+                Assert.NotNull(reader.SupervisorLinuxPidInode);
+                Assert.NotNull(liveInode);
+            }
+            if (reader.SupervisorLinuxPidInode is ulong oldInode && liveInode is ulong newInode)
+            {
+                Assert.NotEqual(oldInode, newInode);
+                LinuxProcessView view = Assert.IsType<LinuxProcessView>(observed.LinuxView);
+                Assert.NotNull(view.BootOffsetNanoseconds);
+                observed.LinuxView = view with { BootOffsetNanoseconds = view.BootOffsetNanoseconds + 1 };
+                observed.ProcessLinuxPidInode = oldInode;
+                new RunDirectory(harness.Estate.Estate.Id, run).Write(observed);
+
+                RunReconcileResponse offset = await harness.Socket.RunReconcileAsync(new(), token);
+                Assert.True(offset.Ok, offset.Problem?.Message);
+                Assert.Equal(run, Assert.Single(offset.Runs).Run);
+                Assert.False(live.HasExited);
+                Assert.False(ContainedProcess.UnixGroupGone(live.Id));
+            }
         }
         finally { await EndHeldProcess(live); }
 

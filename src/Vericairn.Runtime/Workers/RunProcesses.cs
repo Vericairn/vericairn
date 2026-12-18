@@ -17,11 +17,11 @@ internal static partial class RunProcesses
 {
     private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(5);
 
-    internal static void ReadStarts(RunObservedState state)
+    internal static void ReadStarts(RunObservedState state, ContainedProcess? ownedChild = null)
     {
         if (OperatingSystem.IsLinux())
         {
-            ReadLinuxStarts(state);
+            ReadLinuxStarts(state, ownedChild?.Id);
         }
         else
         {

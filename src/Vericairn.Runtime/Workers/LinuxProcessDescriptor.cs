@@ -5,13 +5,14 @@ using System.Runtime.InteropServices;
 
 namespace Vericairn.Runtime.Workers;
 
-internal static class LinuxPidInode
+internal static class LinuxProcessDescriptor
 {
     private const nint PidFsMagic = 0x50494446;
     private const int EmptyPath = 0x1000; // AT_EMPTY_PATH
     private const uint Inode = 0x0100; // STATX_INO
+    private const short PollIn = 0x0001; // POLLIN
 
-    internal static ulong? Read(int pid)
+    internal static ulong? ReadInode(int pid)
     {
         // pidfs has a boot-local 64-bit inode counter. Its 32-bit inode numbers can be reused.
         if (!Environment.Is64BitProcess) return null;
@@ -37,6 +38,37 @@ internal static class LinuxPidInode
         }
     }
 
+    internal static bool HasExited(int pid)
+    {
+        try
+        {
+            // Flags zero open a thread-group pidfd, including on kernels without pidfs.
+            int fd = pidfd_open(pid, 0);
+            if (fd < 0) return false;
+            try
+            {
+                var descriptor = new PollDescriptor { FileDescriptor = fd, Events = PollIn };
+                return poll(ref descriptor, 1, 0) == 1 && (descriptor.ReturnedEvents & PollIn) != 0;
+            }
+            finally
+            {
+                _ = close(fd);
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollDescriptor
+    {
+        public int FileDescriptor;
+        public short Events;
+        public short ReturnedEvents;
+    }
+
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct FileSystemStatus
     {
@@ -58,6 +90,9 @@ internal static class LinuxPidInode
 
     [DllImport("libc")]
     private static extern int statx(int fd, string path, int flags, uint mask, out FileStatus status);
+
+    [DllImport("libc")]
+    private static extern int poll(ref PollDescriptor descriptor, nuint count, int timeout);
 
     [DllImport("libc")]
     private static extern int close(int fd);

@@ -1445,19 +1445,23 @@ outside-derived during that interval. Use `vericairn run reconcile --settled --c
 recorded exit observation and the result of the runtime's process-liveness check. An eligible settlement
 enters the batch when the runtime can establish that the recorded boundary is gone on the worker's machine.
 
-From 0.9.7 on Linux, the worker records each kernel start tick, including a valid tick from an exited child
-that has yet to be reaped. It also records the boot ID, PID namespace, and reader's boot-time offset.
-On 64-bit Linux it retains a process descriptor's inode when the kernel and C library expose verified
-pidfs identity. A matching live tick and inode on the same boot in compatible views establish that the
-recorded process is alive. Equal ticks with different verified inodes on the same boot establish reuse.
-Different ticks in compatible views can also establish reuse. An unavailable discriminator or a
-conflicting boot ID leaves an equal tick unresolved. A conflicting tick for the same verified inode, or
-conflicting starts in unverified or incompatible views, leave identity unresolved. macOS and Windows
-continue to use native UTC process starts.
+From 0.9.7 on Linux, the worker records each kernel start tick, the boot ID, the PID namespace, and
+the reader's boot-time offset. While it owns the unreaped harness child, it keeps a valid tick even
+if a repeat process descriptor lookup fails. In that case it leaves the inode unset. On 64-bit Linux
+it retains a process descriptor's inode when the kernel and C library expose verified pidfs identity.
+A matching live tick and inode on the same boot in compatible views establish that the recorded
+process is alive. Different verified inodes in the same boot and PID namespace prove reuse even
+when start ticks match or the boot-time offsets differ or are unavailable. Different ticks
+can establish reuse when both boot IDs are known and the boot-time offsets match. An unavailable
+discriminator or a conflicting boot ID leaves an equal tick unresolved. A conflicting tick for the
+same verified inode also leaves identity unresolved. macOS and Windows continue to use native UTC
+process starts.
 
-On Linux, proven PID reuse in the same view establishes that the old group is gone even if a replacement
-leads a new group with the same number. Reconciliation also accepts independently established reuse with
-a valid retained boundary exit. A leader that is merely absent or exited still requires a group check.
+On Linux, proven PID reuse in the same PID view establishes that the old group is gone even if a
+replacement leads a new group with the same number. Reconciliation also accepts independently
+established reuse with a valid retained boundary exit. A present leader marked exited requires
+process descriptor readiness to prove that all its threads have exited. A whole-process exit or
+absence alone still requires a group check for the harness boundary.
 A legacy Linux snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time
 therefore cannot establish reuse. Process or group absence or exit requires proof that the retained PID
 numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved.
