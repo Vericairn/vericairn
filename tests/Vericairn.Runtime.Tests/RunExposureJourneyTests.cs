@@ -567,8 +567,10 @@ public sealed class RunExposureJourneyTests
                 "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
                 StringComparison.Ordinal));
             Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
-                "A state file from before RUN-06 has no start time, so only the process ID is matched.",
+                "On macOS and Windows a launch-time window helps check for PID reuse",
                 StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "local exit or absence requires a matching recorded PID view", StringComparison.Ordinal));
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.All(ids, id => Assert.False(origins.IsOpenReadingRun(id)));
             Assert.Empty(run.Service.RunReconcile(new()).Runs);
