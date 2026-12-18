@@ -256,8 +256,9 @@ vericairn run reconcile --settled --connection <connection-id> --check
 
 The first command previews locally. A paired CLI connection can preview remotely. The runtime checks that the
 recorded processes and process boundary are gone on the worker's machine and accepts an eligible settlement
-regardless of its author. It compares process identities and recorded start times. In older state without start
-times it uses the process ID and a launch-time window to check for reuse. A process that escaped tracking is
+regardless of its author. It compares process IDs and recorded starts. From 0.9.7 on Linux, the kernel's
+start tick and boot ID identify the process. An older Linux UTC start leaves a PID that is still present
+unconfirmed. With no recorded start, the runtime checks the process ID with a launch-time window. A process that escaped tracking is
 outside the check, and a hostile same-user process can change the worker's `state.json`. A run without
 sufficient recorded liveness evidence stays open.
 

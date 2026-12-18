@@ -1444,8 +1444,11 @@ An unconfined reading run stays open for exposure after settlement. Signatures f
 outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
 recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
 that the worker's recorded processes are gone. It compares process identities and start times when the state file
-records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
-with a launch-time window to check for reuse. A settlement is eligible regardless of who wrote it if the runtime
+records both. From 0.9.7 on Linux, the identity includes the kernel's start tick and boot ID. A different boot
+proves the old process boundary has ended. Where older Linux state holds only a UTC start, a PID still present
+cannot prove reuse and the check remains unresolved until the process is absent or has exited. If no start
+was recorded, the runtime checks the PID with a five-second window after the recorded launch, using the
+process's approximate UTC start on Linux. A settlement is eligible regardless of who wrote it if the runtime
 can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
 tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
 or a process that escaped the worker's tracking is outside that protection.
@@ -1595,8 +1598,10 @@ settle such a run as exited without observation, on all of this evidence from th
 that ran it: no worker there supervises it; nothing, neither its last heartbeat nor later output or event, was observed
 for longer than its stall limit (the `stallSeconds` its intent pinned, and at least the freshness window); the recorded
 worker process is gone; and the harness's whole boundary is gone. On Linux and macOS no member of its process group may
-remain; on Windows its Job Object closed with the worker's last handle, which ended every member. A process that exists
-and started by the launch, or that cannot be inspected, counts as running, so a reused process id never settles a run.
+remain from that run. On Windows its Job Object closed with the worker's last handle, which ended every member.
+From 0.9.7 the lost-worker check also uses the recorded process starts when available. A live process with the
+recorded identity, or a process that cannot be inspected, leaves settlement unresolved. When a PID was reused,
+settlement still requires evidence that the original containment boundary is gone.
 
 The settlement is `known-failure`. Its observed summary and evidence say that the exit was not observed; its scope and
 attempt audits are unverified, with an `audit-unverified` warning; a stop asked of the run is recorded with the facts

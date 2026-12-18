@@ -3,9 +3,14 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
+using Vericairn.Records.Identity;
+using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Records.Updates;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
@@ -340,6 +345,126 @@ public sealed class WorkerJourneyTests : IDisposable
 
             CliHarness.Delete(root, scratch);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        new ReleaseUpdateStore().Configure(false);
+        string scratch = CliHarness.TempDirectory("worker-live-settle-scratch");
+        CancellationToken token = TestContext.Current.CancellationToken;
+        try
+        {
+            // Date the fixture's intent and dispatch so the reader sees stale observations without a wall-clock wait.
+            estate.SetClock(DateTimeOffset.UtcNow.AddHours(-1));
+            StoreSigner signer = estate.AdmitFileSigner();
+            string op = estate.OperatorId;
+            string run = Ulid.NewUlid(estate.Clock).Value;
+            RecordEnvelope intent = estate.Add("operation", op, $$"""
+                {"provider":"generic","action":"agent-run","identity":"{{run}}","intent":"Observe a fixture harness.",
+                 "target":{"assignment":"fixture","principal":"{{estate.BuilderId}}","workspace":"fixture","stallSeconds":"30"},
+                 "status":"not-started","cap":{"wallMinutes":1},"evidence":[]}
+                """, id: run, signer: signer);
+            string launchedAt = RecordParser.FormatTimestamp(estate.Clock.AddSeconds(1));
+            JsonObject dispatch = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+            dispatch["status"] = "dispatched";
+            dispatch["dispatchedAt"] = launchedAt;
+            estate.Add("operation", op, dispatch.ToJsonString(), supersedes: run, signer: signer);
+            var directory = new RunDirectory(estate.Estate.Id, run);
+            directory.Create();
+
+            string report = Path.Combine(scratch, "lingering.jsonl");
+            using Process harness = Process.Start(SettlementChild(FakeHarness.Command("scope-hang", report), scratch))!;
+            try
+            {
+                using var ready = new FileSignal(scratch);
+                await ready.UntilAsync(() => File.Exists(report), "the live harness", token);
+                // The supervisor's PID was reused. The live stand-in is outside a worker process group so
+                // a group check cannot mask a mistaken identity comparison on Unix.
+                var retained = new RunObservedState
+                {
+                    Run = run,
+                    Supervisor = Environment.ProcessId,
+                    ProcessId = harness.Id,
+                    LaunchedAt = launchedAt,
+                    Heartbeat = launchedAt,
+                    HeartbeatSeconds = 1,
+                    MinuteTicks = TimeSpan.TicksPerMinute,
+                };
+                RunProcesses.ReadStarts(retained);
+                Assert.NotNull(OperatingSystem.IsLinux() ? retained.ProcessStartedBootTicks : retained.ProcessStartedUtcTicks);
+                Assert.NotNull(OperatingSystem.IsLinux() ? retained.SupervisorStartedBootTicks : retained.SupervisorStartedUtcTicks);
+                retained.SupervisorStartedUtcTicks -= TimeSpan.TicksPerSecond;
+                retained.SupervisorStartedBootTicks -= 1;
+                directory.Write(retained);
+
+                CliHarness.Outcome live = await Settle();
+                Assert.True(live.Code == 2, live.Out + live.Err);
+                Assert.Equal("in-flight", live.Json.GetProperty("problem").GetProperty("code").GetString());
+                Assert.Contains("Its harness is still running", live.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+                Assert.Null(directory.Read()!.Settled);
+
+                if (reused)
+                {
+                    // Model PID reuse by retaining the same PID with an earlier start.
+                    retained.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
+                    retained.ProcessStartedBootTicks -= 1;
+                    directory.Write(retained);
+                    Assert.False(harness.HasExited);
+                }
+                else
+                    await StopAndReap(harness);
+
+                // CLI startup runs recovery before executing the command, so it already recorded the settlement.
+                CliHarness.Outcome gone = await Settle();
+                Assert.True(gone.Code == 2, gone.Out + gone.Err);
+                Assert.Equal("already-settled", gone.Json.GetProperty("problem").GetProperty("code").GetString());
+                Assert.Equal("known-failure", directory.Read()!.Settled);
+            }
+            finally { await StopAndReap(harness); }
+
+            async Task<CliHarness.Outcome> Settle()
+            {
+                ProcessStartInfo start = SettlementChild([CliHarness.BuiltExecutable, "--embedded", "--estate", estate.Root,
+                    "--json", "worker", "settle", run, "--by", op], scratch);
+                start.Environment[VericairnHome.EnvironmentVariable] = scratchHome;
+                CliChildCustody.Isolate(start);
+                using Process cli = Process.Start(start)!;
+                try
+                {
+                    Task<string> output = cli.StandardOutput.ReadToEndAsync(token);
+                    Task<string> error = cli.StandardError.ReadToEndAsync(token);
+                    await cli.WaitForExitAsync(token).WaitAsync(TestTiming.HangTimeout, token);
+                    return new(cli.ExitCode, await output, await error);
+                }
+                finally { await StopAndReap(cli); }
+            }
+        }
+        finally { CliHarness.Delete(scratch); }
+    }
+
+    private static ProcessStartInfo SettlementChild(List<string> command, string scratch)
+    {
+        var start = new ProcessStartInfo(command[0])
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        foreach (string argument in command.Skip(1)) start.ArgumentList.Add(argument);
+        start.Environment.Clear();
+        foreach (string name in new[] { "PATH", "SYSTEMROOT", "WINDIR", "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64" })
+            if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name] = value;
+        foreach (string name in new[] { "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP" }) start.Environment[name] = scratch;
+        start.Environment["VERICAIRN_TEST_CHILD"] = "settlement";
+        return start;
+    }
+
+    private static async Task StopAndReap(Process child)
+    {
+        if (!child.HasExited) child.Kill(entireProcessTree: true);
+        await child.WaitForExitAsync().WaitAsync(TestTiming.HangTimeout);
     }
 
     /// <summary>An estate with the operator's key off this machine, the builder's admitted here, a goal activated, its work assigned to the builder, and the widget repository adopted with its clone registered.</summary>

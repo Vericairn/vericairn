@@ -262,12 +262,12 @@ internal sealed partial class RunDispatchService
             reason = $"It was last observed at {RecordParser.FormatTimestamp(last)}, within its stall limit of {stall.ToString(CultureInfo.InvariantCulture)} seconds.";
             return null;
         }
-        if (!RunProcesses.Gone(observed.Supervisor, launched))
+        if (!RunProcesses.SupervisorGone(observed, launched))
         {
             reason = "The worker process that supervised it is still running on this machine, or cannot be inspected.";
             return null;
         }
-        if (observed.ProcessId is not int harness || !RunProcesses.BoundaryGone(harness, launched))
+        if (!RunProcesses.BoundaryGone(observed, launched))
         {
             reason = "Its harness is still running on this machine, or cannot be inspected.";
             return null;

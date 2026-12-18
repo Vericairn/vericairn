@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -20,6 +22,51 @@ namespace Vericairn.Daemon.Tests;
 [Collection("daemon")]
 public sealed class RunReconciliationApiTests
 {
+    private const string ProcessFixture = "--vericairn-run-reconcile-process";
+
+    [Fact]
+    public async Task RestartedDaemonKeepsTheLiveHarnessRecordedByAnotherProcessOutOfReconciliation()
+    {
+        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(recordFormat: 3);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        using var live = Assert.IsType<Process>(Process.Start(FixtureCommand("hold")));
+        string run;
+        try
+        {
+            Assert.Equal("ready", await live.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(TestTiming.HangTimeout, token));
+            using var recorder = Assert.IsType<Process>(Process.Start(FixtureCommand("record", live.Id.ToString(CultureInfo.InvariantCulture))));
+            (int code, string output, string error) = FakeHarness.WaitForProbe(recorder, TestTiming.HangTimeout, "start recorder", token);
+            Assert.True(code == 0, error);
+            var observed = Assert.IsType<RunObservedState>(JsonSerializer.Deserialize<RunObservedState>(output, ProtocolJson.Options));
+            Assert.Equal(recorder.Id, observed.Supervisor);
+            Assert.Equal(live.Id, observed.ProcessId);
+            Assert.True(observed.ProcessStartedBootTicks.HasValue || observed.ProcessStartedUtcTicks.HasValue);
+            observed.LaunchedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+            // Preserve the prior boundary exit a settled run can carry. A live PID mistaken for reuse
+            // can otherwise be masked by the Unix group check.
+            observed.ExitedAt = observed.LaunchedAt;
+            run = AddSettledReadingRun(harness, observed);
+
+            await harness.RestartAsync();
+            Assert.False(live.HasExited);
+            RunReconcileResponse preview = await harness.Socket.RunReconcileAsync(new(), token);
+            Assert.True(preview.Ok, preview.Problem?.Message);
+            Assert.Equal(1, preview.OpenRuns);
+            Assert.Empty(preview.Runs);
+
+            // The retained PID now points to a different start. Its prior boundary exit still applies.
+            observed.ProcessStartedBootTicks += 1;
+            observed.ProcessStartedUtcTicks += 1;
+            new RunDirectory(harness.Estate.Estate.Id, run).Write(observed);
+            Assert.Equal(run, Assert.Single((await harness.Socket.RunReconcileAsync(new(), token)).Runs).Run);
+        }
+        finally { await EndHeldProcess(live); }
+
+        RunReconcileResponse ended = await harness.Socket.RunReconcileAsync(new(), token);
+        Assert.True(ended.Ok, ended.Problem?.Message);
+        Assert.Equal(run, Assert.Single(ended.Runs).Run);
+    }
+
     [Fact]
     public async Task ThePairedPhonesVerifiedPresenceClosesTheExactBatch()
     {
@@ -96,7 +143,7 @@ public sealed class RunReconciliationApiTests
         Assert.Equal(item, Assert.Single((await client.RunReconcileAsync(new(), token)).Runs));
     }
 
-    private static string AddSettledReadingRun(LocalNetworkHarness harness)
+    private static string AddSettledReadingRun(LocalNetworkHarness harness, RunObservedState? state = null)
     {
         var estate = harness.Estate;
         string by = estate.OperatorId;
@@ -135,6 +182,15 @@ public sealed class RunReconciliationApiTests
         };
         var directory = new RunDirectory(estate.Estate.Id, run);
         directory.Create();
+        state ??= ExitedStandIn();
+        state.Run = run;
+        directory.Write(state);
+        estate.Add("operation", by, body.ToJsonString(), supersedes: intent.Id, signer: signer);
+        return run;
+    }
+
+    private static RunObservedState ExitedStandIn()
+    {
         var start = new ProcessStartInfo("git", "--version") { UseShellExecute = false, RedirectStandardOutput = true };
         string launched = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
         using Process process = Process.Start(start)!;
@@ -145,14 +201,72 @@ public sealed class RunReconciliationApiTests
             Assert.Fail("The stand-in harness did not exit.");
         }
 
-        directory.Write(new RunObservedState
+        return new RunObservedState
         {
-            Run = run,
             ProcessId = process.Id,
             LaunchedAt = launched,
             ExitedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
-        });
-        estate.Add("operation", by, body.ToJsonString(), supersedes: intent.Id, signer: signer);
-        return run;
+        };
+    }
+
+    private static async Task EndHeldProcess(Process process)
+    {
+        process.StandardInput.Close();
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TestTiming.HangTimeout);
+        }
+        catch (TimeoutException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TestTiming.HangTimeout);
+            throw;
+        }
+    }
+
+    private static ProcessStartInfo FixtureCommand(params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(RunReconciliationApiTests).Assembly.Location);
+        start.ArgumentList.Add(ProcessFixture);
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+
+        start.Environment.Clear();
+        foreach (string name in new[] { "DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64", "DOTNET_ROOT_X86", "SystemRoot" })
+        {
+            if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name] = value;
+        }
+        start.Environment["VERICAIRN_TEST_MARKER"] = "run-reconcile";
+        return start;
+    }
+
+    [ModuleInitializer]
+    internal static void RunProcessFixture()
+    {
+        string[] arguments = Environment.GetCommandLineArgs();
+        if (arguments is [_, ProcessFixture, "hold"])
+        {
+            Console.WriteLine("ready");
+            _ = Console.In.Read();
+            Environment.Exit(0);
+        }
+        if (arguments is [_, ProcessFixture, "record", string target])
+        {
+            var state = new RunObservedState
+            {
+                Supervisor = Environment.ProcessId,
+                ProcessId = int.Parse(target, CultureInfo.InvariantCulture),
+            };
+            RunProcesses.ReadStarts(state);
+            Console.WriteLine(JsonSerializer.Serialize(state, ProtocolJson.Options));
+            Environment.Exit(0);
+        }
     }
 }

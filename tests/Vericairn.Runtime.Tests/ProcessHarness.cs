@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -75,6 +77,8 @@ internal static class ProcessHarness
         }
     }
 
+    internal sealed record RecordedRunStart(RunObservedState State, long LegacyUtcTicks);
+
     internal static void Intercept()
     {
         string[] arguments = Environment.GetCommandLineArgs();
@@ -85,6 +89,18 @@ internal static class ProcessHarness
         }
 
         string scenario = arguments[at + 1];
+        if (scenario == "record-run-start")
+        {
+            int pid = int.Parse(arguments[at + 2], CultureInfo.InvariantCulture);
+            using Process harness = Process.GetProcessById(pid);
+            var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = pid };
+            RunProcesses.ReadStarts(state);
+            var observation = new RecordedRunStart(state, harness.StartTime.ToUniversalTime().Ticks);
+            Console.WriteLine(JsonSerializer.Serialize(observation, ProtocolJson.Options));
+            Console.Out.Flush();
+            Environment.Exit(0);
+        }
+
         string? owner = Environment.GetEnvironmentVariable(OwnerVariable);
         if (scenario == "hold-stream")
         {

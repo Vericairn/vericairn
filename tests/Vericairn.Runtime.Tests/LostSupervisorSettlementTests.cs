@@ -199,6 +199,7 @@ public sealed class LostSupervisorSettlementTests
         state.Stop = null;
         state.Supervisor = supervisor;
         state.ProcessId = harness;
+        RunProcesses.ReadStarts(state);
         state.Heartbeat = RecordParser.FormatTimestamp(lost.LaunchedAt + heartbeat);
         state.Heartbeats = 90;
         state.Tokens = tokens;

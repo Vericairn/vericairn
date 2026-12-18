@@ -20,6 +20,7 @@ public sealed partial class EstateService
         "An unconfined agent runs as the same user and can alter the tracking record in the run's state.json.",
         "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
         "A state file from before RUN-06 has no start time, so only the process ID is matched. A launch-time window helps check for ID reuse.",
+        "Older Linux UTC starts cannot establish reuse for a PID still present.",
         "A process that escaped the worker's tracking was not observed.",
     ];
 

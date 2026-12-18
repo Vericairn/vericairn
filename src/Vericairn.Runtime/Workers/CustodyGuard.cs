@@ -135,9 +135,9 @@ public static class CustodyGuard
 
         if (state is null) return true;
         if (state.Settled is not null) return false;
-        if (state.ProcessId is int harness && DateTimeOffset.TryParse(state.LaunchedAt, System.Globalization.CultureInfo.InvariantCulture,
+        if (state.ProcessId is > 0 && DateTimeOffset.TryParse(state.LaunchedAt, System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out DateTimeOffset launched))
-            return !RunProcesses.Gone(harness, launched) || Alive(state.Supervisor);
+            return !RunProcesses.HarnessGone(state, launched, out _) || Alive(state.Supervisor);
         return Alive(state.Supervisor);
     }
 
