@@ -120,6 +120,11 @@ public sealed class EstateModel
 
     internal HashSet<Finding> ExcludedClosureFindings { get; init; } = new(ReferenceEqualityComparer.Instance);
 
+    // From 0.9.7 (FIX-220): the records each of the loader's diagnostics is about, by the diagnostic's identity. A diagnostic about no
+    // single record, such as one about the manifest or the estate as a whole, has none.
+    internal IReadOnlyDictionary<Finding, RecordEnvelope[]> FindingOrigins { get; set; } =
+        new Dictionary<Finding, RecordEnvelope[]>(ReferenceEqualityComparer.Instance);
+
     internal bool HasCloseBlockingErrors => Findings.Any(finding => finding.Severity == Severity.Error && !ExcludedClosureFindings.Contains(finding));
 
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }

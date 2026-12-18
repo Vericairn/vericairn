@@ -532,6 +532,131 @@ public sealed class CutConsumerTests
         Assert.Contains(outcome.Problem!.Findings, finding => finding.Code == "policy.cut-approval");
     }
 
+    // Review 4's fixture gives a close a forbidden link to its work order. The observation rows are this revision's counterexample:
+    // the same rule through the observation type, with a link to a record that does not exist.
+    [Theory]
+    [InlineData("operator-request-close", false, false)]
+    [InlineData("operator-request-close", false, true)]
+    [InlineData("observation", true, false)]
+    [InlineData("observation", true, true)]
+    public void ARetainedOutcomeWithASupersessionLinkNeitherCountsNorBlocksTheAddressee(string type, bool missingPredecessor, bool act)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        RecordEnvelope order = fixture.Estate.Load().OfType("work-order").Single();
+        var signer = new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice);
+        JsonObject body = type == "observation" ? RequestData.Observation(fixture.Estate) : new JsonObject { ["outcome"] = "done" };
+        string predecessor = missingPredecessor ? "01M00000000000000000000000" : order.Id;
+        RecordEnvelope retained = fixture.Estate.Add(type, by, body.ToJsonString(), request.Reference, supersedes: predecessor, signer: signer);
+        EstateModel before = fixture.Service.Session.Load();
+        Assert.True(SignatureChecks.IsAuthentic(before, before.ById[retained.Id]));
+        Assert.Contains(before.Findings, finding => finding.Code == "record.supersedes" && finding.Location == retained.ExpectedPath
+            && finding.Severity == Severity.Error);
+        Assert.Empty(OperatorRequests.Closures(before, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+
+        string written = act ? ActOn(fixture, request, retained) : CloseDirectly(fixture, request, retained);
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(written, Assert.Single(OperatorRequests.Closures(after, request)).Id);
+        Assert.Contains(after.Findings, finding => finding.Code == "record.supersedes" && finding.Location == retained.ExpectedPath);
+        Assert.Empty(OperatorRequests.Open(after));
+        Assert.Contains(fixture.Service.OperatorRequestDismiss(request.Id, new(by, request.ComputedHash, "Again.")).Problem!.Findings,
+            finding => finding.Code == "operator-request.closed" && finding.Location == after.ById[written].ExpectedPath);
+    }
+
+    // Review 4's fixture stores a dismissal whose reason names a machine path. The credential-shaped row is this revision's
+    // counterexample: a different stored-file scanner, with the same rule.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void ARetainedOutcomeThatFailsStoredContentChecksNeitherCountsNorReservesTheRequest(bool credentialShaped, bool act)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        var signer = new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice);
+        // Both shapes are built at run time, so this file holds neither.
+        string flagged = credentialShaped ? "gh" + "p_" + new string('A', 36) : string.Join('/', "", "Users", "example", "notes");
+        string code = credentialShaped ? "secrets.pattern" : "portability.absolute-path";
+        RecordEnvelope retained = fixture.Estate.Add("operator-request-close", by,
+            new JsonObject { ["outcome"] = "dismissed", ["reason"] = "See " + flagged + " for why." }.ToJsonString(), request.Reference, signer: signer);
+        EstateModel before = fixture.Service.Session.Load();
+        Assert.True(SignatureChecks.IsAuthentic(before, before.ById[retained.Id]));
+        Assert.True(File.Exists(Path.Combine(fixture.Estate.Root, retained.ExpectedPath)));
+        Assert.Contains(EstateChecks.Run(before), finding => finding.Code == code
+            && finding.Location.StartsWith(retained.ExpectedPath, StringComparison.Ordinal));
+        Assert.Empty(OperatorRequests.Closures(before, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+
+        string written = act ? ActOn(fixture, request, retained) : CloseDirectly(fixture, request, retained);
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(written, Assert.Single(OperatorRequests.Closures(after, request)).Id);
+        Assert.Contains(EstateChecks.Run(after), finding => finding.Code == code
+            && finding.Location.StartsWith(retained.ExpectedPath, StringComparison.Ordinal));
+        Assert.Contains(fixture.Service.OperatorRequestDismiss(request.Id, new(by, request.ComputedHash, "Again.")).Problem!.Findings,
+            finding => finding.Code == "operator-request.closed" && finding.Location == after.ById[written].ExpectedPath);
+    }
+
+    // Review 4's fixture: a close of an exposed revision whose cut never verified, followed by a clean successor revision.
+    [Fact]
+    public void AnUnverifiedCloseOfAnExposedRevisionNeitherClosesNorBlocksItsCleanSuccessor()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string by = fixture.Estate.OperatorId;
+        string home = fixture.Service.Session.Home;
+        RecordEnvelope original = OpenOrdinaryRequest(fixture);
+        var exposure = new ExposureOrigins.Evidence("unlaunched session of " + fixture.Estate.BuilderId, Holds: true, Reads: true, Unknown: true);
+        ExposureWriteReceipts.Remember(home, fixture.Service.Session.Manifest.Estate, original, new(original.AtTime.UtcTicks, [], [exposure]));
+        var signer = new StoreSigner(new FileKeyStore(home), fixture.OperatorDevice);
+        RecordEnvelope retained = fixture.Estate.Add("operator-request-close", by, """{"outcome":"done"}""", original.Reference, signer: signer);
+        EstateModel exposed = fixture.Service.Session.Load();
+        Assert.True(SignatureChecks.IsAuthentic(exposed, exposed.ById[retained.Id]));
+        Assert.Empty(OperatorRequests.Closures(exposed, original));
+
+        JsonObject revised = RequestData.Body(fixture.Estate);
+        revised["why"] = "The request's reason was clarified.";
+        RecordEnvelope successor = fixture.Estate.Add("operator-request", original.By, revised.ToJsonString(), original.Subject,
+            supersedes: original.Id, signer: new StoreSigner(new FileKeyStore(home), fixture.BuilderDevice));
+        EstateModel before = fixture.Service.Session.Load();
+        Assert.DoesNotContain(before.Findings, finding => finding.Severity == Severity.Error
+            && finding.Location.StartsWith(successor.ExpectedPath, StringComparison.Ordinal));
+        Assert.Empty(OperatorRequests.Closures(before, successor));
+        Assert.Equal(successor.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+        Assert.Contains(fixture.Service.OperatorActItems(by).Items, item => item.Subject == new OperatorClosePin(successor.Id, successor.ComputedHash));
+
+        string written = CloseDirectly(fixture, successor, successor);
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(written, Assert.Single(OperatorRequests.Closures(after, successor)).Id);
+        Assert.Empty(OperatorRequests.Closures(after, original));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    // A person's close in one act: the request must be ready, and the act must store its dismissal.
+    private static string ActOn(RunEstate fixture, RecordEnvelope request, RecordEnvelope after)
+    {
+        string by = fixture.Estate.OperatorId;
+        OperatorActListResponse ready = fixture.Service.OperatorActItems(by);
+        Assert.True(ready.Ok, ready.Problem?.Message + " " + string.Join(" ", ready.Problem?.Findings ?? []));
+        OperatorActItem item = Assert.Single(ready.Items, candidate => candidate.Subject.Id == request.Id);
+        fixture.Service.PresenceHost = new PresenceSessionHost { Clock = new SteppedClock(after.AtTime.AddSeconds(1)) };
+        OperatorActResponse response = fixture.Service.OperatorAct(new(by, [item.Choose("dismiss", "Keep the work private.")]),
+            TestContext.Current.CancellationToken);
+        Assert.True(response.Ok, response.Problem?.Message + " " + string.Join(" ", response.Problem?.Findings ?? []));
+        return Assert.Single(response.Written).Record.Id;
+    }
+
+    // A person's direct close of the exact request, dated after the given record.
+    private static string CloseDirectly(RunEstate fixture, RecordEnvelope request, RecordEnvelope after)
+    {
+        WriteOutcome outcome = fixture.Service.NewRecord(new("operator-request-close", fixture.Estate.OperatorId,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "done" }), Subject(request),
+            At: RecordParser.FormatTimestamp(after.AtTime.AddSeconds(1))));
+        Assert.True(outcome.Ok, outcome.Problem?.Message + " " + string.Join(" ", outcome.Problem?.Findings ?? []));
+        return outcome.Written!.Id;
+    }
+
     private static JsonObject Decision(RunEstate fixture) => Decision(fixture.Estate);
 
     private static JsonObject Decision(TestEstate estate) => new()

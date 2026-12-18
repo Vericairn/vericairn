@@ -67,6 +67,38 @@ public sealed class OperatorRequestTests
         return f;
     }
 
+    // A counterexample beyond review 4's: a close excluded because its witnessed bytes were altered. The diagnostic comes from history
+    // judgment, not from the close's own validation, and still names the close it is about.
+    [Fact]
+    public void AnAlteredWitnessedCloseNeitherCountsNorBlocksAPersonsClose()
+    {
+        using var f = new HistoryFixture();
+        f.Require();
+        f.Adopt();
+        RecordEnvelope order = f.Estate.Add("work-order", f.Estate.OperatorId, HistoryFixture.Order("REQ-9"), signer: f.OperatorSigner);
+        RecordEnvelope request = f.Estate.Add("operator-request", f.Estate.BuilderId, Body(f.Estate).ToJsonString(), order.Reference, signer: f.BuilderSigner);
+        RecordEnvelope close = f.Estate.Add("operator-request-close", f.Estate.OperatorId, """{"outcome":"dismissed","reason":"Not needed."}""",
+            request.Reference, signer: f.OperatorSigner);
+        f.Checkpoint();
+        EstateModel witnessed = f.Estate.LoadWithVerifiedCuts();
+        Assert.False(witnessed.Findings.HasErrors, string.Join('\n', witnessed.Findings));
+        Assert.Equal(close.Reference, Assert.Single(OperatorRequests.Closures(witnessed, request)).Reference);
+
+        // The same close, rewritten with another reason and signed again, is present with bytes its checkpoint never witnessed.
+        File.Delete(f.PathOf(close));
+        RecordAuthor.Write(f.Root, RecordAuthor.Create(new RecordDraft("operator-request-close", close.By,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Rewritten after witness." }), request.Reference, null,
+            close.AtTime, close.Id, 3), [f.OperatorSigner]));
+        EstateModel model = f.Estate.LoadWithVerifiedCuts();
+        Assert.False(model.Counts(model.ById[close.Id]));
+        Finding altered = Assert.Single(model.Findings, x => x.Code == "history.altered" && x.Location == close.ExpectedPath);
+        Assert.Empty(OperatorRequests.Closures(model, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(model)).Reference);
+        Assert.Contains(altered, model.ExcludedClosureFindings);
+        Assert.False(model.HasCloseBlockingErrors, string.Join('\n', model.Findings.Where(x => !model.ExcludedClosureFindings.Contains(x))));
+        Assert.True(model.Findings.HasErrors);
+    }
+
     [Fact]
     public void CompleteSignedRequestsAndTheirCompanionsStayInFormatThree()
     {
