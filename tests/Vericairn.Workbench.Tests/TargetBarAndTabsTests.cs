@@ -409,29 +409,51 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public Task DraggingEitherSideSplitterPreservesTheTabStrip(bool left) =>
-        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+    public async Task DraggingEitherSideSplitterPreservesTheTabStrip(bool left)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-tabs-dragged-pane"));
+        double leftWidth = left ? 272 : 240;
+        double rightWidth = left ? 320 : 352;
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
         {
             GridSplitter splitter = left ? window.LeftSplitter : window.RightSplitter;
-            Point start = BoundsInWindow(window, splitter).Center;
-            Point end = start + new Vector(left ? 140 : -140, 0);
-            window.MouseMove(start, RawInputModifiers.None);
-            var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
-            Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
-            window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
-            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
-            SettleLayout(window);
-            double centerDuringDrag = window.Center.Bounds.Width;
-            window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
-            SettleLayout(window);
+            double centerDuringDrag = DragSideSplitter(window, splitter, left ? 140 : -140);
 
             AssertTabsCloseByPointer(window, shell, documents);
             Assert.Equal(120, centerDuringDrag, precision: 0);
             Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
-            AssertPaneWidths(window, left ? 272 : 240, left ? 320 : 352);
-            Assert.Equal(left ? 272 : 240, shell.Layout.LeftWidth);
-            Assert.Equal(left ? 320 : 352, shell.Layout.RightWidth);
-        });
+            AssertPaneWidths(window, leftWidth, rightWidth);
+            Assert.Equal(leftWidth, shell.Layout.LeftWidth);
+            Assert.Equal(rightWidth, shell.Layout.RightWidth);
+
+            // Collapsing by dragging leaves the last usable preference available on reopening.
+            double start = BoundsInWindow(window, splitter).Center.X;
+            double end = left ? 0 : window.ClientSize.Width - 1;
+            DragSideSplitter(window, splitter, end - start);
+            AssertPaneWidths(window, left ? 0 : leftWidth, left ? rightWidth : 0);
+        }, preferences);
+
+        ShellLayout saved = preferences.LoadLayout();
+        Assert.Equal(leftWidth, saved.LeftWidth);
+        Assert.Equal(rightWidth, saved.RightWidth);
+        await WithTabsBesideHome(720, 480, (window, _, _) => AssertPaneWidths(window, leftWidth, rightWidth), preferences);
+    }
+
+    private static double DragSideSplitter(MainWindow window, GridSplitter splitter, double delta)
+    {
+        Point start = BoundsInWindow(window, splitter).Center;
+        Point end = start + new Vector(delta, 0);
+        window.MouseMove(start, RawInputModifiers.None);
+        var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
+        Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
+        window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
+        window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        SettleLayout(window);
+        double centerDuringDrag = window.Center.Bounds.Width;
+        window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+        return centerDuringDrag;
+    }
 
     [Fact]
     public async Task OpeningAndClosingAtTheMinimumPreservesTheWiderSavedPanes()

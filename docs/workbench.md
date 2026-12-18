@@ -100,11 +100,10 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   announcement check is pending. Hover a shortened title or its close control to see its tooltip. Tabs scroll in one row.
   The center keeps at least 120 layout units across, including a 24-unit ‹ button, a 24-unit › button and room to show the
   selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
-  this space, Workbench fits their widths proportionally and restores their requested widths as room returns. The side
-  splitters stop at the same reserve. Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, and
+  this space, Workbench fits their widths proportionally and restores their requested widths when the window widens
+  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, and
   at the minimum with requested widths of 332/320, 350/350 and 340/330, both side splitters dragged inward, and a saved
-  350/350 layout reopened at the minimum. With focus on a tab, Left Arrow and Right Arrow
-  select neighboring tabs and bring them into view. Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
+  350/350 layout reopened at the minimum. With focus on a tab, Left Arrow and Right Arrow select neighboring tabs and bring them into view. Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
   The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
   and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the
   reconciliation notice under the status line until its original operation is reconciled; the activity log says so when such a

@@ -471,12 +471,12 @@ public partial class MainWindow : Window
         double left = Body.ColumnDefinitions[0].Width.Value;
         double right = Body.ColumnDefinitions[4].Width.Value;
         // A splitter changes a column's pixel length. Window fitting only changes the lengths we last applied ourselves.
-        // Save just the widths changed by the splitter, and leave that layout in place until the next window or preference change.
+        // Keep the last usable width when a pane is dragged to zero, and leave the on-screen layout in place after the drag.
         rememberingPaneSizes = true;
         try
         {
-            shell.RememberSizes(left != appliedLeftWidth ? left : layout.LeftWidth,
-                right != appliedRightWidth ? right : layout.RightWidth, bottom);
+            shell.RememberSizes(left > 0 && left != appliedLeftWidth ? left : layout.LeftWidth,
+                right > 0 && right != appliedRightWidth ? right : layout.RightWidth, bottom);
         }
         finally
         {
