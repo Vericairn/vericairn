@@ -732,8 +732,8 @@ run the reviewed command and toolchain from the clean release checkout. The
 runtime relies on its local account and filesystem to keep its receipt state
 outside the agent's write access.
 
-The gate can use a verification from the time it was recorded until its
-optional `expires` time. At expiry, the verification stops counting and a
+The gate can use the verification once the observation has happened and the
+record exists, until its optional `expires` time. At expiry, the verification stops counting and a
 current passing verification can satisfy the step again. While the step
 waits, `goal next` and `goal next --json` name the full commit and declared
 source. If an otherwise qualifying verification has no matching local receipt,

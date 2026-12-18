@@ -2410,7 +2410,7 @@ public static partial class FlowPosition
                     {
                         DateTimeOffset? observed = model.MatchObservationReceipt?.Invoke(record);
                         receipts[record.Id] = observed;
-                        if (observed is not DateTimeOffset observedAt || string.CompareOrdinal(Time(observedAt), evaluatedAt) > 0)
+                        if (observed is not DateTimeOffset observedAt || observedAt > at)
                             return false;
                     }
                     return CurrentMatch(record);

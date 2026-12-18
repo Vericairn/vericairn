@@ -229,10 +229,9 @@ internal sealed class VerificationOperations(CommandContext context)
             }
 
             // Only an observed success with an exact checkout can back a release check.
-            if (health.RecordFormat >= 3 && observed["outcome"]?.GetValue<string>() == "passed"
-                && run.Environment?.ContainsKey("repository") == true
-                && run.Environment.ContainsKey("runWorkflow") && run.Environment.ContainsKey("runAttempt")
-                && (provider is not GitHubReleaseProvider || run.Environment.ContainsKey("runWorkflowHash")))
+            if (health.RecordFormat >= 3 && provider is GitHubReleaseProvider
+                && observed["outcome"]?.GetValue<string>() == "passed"
+                && run.Environment?.ContainsKey("runWorkflowHash") == true)
             {
                 Remember(health, outcome.Written!, resource, observedAt, evidenceBody);
             }

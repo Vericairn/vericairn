@@ -83,7 +83,7 @@ public sealed class ReleaseCommitVerificationExpiryTests
         using var flow = new ReleaseCommitVerificationFixture();
         RecordEnvelope verification = flow.VerifyCi();
         EstateModel model = flow.Run.Estate.Load();
-        DateTimeOffset observedAt = verification.AtTime.AddSeconds(1);
+        DateTimeOffset observedAt = verification.AtTime.AddTicks(1);
         model.MatchObservationReceipt = record => record.Id == verification.Id ? observedAt : null;
 
         Assert.NotEqual("done", Evaluate(verification.AtTime).State);
