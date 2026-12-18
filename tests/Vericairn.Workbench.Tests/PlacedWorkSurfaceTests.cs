@@ -12,10 +12,13 @@ namespace Vericairn.Workbench.Tests;
 [Collection("workbench")]
 public sealed class PlacedWorkSurfaceTests(HeadlessFixture fixture)
 {
-    [Fact]
-    public async Task TheGoalsWorkspaceShowsWaitingWorkUnderItsStep()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task TheGoalsWorkspaceShowsWaitingWorkUnderItsStep(bool closeRun, bool reviews)
     {
-        using var placed = new PlacedWorkSurfaceFixture();
+        using var placed = new PlacedWorkSurfaceFixture(reviews);
         string root = placed.Run.Estate.Root;
         string goal = placed.Run.Goal.Id;
         using EstateService service = EstateService.Open(root);
@@ -30,9 +33,11 @@ public sealed class PlacedWorkSurfaceTests(HeadlessFixture fixture)
             await fixture.Ui(() =>
             {
                 GoalsWorkspace page = Assert.IsType<GoalsWorkspace>(shell.SelectedDocument);
-                StepRow step = Assert.Single(page.Steps, s => s.Key == "placed-work");
+                StepRow[] routes = page.Steps.Where(s => s.Key == "placed-work").ToArray();
+                Assert.Equal(reviews ? 2 : 1, routes.Length);
+                StepRow step = Assert.Single(routes, s => s.WaitingWork.Count > 0);
                 Assert.Equal(["ART-2", "SONG-2"], step.WaitingWork.Select(order => order.Key));
-                Assert.Equal(Assert.Single(expected.Steps, s => s.Key == step.Key).WaitingWork, step.WaitingWork);
+                Assert.Equal(expected.Steps.Where(s => s.Key == step.Key).SelectMany(s => s.WaitingWork), step.WaitingWork);
 
                 window.UpdateLayout();
                 ListBox steps = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<ListBox>(), list => AutomationProperties.GetName(list) == "Steps");
@@ -44,6 +49,18 @@ public sealed class PlacedWorkSurfaceTests(HeadlessFixture fixture)
                     items => AutomationProperties.GetName(items) == "Waiting placed work");
                 Assert.Same(step.WaitingWork, waiting.ItemsSource);
             });
+
+            if (closeRun)
+            {
+                placed.Close();
+                await fixture.UiAsync(() => shell.OpenGoalsAsync(goal, TestContext.Current.CancellationToken));
+                await fixture.Ui(() =>
+                {
+                    GoalsWorkspace page = Assert.IsType<GoalsWorkspace>(shell.SelectedDocument);
+                    StepRow step = Assert.Single(page.Steps, s => s.Key == "placed-work");
+                    Assert.Empty(step.WaitingWork);
+                });
+            }
         }
         finally
         {

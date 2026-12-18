@@ -3049,9 +3049,11 @@ passed. Evidence is any passing verification of the exact subject by the declare
 producer included; independence is what an item's review requires, not its evidence. A provenance that names a principal
 holds only for a principal of this estate.
 
-From 0.9.7 (FIX-222), `goal next` shows the placed work orders that still need acceptance beneath the step whose done
-predicates wait for them. Each order shows its key, title, current state and who acts next. Each order drops from the list
-as its current revision is accepted. The same list appears under the step in `goal next --json` and in Workbench and Remote.
+From 0.9.7 (FIX-222), `goal next` shows each placed order that contributes to an unmet done predicate, with its key,
+title, the state as evaluated by the predicate, an action that can clear its contribution, and the authorized next actor
+when known. A current-revision acceptance clears an order from an acceptance minimum. An active order can clear an
+active-state maximum by moving to paused. An unmet predicate can have an empty list, such as when a carrier with no
+placements requires at least one. The same list appears in `goal next --json`, Workbench, and Remote.
 
 `goal step` never dispatches a reserved step; it stops, waiting on the operator, and no grant in this build lets an agent
 carry it. From 0.9.2 `goal step` records the step's operator request instead (see

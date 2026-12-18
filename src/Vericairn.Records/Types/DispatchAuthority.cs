@@ -23,7 +23,7 @@ namespace Vericairn.Records.Types;
 /// A dispatch grant is made only to a principal with no history before it (<see cref="Judge"/>): no earlier grant of any scope and no
 /// assignment to it by another principal, dated before the grant, unless an earlier dispatch grant to it is valid, as a renewal. The
 /// principal's own records never count as such history, so a dispatcher cannot void its grant by dating a record of its own before it.
-/// Whether a principal is a dispatcher for a record, and so confined, is read so that backdating fails closed (<see cref="DispatcherAt"/>):
+/// Whether a principal is a dispatcher for a record, and so confined, is read so that backdating fails closed (<see cref="DispatcherAt(EstateModel, string, RecordEnvelope)"/>):
 /// once it holds a valid dispatch grant it is a dispatcher for every record it writes, at any date, so a record it dates before its grant
 /// is confined like one after it; and a dispatch grant refused only for that history, which an earlier history or a record another
 /// principal wrote after the grant and dated before it can cause, still confines the principal's records from the grant's date on, while
@@ -286,7 +286,7 @@ internal static class DispatchAuthority
         return withheld;
     }
 
-    /// <summary>The error on an attempt, progress claim or result a dispatcher wrote (<see cref="DispatcherAt"/>): it never works a step.</summary>
+    /// <summary>The error on an attempt, progress claim or result a dispatcher wrote (<see cref="DispatcherAt(EstateModel, string, RecordEnvelope)"/>): it never works a step.</summary>
     internal static void RefuseWork(ValidationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -303,12 +303,17 @@ internal static class DispatchAuthority
     /// </summary>
     internal static bool DispatcherAt(EstateModel model, string? principal, RecordEnvelope record)
     {
-        ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(record);
+        return DispatcherAt(model, principal, record.At);
+    }
+
+    internal static bool DispatcherAt(EstateModel model, string? principal, string at)
+    {
+        ArgumentNullException.ThrowIfNull(model);
         if (principal is null) return false;
         Judgment judged = Judge(model);
         return judged.Valid.Any(g => EstateModel.BodyString(g, "grantee") == principal) ||
-            judged.Shape.Any(g => EstateModel.BodyString(g, "grantee") == principal && string.CompareOrdinal(g.At, record.At) <= 0);
+            judged.Shape.Any(g => EstateModel.BodyString(g, "grantee") == principal && string.CompareOrdinal(g.At, at) <= 0);
     }
 
     /// <summary>The dispatch grants of a model as judged once: those valid in shape, those also valid for history, and each refused one's earliest history.</summary>

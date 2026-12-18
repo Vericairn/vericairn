@@ -231,8 +231,8 @@ public partial interface IEstateApi
 
     /// <summary>
     /// A goal's steps routed from the runtime's machine, by the id of any of the goal's revisions: each eligible step with the principal
-    /// its roster reaches, or why none is available, and whether the goal's budget allows it. A step waiting on placed work gives those
-    /// orders under <c>waitingWork</c> in <see cref="NextResponse.Json"/>. Returns null when no goal has that id. Read-only.
+    /// its roster reaches, or why none is available, and whether the goal's budget allows it. In <see cref="NextResponse.Json"/>,
+    /// <c>waitingWork</c> gives placed orders that contribute to an unmet done predicate. An unmet predicate can have an empty list. Returns null when no goal has that id. Read-only.
     /// </summary>
     NextResponse? GoalNext(string goal);
 

@@ -28,11 +28,12 @@ public class GoalNextPlacedWorkTests
         assignment.Remove("step");
         assignment["brief"]!["permittedChanges"] = new JsonArray("fixture");
         run.Add("assignment", assignment, subject: active.Reference);
-        run.Add("ask", new JsonObject
+        RecordEnvelope secondOperator = run.Add("principal", new JsonObject
         {
-            ["to"] = run.Reviewer, ["goal"] = run.Goal.Id, ["question"] = "Can the paused work resume?", ["recommendation"] = "Resume the work.",
-            ["consequence"] = "The work stays paused.", ["state"] = "open",
-        }, subject: paused.Reference);
+            ["kind"] = "human", ["name"] = "Second Operator", ["roles"] = new JsonArray("operator"),
+        });
+        AskAbout(run, paused, run.Reviewer);
+        AskAbout(run, run.Second, secondOperator.Id);
         run.AssertValid();
 
         JsonElement step = PlacedWork(run);
@@ -42,8 +43,8 @@ public class GoalNextPlacedWorkTests
              ("WORK-3", "Order WORK-3", "paused"), ("WORK-4", "Order WORK-4", "submitted")],
             Waiting(step).Select(Work));
         Assert.Equal(
-            [(run.Estate.BuilderId, "Test Builder"), (run.Estate.OperatorId, "Test Operator"), (run.Estate.OperatorId, "Test Operator"),
-             (run.Reviewer, "Test Reviewer"), (run.Estate.OperatorId, "Test Operator")],
+            [(run.Estate.BuilderId, "Test Builder"), (run.Estate.OperatorId, "Test Operator"), (secondOperator.Id, "Second Operator"),
+             (null, null), (run.Estate.OperatorId, "Test Operator")],
             Waiting(step).Select(Principal));
 
         run.Accept(run.First);
@@ -58,6 +59,36 @@ public class GoalNextPlacedWorkTests
         step = PlacedWork(run);
         Assert.Empty(Waiting(step));
         Assert.Equal("done", step.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void GoalNextNamesAnUnassignedOrdersSponsorOnlyWithAssignmentAuthority()
+    {
+        using var run = new ReleaseFlowFixture();
+        RecordEnvelope sponsor = run.Add("principal", new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Test Sponsor", ["roles"] = new JsonArray("contributor"),
+        });
+        RecordEnvelope basis = run.Add("decision", run.Records.DecisionBody());
+        run.Add("authority", new JsonObject
+        {
+            ["grantee"] = sponsor.Id, ["scope"] = new JsonArray("spending"), ["reserved"] = new JsonArray(),
+            ["conditions"] = new JsonArray(), ["basis"] = basis.Id,
+        });
+        JsonObject releaseBody = run.GoalBody(ReleaseFlowFixture.Version);
+        releaseBody["sponsor"] = sponsor.Id;
+        RecordEnvelope releaseGoal = run.Add("goal", releaseBody, supersedes: run.Goal.Id);
+        run.Estate.Add("goal-status", sponsor.Id, """{"status":"active","note":"The sponsor activated the release goal."}""", releaseGoal.Reference);
+
+        JsonObject workGoal = run.GoalBody(ReleaseFlowFixture.Version);
+        workGoal["sponsor"] = sponsor.Id;
+        workGoal["title"] = "Carry the first order";
+        workGoal["plan"]!.AsObject().Remove("flow");
+        workGoal["plan"]!["workOrders"] = new JsonArray(run.First.Id);
+        run.Add("goal", workGoal);
+        run.AssertValid();
+
+        Assert.Equal([(sponsor.Id, "Test Sponsor"), (null, null)], Waiting(Step(run, releaseGoal.Id, "placed-work")).Select(Principal));
     }
 
     [Fact]
@@ -142,6 +173,13 @@ public class GoalNextPlacedWorkTests
 
     private static void StatusOf(ReleaseFlowFixture run, RecordEnvelope order, string state) =>
         run.Add("work-status", new JsonObject { ["status"] = state, ["note"] = "The state of the placed work." }, subject: order.Reference);
+
+    private static void AskAbout(ReleaseFlowFixture run, RecordEnvelope subject, string addressee) =>
+        run.Add("ask", new JsonObject
+        {
+            ["to"] = addressee, ["goal"] = run.Goal.Id, ["question"] = "Can the placed work proceed?",
+            ["recommendation"] = "Proceed with the work.", ["consequence"] = "The work waits.", ["state"] = "open",
+        }, subject: subject.Reference);
 
     private static JsonElement PlacedWork(ReleaseFlowFixture run) => Step(run, run.Goal.Id, "placed-work");
 

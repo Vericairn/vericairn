@@ -46,14 +46,21 @@ public sealed record StepRow(string Key, string Title, string Status, string Rol
 /// <summary>A placed work order a step waits on, as the runtime gives it.</summary>
 public sealed record WaitingWorkRow(string Key, string Title, string State, string? WaitsOn, string? WaitsOnName)
 {
-    /// <summary>The work order, its state and whom it waits on, in words.</summary>
-    public string Heading => $"{Key}  {Title.ReplaceLineEndings(" ")} [{State}]; waits on {(WaitsOnName ?? WaitsOn ?? "a principal the records do not name").ReplaceLineEndings(" ")}";
+    /// <summary>A change that would help the placed order clear the unmet predicate, when the runtime supplies one.</summary>
+    public string? Action { get; init; }
+
+    /// <summary>The work order, its state, whom it waits on and how it can clear the predicate, in words.</summary>
+    public string Heading => $"{Key}  {Title.ReplaceLineEndings(" ")} [{State}]; waits on {(WaitsOnName ?? WaitsOn ?? "a principal the records do not name").ReplaceLineEndings(" ")}"
+        + (Action is null ? string.Empty : $"; {Action.ReplaceLineEndings(" ")}");
 
     /// <summary>The step's waiting work, from either the goal-next response or canonical status.</summary>
     public static IReadOnlyList<WaitingWorkRow> From(JsonElement step) =>
         step.ValueKind == JsonValueKind.Object && step.TryGetProperty("waitingWork", out JsonElement work) && work.ValueKind == JsonValueKind.Array
             ? work.EnumerateArray().Where(order => order.ValueKind == JsonValueKind.Object)
-                .Select(order => new WaitingWorkRow(Str(order, "key") ?? "?", Str(order, "title") ?? "?", Str(order, "state") ?? "?", Str(order, "waitsOn"), Str(order, "waitsOnName"))).ToList()
+                .Select(order => new WaitingWorkRow(Str(order, "key") ?? "?", Str(order, "title") ?? "?", Str(order, "state") ?? "?", Str(order, "waitsOn"), Str(order, "waitsOnName"))
+                {
+                    Action = Str(order, "action"),
+                }).ToList()
             : [];
 
     private static string? Str(JsonElement element, string name) =>

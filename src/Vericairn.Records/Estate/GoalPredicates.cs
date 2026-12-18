@@ -114,17 +114,36 @@ public static class GoalPredicates
         return Text(predicate, "type") is string type && RecordTypeRegistry.Find(type) is not null ? Select(model, predicate, type, asOf, null) : [];
     }
 
-    internal sealed record OpenPlacedWork(RecordEnvelope Order, string State);
+    internal enum PlacedWorkChange
+    {
+        Accept,
+        ChangeState,
+        MovePlacement,
+        ReviseAccepted,
+    }
 
-    /// <summary>Evaluates a step's done predicate and carries forward the placed work that could help meet it by being accepted.</summary>
-    internal static (Verdict Verdict, IReadOnlyList<OpenPlacedWork> WaitingWork) EvaluateDone(
+    internal sealed record PlacedWorkBlocker(RecordEnvelope Order, string State, PlacedWorkChange Change, string? TargetState = null)
+    {
+        internal string Action => Change switch
+        {
+            PlacedWorkChange.Accept => "Accept the current revision",
+            PlacedWorkChange.MovePlacement => "Move the placement out of this carrier",
+            PlacedWorkChange.ReviseAccepted => "Revise the work order's content after acceptance",
+            PlacedWorkChange.ChangeState when TargetState is not null => $"Change the work state to {TargetState}",
+            PlacedWorkChange.ChangeState when State == "submitted" => "Change the work state from submitted, for example by accepting the current revision",
+            _ => $"Change the work state from {State}",
+        };
+    }
+
+    /// <summary>Evaluates a step's done predicate and carries forward the placed work contributing to an unmet bound.</summary>
+    internal static (Verdict Verdict, IReadOnlyList<PlacedWorkBlocker> WaitingWork) EvaluateDone(
         EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit)
     {
         var count = Count(model, predicate, admit, includeWaitingWork: true);
         return (count.Verdict, count.WaitingWork);
     }
 
-    private static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<OpenPlacedWork> WaitingWork) Count(
+    private static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<PlacedWorkBlocker> WaitingWork) Count(
         EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
         IReadOnlyCollection<RecordEnvelope>? within = null, bool includeWaitingWork = false)
     {
@@ -206,18 +225,42 @@ public static class GoalPredicates
             .GroupBy(r => r.Id, StringComparer.Ordinal).Select(g => g.First())
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
             .Select(r => r.Reference).ToList();
-        List<OpenPlacedWork> waiting = [];
-        if (includeWaitingWork && value == "not-met" && type == "work-order" && states is not null && fields.Any(f => f.Name == PlacementCarrier))
+        List<PlacedWorkBlocker> waiting = [];
+        if (includeWaitingWork && value == "not-met" && type == "work-order" && fields.Any(f => f.Name == PlacementCarrier))
         {
-            // Acceptance can fill a shortfall of accepted orders, or remove matches from an open-state count over its maximum.
-            IEnumerable<RecordEnvelope> holding = state == "accepted" && known < min ? candidates
-                : state != "accepted" && max is long limit && matches.Count > limit ? matches : [];
-            foreach (RecordEnvelope order in holding)
+            if (max is long limit && matches.Count > limit)
             {
-                string derived = states.WorkOrderState(order);
-                if (derived is "planned" or "active" or "paused" or "submitted" or "accepted (earlier revision)")
+                // Every match contributes to the excess, including accepted and retired orders if the predicate counts them.
+                // An unqualified maximum counts regardless of state, so its matches must leave the carrier to lower the count.
+                StateReader workStates = states ?? new StateReader(model, type);
+                PlacedWorkChange change = state switch
                 {
-                    waiting.Add(new OpenPlacedWork(order, derived));
+                    null or "retired" or "accepted" => PlacedWorkChange.MovePlacement,
+                    "accepted (earlier revision)" => PlacedWorkChange.Accept,
+                    _ => PlacedWorkChange.ChangeState,
+                };
+                waiting.AddRange(matches.Select(order => new PlacedWorkBlocker(order, workStates.WorkOrderState(order), change)));
+            }
+            else if (state is not null && states is not null && known < min)
+            {
+                // A shortfall names an existing candidate only when its derived state can change to the one the predicate needs.
+                // Shortfalls without such a candidate have no rows, including an unqualified minimum that needs more placements.
+                foreach (RecordEnvelope order in candidates)
+                {
+                    string derived = states.WorkOrderState(order);
+                    PlacedWorkChange? change = (state, derived) switch
+                    {
+                        _ when derived == state => null,
+                        ("accepted", not "retired") => PlacedWorkChange.Accept,
+                        ("accepted (earlier revision)", "accepted") => PlacedWorkChange.ReviseAccepted,
+                        (not ("accepted" or "accepted (earlier revision)"), not ("accepted" or "accepted (earlier revision)" or "retired")) =>
+                            PlacedWorkChange.ChangeState,
+                        _ => null,
+                    };
+                    if (change is PlacedWorkChange needed)
+                    {
+                        waiting.Add(new PlacedWorkBlocker(order, derived, needed, state));
+                    }
                 }
             }
         }

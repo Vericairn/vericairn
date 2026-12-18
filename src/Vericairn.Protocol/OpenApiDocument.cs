@@ -544,7 +544,7 @@ public static class OpenApiDocument
         {
             responses["200"] = new JsonObject
             {
-                ["description"] = "NextResponse with the human text and the vericairn.next/1 document. From 0.9.7 a flow step gives its outstanding placed work in json.steps[].waitingWork.",
+                ["description"] = "NextResponse with the human text and the vericairn.next/1 document. From 0.9.7, json.steps[].waitingWork gives placed work that holds an unmet done predicate.",
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("NextResponse") } },
             };
         }
@@ -1673,7 +1673,7 @@ public static class OpenApiDocument
         ("GET", "/v1/goals/{id}") => "A goal by the id of any of its revisions: its objective, sponsor, status and granted budget, each condition's verdict (met, not-met or unknown) with the records it read beside its current evaluation's verdict, its steps, and what stands between it and its acceptance.",
         ("GET", "/v1/overlaps") => "From 0.9.4: the overlap check's view (vericairn.overlaps/1): the active assignments by repository, each with its effective permitted paths (its interpretable patterns less its exclusions, and in the estate's own repository less records/ and objects/) and why it is active, and every overlap of two of them with its patterns, witnesses (up to 20 tracked paths at the registered clone's main line, else the shortest valid path either could create), resolution and the concurrent-paths policies whose selection it meets. Read-only; the clone's answers are this machine's, labeled so.",
         ("POST", "/v1/overlaps/preview") => "From 0.9.4: a draft brief's overlaps with the active assignments before it is recorded, as the overlap check's view shows them. Records nothing.",
-        ("GET", "/v1/goals/{id}/next") => "A goal's steps routed from the runtime's machine (vericairn.next/1): each step's state, what holds each planned one, and for each eligible one the principal its role's roster reaches (an agent where a launcher for its harness, its admitted key and the goal's budget allow, a person where needed, a reserved action only to one who holds it) or why none is available, with whether the budget allows it and the custody guard for an agent; the goal's ledger and asks. From 0.9.7, each flow step shows the placed work orders that still need acceptance for its done predicates. Read-only; it never falls back to a principal the roster does not name.",
+        ("GET", "/v1/goals/{id}/next") => "A goal's steps routed from the runtime's machine (vericairn.next/1): each step's state, what holds each planned one, and for each eligible one the principal its role's roster reaches (an agent where a launcher for its harness, its admitted key and the goal's budget allow, a person where needed, a reserved action only to one who holds it) or why none is available, with whether the budget allows it and the custody guard for an agent; the goal's ledger and asks. From 0.9.7, each flow step shows placed orders that contribute to its unmet done predicates. An unmet predicate can have an empty waiting list. Read-only; it never falls back to a principal the roster does not name.",
         ("GET", "/v1/goals/{id}/due") => "From 0.9.4, read a standing agent's state, triggers and next due times, period caps and spend, concurrency and failure pause, and each occurrence with its key and state (due, deferred with its reason, running, assigned, settled, disposed or held) in vericairn.due/1. The asOf parameter sets the UTC time for occurrence evaluation and defaults to the runtime's current time. From 0.9.7, a proposed standing agent also shows its declared needs. Grant availability uses the runtime's current time and local routing. Reading writes no estate records.",
         ("POST", "/v1/goals/{id}/step/check") => "Preview the next step of an active flow run and its assignment's permitted paths. Reads the same route as goal step. Signs, records and dispatches nothing.",
         ("POST", "/v1/goals/{id}/step") => "Take an active goal's next step, one at a time, as an operator, the goal's sponsor when a person, or a principal holding local-engineering: its first eligible step whose route acts, routed from the runtime's machine. An agent's step goes on with the assignment that holds it, or is assigned to the agent together with its run's intent after the worker's whole preflight, and its run starts through the worker; every refusal before the intent, custody, the budget, the repository, the launcher or the workspace, records nothing, the assignment included. A person's step is assigned to the person and asked of them, the recommendation first, the two recorded together; a step no principal is available for is asked of the sponsor, never given to a contributor the roster does not name. It activates, funds, accepts and answers nothing.",
@@ -2013,7 +2013,7 @@ public static class OpenApiDocument
     {
         JsonObject step = Object(("waitingWork", "array"));
         step["properties"]!["waitingWork"]!["items"] = SchemaReference("WaitingWorkOrder");
-        step["properties"]!["waitingWork"]!["description"] = "Placed work orders that still need acceptance for this step's done predicates, ordered by work order key. Empty when none are outstanding. Older runtimes and steps outside a flow may omit this field.";
+        step["properties"]!["waitingWork"]!["description"] = "Placed orders that contribute to an unmet done predicate, ordered by work order key. The list appears once per step instance, even with several review routes. An unmet predicate can have an empty list, for example when it requires one placement and the carrier has none. Older runtimes and steps outside a flow may omit this field.";
 
         JsonObject next = Object(("format", "string"), ("steps", "array"));
         next["properties"]!["format"]!["enum"] = new JsonArray("vericairn.next/1");
@@ -2026,12 +2026,13 @@ public static class OpenApiDocument
     private static JsonObject WaitingWorkOrderSchema()
     {
         JsonObject work = Required(Object(("key", "string"), ("title", "string"), ("state", "string"),
-            ("waitsOn", "string"), ("waitsOnName", "string")), "key", "title", "state");
-        work["properties"]!["state"]!["description"] = "Current work order state, including accepted (earlier revision) when acceptance is for an earlier revision.";
+            ("waitsOn", "string"), ("waitsOnName", "string"), ("action", "string")), "key", "title", "state");
+        work["properties"]!["state"]!["description"] = "The order's state as evaluated by the predicate, including accepted (earlier revision) when acceptance is for an earlier revision.";
         work["properties"]!["waitsOn"]!["nullable"] = true;
-        work["properties"]!["waitsOn"]!["description"] = "Principal id of the next actor, when known.";
+        work["properties"]!["waitsOn"]!["description"] = "Principal id of the authorized next actor, when the records establish one.";
         work["properties"]!["waitsOnName"]!["nullable"] = true;
-        work["properties"]!["waitsOnName"]!["description"] = "Display name of the next actor, when known.";
+        work["properties"]!["waitsOnName"]!["description"] = "Display name of the authorized next actor, when the records establish one.";
+        work["properties"]!["action"]!["description"] = "A change that can clear this order's contribution to the unmet predicate. Older runtimes may omit this field.";
         return work;
     }
 

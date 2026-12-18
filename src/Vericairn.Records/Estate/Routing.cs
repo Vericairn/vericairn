@@ -241,6 +241,15 @@ public static partial class Routing
         return principal is not null && GoalsOf(model, order, before, proposed: true).Any(g => GoalRules.AccepterOf(model, g, before).Decides(model, principal, before));
     }
 
+    /// <summary>Authority to make an ordinary assignment of this work order. Hand-overs and bounded dispatch have their own rules.</summary>
+    internal static bool MayAssignOrdinaryWork(EstateModel model, string? principal, RecordEnvelope? order, DateTimeOffset at, RecordEnvelope? record = null)
+    {
+        bool hasAuthority = record is null
+            ? model.HasRole(principal, Roles.Operator) || model.HasScope(principal, Scopes.LocalEngineering, at)
+            : model.HasRoleAt(principal, Roles.Operator, record) || model.HasScopeAt(principal, Scopes.LocalEngineering, record);
+        return hasAuthority || (record is null || record.Format >= 2) && order is not null && DecidesForStep(model, principal, order, record);
+    }
+
     /// <summary>
     /// When an assignment is a hand-over (design/goals.md § 6, step 4), the assignment it takes the step over from: the latest assignment
     /// of the same work order, by any revision, and of the same step, review or occurrence, recorded before it, when that one's contributor is

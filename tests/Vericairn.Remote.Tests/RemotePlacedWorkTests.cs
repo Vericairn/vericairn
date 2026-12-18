@@ -10,10 +10,13 @@ namespace Vericairn.Remote.Tests;
 
 public sealed class RemotePlacedWorkTests(HeadlessFixture fixture)
 {
-    [Fact]
-    public async Task RemoteShowsTheSameWaitingWorkAsGoalNext()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RemoteShowsTheSameWaitingWorkAsGoalNext(bool closeRun, bool reviews)
     {
-        using var placed = new PlacedWorkSurfaceFixture();
+        using var placed = new PlacedWorkSurfaceFixture(reviews);
         using var connections = new FakeConnections(placed.Run.Estate.Root);
         string goal = placed.Run.Goal.Id;
         GoalPresentation expected = GoalPresentation.From(connections.Service.Goal(goal)!.Json, connections.Service.GoalNext(goal)!.Json);
@@ -31,13 +34,22 @@ public sealed class RemotePlacedWorkTests(HeadlessFixture fixture)
                 WaitingStepRow step = Assert.Single(model.WaitingSteps);
                 Assert.Equal("placed-work", step.Name);
                 Assert.Equal(["ART-2", "SONG-2"], step.WaitingWork.Select(order => order.Key));
-                Assert.Equal(Assert.Single(expected.Steps, s => s.Key == step.Name).WaitingWork, step.WaitingWork);
+                Assert.Equal(reviews ? 2 : 1, expected.Steps.Count(s => s.Key == step.Name));
+                Assert.Equal(expected.Steps.Where(s => s.Key == step.Name).SelectMany(s => s.WaitingWork), step.WaitingWork);
                 RemoteVoiceOverCardTests.AssertInformationCard(window, list, step.Heading, step.Detail);
 
-                placed.Accept(placed.Second);
-                await model.RefreshCommand.ExecuteAsync();
-                Assert.Equal("SONG-2", Assert.Single(Assert.Single(model.WaitingSteps).WaitingWork).Key);
-                placed.Accept(placed.First);
+                if (closeRun)
+                {
+                    placed.Close();
+                }
+                else
+                {
+                    placed.Accept(placed.Second);
+                    await model.RefreshCommand.ExecuteAsync();
+                    Assert.Equal("SONG-2", Assert.Single(Assert.Single(model.WaitingSteps).WaitingWork).Key);
+                    placed.Accept(placed.First);
+                }
+
                 await model.RefreshCommand.ExecuteAsync();
                 Assert.Empty(model.WaitingSteps);
                 Assert.False(list.IsVisible);

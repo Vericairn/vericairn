@@ -444,10 +444,12 @@ public sealed record GoalResponse(string Text, JsonElement Json)
 /// </summary>
 /// <param name="Text">Human form.</param>
 /// <param name="Json">
-/// Canonical <c>vericairn.next/1</c> document. From 0.9.7, a step in <c>steps</c> can carry <c>waitingWork</c>, an array of
-/// placed work orders that must still be accepted for the step's done predicates to hold. Each entry gives <c>key</c>, <c>title</c>,
-/// <c>state</c>, and the next actor's <c>waitsOn</c> principal id and <c>waitsOnName</c> display name when known. The list is
-/// ordered by work order key and empty when no placed work is outstanding. Clients can also receive steps that omit the field.
+/// Canonical <c>vericairn.next/1</c> document. From 0.9.7, <c>waitingWork</c> lists the placed work orders that contribute
+/// to a step's unmet done predicates, once per step instance. Each entry gives <c>key</c>, <c>title</c>, the <c>state</c> as
+/// evaluated by the predicate, an <c>action</c> that can clear the contribution, and nullable <c>waitsOn</c> and
+/// <c>waitsOnName</c> for the authorized next actor. Entries are ordered by work order key. An unmet predicate can have
+/// an empty list, for example when a carrier has no placements and the predicate requires at least one. Older runtimes
+/// may omit the action or list, and steps outside a flow may omit the list.
 /// </param>
 public sealed record NextResponse(string Text, JsonElement Json);
 
