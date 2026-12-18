@@ -85,7 +85,9 @@ internal static partial class RunProcesses
             // The worker samples launch after spawning the harness and records it at second precision.
             // Only a lower wall-time bound beyond that second and the retained UTC sample can rule it out.
             long latestLaunch = Math.Max(launched.UtcTicks + TimeSpan.TicksPerSecond, legacy);
-            if (actual.EarliestBootUtcTicks > latestLaunch) return new(ProcessJudgment.Gone, GroupGone: true);
+            // UTC-only snapshots carry neither the launch clock history nor the original PID view.
+            // Even with a later boot projection, require the independent group check for containment.
+            if (actual.EarliestBootUtcTicks > latestLaunch) return new(ProcessJudgment.Gone);
             if (actual.EarliestStartUtcTicks > latestLaunch) return new(ProcessJudgment.Gone, Reused: true);
             return new(ProcessJudgment.Unresolved);
         }

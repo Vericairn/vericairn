@@ -27,6 +27,7 @@ public sealed class LinuxRunProcessesTests
         ProcessObservation result = RunProcesses.JudgeLinux(Launched.AddTicks(-1).UtcTicks, null, null, null, Launched, actual);
 
         Assert.Equal(gone ? ProcessJudgment.Gone : ProcessJudgment.Unresolved, result.Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(result, groupGone: false));
     }
 
     [Fact]
