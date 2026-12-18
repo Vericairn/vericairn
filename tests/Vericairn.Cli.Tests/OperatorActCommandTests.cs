@@ -145,6 +145,32 @@ public sealed class OperatorActCommandTests
     }
 
     [Fact]
+    public void AnActRefusedByAnUnrecoverableGeneratedBatchPrintsItsJournalFinding()
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope first = OperatorActTests.Request(f, "action");
+        RecordEnvelope second = OperatorActTests.Request(f, "action");
+        string listing = Save(f);
+        string journal = BatchJournalRecoveryTests.UnrecoverableGeneratedBatch(f.Api.Session, f.Estate.OperatorId);
+        FindingDto expected = Assert.Single(f.Api.Check().Findings, finding => finding.Code == "batch.outputs-incomplete");
+        Assert.Equal("batch-journal:" + journal, expected.Location);
+        string[] inputs = ["--ready", "--by", f.Estate.OperatorId, "--from", listing,
+            "--dismiss", $"request:{first.Id}=No longer needed.", "--dismiss", $"request:{second.Id}=Also not needed."];
+
+        CliHarness.Outcome json = Run(f, [.. inputs, "--json"]);
+        Assert.NotEqual(0, json.Code);
+        Assert.Empty(json.Json.GetProperty("written").EnumerateArray());
+        JsonElement problem = json.Json.GetProperty("problem");
+        Assert.Equal("reconcile-required", problem.GetProperty("code").GetString());
+        Assert.Equal([expected], problem.GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!);
+
+        CliHarness.Outcome human = Run(f, inputs);
+        Assert.Equal(json.Code, human.Code);
+        Assert.Contains($"ERROR {expected.Code} {expected.Location}: {expected.Message}", human.Out, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+    }
+
+    [Fact]
     public void ARefusedReadyListingPrintsEveryFinding()
     {
         using var f = new OperatorCloseFixture(device: false);

@@ -3821,8 +3821,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         BatchJournal.ReadResult batches = BatchJournal.All(session);
         if (UnreadableBatchRefusal(batches) is { } unreadable) return unreadable;
-        if (batches.Journals.Any(j => j.HasOutputs && !GeneratedOutputStore.Recover(session, j, session.Load())))
-            return new Problem("reconcile-required", "Not written: a prior generated batch has unresolved outputs. Recover its original records and outputs before another write.", []);
+        // From 0.9.7 (FIX-220): the refusal carries each unresolved generated batch's own finding, the one the estate check reports.
+        var unresolved = new FindingList();
+        foreach (BatchJournal journal in batches.Journals.Where(j => j.HasOutputs))
+        {
+            EstateModel loaded = session.Load();
+            if (!GeneratedOutputStore.Recover(session, journal, loaded)) unresolved.Add(IncompleteOutputBatch(loaded, journal));
+        }
+
+        if (unresolved.Count > 0)
+            return new Problem("reconcile-required", "Not written: a prior generated batch has unresolved outputs. Recover its original records and outputs before another write.",
+                ToFindings(unresolved, "reconcile-required").Findings);
 
         try
         {

@@ -123,6 +123,28 @@ public sealed class RunAttentionReconciliationTests
         Assert.Equal(count + 2, fixture.Estate.Load().Records.Count);
     }
 
+    [Fact]
+    public void AWithdrawalRefusedByAnUnrecoverableGeneratedBatchCarriesItsJournalFinding()
+    {
+        using var fixture = new RunAttentionFixture();
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        RecordEnvelope run = fixture.Run();
+        RecordEnvelope ask = fixture.Warning(run);
+        fixture.End(run, "known-failure");
+        BatchJournalRecoveryTests.UnrecoverableGeneratedBatch(service.Session, fixture.Estate.OperatorId);
+        FindingDto expected = Assert.Single(service.Check().Findings, f => f.Code == "batch.outputs-incomplete");
+        int count = fixture.Estate.Load().Records.Count;
+
+        service.ReconcileRunAttention();
+
+        Assert.Equal(count, fixture.Estate.Load().Records.Count);
+        Assert.Equal("open", EstateModel.BodyString(fixture.Estate.Load().Latest(ask), "state"));
+        RunRow row = Assert.Single(service.Runs().Runs);
+        Problem problem = Assert.IsType<Problem>(row.SettlementProblem);
+        Assert.Equal("reconcile-required", problem.Code);
+        Assert.Equal([expected], problem.Findings);
+    }
+
     internal static void AssertWithdrawal(EstateModel model, RecordEnvelope ask, RecordEnvelope run, RecordEnvelope settlement)
     {
         RecordEnvelope current = model.Latest(ask);
