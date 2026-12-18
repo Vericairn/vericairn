@@ -13,7 +13,7 @@ namespace Vericairn.Records.Tests;
 public sealed class DaemonLaunchReceiptTests
 {
     [Fact]
-    public void StaleRecoveryRetainsLiveAndMisnamedReceipts()
+    public void StaleRecoveryRetiresTheDeadReceiptAndRetainsLiveAndMisnamedReceipts()
     {
         using var scratch = new Scratch();
         using Process current = Process.GetCurrentProcess();
@@ -25,34 +25,78 @@ public sealed class DaemonLaunchReceiptTests
         string otherPath = DaemonLaunchReceipt.PathIn(scratch.Runtime, Guid.NewGuid());
         dead.Publish(otherPath);
 
-        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, trustedSocketDirectory: null);
+        string liveContents = File.ReadAllText(livePath);
+        string otherContents = File.ReadAllText(otherPath);
 
-        Assert.False(File.Exists(deadPath));
-        Assert.True(File.Exists(livePath));
-        Assert.True(File.Exists(otherPath));
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime);
+
+        AssertRetired(deadPath);
+        Assert.Equal(liveContents, File.ReadAllText(livePath));
+        Assert.Equal(otherContents, File.ReadAllText(otherPath));
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void StaleRecoveryLeavesARegularFileOrLinkAtTheSocketName(bool link)
+    [InlineData("bound socket")]
+    [InlineData("replaced socket")]
+    [InlineData("regular file")]
+    [InlineData("link")]
+    [InlineData("directory")]
+    [InlineData("nothing")]
+    public void StaleRecoveryRetiresTheReceiptAndLeavesWhateverHoldsTheSocketName(string entry)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows launches use named pipes.");
+        if (entry.EndsWith("socket", StringComparison.Ordinal)) TestPrerequisites.RequireLocalIpc();
         using var scratch = new Scratch();
         DaemonLaunchReceipt receipt = DeadLaunch(scratch.Sockets);
         string receiptPath = scratch.Publish(receipt);
         string socketPath = receipt.SocketPath!;
-        string target = link ? Path.Combine(scratch.Root, "target") : socketPath;
-        File.WriteAllText(target, "keep this file");
-        if (link) File.CreateSymbolicLink(socketPath, target);
+        string target = Path.Combine(scratch.Root, "target");
+        string held = Path.Combine(scratch.Sockets, "held");
+        switch (entry)
+        {
+            case "bound socket":
+                // A hard-killed daemon leaves the socket it bound, with no listener.
+                BindStale(socketPath);
+                break;
+            case "replaced socket":
+                BindStale(socketPath);
+                File.Move(socketPath, held);
+                BindStale(socketPath);
+                break;
+            case "regular file":
+                File.WriteAllText(socketPath, "keep this file");
+                break;
+            case "link":
+                File.WriteAllText(target, "keep this file");
+                File.CreateSymbolicLink(socketPath, target);
+                break;
+            case "directory":
+                Directory.CreateDirectory(socketPath);
+                File.WriteAllText(Path.Combine(socketPath, "keep"), "keep this file");
+                break;
+            case "nothing":
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(entry));
+        }
+
+        int? before = EntryType(socketPath);
         var log = new List<string>();
 
-        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, scratch.Sockets, log.Add);
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, log.Add);
 
-        Assert.Equal("keep this file", File.ReadAllText(target));
-        Assert.True(File.Exists(receiptPath));
-        if (link) Assert.Equal(target, new FileInfo(socketPath).LinkTarget);
-        AssertPreserved(log, receipt.InstanceId);
+        AssertRetired(receiptPath);
+        Assert.Equal(before, EntryType(socketPath));
+        if (entry == "replaced socket") Assert.Equal(RegularFileHandle.SocketMode, EntryType(held));
+        if (entry == "regular file") Assert.Equal("keep this file", File.ReadAllText(socketPath));
+        if (entry == "link")
+        {
+            Assert.Equal(target, new FileInfo(socketPath).LinkTarget);
+            Assert.Equal("keep this file", File.ReadAllText(target));
+        }
+        if (entry == "directory") Assert.Equal("keep this file", File.ReadAllText(Path.Combine(socketPath, "keep")));
+        Assert.Contains(log, line => line.StartsWith($"Retired daemon launch {receipt.InstanceId:N}:", StringComparison.Ordinal)
+            && line.Contains($"any entry at its socket path {socketPath} was left in place", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -69,7 +113,7 @@ public sealed class DaemonLaunchReceiptTests
 
         var log = new List<string>();
         Assert.Null(DaemonLaunchReceipt.ReadIn(indirectRuntime, receipt.InstanceId));
-        DaemonLaunchReceipt.ReclaimStale(indirectRuntime, trustedSocketDirectory: null, log.Add);
+        DaemonLaunchReceipt.ReclaimStale(indirectRuntime, log.Add);
         Assert.True(File.Exists(path));
         Assert.Contains(log, line => line.Contains("path is not absolute and normalized", StringComparison.Ordinal));
     }
@@ -97,151 +141,109 @@ public sealed class DaemonLaunchReceiptTests
 
         var log = new List<string>();
         Assert.Null(DaemonLaunchReceipt.ReadIn(scratch.Runtime, receipt.InstanceId));
-        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, trustedSocketDirectory: null, log.Add);
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, log.Add);
         Assert.True(File.Exists(path));
         Assert.Contains(log, line => line.Contains("extended access control list", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void StaleRecoveryRemovesTheProvenSocketAndItsReceipt()
+    public void RetirementActsOnlyThroughTheHandleThatVerifiedTheReceipt()
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows launches use named pipes.");
-        TestPrerequisites.RequireLocalIpc();
         using var scratch = new Scratch();
-        DaemonLaunchReceipt receipt = DeadLaunch(scratch.Sockets);
-        string receiptPath = scratch.Publish(receipt);
-        using Socket socket = Bind(receipt.SocketPath!);
-        scratch.RecordBoundSocket(receipt, scratch.Sockets);
-        string stablePath = Path.Combine(scratch.Sockets, "stable");
-        File.WriteAllText(stablePath, "keep this file");
-
-        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, scratch.Sockets);
-
-        Assert.False(File.Exists(receiptPath));
-        Assert.DoesNotContain(receipt.SocketPath!, Directory.EnumerateFileSystemEntries(scratch.Sockets));
-        Assert.Equal("keep this file", File.ReadAllText(stablePath));
-        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(receiptPath)!));
-    }
-
-    [Theory]
-    [InlineData("another directory")]
-    [InlineData("different identity")]
-    [InlineData("non-private directory")]
-    [InlineData("linked directory")]
-    [InlineData("missing proof")]
-    public void StaleRecoveryLeavesAnUnverifiedSocket(string fault)
-    {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows launches use named pipes.");
-        TestPrerequisites.RequireLocalIpc();
-        using var scratch = new Scratch();
-        string actualDirectory = fault == "another directory" ? scratch.PrivateDirectory("other") : scratch.Sockets;
-        DaemonLaunchReceipt receipt = DeadLaunch(actualDirectory);
-        string receiptPath = scratch.Publish(receipt);
-        string socketPath = receipt.SocketPath!;
-        using Socket original = Bind(socketPath);
-        if (fault != "missing proof") scratch.RecordBoundSocket(receipt, actualDirectory);
-        using Socket? replacement = DamageOwnershipProof();
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+        string stable = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N"));
+        File.WriteAllText(stable, "keep this file");
         var log = new List<string>();
 
-        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, scratch.Sockets, log.Add);
+        receipt.RemoveArtifacts(scratch.Runtime, log.Add);
+        AssertRetired(path);
+        Assert.Null(DaemonLaunchReceipt.ReadIn(scratch.Runtime, receipt.InstanceId));
 
-        Assert.Contains(socketPath, Directory.EnumerateFileSystemEntries(actualDirectory));
-        Assert.True(File.Exists(receiptPath));
-        AssertPreserved(log, receipt.InstanceId);
-
-        Socket? DamageOwnershipProof()
+        // Nothing remains to retire, and nothing else in the directory is touched.
+        receipt.RemoveArtifacts(scratch.Runtime, log.Add);
+        AssertRetired(path);
+        Assert.Equal("keep this file", File.ReadAllText(stable));
+        Assert.DoesNotContain(log, line => line.StartsWith("Left daemon launch", StringComparison.Ordinal));
+        if (!OperatingSystem.IsWindows())
         {
-            switch (fault)
-            {
-                case "another directory":
-                case "missing proof":
-                    break;
-                case "different identity":
-                    // Keep the original inode allocated while binding the replacement at its former name.
-                    File.Move(socketPath, Path.Combine(actualDirectory, "held"));
-                    return Bind(socketPath);
-                case "non-private directory":
-                    if (!OperatingSystem.IsWindows())
-                        File.SetUnixFileMode(actualDirectory, RegularFileHandle.PrivateDirectoryMode | UnixFileMode.GroupExecute);
-                    break;
-                case "linked directory":
-                    string moved = Path.Combine(scratch.Root, "moved");
-                    Directory.Move(actualDirectory, moved);
-                    Directory.CreateSymbolicLink(actualDirectory, moved);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(fault));
-            }
-
-            return null;
+            Assert.Contains(log, line => line.Contains("its receipt was emptied in place through the descriptor that verified it", StringComparison.Ordinal)
+                && line.Contains("nothing was removed by name", StringComparison.Ordinal));
         }
     }
 
     [Theory]
-    [InlineData("FIFO")]
-    [InlineData("link to FIFO")]
-    [InlineData("link to regular receipt")]
-    [InlineData("directory")]
-    public async Task StaleScanningLeavesUnusableReceiptsInPlace(string fault)
+    [InlineData("other contents")]
+    [InlineData("link to the same contents")]
+    [InlineData("hard link")]
+    public void RetirementLeavesAReplacedReceiptInPlace(string fault)
     {
-        Assert.SkipWhen(fault is "FIFO" or "link to FIFO" && !OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux(),
-            "This receipt fixture needs a Unix FIFO.");
+        Assert.SkipWhen(OperatingSystem.IsWindows() && fault == "hard link", "This fixture creates the hard link with POSIX link(2).");
         using var scratch = new Scratch();
         DaemonLaunchReceipt receipt = DeadLaunch();
         string path = scratch.Publish(receipt);
         string contents = File.ReadAllText(path);
-        File.Delete(path);
         string target = Path.Combine(scratch.Root, "target");
-        string? fifo = null;
         switch (fault)
         {
-            case "FIFO":
-                fifo = path;
-                MakeFifo(fifo);
+            case "other contents":
+                File.Delete(path);
+                (receipt with { CreationMarker = receipt.CreationMarker + 1 }).Publish(path);
                 break;
-            case "link to FIFO":
-                fifo = target;
-                MakeFifo(fifo);
-                CreateReceiptLink(path, fifo);
-                break;
-            case "link to regular receipt":
-                File.WriteAllText(target, contents);
+            case "link to the same contents":
+                File.Move(path, target);
                 CreateReceiptLink(path, target);
                 break;
-            case "directory":
-                Directory.CreateDirectory(path);
-                File.WriteAllText(Path.Combine(path, "keep"), "keep this file");
+            case "hard link":
+                Assert.Equal(0, Link(path, target));
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(fault));
         }
 
+        string replaced = File.ReadAllText(path);
         var log = new List<string>();
-        CancellationToken cancellation = TestContext.Current.CancellationToken;
-        TimeSpan bound = TimeSpan.FromSeconds(3);
-        Task scan = Task.Factory.StartNew(() => DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, scratch.Sockets, log.Add),
-            cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        try
-        {
-            await scan.WaitAsync(bound, cancellation);
-        }
-        catch (TimeoutException) when (fifo is not null && !scan.IsCompleted)
-        {
-            // Unblock a regressed reader before tearing down the fixture.
-            ReleaseFifoReader(fifo);
-            await scan.WaitAsync(bound, cancellation);
-            throw;
-        }
 
-        Assert.Contains(path, Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(path)!));
-        if (fault.StartsWith("link ", StringComparison.Ordinal))
-        {
-            Assert.Equal(target, new FileInfo(path).LinkTarget);
-            Assert.Contains(target, Directory.EnumerateFileSystemEntries(scratch.Root));
-        }
-        if (fault == "link to regular receipt") Assert.Equal(contents, File.ReadAllText(target));
-        if (fault == "directory") Assert.Equal("keep this file", File.ReadAllText(Path.Combine(path, "keep")));
+        receipt.RemoveArtifacts(scratch.Runtime, log.Add);
+
+        Assert.Equal(replaced, File.ReadAllText(path));
+        if (fault != "other contents") Assert.Equal(contents, File.ReadAllText(target));
+        if (fault == "link to the same contents") Assert.Equal(target, new FileInfo(path).LinkTarget);
         AssertPreserved(log, receipt.InstanceId);
+    }
+
+    [Fact]
+    public void AnEmptyReceiptIsNeitherReadNorRetiredAgain()
+    {
+        using var scratch = new Scratch();
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+        // A receipt retired in place, or one whose launcher has created but not yet written it, is empty.
+        string pending = DaemonLaunchReceipt.PathIn(scratch.Runtime, Guid.NewGuid());
+        File.WriteAllBytes(pending, []);
+        var log = new List<string>();
+
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, log.Add);
+        int lines = log.Count;
+        DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, log.Add);
+
+        AssertRetired(path);
+        Assert.Equal(lines, log.Count);
+        Assert.Empty(File.ReadAllBytes(pending));
+        Assert.Null(DaemonLaunchReceipt.ReadIn(scratch.Runtime, Guid.Parse(Path.GetFileName(pending))));
+        Assert.DoesNotContain(log, line => line.Contains(Path.GetFileName(pending), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PublicationCreatesOnlyTheReceiptAtItsFinalName()
+    {
+        using var scratch = new Scratch();
+        DaemonLaunchReceipt receipt = DeadLaunch();
+
+        string path = scratch.Publish(receipt);
+
+        Assert.Equal([path], Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(path)!));
+        Assert.Equal(receipt, DaemonLaunchReceipt.ReadIn(scratch.Runtime, receipt.InstanceId));
     }
 
     [Fact]
@@ -296,6 +298,73 @@ public sealed class DaemonLaunchReceiptTests
         Assert.Equal(wide, File.GetUnixFileMode(target));
     }
 
+    [Theory]
+    [InlineData("FIFO")]
+    [InlineData("link to FIFO")]
+    [InlineData("link to regular receipt")]
+    [InlineData("directory")]
+    public async Task StaleScanningLeavesUnusableReceiptsInPlace(string fault)
+    {
+        Assert.SkipWhen(fault is "FIFO" or "link to FIFO" && !OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux(),
+            "This receipt fixture needs a Unix FIFO.");
+        using var scratch = new Scratch();
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+        string contents = File.ReadAllText(path);
+        File.Delete(path);
+        string target = Path.Combine(scratch.Root, "target");
+        string? fifo = null;
+        switch (fault)
+        {
+            case "FIFO":
+                fifo = path;
+                MakeFifo(fifo);
+                break;
+            case "link to FIFO":
+                fifo = target;
+                MakeFifo(fifo);
+                CreateReceiptLink(path, fifo);
+                break;
+            case "link to regular receipt":
+                File.WriteAllText(target, contents);
+                CreateReceiptLink(path, target);
+                break;
+            case "directory":
+                Directory.CreateDirectory(path);
+                File.WriteAllText(Path.Combine(path, "keep"), "keep this file");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(fault));
+        }
+
+        var log = new List<string>();
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        TimeSpan bound = TimeSpan.FromSeconds(3);
+        Task scan = Task.Factory.StartNew(() => DaemonLaunchReceipt.ReclaimStale(scratch.Runtime, log.Add),
+            cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await scan.WaitAsync(bound, cancellation);
+        }
+        catch (TimeoutException) when (fifo is not null && !scan.IsCompleted)
+        {
+            // Unblock a regressed reader before tearing down the fixture.
+            ReleaseFifoReader(fifo);
+            await scan.WaitAsync(bound, cancellation);
+            throw;
+        }
+
+        Assert.Contains(path, Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(path)!));
+        if (fault.StartsWith("link ", StringComparison.Ordinal))
+        {
+            Assert.Equal(target, new FileInfo(path).LinkTarget);
+            Assert.Contains(target, Directory.EnumerateFileSystemEntries(scratch.Root));
+        }
+        if (fault == "link to regular receipt") Assert.Equal(contents, File.ReadAllText(target));
+        if (fault == "directory") Assert.Equal("keep this file", File.ReadAllText(Path.Combine(path, "keep")));
+        AssertPreserved(log, receipt.InstanceId);
+    }
+
     [Fact]
     public void PublishingAnExistingLaunchIdLeavesTheOriginalReceipt()
     {
@@ -318,20 +387,33 @@ public sealed class DaemonLaunchReceiptTests
         return new DaemonLaunchReceipt(current.Id, DaemonLaunchReceipt.ReadCreationMarker(current) + 1, id, socketPath);
     }
 
-    private static Socket Bind(string path)
+    // Binds a socket and closes it without removing its entry, as a daemon that exits without cleanup leaves it.
+    private static void BindStale(string path)
     {
-        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        try
-        {
-            socket.Bind(new UnixDomainSocketEndPoint(path));
-            socket.Listen(1);
-            return socket;
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        socket.Bind(new KeptEndPoint(new UnixDomainSocketEndPoint(path)));
+    }
+
+    // Socket.Dispose unlinks the path of a bound UnixDomainSocketEndPoint; a wrapper keeps the entry.
+    private sealed class KeptEndPoint(UnixDomainSocketEndPoint endpoint) : System.Net.EndPoint
+    {
+        public override AddressFamily AddressFamily => endpoint.AddressFamily;
+        public override System.Net.SocketAddress Serialize() => endpoint.Serialize();
+        public override System.Net.EndPoint Create(System.Net.SocketAddress socketAddress) => endpoint.Create(socketAddress);
+        public override string ToString() => endpoint.ToString();
+    }
+
+    private static int? EntryType(string path)
+    {
+        using RegularFileHandle.OpenedDirectory directory = RegularFileHandle.OpenUnredirectedRoot(Path.GetDirectoryName(path)!);
+        return directory.EntryType(Path.GetFileName(path));
+    }
+
+    // Windows deletes a verified receipt through the handle that verified it. macOS and Linux empty it in place.
+    private static void AssertRetired(string path)
+    {
+        if (OperatingSystem.IsWindows()) Assert.False(File.Exists(path), $"{path} was not deleted.");
+        else Assert.Empty(File.ReadAllBytes(path));
     }
 
     private static void AssertPreserved(List<string> log, Guid id) =>
@@ -366,6 +448,8 @@ public sealed class DaemonLaunchReceiptTests
 #pragma warning disable CA2101 // Explicit UTF-8 Unix paths.
     [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
     private static extern int MkFifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string existing, [MarshalAs(UnmanagedType.LPUTF8Str)] string created);
 #pragma warning restore CA2101
 #pragma warning restore SYSLIB1054
 
@@ -396,12 +480,6 @@ public sealed class DaemonLaunchReceiptTests
             string path = DaemonLaunchReceipt.PathIn(Runtime, receipt.InstanceId);
             receipt.Publish(path);
             return path;
-        }
-
-        internal void RecordBoundSocket(DaemonLaunchReceipt receipt, string socketDirectory)
-        {
-            using RegularFileHandle.OpenedDirectory sockets = RegularFileHandle.OpenUnredirectedRoot(socketDirectory);
-            receipt.RecordBoundSocket(Runtime, sockets);
         }
 
         public void Dispose() => TestDirectoryCleanup.Delete(Root);

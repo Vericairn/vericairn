@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Vericairn.Records.Processes;
@@ -119,6 +120,52 @@ public sealed class LocalSocketRetirementTests
         {
             entries.AssertUnchanged(address, entry == "own socket" ? "stale socket" : entry, live);
             Assert.Contains(log, line => line.StartsWith($"Left this daemon's socket {address} in place", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("own socket")]
+    [InlineData("regular file")]
+    [InlineData("link")]
+    [InlineData("live socket")]
+    public async Task ALaunchRecordsNoSocketProofAndLeavesItsSocketNameInPlace(string entry)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows launches use named pipes.");
+        TestPrerequisites.RequireLocalIpc();
+        using var estate = new TestEstate();
+        Guid instanceId = Guid.NewGuid();
+        using var entries = new Entries(DaemonLaunchReceipt.LaunchAddress("unix", DaemonHost.DefaultEndpoint(estate.Root), instanceId)!);
+        string launchSocket = entries.Address;
+        using Process current = Process.GetCurrentProcess();
+        var receipt = new DaemonLaunchReceipt(current.Id, DaemonLaunchReceipt.ReadCreationMarker(current), instanceId, launchSocket);
+        string receiptPath = DaemonLaunchReceipt.PathFor(estate.Root, instanceId);
+        receipt.Publish(receiptPath);
+        var log = new ConcurrentQueue<string>();
+        DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false,
+            options: new DaemonOptions { Launch = receipt, Log = log.Enqueue }, cancellationToken: TestContext.Current.CancellationToken);
+        Socket? live = null;
+        try
+        {
+            // The receipt is the launch's only evidence: nothing is recorded from whatever occupies the socket name after bind.
+            Assert.Equal([receiptPath], Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(receiptPath)!));
+            Assert.Equal(SocketMode, Entries.Type(launchSocket));
+            if (entry != "own socket")
+            {
+                File.Move(launchSocket, entries.Track(entries.Name("served")));
+                live = entries.Create(launchSocket, entry);
+            }
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+
+        using (live)
+        {
+            entries.AssertUnchanged(launchSocket, entry == "own socket" ? "stale socket" : entry, live);
+            Assert.Empty(File.ReadAllBytes(receiptPath));
+            Assert.Contains(log, line => line.StartsWith($"Retired daemon launch {instanceId:N}: its receipt was emptied in place", StringComparison.Ordinal)
+                && line.Contains($"any entry at its socket path {launchSocket} was left in place", StringComparison.Ordinal));
         }
     }
 

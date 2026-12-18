@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.Text.Json;
-using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 using Vericairn.Sdk;
@@ -76,7 +75,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task NextUnixLaunchReclaimsTheExactSocketOfAHardKilledDaemon()
+    public async Task NextUnixLaunchRetiresAHardKilledDaemonsReceiptAndLeavesItsSocket()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows releases named pipes with the last process handle.");
         TestPrerequisites.RequireLocalIpc();
@@ -98,14 +97,18 @@ public class RealRuntimeTests(HeadlessFixture fixture)
             Assert.NotNull(process);
             Assert.True(File.Exists(firstSocket));
             Assert.True(await ReapAsync(process), "The first daemon must be hard-killed after it binds its own socket.");
-            Assert.True(File.Exists(firstSocket), "A hard kill must leave the socket for the successor to reclaim.");
+            Assert.True(File.Exists(firstSocket), "A hard kill leaves the first daemon's socket behind.");
             Assert.True(File.Exists(firstReceipt));
 
             DaemonLaunchReceipt successor = await StartAndReadReceiptAsync();
             string successorSocket = Assert.IsType<string>(successor.SocketPath);
             Assert.NotEqual(firstSocket, successorSocket);
-            Assert.False(File.Exists(firstSocket));
-            Assert.False(File.Exists(firstReceipt));
+            // No operation on macOS or Linux removes exactly the socket the first daemon bound, so the successor leaves it.
+            Assert.True(File.Exists(firstSocket), "The successor must leave the first daemon's socket in place.");
+            // The first receipt is retired through the descriptor that verified it: emptied in place, never removed by name.
+            Assert.True(File.Exists(firstReceipt), "The successor must not remove the first receipt by name.");
+            Assert.Empty(File.ReadAllBytes(firstReceipt));
+            Assert.Null(DaemonLaunchReceipt.ReadIn(directory, first.InstanceId));
             Assert.True(File.Exists(successorSocket));
         }
         finally
@@ -308,8 +311,7 @@ public class RealRuntimeTests(HeadlessFixture fixture)
     }
 
     private static void RemoveLaunchArtifacts(string root, DaemonLaunchReceipt receipt) =>
-        receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!,
-            OperatingSystem.IsWindows() ? null : DaemonHost.SocketDirectory());
+        receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonDiscovery.EndpointFilePath(root))!);
 
     private static async Task<bool> ReapRecordedDaemonAsync(string root)
     {

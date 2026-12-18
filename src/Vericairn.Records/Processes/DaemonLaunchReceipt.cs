@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
+using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Estate;
 using static Vericairn.Records.Processes.RegularFileHandle;
 
@@ -66,16 +67,23 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         return FormattableString.Invariant($"{Version} {ProcessId} {CreationMarker} {InstanceId:N} {socket}");
     }
 
+    // Exclusive creation gives the receipt its final name, so publication never renames over, or removes, any entry by name.
+    // A reader that sees the file before its single write finishes finds it empty, which every reader treats as no receipt.
     private static void Publish(OpenedDirectory directory, string name, string contents)
     {
-        string temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using var handle = directory.CreateFile(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        byte[] bytes = Utf8.GetBytes(contents);
+        using SafeFileHandle file = directory.CreateFile(name, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         try
         {
-            using (var file = new FileStream(handle, FileAccess.Write)) file.Write(Utf8.GetBytes(contents));
-            directory.Move(temporary, directory, name, overwrite: false);
+            RandomAccess.Write(file, bytes, 0);
         }
-        finally { directory.Remove(temporary); }
+        catch
+        {
+            // Retire a partly written receipt through the descriptor that created it. Its name stays in place.
+            try { RandomAccess.SetLength(file, 0); }
+            catch (IOException) { }
+            throw;
+        }
     }
 
     private static OpenedDirectory OpenReceiptDirectory(string runtimeDirectory, bool create = false) =>
@@ -109,9 +117,12 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         return Utf8.GetString(bytes[..length]);
     }
 
-    private static DaemonLaunchReceipt? Read(OpenedDirectory directory, Guid expected)
+    private static DaemonLaunchReceipt? Read(OpenedDirectory directory, Guid expected) =>
+        Parse(ReadText(directory, expected.ToString("N")), expected);
+
+    private static DaemonLaunchReceipt? Parse(string text, Guid expected)
     {
-        string[] fields = ReadText(directory, expected.ToString("N")).Split(' ');
+        string[] fields = text.Split(' ');
         if (fields is not [Version, string processId, string creationMarker, string instanceId, string socket]
             || !int.TryParse(processId, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 0
             || !long.TryParse(creationMarker, NumberStyles.None, CultureInfo.InvariantCulture, out long marker) || marker <= 0
@@ -125,52 +136,18 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
             ? new(pid, marker, expected, socketPath) : null;
     }
 
-    private string ProofName => InstanceId.ToString("N") + ".socket";
-
-    /// <summary>Records ownership only after the daemon successfully binds its own Unix listening socket.</summary>
-    internal void RecordBoundSocket(string runtimeDirectory, OpenedDirectory socketDirectory)
-    {
-        socketDirectory.RequirePrivateUnixDirectory();
-        SocketIdentity identity = socketDirectory.ReadSocketIdentity(SocketName(InstanceId))
-            ?? throw new IOException("the bound daemon launch socket is absent.");
-        using OpenedDirectory receipts = OpenReceiptDirectory(runtimeDirectory);
-        if (Read(receipts, InstanceId) != this)
-            throw new IOException("the daemon launch receipt changed before its socket was recorded.");
-
-        string proof = FormattableString.Invariant($"{Serialize()} {identity.Device} {identity.Inode} {identity.ChangedSeconds} {identity.ChangedNanoseconds}");
-        Publish(receipts, ProofName, proof);
-    }
-
-    private SocketIdentity? ReadSocketProof(OpenedDirectory directory)
-    {
-        string proof;
-        try { proof = ReadText(directory, ProofName); }
-        catch (FileNotFoundException) { return null; }
-
-        string prefix = Serialize() + " ";
-        if (proof.StartsWith(prefix, StringComparison.Ordinal)
-            && proof[prefix.Length..].Split(' ') is [var device, var inode, var seconds, var nanoseconds]
-            && ulong.TryParse(device, NumberStyles.None, CultureInfo.InvariantCulture, out ulong dev)
-            && ulong.TryParse(inode, NumberStyles.None, CultureInfo.InvariantCulture, out ulong ino)
-            && long.TryParse(seconds, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long sec)
-            && long.TryParse(nanoseconds, NumberStyles.None, CultureInfo.InvariantCulture, out long nsec)
-            && nsec < 1_000_000_000)
-        {
-            return new SocketIdentity(dev, ino, sec, nsec);
-        }
-
-        throw new IOException("the bound socket evidence does not match the daemon launch receipt.");
-    }
-
-    /// <summary>Removes verified artifacts after the caller has observed exit or closed the listener.</summary>
-    internal void RemoveArtifacts(string runtimeDirectory, string? trustedSocketDirectory, Action<string>? log = null)
+    /// <summary>
+    /// Retires this launch's evidence after the caller has observed its exit or closed its listener. The receipt is retired only
+    /// through the handle that verified its exact contents: Windows deletes exactly that file, and macOS and Linux, which offer no
+    /// removal by descriptor, empty it in place. The launch socket is never removed: no operation on macOS or Linux removes exactly
+    /// the socket the launch bound, so it is left in place and the diagnostic log says so.
+    /// </summary>
+    internal void RemoveArtifacts(string runtimeDirectory, Action<string>? log = null)
     {
         try
         {
             using OpenedDirectory receipts = OpenReceiptDirectory(runtimeDirectory);
-            if (Read(receipts, InstanceId) != this)
-                throw new IOException("the daemon launch receipt has changed.");
-            RemoveArtifacts(receipts, trustedSocketDirectory);
+            Retire(receipts, log);
         }
         catch (Exception exception) when (EvidenceUnavailable(exception))
         {
@@ -178,24 +155,22 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         }
     }
 
-    private void RemoveArtifacts(OpenedDirectory receipts, string? trustedSocketDirectory)
+    private void Retire(OpenedDirectory receipts, Action<string>? log)
     {
-        if (SocketPath is not null)
+        Retirement retired = receipts.RetireFile(InstanceId.ToString("N"), Utf8.GetBytes(Serialize()));
+        if (SocketPath is null && retired != Retirement.EmptiedInPlace) return;
+
+        string receipt = retired switch
         {
-            if (trustedSocketDirectory is null || !string.Equals(Path.GetDirectoryName(SocketPath),
-                    Path.TrimEndingDirectorySeparator(trustedSocketDirectory), StringComparison.Ordinal))
-                throw new IOException("the socket is outside the expected private runtime directory.");
-
-            using OpenedDirectory sockets = OpenPrivateDirectory(trustedSocketDirectory);
-            SocketIdentity? proof = ReadSocketProof(receipts);
-            sockets.RemoveSocket(SocketName(InstanceId), proof);
-            if (proof is not null) receipts.Remove(ProofName);
-        }
-
-        receipts.Remove(InstanceId.ToString("N"));
+            Retirement.Removed => "its receipt was deleted through the handle that verified it",
+            Retirement.EmptiedInPlace => "its receipt was emptied in place through the descriptor that verified it",
+            _ => "its receipt was already retired",
+        };
+        string socket = SocketPath is null ? string.Empty : $", and any entry at its socket path {SocketPath} was left in place";
+        log?.Invoke($"Retired daemon launch {InstanceId:N}: {receipt}{socket}. This platform has no operation that removes exactly a verified entry, so nothing was removed by name.");
     }
 
-    internal static void ReclaimStale(string runtimeDirectory, string? trustedSocketDirectory, Action<string>? log = null)
+    internal static void ReclaimStale(string runtimeDirectory, Action<string>? log = null)
     {
         try
         {
@@ -205,10 +180,13 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
                 if (!Guid.TryParseExact(name, "N", out Guid id) || name != id.ToString("N")) continue;
                 try
                 {
-                    if (Read(directory, id) is not { } receipt)
+                    string text = ReadText(directory, name);
+                    // An empty receipt was retired in place, or is being written by a launch that has not finished publishing it.
+                    if (text.Length == 0) continue;
+                    if (Parse(text, id) is not { } receipt)
                         throw new IOException("the daemon launch receipt could not be verified.");
                     if (DaemonLaunchProcess.IsProvenDead(receipt))
-                        receipt.RemoveArtifacts(directory, trustedSocketDirectory);
+                        receipt.Retire(directory, log);
                 }
                 catch (Exception exception) when (EvidenceUnavailable(exception))
                 {

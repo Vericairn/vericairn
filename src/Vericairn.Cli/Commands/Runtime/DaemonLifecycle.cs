@@ -271,8 +271,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
                     // process reference captured for the receipt and retain the artifacts unless exit is confirmed.
                     ReapUnready(process, released ? launch : null);
                     if (receiptPublished && launch is not null)
-                        launch.Receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!,
-                            Path.GetDirectoryName(socketPath), context.Error.WriteLine);
+                        launch.Receipt.RemoveArtifacts(Path.GetDirectoryName(DaemonHost.EndpointFilePath(root))!, context.Error.WriteLine);
                 }
             }
         }

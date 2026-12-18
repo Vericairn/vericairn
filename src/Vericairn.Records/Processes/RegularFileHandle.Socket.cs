@@ -54,9 +54,6 @@ internal static partial class RegularFileHandle
 
     internal const int SocketMode = 0xc000;
 
-    // Change time distinguishes a newly created socket even if the filesystem reuses its inode.
-    internal readonly record struct SocketIdentity(ulong Device, ulong Inode, long ChangedSeconds, long ChangedNanoseconds);
-
     internal sealed partial class OpenedDirectory
     {
         /// <summary>
@@ -110,40 +107,6 @@ internal static partial class RegularFileHandle
             {
                 filesec_free(security);
             }
-        }
-
-        internal SocketIdentity? ReadSocketIdentity(string leaf)
-        {
-            const int socketMode = 0xc000;
-            byte[] stat = new byte[256];
-            const int noEntry = 2;
-            int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
-            int result = MacIntel ? FstatAtMac(Descriptor, leaf, stat, flags) : fstatat(Descriptor, leaf, stat, flags);
-            if (result != 0)
-            {
-                if (Marshal.GetLastPInvokeError() == noEntry) return null;
-                throw NativeFailure("the launch entry could not be classified without following links.");
-            }
-
-            if (Stat(stat).Type != socketMode) throw new IOException("the launch entry is not a Unix socket.");
-
-            bool mac = OperatingSystem.IsMacOS();
-            ulong device = mac ? BitConverter.ToUInt32(stat, 0) : BitConverter.ToUInt64(stat, 0);
-            ulong inode = BitConverter.ToUInt64(stat, 8);
-            int changedOffset = mac ? 64 : 104;
-            return new SocketIdentity(device, inode, BitConverter.ToInt64(stat, changedOffset),
-                BitConverter.ToInt64(stat, changedOffset + sizeof(long)));
-        }
-
-        internal void RemoveSocket(string leaf, SocketIdentity? expected)
-        {
-            SocketIdentity? actual = ReadSocketIdentity(leaf);
-            if (actual is null) return;
-            if (expected is null || actual != expected)
-                throw new IOException("the Unix socket's identity does not match the launch's bound socket.");
-
-            if (unlinkat(Descriptor, leaf, 0) != 0 && Marshal.GetLastPInvokeError() != 2) // ENOENT
-                throw NativeFailure("the verified launch socket could not be removed.");
         }
 
         /// <summary>The file type bits of an entry, read without following a link at that name; null when the name is unused.</summary>
