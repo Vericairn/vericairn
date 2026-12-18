@@ -11,6 +11,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Tests;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
 
@@ -1091,10 +1092,14 @@ public sealed class OperatorNativeCommandLineTests
         var elapsed = Stopwatch.StartNew();
         using Process process = Process.Start(start)!;
         TimeSpan startup = elapsed.Elapsed;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(40));
-        Task<string> output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        Task<string> error = process.StandardError.ReadToEndAsync(timeout.Token);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TestTiming.HangTimeout);
+        using StreamReader stdout = process.StandardOutput;
+        using StreamReader stderr = process.StandardError;
+        var output = new StringBuilder();
+        var error = new StringBuilder();
+        Task capture = Task.WhenAll(Capture(stdout, output, timeout.Token), Capture(stderr, error, timeout.Token));
         string phase = "sending input";
         try
         {
@@ -1103,14 +1108,18 @@ public sealed class OperatorNativeCommandLineTests
             phase = "waiting for process exit";
             await process.WaitForExitAsync(timeout.Token);
             phase = "reading redirected streams after process exit";
-            return new(process.ExitCode, await output, await error);
+            await capture.WaitAsync(timeout.Token);
+            return new(process.ExitCode, output.ToString(), error.ToString());
         }
-        catch (OperationCanceledException exception) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (!cancellation.IsCancellationRequested)
         {
             bool exited = process.HasExited;
-            await Reap();
-            throw new TimeoutException($"{Path.GetFileName(start.FileName)} started in {startup.TotalMilliseconds:F0} ms "
-                + $"and timed out {phase} (process had exited: {exited}).", exception);
+            string diagnostic = $"{Path.GetFileName(start.FileName)} started in {startup.TotalMilliseconds:F0} ms "
+                + $"and timed out after {TestTiming.HangTimeout.TotalSeconds:F0} s {phase} (process had exited: {exited})."
+                + $"\nStandard output so far\n{Snapshot(output)}\nStandard error so far\n{Snapshot(error)}";
+            try { await Reap(); }
+            catch (Exception cleanup) { throw new TimeoutException(diagnostic, new AggregateException(exception, cleanup)); }
+            throw new TimeoutException(diagnostic, exception);
         }
         catch
         {
@@ -1121,7 +1130,22 @@ public sealed class OperatorNativeCommandLineTests
         async Task Reap()
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync(CancellationToken.None);
+            await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+        }
+
+        static async Task Capture(StreamReader reader, StringBuilder captured, CancellationToken cancellationToken)
+        {
+            var buffer = new char[4096];
+            int count;
+            while ((count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+            {
+                lock (captured) captured.Append(buffer, 0, count);
+            }
+        }
+
+        static string Snapshot(StringBuilder captured)
+        {
+            lock (captured) return captured.ToString();
         }
     }
 

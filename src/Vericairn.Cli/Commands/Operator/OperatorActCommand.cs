@@ -97,7 +97,7 @@ internal sealed class OperatorActCommand : Command
             if (request is not null && !usable) return context.Fail(request);
             if (request is null && !parse.GetValue(ready))
                 return AdviseEarly("operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.",
-                    canReplay: refusal is null && acting && saved is not null, addReady: true);
+                    canReplay: refusal is null && acting, addReady: true);
             if (refusal is not null) return AdviseEarly(refusal, canReplay: false);
             if (confirm && !terminal)
                 return AdviseEarly("An act signs the listing you read: save it, read it, and pass it with --from; or run the act in a terminal and confirm the listing it shows.", canReplay: true);

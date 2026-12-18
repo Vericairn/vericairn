@@ -159,17 +159,17 @@ internal static class OperatorCommandLines
         OperatorSelection current = select(live, held);
         OperatorSelection original = ReferenceEquals(source, live) || source is null ? current : select(source, []);
         string[] changes = source is null ? [] : SelectionChanges(line.All, original, current, source, live, held, id, heldId);
-        // A later save can include items that were absent even when the two listings have the same membership now.
-        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0 || line.All;
+        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0;
+        bool allPinsChanged = line.All && source is not null && PinsChanged(line.All, original.Names.Values, source, live, id);
         string? input = Join(request, unreadable ? UnreadableListing(line.From) : null,
             string.Join("\n", current.Problems.Concat(changes).Distinct(StringComparer.Ordinal)),
             line.All && source is not null ? ChangedEvidence(source, live, id) : null,
             line.All ? "--all acts on the items in the listing you read." : null,
-            choose ? "Choose again from the fresh listing." : null);
+            (line.All ? changes.Length > 0 || allPinsChanged : choose) ? "Choose again from the fresh listing." : null);
         bool signing = allowReplay && line.Signing && line.By is not null && destination is null && !unreadable && !choose;
 
         if (signing && addReady && line.From is string originalFile && originalFile != "-" && source is not null
-            && !PinsChanged(false, original.Names.Values, source, live, id))
+            && !allPinsChanged && (line.All || !PinsChanged(false, original.Names.Values, source, live, id)))
         {
             string? problem = line.Reading(originalFile).TryRender(out string corrected);
             return problem is null ? new(input, corrected) : new(Join(input, problem));
@@ -183,7 +183,8 @@ internal static class OperatorCommandLines
         string? failure = line.Listing(file).TryRender(out string save);
         if (failure is not null) return new(Join(input, failure));
         string? retry = null;
-        if (signing && line.Reading(file, original).TryRender(out retry) is string renderFailure)
+        // A later save can include items absent from the listing the operator read.
+        if (signing && !line.All && line.Reading(file, original).TryRender(out retry) is string renderFailure)
         {
             input = Join(input, renderFailure);
             retry = null;

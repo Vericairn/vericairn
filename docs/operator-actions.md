@@ -290,12 +290,13 @@ eligible membership to remain unchanged. If that listing is stale, the CLI offer
 close after reading it. A partial selection is unaffected by changes to unselected steps. When the same explicit keys still
 work against the live estate, the CLI can print a save-and-sign pair that carries those keys.
 
-After a human-readable close listing, the CLI shows how to save the listing and how to close steps from the saved file.
-For example, after saving `closing-fresh.json`, fill in the placeholders in
-`vericairn operator close --from=closing-fresh.json '--select=<work-order-key>' '--by=<operator-id>'` or choose `--all` after reading the file.
-If a saved listing is missing or unreadable, the CLI offers a live refresh when it can read the estate. If it cannot refresh the
-listing, supply the original readable UTF-8 file or, for `--from -`, its exact bytes on standard input. Printed commands keep the
-supplied `--estate` and `--embedded` options.
+A human-readable close listing ends with a read-only save and a closing form. The form requires a signer and choice before
+it can sign. For example, after saving `closing-fresh.json`, fill in the placeholders in
+`vericairn operator close --from=closing-fresh.json '--select=<work-order-key>' '--by=<operator-id>'` or choose `--all` after
+reading the file. If you omit `--by`, the refusal asks for an eligible signer and offers the save and form when the estate can
+be read. If a saved listing is missing or unreadable, the CLI offers a live refresh when it can read the estate. If it cannot
+refresh the listing, supply the original readable UTF-8 file or, for `--from -`, its exact bytes on standard input. Printed
+commands keep the supplied `--estate` and `--embedded` options.
 [Saving and replaying operator listings](#sign-every-ready-item-in-one-reviewed-act-094)
 
 The command uses the same admitted-device signing path as `operator record`, requiring a signature
@@ -400,11 +401,12 @@ step's close is the only such item, ready or held. A milestone's key can also na
 
 ### What a refusal prints for either command
 
-When a new listing can carry the same explicit choices against the live estate, the CLI can print a read-only save followed by
-a signing line. The signing line keeps the verb, signer, options and each selection or dismissal exactly as you supplied them.
-For example, the passing review for `FIX-12` changed and `close:FIX-12` is still ready. Here `operator-id` stands for the
-principal ID you typed and `listing-fresh.json` for the new filename the CLI generated. Read the saved file before running the
-second line. If a choice name in a printed signing line now means a different item, the command refuses.
+When a new listing can carry the same explicit choice, the CLI can print a read-only save followed by a signing line.
+For example, if you type `vericairn operator act --by=operator-id --select=close:FIX-12` without `--ready` or `--from`,
+the CLI can print the pair below. It can also print this pair if the passing review changed and `close:FIX-12` is still ready.
+Here `operator-id` stands for the principal ID you typed and `listing-fresh.json` for the new filename the CLI generated.
+Read the saved file before running the second line. A signing line keeps your signer and choices as typed. If a choice
+name in a printed line now means a different item, the command refuses.
 
 ```text
 Run: vericairn operator act --ready --by=operator-id --json --out=listing-fresh.json
@@ -427,18 +429,33 @@ refusal prints, other items may become ready before you run the save. For exampl
 Run: vericairn operator close --json --out=closing-fresh.json
 ```
 
-Read the new listing before deciding what to close. To close all the steps it holds, choose `--all` with that file.
+The refusal also offers a closing form. Read the new listing before deciding what to close. To close all the steps it holds,
+choose `--all` with that file. An act refused for missing `--ready` with `--all` and no `--from` also offers a read-only save
+and a form.
 
-If `--ready` is the only missing flag and the named selection or dismissal still works against the current saved listing,
-`operator act` can print a signing line that adds `--ready` and keeps the exact signer, file and choice you typed. For example, if you supplied
-`--by=operator-id --from=listing.json --select=STEP-1`, the CLI can print this command.
+If `--ready` is the only missing flag and your explicit choice still works against the saved file, `operator act` can print
+the same-file signing line with `--ready` added. For example, if you supplied `--by=operator-id --from=listing.json --select=STEP-1`,
+the CLI can print this command.
 
 ```text
 Run: vericairn operator act --ready --by=operator-id --from=listing.json --select=STEP-1
 ```
 
-After a human-readable act listing, the CLI shows how to save the listing and how to act from the saved file. For example,
-with `listing-fresh.json` saved, fill in the placeholders in
+The same-file correction also works for `--all` when every item and its evidence are unchanged. If you supplied
+`--by=operator-id --from=listing.json --all`, the CLI can print the following.
+
+```text
+Run: vericairn operator act --ready --by=operator-id --from=listing.json --all
+```
+
+If you also supplied `--skip=close:STEP-2`, that choice stays in the signing line.
+
+```text
+Run: vericairn operator act --ready --by=operator-id --from=listing.json --all --skip=close:STEP-2
+```
+
+A human-readable act listing ends with a read-only save and an act form. The form requires a signer and choice before it can
+sign. For example, with `listing-fresh.json` saved, fill in the placeholders in
 `vericairn operator act --ready '--by=<operator-id>' --from=listing-fresh.json '--select=<item-id>'`. The CLI also names `--all`,
 `--skip` with `--all`, and `--dismiss` for a request and its reason. When `--from` arrives without a choice or a signing command
 omits `--by`, the CLI asks for the missing input and shows the form for that verb.
