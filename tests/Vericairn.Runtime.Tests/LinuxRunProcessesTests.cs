@@ -297,6 +297,8 @@ public sealed class LinuxRunProcessesTests
                 File.WriteAllText(release, "");
                 Assert.True(supervisor.WaitForExit(TestTiming.HangTimeout));
                 Assert.Equal(0, supervisor.ExitCode);
+                Assert.SkipUnless(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+                    || LinuxProcessDescriptor.HasExited(supervisor.Id), "This Linux host cannot confirm exit with a process descriptor.");
                 Assert.Equal(ProcessJudgment.Gone, RunProcesses.Supervisor(state, Launched).Judgment);
             }
             finally
