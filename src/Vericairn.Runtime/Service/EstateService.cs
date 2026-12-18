@@ -3912,6 +3912,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                             "A baseline names the exact head captured at repository registration or release adoption. Supply a base to review any other range.");
                 }
             }
+            if (relevant.HasErrors) AttachAdvisories(proposed, records, relevant);
             if (named is not null) return named with { Findings = ToFindings(relevant, named.Code).Findings };
             return relevant.HasErrors
                 ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
@@ -4092,19 +4093,21 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         // From 0.9.4 (CODE-73), a new assignment with a path pattern names its repository, and none is narrowed while its run is in flight.
         OverlapBoundary(model, records, relevant);
-        if (relevant.HasErrors)
-        {
-            // An advisory on a proposed record belongs with its rejection, unless admission already reported it at a higher severity.
-            var reported = relevant.Select(f => (f.Code, f.Location)).ToHashSet();
-            foreach (Finding finding in model.Findings.Where(f => f.Severity != Severity.Error
-                && records.Any(r => f.Location == r.RelativePath || f.Location.StartsWith(r.RelativePath + "#", StringComparison.Ordinal))
-                && !reported.Contains((f.Code, f.Location))))
-            {
-                relevant.Add(finding);
-            }
-        }
-
+        if (relevant.HasErrors) AttachAdvisories(model, records, relevant);
         return relevant;
+    }
+
+    // An advisory on a proposed record belongs with its rejection, unless admission already reported it at a higher severity. From 0.9.7
+    // (FIX-220) the write gate attaches them as well when an error it adds itself refuses the records.
+    private static void AttachAdvisories(EstateModel model, IReadOnlyList<AuthoredRecord> records, FindingList relevant)
+    {
+        var reported = relevant.Select(f => (f.Code, f.Location)).ToHashSet();
+        foreach (Finding finding in model.Findings.Where(f => f.Severity != Severity.Error
+            && records.Any(r => f.Location == r.RelativePath || f.Location.StartsWith(r.RelativePath + "#", StringComparison.Ordinal))
+            && !reported.Contains((f.Code, f.Location))))
+        {
+            relevant.Add(finding);
+        }
     }
 
     /// <summary>Chooses the device that signs a record for its author on this machine, or explains why none can.</summary>
