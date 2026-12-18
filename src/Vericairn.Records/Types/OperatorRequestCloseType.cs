@@ -34,7 +34,7 @@ public sealed class OperatorRequestCloseType : IRecordType
     public void Validate(ValidationContext context)
     {
         ValidateOutcome(context);
-        OperatorRequestRules.ValidateConflict(context);
+        OperatorRequests.ValidateClosureConflict(context);
     }
 
     internal static void ValidateOutcome(ValidationContext context, bool historicalRequestRevision = false)
@@ -113,12 +113,6 @@ internal static class OperatorRequestRules
         context.Model.IsCurrent(request) || (historicalRequestRevision && context.Model.Counts(request)
             && context.Model.SupersededBy.TryGetValue(request.Id, out string? successor)
             && !GoalRules.Before(context.Model.ById[successor], context.Record));
-
-    internal static void ValidateConflict(ValidationContext context)
-    {
-        if (context.Find(context.Record.Subject?.Id) is { Type: "operator-request" } request)
-            OperatorRequests.ValidateClosureConflict(context, request);
-    }
 
     internal static void Observation(ValidationContext context, BodyReader? facts, string? asOf, bool historicalRequestRevision)
     {

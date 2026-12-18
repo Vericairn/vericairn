@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 
@@ -20,7 +21,7 @@ namespace Vericairn.Runtime.Service;
 /// leaves records unread (<c>record.duplicate-id</c>, <c>record.duplicate-unsettled</c>), which no record can clear, since only removing
 /// files does; while it reports another error, the write boundary judges the estate with the signed record, as before, and stores it only
 /// when it clears every error, as a reconciliation or an acknowledgement does, so that an estate can still be repaired by its records.
-/// Stopping a run, which contains an effect, is never refused.
+/// An exact request close skips the diagnostics solely about excluded request outcomes. Stopping a run, which contains an effect, is never refused.
 /// </remarks>
 internal static class ActingRefusal
 {
@@ -36,6 +37,11 @@ internal static class ActingRefusal
     /// <param name="model">The estate as loaded under the caller's gate.</param>
     /// <param name="act">What would have been done, for the message, as "signing the decision record".</param>
     internal static Problem? BeforeSigning(EstateModel model, string act) => Refusal(model, act, record: true);
+
+    // Request outcomes inherit the loader's judgment of which unread diagnostics can stop their admission.
+    internal static Problem? BeforeSigning(EstateModel model, RecordDraft draft, string? act = null) =>
+        Refusal(model, act ?? "signing the " + draft.Type + " record", record: true,
+            closingRequests: OperatorRequests.IsClosure(draft.Type, draft.Body));
 
     // An excluded outcome remains diagnosed. It cannot prevent the affected person from signing a request close.
     internal static Problem? BeforeClosingRequests(EstateModel model, string act) => Refusal(model, act, record: false, closingRequests: true);

@@ -182,7 +182,7 @@ public sealed class OperationType : IRecordType
 
             string? assignment = target.TryGetProperty("assignment", out JsonElement a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
             bool historicalDispatch = context.Find(context.Record.Id)?.Reference == context.Record.Reference
-                && context.ProposedRecords?.Contains(context.Record.Reference) != true;
+                && !context.Model.IsProposed(context.Record);
             foreach ((string code, string message) in AgentRuns.StartRefusals(context.Model, goal, assignment, cap.Element, context.Record, historicalDispatch))
             {
                 if (code == StandingAgents.HistoricalCutUnavailableCode) context.Warning(code, message);

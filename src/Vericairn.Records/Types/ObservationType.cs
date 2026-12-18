@@ -44,7 +44,7 @@ public sealed class ObservationType : IRecordType
     public void Validate(ValidationContext context)
     {
         ValidateRecord(context);
-        if (OperatorRequests.IsClosure(context.Record)) OperatorRequestRules.ValidateConflict(context);
+        if (OperatorRequests.IsClosure(context.Record)) OperatorRequests.ValidateClosureConflict(context);
     }
 
     internal static void ValidateRecord(ValidationContext context, bool historicalRequestRevision = false)

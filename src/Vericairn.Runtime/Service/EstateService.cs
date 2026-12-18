@@ -3051,8 +3051,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(denied);
         }
 
-        // From 0.9.4 (FIX-159): nothing is signed or prepared for a device to sign while the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Check blocking unread records before a device signs or receives a signing plan.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
             return WriteOutcome.Fail(unread);
         }
@@ -3079,8 +3079,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(denied);
         }
 
-        // From 0.9.4 (FIX-159): before any presence prompt or signature, while the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Check blocking unread records before a presence prompt or a signature.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
             return WriteOutcome.Fail(unread);
         }
@@ -3257,9 +3257,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
-        // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
-        // the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Every record authorized on this machine passes the same unread-record check.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
             return (null, unread);
         }

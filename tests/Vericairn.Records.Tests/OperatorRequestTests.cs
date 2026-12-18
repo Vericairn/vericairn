@@ -198,8 +198,19 @@ public sealed class OperatorRequestTests
         }
         f.Add("operator-request-close", close, builder: agent, subject: request.Reference, sign: change != "unsigned");
         if (change == "duplicate") f.Add("operator-request-close", close, subject: request.Reference);
-        if (change == "revision-after-close") f.Add("operator-request", draft, builder: true, subject: work.Reference, supersedes: request.Id);
-        EstateModel judged = change == "revision-after-close" ? f.Estate.LoadWithVerifiedCuts() : f.Estate.Load();
+        EstateModel judged;
+        if (change == "revision-after-close")
+        {
+            // Admission must still reject a revision when its predecessor's outcome counts now.
+            AuthoredRecord revision = RecordAuthor.Create(new RecordDraft("operator-request", f.Estate.BuilderId,
+                PolicyFixture.Element(draft), work.Reference, request.Id, f.Estate.Clock.AddSeconds(1), Format: 3), f.BuilderSigner);
+            judged = EstateLoader.Load(f.Estate.Root, [.. EstateLoader.EnumerateRecordFiles(f.Estate.Root), new RecordFile(revision.RelativePath, revision.Bytes)],
+                cache: null, verifyRecordedCut: (_, _, _) => true, proposedRecords: new HashSet<RecordReference> { revision.Envelope.Reference });
+        }
+        else
+        {
+            judged = f.Estate.Load();
+        }
         Assert.Contains(judged.Findings, finding => finding.Code == code);
     }
 

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
@@ -25,11 +26,9 @@ public static class OperatorRequests
     /// The authoritative stored outcome, if one counts. From 0.9.7 (FIX-220) one judgment decides whether an outcome counts and whether it
     /// blocks: the outcome as stored, at its own location and with the content checks a stored file gets, its type, exact subject,
     /// disposition, signature and its own rules, with no supersession of its own, and its cut verified against the exact request revision
-    /// it signed. An outcome affects the request's line only through the revision it pins: one that counts for that revision closes the
-    /// line when it pins the current revision, or an earlier revision that was still current when the outcome was made, since a closed
-    /// request is never revised. Reading the line at a later revision neither adds nor removes evidence for it. The latest qualifying
-    /// outcome takes precedence when an earlier cut's evidence is recovered. A reader without evidence can inspect the signed records,
-    /// and validation reports the unavailable cut.
+    /// it signed. A qualifying outcome closes only that revision, including when reading a historical revision that was current when
+    /// the outcome was recorded. The latest qualifying outcome of the exact revision takes precedence when an earlier cut's evidence
+    /// is recovered. A reader without evidence can inspect the signed records, and validation reports the unavailable cut.
     /// </summary>
     public static IEnumerable<RecordEnvelope> Closures(EstateModel model, RecordEnvelope request) =>
         Closures(model, request, _ => true);
@@ -45,7 +44,7 @@ public static class OperatorRequests
         foreach (RecordEnvelope record in Candidates(model, request).Where(inWindow)
             .OrderByDescending(candidate => candidate.At, StringComparer.Ordinal).ThenByDescending(candidate => candidate.Id, StringComparer.Ordinal))
         {
-            switch (Judge(model, record, historicalDispatch: historicalDispatch))
+            switch (Judge(model, record, appliesTo: request.Reference, verifyCut: !historicalDispatch))
             {
                 case Eligibility.Counts: return record;
                 case Eligibility.CutUnavailable: cutUnavailable = true; break;
@@ -54,18 +53,20 @@ public static class OperatorRequests
         return null;
     }
 
-    internal static void ValidateClosureConflict(ValidationContext context, RecordEnvelope request)
+    internal static void ValidateClosureConflict(ValidationContext context, bool reportStoredRules = false)
     {
         if (context.CheckingBody) return;
 
         EstateModel model = context.Model;
-        IReadOnlySet<RecordReference>? batch = context.ProposedRecords;
-        bool proposed = batch?.Contains(context.Record.Reference) == true;
-        if (!proposed && model.VerifyRecordedCut is not null) return;
+        bool proposed = model.IsProposed(context.Record);
+        bool checkConflict = proposed || model.VerifyRecordedCut is null;
+        if (!reportStoredRules && !checkConflict) return;
 
-        Eligibility eligibility = Judge(model, context.Record, proposed);
-        if (proposed && eligibility == Eligibility.Counts && Candidates(model, request).Any(record =>
-                record.Id != context.Record.Id && Judge(model, record, batch?.Contains(record.Reference) == true) == Eligibility.Counts))
+        Eligibility eligibility = Judge(model, context.Record, verifyCut: checkConflict,
+            diagnostics: reportStoredRules ? context.Findings : null);
+        if (proposed && eligibility == Eligibility.Counts && SignedSubject(model, context.Record) is { } request
+            && Candidates(model, request).Any(record => record.Id != context.Record.Id
+                && Judge(model, record, appliesTo: request.Reference) == Eligibility.Counts))
         {
             context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
         }
@@ -77,20 +78,24 @@ public static class OperatorRequests
 
     private enum Eligibility { Excluded, CutUnavailable, Counts }
 
-    // The one judgment of an outcome as stored. Every reader of a request's outcome reaches it: the queue and the optional list, the close
-    // and act write gates and the act's ready list through the queue, standing replay and flow windows through SelectClosure, the duplicate
-    // gate through ValidateClosureConflict, and the loader's blocking diagnostics through IsExcludedImport.
-    private static Eligibility Judge(EstateModel model, RecordEnvelope record, bool proposed = false, bool historicalDispatch = false)
+    // Selection, duplicate admission and the loader's diagnostic exemption share this reading of the exact stored record.
+    private static Eligibility Judge(EstateModel model, RecordEnvelope record, RecordReference? appliesTo = null,
+        bool verifyCut = true, FindingList? diagnostics = null)
     {
-        if (!IsClosure(record) || !model.Counts(record) || model.ClosureFileErrors.ContainsKey(record.Reference)
-            || model.Manifest is { } manifest && record.Format > manifest.RecordFormat
-            || !SignatureChecks.IsAuthentic(model, record) || EstateLoader.ClosureSemantics(model, record, historicalRequestRevision: !proposed).HasErrors
-            || SignedSubject(model, record) is not { } subject)
-            return Eligibility.Excluded;
+        bool candidate = IsClosure(record) && ReferenceEquals(model.ById.GetValueOrDefault(record.Id), record)
+            && (appliesTo is null || record.Subject == appliesTo) && model.Counts(record)
+            && !model.ClosureFileErrors.ContainsKey(record.Reference)
+            && (model.Manifest is null || record.Format <= model.Manifest.RecordFormat)
+            && SignatureChecks.IsAuthentic(model, record);
+        if (!candidate && diagnostics is null) return Eligibility.Excluded;
 
-        // The cut is verified against the exact revision the outcome signed, never against the revision a reader holds. A stored run
-        // intent does not say which outcome verified at admission. A later live check cannot establish it.
-        return !historicalDispatch && model.VerifyRecordedCut?.Invoke(record, subject) == true ? Eligibility.Counts : Eligibility.CutUnavailable;
+        FindingList semantics = EstateLoader.ClosureSemantics(model, record, historicalRequestRevision: !model.IsProposed(record));
+        if (diagnostics is not null)
+            foreach (Finding finding in semantics) diagnostics.Add(finding);
+        if (!candidate || semantics.HasErrors || SignedSubject(model, record) is not { } subject) return Eligibility.Excluded;
+
+        // A stored run intent does not say which outcome verified at admission. A later live check cannot establish it.
+        return verifyCut && model.VerifyRecordedCut?.Invoke(record, subject) == true ? Eligibility.Counts : Eligibility.CutUnavailable;
     }
 
     // The exact request revision an outcome signed, or null when its pin names none.
@@ -98,12 +103,14 @@ public static class OperatorRequests
         record.Subject is { Type: "operator-request" } pin && model.ById.GetValueOrDefault(pin.Id) is { Type: "operator-request" } subject
             && subject.Reference == pin ? subject : null;
 
-    internal static bool IsClosure(RecordEnvelope record) => record.Type == "operator-request-close"
-        || record.Type == "observation" && EstateModel.BodyString(record, "kind") == "operator-request";
+    internal static bool IsClosure(RecordEnvelope record) => IsClosure(record.Type, record.Body);
 
-    internal static bool IsExcludedImport(EstateModel model, RecordEnvelope record, IReadOnlySet<RecordReference>? proposals)
+    internal static bool IsClosure(string type, JsonElement body) =>
+        type == "operator-request-close" || type == "observation" && TJson.Text(body, "kind") == "operator-request";
+
+    internal static bool IsExcludedImport(EstateModel model, RecordEnvelope record)
     {
-        if (proposals?.Contains(record.Reference) == true || !IsClosure(record)) return false;
+        if (model.IsProposed(record) || !IsClosure(record)) return false;
         return Judge(model, record) != Eligibility.Counts;
     }
 
@@ -111,7 +118,7 @@ public static class OperatorRequests
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(request);
-        return model.Chain(request).SelectMany(id => model.About(id, "observation").Concat(model.About(id, "operator-request-close")));
+        return model.About(request.Id, "observation").Concat(model.About(request.Id, "operator-request-close"));
     }
 
     /// <summary>The current request that carries an ask, if any. The original ask remains readable and unanswered.</summary>

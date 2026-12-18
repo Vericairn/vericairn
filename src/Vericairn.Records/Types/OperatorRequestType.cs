@@ -124,7 +124,9 @@ public sealed class OperatorRequestType : IRecordType
                 context.Error("operator-request.optional", "Only the operator a request is put to, a person, revises its optional mark.");
             if (context.Record.By == author && !Optional(previous) && Optional(context.Record))
                 context.Error("operator-request.optional", "A required request is marked optional only by the operator it is put to, on their word; its requester may create a request optional, never turn its own required request optional.");
-            if (OperatorRequests.Closures(context.Model, previous).Any())
+            // At admission a counting outcome reserves its exact revision. A later reading cannot establish whether a historical cut
+            // was verifiable when an already-stored successor was admitted.
+            if (context.Model.IsProposed(context.Record) && OperatorRequests.Closures(context.Model, previous).Any())
                 context.Error("operator-request.closed", "A closed request cannot be revised; a new action needs a new request.");
         }
         if (source is null)

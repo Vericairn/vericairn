@@ -132,6 +132,7 @@ public sealed partial class EstateService
             ClosureFileErrors = model.ClosureFileErrors,
             ExcludedClosureFindings = model.ExcludedClosureFindings,
             FindingOrigins = model.FindingOrigins,
+            ProposedRecords = model.ProposedRecords,
             VerifyRecordedCut = model.VerifyRecordedCut,
         };
         HashSet<string> unreadable = records.Where(record => !model.Counts(record))

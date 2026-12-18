@@ -96,9 +96,6 @@ public sealed class ValidationContext
 
     internal bool CheckingBody => !ReferenceEquals(BodyFindings, Findings);
 
-    // Exact records that the runtime is validating before it writes them.
-    internal IReadOnlySet<RecordReference>? ProposedRecords { get; init; }
-
     /// <summary>Reader over the body.</summary>
     public BodyReader Body { get; }
 

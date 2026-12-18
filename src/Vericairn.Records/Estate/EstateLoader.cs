@@ -128,19 +128,17 @@ public static class EstateLoader
         return findings;
     }
 
-    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings,
-        IReadOnlySet<RecordReference>? proposedRecords = null)
+    private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
     {
         if (OperatorRequests.IsClosure(record))
         {
-            bool proposed = proposedRecords?.Contains(record.Reference) == true;
-            foreach (Finding finding in ClosureSemantics(model, record, historicalRequestRevision: !proposed)) findings.Add(finding);
-            OperatorRequestRules.ValidateConflict(new ValidationContext(model, record, findings) { ProposedRecords = proposedRecords });
+            OperatorRequests.ValidateClosureConflict(new ValidationContext(model, record, findings),
+                reportStoredRules: true);
             return;
         }
 
         ValidateSubject(model, record, type, findings);
-        type.Validate(new ValidationContext(model, record, findings) { ProposedRecords = proposedRecords });
+        type.Validate(new ValidationContext(model, record, findings));
     }
 
     /// <summary>
@@ -246,7 +244,7 @@ public static class EstateLoader
         }
         else
         {
-            unreadable = LeaveOutDuplicates(read, duplicated, records, byId, findings);
+            unreadable = LeaveOutDuplicates(read, duplicated, records, byId, findings, About);
         }
 
         var supersession = new FindingList();
@@ -264,6 +262,7 @@ public static class EstateLoader
             AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
             ClosureFileErrors = closureFileErrors,
+            ProposedRecords = proposedRecords,
             AuthorityAtRecordTime = authorityAtRecordTime,
             ProjectedListMigration = projectedListMigration,
             ProjectedUpgradeDependency = projectedUpgradeDependency,
@@ -293,7 +292,7 @@ public static class EstateLoader
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
         // because the record that would refuse it is unread. Judged here, once, where counting is judged, so that every reading, the write
         // boundary and every acting check inherit it.
-        if (unreadable.Count > 0 && RefusedWhileUnread(model, manifest, read, unreadable, excluded, findings) is { Count: > 0 } refused)
+        if (unreadable.Count > 0 && RefusedWhileUnread(model, manifest, read, unreadable, excluded, findings, About) is { Count: > 0 } refused)
         {
             excluded = new HashSet<string>(excluded.Concat(refused), StringComparer.Ordinal);
         }
@@ -372,13 +371,13 @@ public static class EstateLoader
                 {
                     // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
                     var own = new FindingList();
-                    ValidateStoredRecord(model, record, type, own, proposedRecords);
+                    ValidateStoredRecord(model, record, type, own);
                     foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
                     findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
                 }
                 else
                 {
-                    ValidateStoredRecord(model, record, type, findings, proposedRecords);
+                    ValidateStoredRecord(model, record, type, findings);
                 }
                 // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
                 if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
@@ -438,9 +437,11 @@ public static class EstateLoader
 
         AttributeByLocation(findings, read, origins);
         model.FindingOrigins = origins;
-        // Exactly the errors about outcomes the shared rule excludes are exempt from blocking a person's close, and only when every record
-        // an error is about is such an outcome. Unreadable records are not judged here: the estate's unread-record rules govern them.
-        var excludedClosures = new Dictionary<RecordReference, bool>();
+        // An unread line counts none of its outcomes. Keep the diagnostics of a mixed unread line blocking as a whole, since a record
+        // on it may establish or withhold authority. The whole-estate ambiguity finding has no record origin.
+        var mixedUnreadRecords = new HashSet<RecordEnvelope>(unreadable.Where(line => line.Any(record => !OperatorRequests.IsClosure(record)))
+            .SelectMany(line => line), ReferenceEqualityComparer.Instance);
+        var excludedClosures = new Dictionary<RecordEnvelope, bool>(ReferenceEqualityComparer.Instance);
         foreach (Finding finding in findings)
         {
             if (finding.Severity == Severity.Error && origins.TryGetValue(finding, out RecordEnvelope[]? about) && about.Length > 0
@@ -453,9 +454,9 @@ public static class EstateLoader
 
         bool Excluded(RecordEnvelope record)
         {
-            if (!OperatorRequests.IsClosure(record) || !ReferenceEquals(model.ById.GetValueOrDefault(record.Id), record)) return false;
-            if (!excludedClosures.TryGetValue(record.Reference, out bool excludedClosure))
-                excludedClosures[record.Reference] = excludedClosure = OperatorRequests.IsExcludedImport(model, record, proposedRecords);
+            if (mixedUnreadRecords.Contains(record)) return false;
+            if (!excludedClosures.TryGetValue(record, out bool excludedClosure))
+                excludedClosures[record] = excludedClosure = OperatorRequests.IsExcludedImport(model, record);
             return excludedClosure;
         }
     }
@@ -498,7 +499,7 @@ public static class EstateLoader
     /// (<see cref="EstateModel.UnreadableLines"/>). Removing all but one copy makes the line read again.
     /// </summary>
     private static List<List<RecordEnvelope>> LeaveOutDuplicates(List<(RecordEnvelope Record, string Location)> read, HashSet<string> duplicated,
-        List<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings)
+        List<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings, Action<Finding, RecordEnvelope[]> about)
     {
         var parent = new Dictionary<string, string>(StringComparer.Ordinal);
         string Find(string id)
@@ -553,6 +554,7 @@ public static class EstateLoader
             {
                 findings.Warning("record.duplicate-line", location, $"Not read: its line holds id {held}, which {copies[held].ToString(System.Globalization.CultureInfo.InvariantCulture)} records carry (record.duplicate-id); it is read again once all but one of them is removed.");
             }
+            about(findings[^1], [record]);
         }
 
         return order;
@@ -580,7 +582,7 @@ public static class EstateLoader
     /// warning). Only counting is judged here: the records read keep the reading that leaves the unread records out in every other respect.
     /// </summary>
     private static HashSet<string> RefusedWhileUnread(EstateModel model, EstateManifest? manifest, List<(RecordEnvelope Record, string Location)> read,
-        List<List<RecordEnvelope>> unreadable, IReadOnlySet<string> excluded, FindingList findings)
+        List<List<RecordEnvelope>> unreadable, IReadOnlySet<string> excluded, FindingList findings, Action<Finding, RecordEnvelope[]> about)
     {
         var refused = new HashSet<string>(StringComparer.Ordinal);
         var unread = new HashSet<RecordEnvelope>(unreadable.SelectMany(line => line), ReferenceEqualityComparer.Instance);
@@ -613,6 +615,7 @@ public static class EstateLoader
         {
             foreach (RecordEnvelope record in model.Records) refused.Add(record.Id);
             findings.Error("record.duplicate-unsettled", location, $"{choices.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)} identifiers are each carried by more than one record (record.duplicate-id), which can be read more than {MaxUnreadReadings.ToString(System.Globalization.CultureInfo.InvariantCulture)} ways: which records a reading of them would refuse is not established, so no record counts until all but one record carrying each identifier is removed.");
+            about(findings[^1], []);
             return refused;
         }
 
@@ -665,6 +668,7 @@ public static class EstateLoader
         {
             ObjectReader = model.ObjectReader,
             AndroidAttestation = model.AndroidAttestation,
+            ProposedRecords = model.ProposedRecords,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             ProjectedListMigration = model.ProjectedListMigration,

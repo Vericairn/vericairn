@@ -115,6 +115,11 @@ public sealed class EstateModel
     // judgment has no machine-local evidence and can still inspect the historical record and its signature.
     internal Func<RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
+    // Every reader of a proposed view distinguishes the exact new records from retained history.
+    internal IReadOnlySet<RecordReference>? ProposedRecords { get; init; }
+
+    internal bool IsProposed(RecordEnvelope record) => ProposedRecords?.Contains(record.Reference) == true;
+
     // Preserve exact file errors and the diagnostics of excluded outcomes when preparing a person's close.
     internal IReadOnlyDictionary<RecordReference, Finding[]> ClosureFileErrors { get; init; } = new Dictionary<RecordReference, Finding[]>();
 

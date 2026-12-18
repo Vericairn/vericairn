@@ -846,7 +846,7 @@ public static partial class FlowDecisions
         return new EstateModel(model.Root, kept, byId, superseded, new FindingList())
         {
             Manifest = model.Manifest, ObjectReader = model.ObjectReader, FilePaths = model.FilePaths,
-            ClosureFileErrors = model.ClosureFileErrors, VerifyRecordedCut = model.VerifyRecordedCut,
+            ClosureFileErrors = model.ClosureFileErrors, VerifyRecordedCut = model.VerifyRecordedCut, ProposedRecords = model.ProposedRecords,
         };
     }
 

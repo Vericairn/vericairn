@@ -633,6 +633,206 @@ public sealed class CutConsumerTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveredPredecessorEvidenceClosesOnlyItsSignedRevision(bool restoreReceipt)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        const string material = "Read the exact score before approving rehearsal.";
+        string by = fixture.Estate.OperatorId;
+        RecordEnvelope order = fixture.Service.Session.Load().OfType("work-order").Single();
+        string hash = fixture.Service.Session.Objects.Put(System.Text.Encoding.UTF8.GetBytes(material));
+        JsonObject body = RequestData.Body(fixture.Estate);
+        body["askedBy"] = by;
+        body["content"] = new JsonArray(new JsonObject { ["kind"] = "file", ["hash"] = hash, ["name"] = "score.txt" });
+        RecordWritten opened = RunEstate.Ok(fixture.Service.OperatorRequestWrite(new(by, PolicyFixture.Element(body), Subject(order))));
+        RecordWritten closed;
+        using (var presence = PolicyCutFixture.Desktop(fixture.Estate, fixture.Service))
+        {
+            fixture.Service.RenderedCutReview = (device, rendering) =>
+            {
+                Assert.Equal(presence.Device, device);
+                Assert.Contains(material, rendering, StringComparison.Ordinal);
+                return true;
+            };
+            closed = RunEstate.Ok(fixture.Service.OperatorRequestDone(opened.Id, new(by, opened.Hash)));
+        }
+        fixture.Service.RenderedCutReview = null;
+        EstateModel original = fixture.Service.Session.Load();
+        RecordEnvelope predecessor = original.ById[opened.Id];
+        RecordEnvelope oldClose = original.ById[closed.Id];
+        Assert.Equal(oldClose.Reference, Assert.Single(OperatorRequests.Closures(original, predecessor)).Reference);
+
+        body["why"] = "The rehearsal requires a new review.";
+        body["content"] = RequestData.Body(fixture.Estate)["content"]!.DeepClone();
+        var successorDraft = new NewRecordRequest("operator-request", by, PolicyFixture.Element(body), Subject(order),
+            predecessor.Id, At: RecordParser.FormatTimestamp(oldClose.AtTime.AddSeconds(1)));
+        WriteOutcome blockedRevision = fixture.Service.NewRecord(successorDraft);
+        Assert.False(blockedRevision.Ok);
+        Assert.Contains(blockedRevision.Problem!.Findings, finding => finding.Code == "operator-request.closed");
+
+        // In the counterexample the material stays readable, but the exact durable write receipt has to be restored.
+        string receiptPath = ExposureReceiptFiles.PathFor(fixture.Service.Session.Home, fixture.Service.Session.Manifest.Estate, oldClose)!;
+        string recovery = Path.Combine(fixture.Scratch, "withheld-close-receipt");
+        if (restoreReceipt) File.Move(receiptPath, recovery);
+        else Assert.True(fixture.Service.Session.Objects.Remove(hash));
+        Assert.Empty(OperatorRequests.Closures(fixture.Service.Session.Load(), predecessor));
+
+        RecordWritten revision = RunEstate.Ok(fixture.Service.NewRecord(successorDraft));
+        EstateModel before = fixture.Service.Session.Load();
+        RecordEnvelope successor = before.ById[revision.Id];
+        Assert.Equal(successor.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+
+        if (restoreReceipt) File.Move(recovery, receiptPath);
+        else Assert.Equal(hash, fixture.Service.Session.Objects.Put(System.Text.Encoding.UTF8.GetBytes(material)));
+        EstateModel recovered = fixture.Service.Session.Load();
+        Assert.Equal(oldClose.Reference, recovered.ById[oldClose.Id].Reference);
+        Assert.Equal(oldClose.Reference, Assert.Single(OperatorRequests.Closures(recovered, predecessor)).Reference);
+        if (!restoreReceipt) Assert.Empty(OperatorRequests.Closures(recovered, successor));
+        Assert.DoesNotContain(recovered.Findings, finding => finding.Code == "operator-request.closed"
+            && finding.Location == successor.ExpectedPath);
+
+        var signer = new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice);
+        AuthoredRecord proposal = RecordAuthor.Create(new RecordDraft("operator-request-close", by,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "done" }), successor.Reference,
+            At: successor.AtTime.AddSeconds(1), Format: 3), signer);
+        EstateModel admission = fixture.Service.Session.LoadWithProposed([proposal]);
+        Assert.DoesNotContain(admission.Findings, finding => finding.Code == "operator-request.closed");
+        if (restoreReceipt) Assert.Empty(OperatorRequests.Closures(recovered, successor));
+        Assert.Equal(successor.Reference, Assert.Single(OperatorRequests.Open(recovered)).Reference);
+        OperatorActListResponse ready = fixture.Service.OperatorActItems(by);
+        Assert.True(ready.Ok, ready.Problem?.Message);
+        Assert.Contains(ready.Items, item => item.Subject == new OperatorClosePin(successor.Id, successor.ComputedHash));
+
+        string written = restoreReceipt ? ActOn(fixture, successor, successor) : CloseDirectly(fixture, successor, successor);
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(written, Assert.Single(OperatorRequests.Closures(after, successor)).Id);
+        Assert.Equal(oldClose.Reference, Assert.Single(OperatorRequests.Closures(after, predecessor)).Reference);
+        Assert.Contains(fixture.Service.OperatorRequestDismiss(successor.Id, new(by, successor.ComputedHash, "Again.")).Problem!.Findings,
+            finding => finding.Code == "operator-request.closed" && finding.Location == after.ById[written].ExpectedPath);
+    }
+
+    [Fact]
+    public void ProposedCloseOfThePredecessorCannotReserveAProposedSuccessor()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        RecordEnvelope predecessor = OpenOrdinaryRequest(fixture);
+        string home = fixture.Service.Session.Home;
+        AuthoredRecord close = RecordAuthor.Create(new RecordDraft("operator-request-close", fixture.Estate.OperatorId,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "done" }), predecessor.Reference,
+            At: predecessor.AtTime.AddSeconds(1), Format: 3), new StoreSigner(new FileKeyStore(home), fixture.OperatorDevice));
+        JsonObject body = RequestData.Body(fixture.Estate);
+        body["why"] = "The revised request needs its own outcome.";
+        AuthoredRecord successor = RecordAuthor.Create(new RecordDraft("operator-request", predecessor.By,
+            PolicyFixture.Element(body), predecessor.Subject, predecessor.Id,
+            At: predecessor.AtTime.AddSeconds(2), Format: 3), new StoreSigner(new FileKeyStore(home), fixture.BuilderDevice));
+
+        EstateModel proposed = fixture.Service.Session.LoadWithProposed([close, successor]);
+        Assert.Contains(proposed.Findings, finding => finding.Code == "operator-request.target" && finding.Location == close.RelativePath);
+        Assert.DoesNotContain(proposed.Findings, finding => finding.Code == "operator-request.closed" && finding.Location == successor.RelativePath);
+        Assert.Empty(OperatorRequests.Closures(proposed, predecessor));
+        Assert.Equal(successor.Envelope.Reference, Assert.Single(OperatorRequests.Open(proposed)).Reference);
+    }
+
+    [Theory]
+    [InlineData("operator-request-close", false)]
+    [InlineData("operator-request-close", true)]
+    [InlineData("observation", false)]
+    [InlineData("observation", true)]
+    public void UnreadOutcomeOnlyLineNeitherCountsNorBlocksTheAddressee(string type, bool act)
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        RecordEnvelope[] copies = DuplicateOutcome(fixture, request, type);
+        EstateModel before = fixture.Service.Session.Load();
+        Assert.All(copies, copy =>
+        {
+            Assert.DoesNotContain(copy.Id, before.ById.Keys);
+            Assert.Contains(before.Findings, finding => finding.Code == "record.duplicate-id"
+                && finding.Location == copy.ExpectedPath && finding.Severity == Severity.Error);
+        });
+        Assert.Empty(OperatorRequests.Closures(before, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(before)).Reference);
+        string written = act ? ActOn(fixture, request, copies[0]) : CloseDirectly(fixture, request, copies[0]);
+        EstateModel after = fixture.Service.Session.Load();
+        Assert.Equal(written, Assert.Single(OperatorRequests.Closures(after, request)).Id);
+        Assert.All(copies, copy => Assert.Contains(after.Findings, finding => finding.Code == "record.duplicate-id"
+            && finding.Location == copy.ExpectedPath));
+        Assert.Contains(fixture.Service.OperatorRequestDismiss(request.Id, new(fixture.Estate.OperatorId, request.ComputedHash, "Again."))
+            .Problem!.Findings, finding => finding.Code == "operator-request.closed" && finding.Location == after.ById[written].ExpectedPath);
+    }
+
+    [Fact]
+    public void UnreadOutcomesDoNotBlockTheDeviceFromPreparingAnExactObservation()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        using var phone = new RunExposureJourneyTests.PresenceDevice(fixture, "ios", "ios-secure-enclave");
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        RecordEnvelope[] copies = DuplicateOutcome(fixture, request, "observation");
+        JsonObject body = RequestData.Observation(fixture.Estate);
+        body["asOf"] = request.At;
+        fixture.Service.PreparedClock = new SteppedClock(copies[0].AtTime.AddSeconds(1));
+        WriteOutcome written = phone.Submit(fixture, new("observation", fixture.Estate.OperatorId, PolicyFixture.Element(body), Subject(request)));
+        Assert.True(written.Ok, written.Problem?.Message);
+        EstateModel after = fixture.Service.Session.Load();
+        RecordEnvelope counted = Assert.Single(OperatorRequests.Closures(after, request));
+        Assert.Equal(written.Written!.Id, counted.Id);
+        Assert.Equal(phone.DeviceId, Assert.Single(counted.Signatures).Device);
+    }
+
+    [Fact]
+    public void AProposedCloseCannotReuseAnUnreadOutcomesIdentity()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        RecordEnvelope retained = DuplicateOutcome(fixture, request, "operator-request-close")[0];
+        var signer = new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice);
+        AuthoredRecord proposal = RecordAuthor.Create(new RecordDraft("operator-request-close", fixture.Estate.OperatorId,
+            PolicyFixture.Element(new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Leave it pending." }),
+            request.Reference, At: retained.AtTime, Id: retained.Id, Format: 3), signer);
+        Assert.Equal(retained.ExpectedPath, proposal.RelativePath);
+
+        EstateModel proposed = fixture.Service.Session.LoadWithProposed([proposal]);
+        Assert.True(proposed.HasCloseBlockingErrors);
+        Assert.Contains(proposed.Findings, finding => finding.Code == "record.duplicate-id"
+            && finding.Location == proposal.RelativePath && !proposed.ExcludedClosureFindings.Contains(finding));
+    }
+
+    [Fact]
+    public void DuplicateOutcomeConnectedToAnotherRecordKeepsTheWholeLinesBlock()
+    {
+        using var fixture = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        RecordEnvelope request = OpenOrdinaryRequest(fixture);
+        RecordEnvelope unrelated = fixture.Estate.Load().ById[fixture.Resource];
+        RecordEnvelope[] copies = DuplicateOutcome(fixture, request, "operator-request-close", unrelated.Id);
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.True(model.IsUnreadable(unrelated.Id));
+        Assert.Empty(OperatorRequests.Closures(model, request));
+        Assert.Equal(request.Reference, Assert.Single(OperatorRequests.Open(model)).Reference);
+
+        OperatorActListResponse ready = fixture.Service.OperatorActItems(fixture.Estate.OperatorId);
+        Assert.False(ready.Ok);
+        WriteOutcome close = fixture.Service.OperatorRequestDismiss(request.Id, new(fixture.Estate.OperatorId, request.ComputedHash, "Leave it pending."));
+        Assert.False(close.Ok);
+        Assert.All(copies, copy =>
+        {
+            Assert.Contains(ready.Problem!.Findings, finding => finding.Code == "record.duplicate-id" && finding.Location == copy.ExpectedPath);
+            Assert.Contains(close.Problem!.Findings, finding => finding.Code == "record.duplicate-id" && finding.Location == copy.ExpectedPath);
+        });
+    }
+
+    private static RecordEnvelope[] DuplicateOutcome(RunEstate fixture, RecordEnvelope request, string type, string? supersedes = null)
+    {
+        string by = fixture.Estate.OperatorId;
+        var signer = new StoreSigner(new FileKeyStore(fixture.Service.Session.Home), fixture.OperatorDevice);
+        JsonObject body = type == "observation" ? RequestData.Observation(fixture.Estate) : new JsonObject { ["outcome"] = "done" };
+        RecordEnvelope first = fixture.Estate.Add(type, by, body.ToJsonString(), request.Reference, supersedes: supersedes, signer: signer);
+        fixture.Estate.SetClock(first.AtTime.AddMonths(1));
+        RecordEnvelope copy = fixture.Estate.Add(type, by, body.ToJsonString(), request.Reference, id: first.Id, signer: signer);
+        return [first, copy];
+    }
+
     // A person's close in one act: the request must be ready, and the act must store its dismissal.
     private static string ActOn(RunEstate fixture, RecordEnvelope request, RecordEnvelope after)
     {
