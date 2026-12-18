@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -65,6 +66,70 @@ public sealed class StandingLifecycleRefusalTests
                 string row = Assert.Single(rows, line => line.StartsWith(goal, StringComparison.Ordinal));
                 Assert.Matches(@"ERROR body\.length records/goal-status/[^ ]+#body\.note: 'note' must be 1 to 4000 characters\.", row);
                 Assert.Matches(@"ERROR portability\.absolute-path records/goal-status/[^ ]+: Machine-specific absolute path\.", row);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStandingPauseThatFailsOnALaterGoalKeepsTheEarlierGoalsFindings(bool json)
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(3);
+        TemplateDefinition flow = FlowFixture.Install(estate, StandingFlows.Researcher());
+        string[] goals = [AddStanding(estate, flow, "RES-1", "the book"), AddStanding(estate, flow, "RES-2", "the album")];
+        using EstateService service = EstateService.Open(estate.Root);
+        // The first goal's pause is refused with typed findings; reading the second goal then fails.
+        IEstateApi api = DispatchProxy.Create<IEstateApi, SecondGoalReadFails>();
+        ((SecondGoalReadFails)api).Inner = service;
+        string note = "See " + string.Join('/', "", "Users", "example", "notes") + ".";
+        string[] command = ["--estate", estate.Root, "goal", "pause", "--standing", "--by", estate.OperatorId, "--note", note];
+
+        CliHarness.Outcome failed = CliHarness.RunWithApi(api, null, json ? [.. command, "--json"] : command);
+
+        Assert.Equal(CommandContext.Failed, failed.Code);
+        Assert.Contains("error: " + SecondGoalReadFails.Failure, failed.Err, StringComparison.Ordinal);
+        Assert.All(service.Goals(), goal => Assert.Equal("active", goal.Status));
+        if (json)
+        {
+            JsonElement result = failed.Json;
+            Assert.False(result.GetProperty("ok").GetBoolean());
+            Assert.Equal("failed", result.GetProperty("status").GetString());
+            Assert.Equal(SecondGoalReadFails.Failure, result.GetProperty("problem").GetProperty("message").GetString());
+            JsonElement receipt = Assert.Single(result.GetProperty("standing").EnumerateArray());
+            Assert.Contains(receipt.GetProperty("goal").GetString(), goals);
+            Assert.False(receipt.GetProperty("paused").GetBoolean());
+            Assert.Equal("Not written: the estate would be invalid with this record (1 error).", receipt.GetProperty("problem").GetString());
+            FindingDto finding = Assert.Single(receipt.GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options)!);
+            Assert.Equal(("error", "portability.absolute-path"), (finding.Severity, finding.Code));
+            Assert.StartsWith("records/goal-status/", finding.Location, StringComparison.Ordinal);
+        }
+        else
+        {
+            string row = Assert.Single(failed.Out.Split("not paused  ", StringSplitOptions.RemoveEmptyEntries));
+            Assert.Matches(@"ERROR portability\.absolute-path records/goal-status/[^ ]+: Machine-specific absolute path\.", row);
+        }
+    }
+
+    // From 0.9.7 (FIX-220): the runtime, except that its second goal read fails as a local read can.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1852", Justification = "DispatchProxy generates a subclass at runtime.")]
+    public class SecondGoalReadFails : DispatchProxy
+    {
+        internal const string Failure = "Synthetic goal read failure.";
+        private int reads;
+
+        internal IEstateApi Inner { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name is nameof(IEstateApi.Goal) or nameof(IEstateApi.GoalAsync) && ++reads == 2)
+                return targetMethod.Name == nameof(IEstateApi.Goal) ? throw new IOException(Failure) : Task.FromException<GoalResponse?>(new IOException(Failure));
+            try { return targetMethod.Invoke(Inner, args); }
+            catch (TargetInvocationException exception) when (exception.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(exception.InnerException);
+                throw;
             }
         }
     }

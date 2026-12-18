@@ -21,6 +21,12 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
 
     internal Problem? FollowedRunProblem { get; set; }
 
+    /// <summary>
+    /// From 0.9.7 (FIX-220): what a command had already gathered for its JSON result when a later step failed, such as the receipts of a
+    /// standing pause; a failure's JSON result carries these members alongside its own.
+    /// </summary>
+    internal JsonObject? PartialResult { get; set; }
+
     public int Invoke(Func<int> action) => Invoke(action, json: false, output: null);
 
     /// <summary>Runs the invocation's action as <see cref="Invoke(Func{int}, bool, TextWriter?, string?)"/> does, naming no command.</summary>
@@ -50,11 +56,11 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
             return action();
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null
-            || FollowedRunProblem is not null && CommandContext.IsLocalApiFailure(exception))
+            || (FollowedRunProblem is not null || PartialResult is not null) && CommandContext.IsLocalApiFailure(exception))
         {
             ClientFailure failure = FollowedRunProblem is not null && CommandContext.IsLocalApiFailure(exception)
                 ? new("read-failed", exception.Message, false, CommandContext.Failed)
-                : ClientFailure.FromException(exception)!;
+                : ClientFailure.FromException(exception) ?? new("failed", exception.Message, false, CommandContext.Failed);
             Problem? refusal = exception is IProblemRefusal { Problem.Findings.Count: > 0 } refused ? refused.Problem : null;
             Problem? settlement = Equals(FollowedRunProblem, refusal) ? null : FollowedRunProblem;
             StoppedWrite? write = failure.Code is "timed-out" or "cancelled" ? StoppedWriting(exception) : null;
@@ -63,9 +69,9 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
                 : failure.Message + (failure.Code == "timed-out" && Stopped(exception) is { } read ? " " + Describe(read) : string.Empty)
                     + (write is null ? string.Empty : " " + Describe(write, command));
             error.WriteLine("error: " + message);
-            if (json && output is not null && (failure.OutcomeUnknown || write is not null || refusal is not null || settlement is not null))
+            if (json && output is not null && (failure.OutcomeUnknown || write is not null || refusal is not null || settlement is not null || PartialResult is not null))
             {
-                output.WriteLine(Result(failure, message, write, refusal, settlement));
+                output.WriteLine(Result(failure, message, write, refusal, settlement, PartialResult));
                 output.Flush();
             }
             else if (!json)
@@ -138,7 +144,8 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
     }
 
     /// <summary>The JSON result for an unknown outcome or a failure with structured runtime findings.</summary>
-    internal static string Result(ClientFailure failure, string message, StoppedWrite? write, Problem? refusal = null, Problem? settlement = null)
+    internal static string Result(ClientFailure failure, string message, StoppedWrite? write, Problem? refusal = null, Problem? settlement = null,
+        JsonObject? partial = null)
     {
         bool before = write is { NothingWritten: true };
         var result = new JsonObject
@@ -153,6 +160,9 @@ internal sealed class ClientBoundary(TextWriter error, CancellationToken cancell
         if (write?.Stage is { } stage) result["stage"] = stage;
         if (write is not null) result["nextStep"] = NextStep(write);
         if (settlement is not null) result["settlementProblem"] = JsonSerializer.SerializeToNode(settlement, ProtocolJson.Options);
+        // What the command gathered before it failed is added beside the failure's own members, never in place of one.
+        foreach (KeyValuePair<string, JsonNode?> member in partial ?? [])
+            if (!result.ContainsKey(member.Key)) result[member.Key] = member.Value?.DeepClone();
         return result.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 

@@ -72,6 +72,12 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         if (boundary is not null) boundary.FollowedRunProblem = problem;
     }
 
+    /// <summary>From 0.9.7 (FIX-220): keeps what a command has gathered for its JSON result with any later failure's result.</summary>
+    internal void PreservePartialResult(System.Text.Json.Nodes.JsonObject? partial)
+    {
+        if (boundary is not null) boundary.PartialResult = partial;
+    }
+
     public bool IsAlive(DaemonEndpoint endpoint)
     {
         using var client = new VericairnClient(endpoint);
@@ -219,7 +225,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         catch (Exception exception) when (IsLocalApiFailure(exception))
         {
             // The follow's finally has now collected the stop problem. Keep both through the shared failure renderer.
-            if (boundary?.FollowedRunProblem is not null) throw;
+            if (boundary?.FollowedRunProblem is not null || boundary?.PartialResult is not null) throw;
             return Fail(exception.Message);
         }
     }

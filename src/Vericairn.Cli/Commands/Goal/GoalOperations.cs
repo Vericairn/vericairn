@@ -498,7 +498,9 @@ internal sealed class GoalOperations(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            var paused = new List<Json.JsonObject>();
+            var paused = new Json.JsonArray();
+            // From 0.9.7 (FIX-220): the receipts so far stay in the one JSON result if a later goal's read or pause fails.
+            if (json) context.PreservePartialResult(new Json.JsonObject { ["standing"] = paused });
             bool found = false;
             foreach (GoalRow row in api.Goals().Where(g => g.Status == "active"))
             {
@@ -527,6 +529,7 @@ internal sealed class GoalOperations(CommandContext context)
 
             if (json)
             {
+                context.PreservePartialResult(null);
                 context.Output.WriteLine(JsonSerializer.Serialize(new { standing = paused }, ProtocolJson.Options));
             }
             else if (!found)
