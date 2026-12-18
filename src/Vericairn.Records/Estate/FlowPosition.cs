@@ -1489,6 +1489,15 @@ public static partial class FlowPosition
 
         private string? PlacedWorkPrincipal(GoalPredicates.PlacedWorkBlocker work)
         {
+            NextEligible.Relation[] blockers = NextEligible.Relations(model, work.Order).Where(relation => relation.Holds).ToArray();
+            if (blockers.Length > 0)
+            {
+                // Name an actor only when every holding relation points to an answerable ask for the same operator.
+                string?[] addressees = blockers.Select(relation => relation.Holder is { Type: "ask" } blockingAsk
+                    ? PlacedWorkAnswerer(blockingAsk) : null).Distinct(StringComparer.Ordinal).ToArray();
+                return addressees.Length == 1 ? addressees[0] : null;
+            }
+
             IReadOnlyList<RecordEnvelope> holding = Routing.Holding(model, work.Order);
             RecordEnvelope? holder = holding.Count == 0 ? null : holding[^1];
             IEnumerable<string> subjects = model.Chain(work.Order);
@@ -1502,11 +1511,7 @@ public static partial class FlowPosition
                 .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
             if (ask is not null)
             {
-                string? addressee = EstateModel.BodyString(ask, "to");
-                // An unanswered ask belongs to its addressee. A different operator cannot answer it in their place.
-                return GoalRules.IsPerson(model, addressee) &&
-                    (answerablePlacedWorkAsks ??= OperatorAnswers.Answerable(model).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)).Contains(ask.Id)
-                    ? addressee : null;
+                return PlacedWorkAnswerer(ask);
             }
 
             // A placement move names no next actor in the work-order routing rules.
@@ -1515,7 +1520,7 @@ public static partial class FlowPosition
                 return null;
             }
 
-            if (work.State is "submitted" or "accepted (earlier revision)" ||
+            if (work.EarlierRevision is not null || work.State is "submitted" or "accepted (earlier revision)" ||
                 work.State == "retired" && work.Change == GoalPredicates.PlacedWorkChange.Accept)
             {
                 string? root = Routing.RootOperator(model);
@@ -1524,13 +1529,20 @@ public static partial class FlowPosition
 
             if (holder is not null)
             {
-                string? contributor = Who(holder);
-                return model.CurrentPrincipal(contributor) is not null && !DispatchAuthority.DispatcherAt(model, contributor, RecordParser.FormatTimestamp(at))
-                    ? contributor : null;
+                return Routing.EligibleHolder(model, holder, at);
             }
 
             string? decider = Routing.Decider(model, goal);
             return GoalRules.IsPerson(model, decider) && Routing.MayAssignOrdinaryWork(model, decider, work.Order, at) ? decider : null;
+        }
+
+        private string? PlacedWorkAnswerer(RecordEnvelope ask)
+        {
+            string? addressee = EstateModel.BodyString(ask, "to");
+            // An unanswered ask belongs to its addressee. A different operator cannot answer it in their place.
+            return GoalRules.IsPerson(model, addressee) &&
+                (answerablePlacedWorkAsks ??= OperatorAnswers.Answerable(model).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)).Contains(ask.Id)
+                ? addressee : null;
         }
 
         /// <summary>

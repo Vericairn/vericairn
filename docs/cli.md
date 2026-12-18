@@ -625,10 +625,11 @@ From 0.9.7 (FIX-222), `goal next` lists waiting placed work under each unmet ste
 the order's key, title, evaluated state, an action that can help meet the predicate, and the next actor when
 authorized at the time of the read. Current acceptances still count toward the predicate and always stay out of
 the waiting list. An acceptance of an earlier revision can appear as `accepted (earlier revision)`. A retired order
-can appear when it exceeds a maximum or can enter the state needed by a minimum. In `--json`, `waitingWork` appears
-once per step instance, even with several reviews. An unmet predicate can have an empty list, for example when the
-carrier needs another placement or when current acceptances exceed a maximum. The CLI omits rows once the step
-settles or switches off, or the run ends.
+can appear when it exceeds a maximum or can enter the state needed by a minimum. In `--json`, the first entry for
+a step instance carries any waiting rows. Every review route remains visible, and later entries for the same step
+instance have `"waitingWork": []`. An unmet predicate can have an empty list, for example when the carrier needs
+another placement or when current acceptances exceed a maximum. The CLI omits rows once the step settles or
+switches off, or the run ends.
 
 From 0.9.5 (GOAL-15), add `--check` to `goal propose` to inspect the draft's input exposure and
 reachable step routes, assignment briefs, exposure facts, reviewed hand-offs and verdicts. With

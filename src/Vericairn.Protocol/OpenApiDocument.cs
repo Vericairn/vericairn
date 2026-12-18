@@ -2006,7 +2006,10 @@ public static class OpenApiDocument
         var props = new JsonObject();
         foreach ((string name, string type) in properties)
         {
-            props[name] = new JsonObject { ["type"] = type };
+            var property = new JsonObject { ["type"] = type };
+            // OpenAPI 3.0 requires an item schema even when the item type is unconstrained.
+            if (type == "array") property["items"] = new JsonObject();
+            props[name] = property;
         }
 
         return new JsonObject { ["type"] = "object", ["properties"] = props };
@@ -2044,8 +2047,21 @@ public static class OpenApiDocument
         JsonObject response = Required(Object(("text", "string"), ("json", "object"), ("hasErrors", "boolean"),
             ("eventsCursor", "string"), ("requestedProgress", "array"), ("exposureRefusals", "array")), "text", "json", "hasErrors");
         response["properties"]!["json"] = canonical;
+        response["properties"]!["requestedProgress"]!["items"] = SchemaReference("RequestedProgress");
+        response["properties"]!["exposureRefusals"]!["items"] = ExposureRefusalSchema();
         response["properties"]!["liveWaitingWork"] = live;
         return response;
+    }
+
+    private static JsonObject ExposureRefusalSchema()
+    {
+        JsonObject refusal = Required(Object(("at", "string"), ("goal", "string"), ("assignment", "string"), ("step", "string"),
+            ("code", "string"), ("reason", "string"), ("facts", "array")), "at", "code", "reason", "facts");
+        foreach (string field in new[] { "goal", "assignment", "step" })
+            refusal["properties"]![field]!["nullable"] = true;
+        refusal["properties"]!["facts"]!["items"] = Required(Object(("severity", "string"), ("code", "string"),
+            ("location", "string"), ("message", "string")), "severity", "code", "location", "message");
+        return refusal;
     }
 
     private static JsonObject WaitingStepSchema(bool live)

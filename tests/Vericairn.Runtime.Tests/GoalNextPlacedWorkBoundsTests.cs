@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
@@ -173,6 +174,61 @@ public class GoalNextPlacedWorkBoundsTests
     }
 
     [Fact]
+    public void AMinimumOfEarlierAcceptancesNamesTheDistinctRevisionThatCanClearIt()
+    {
+        using var run = new ReleaseFlowFixture();
+        JsonObject moved = PolicyFixture.Body(run.Second);
+        moved["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "editorial" };
+        RecordEnvelope backlog = run.Add("work-order", moved, supersedes: run.Second.Id);
+        RecordEnvelope equivalent = run.Add("work-order", PolicyFixture.Body(run.Second), supersedes: backlog.Id);
+        RecordEnvelope goal = EditorialGoal(run, "accepted (earlier revision)", min: 1);
+        run.AssertValid();
+        Assert.Empty(ReadStep(run, goal).GetProperty("waitingWork").EnumerateArray());
+
+        JsonObject revised = PolicyFixture.Body(equivalent);
+        revised["intent"] = "Review the revised ending.";
+        revised["placement"] = moved["placement"]!.DeepClone();
+        RecordEnvelope changed = run.Add("work-order", revised, supersedes: equivalent.Id);
+        revised["placement"] = PolicyFixture.Body(equivalent)["placement"]!.DeepClone();
+        run.Add("work-order", revised, supersedes: changed.Id);
+        run.AssertValid();
+
+        using EstateService service = EstateService.OpenReadOnly(run.Estate.Root);
+        service.FlowClock = new WorkerClock(run.Estate.Clock);
+        NextResponse initial = service.GoalNext(goal.Id)!;
+        StatusResponse initialStatus = service.Status();
+        Assert.NotEqual("done", EditorialStep(initial.Json).GetProperty("status").GetString());
+        Assert.Equal("not-met", EditorialVerdict(initial.Json));
+
+        RecordEnvelope acceptance = run.Accept(equivalent);
+        run.AssertValid();
+        Assert.Equal(equivalent.Reference, acceptance.Subject);
+        Assert.Contains(run.Estate.Load().Findings, finding => finding.Code == "record.subject-stale" && finding.Severity == Severity.Warning
+            && finding.Location == acceptance.ExpectedPath);
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock);
+        NextResponse cleared = service.GoalNext(goal.Id)!;
+        Assert.Equal("done", EditorialStep(cleared.Json).GetProperty("status").GetString());
+        Assert.Equal("met", EditorialVerdict(cleared.Json));
+        Assert.Empty(EditorialStep(cleared.Json).GetProperty("waitingWork").EnumerateArray());
+        Assert.DoesNotContain("WORK-2  Order WORK-2", cleared.Text, StringComparison.Ordinal);
+        StatusResponse clearedStatus = service.Status();
+        Assert.False(Assert.Single(clearedStatus.Json.GetProperty("runs").EnumerateArray()).TryGetProperty("waitingSteps", out _));
+        Assert.Empty(clearedStatus.LiveWaitingWork!.Value.GetProperty("steps").EnumerateArray());
+
+        string action = $"Accept the earlier revision {equivalent.Id}";
+        JsonElement initialStep = EditorialStep(initial.Json);
+        AssertWaiting(initialStep, "planned", action);
+        Assert.Contains(action, initial.Text, StringComparison.Ordinal);
+        JsonElement expectedRows = initialStep.GetProperty("waitingWork");
+        JsonElement historicalStep = Assert.Single(Assert.Single(initialStatus.Json.GetProperty("runs").EnumerateArray())
+            .GetProperty("waitingSteps").EnumerateArray());
+        Assert.True(JsonElement.DeepEquals(expectedRows, historicalStep.GetProperty("waitingWork")));
+        JsonElement liveStep = Assert.Single(initialStatus.LiveWaitingWork!.Value.GetProperty("steps").EnumerateArray());
+        Assert.True(JsonElement.DeepEquals(expectedRows, liveStep.GetProperty("waitingWork")));
+    }
+
+    [Fact]
     public void AnUnmetMinimumCanHaveNoWaitingPlacement()
     {
         using var run = new ReleaseFlowFixture();
@@ -237,6 +293,9 @@ public class GoalNextPlacedWorkBoundsTests
 
     private static JsonElement EditorialStep(JsonElement next) =>
         Assert.Single(next.GetProperty("steps").EnumerateArray(), step => step.GetProperty("key").GetString() == "editorial-clearance");
+
+    private static string? EditorialVerdict(JsonElement next) =>
+        Assert.Single(EditorialStep(next.GetProperty("flow")).GetProperty("done").EnumerateArray()).GetProperty("verdict").GetString();
 
     private static void AssertWaiting(JsonElement step, string expectedState, string clearAction)
     {

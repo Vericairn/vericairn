@@ -244,10 +244,17 @@ public static partial class Routing
     /// <summary>Authority to make an ordinary assignment of this work order. Hand-overs and bounded dispatch have their own rules.</summary>
     internal static bool MayAssignOrdinaryWork(EstateModel model, string? principal, RecordEnvelope? order, DateTimeOffset at, RecordEnvelope? record = null)
     {
-        bool hasAuthority = record is null
-            ? model.HasRole(principal, Roles.Operator) || model.HasScope(principal, Scopes.LocalEngineering, at)
-            : model.HasRoleAt(principal, Roles.Operator, record) || model.HasScopeAt(principal, Scopes.LocalEngineering, record);
-        return hasAuthority || (record is null || record.Format >= 2) && order is not null && DecidesForStep(model, principal, order, record);
+        if (principal is null)
+        {
+            return false;
+        }
+
+        // Judge the proposed assignment at the observation time, after the records already present in that second.
+        // Its in-memory envelope has no witness or anchor in history.
+        record ??= new RecordEnvelope("assignment", "\uFFFF", RecordParser.FormatTimestamp(at), principal, order?.Reference,
+            null, default, string.Empty, string.Empty, [], model.Manifest?.RecordFormat ?? RecordFormats.Current);
+        return model.HasRoleAt(principal, Roles.Operator, record) || model.HasScopeAt(principal, Scopes.LocalEngineering, record)
+            || record.Format >= 2 && order is not null && DecidesForStep(model, principal, order, record);
     }
 
     /// <summary>
@@ -351,19 +358,14 @@ public static partial class Routing
 
         string name = EstateModel.BodyString(record, "name") ?? principal;
         string kind = EstateModel.BodyString(record, "kind") ?? "?";
-        string? action = ReservedAction(role);
         var reasons = new List<string>();
+        if (RecordedRoleRefusal(model, principal, kind, role, machine.Now) is string refusal)
+        {
+            reasons.Add(refusal);
+        }
+
         if (kind == "human")
         {
-            if (role == "decider" && !model.HasRole(principal, Roles.Operator))
-            {
-                reasons.Add("the decider role is an operator's, and it holds the operator role no longer");
-            }
-            else if (action is not null && !Holds(model, principal, action, machine.Now))
-            {
-                reasons.Add($"the step is a reserved action, {Describe(action)}, and it holds neither the operator role nor a grant of {action} in force");
-            }
-
             // From 0.9.4 (GOAL-11): a person declares an absence; routing passes over them while it lasts.
             string? away = AwayUntil(model, principal, machine.Now);
             if (away is not null)
@@ -376,12 +378,7 @@ public static partial class Routing
 
         if (kind != "agent")
         {
-            return new Candidate(principal, name, kind, false, null, [$"a {kind} principal carries no step"]);
-        }
-
-        if (action is not null && (action == "decision" || !model.HasScope(principal, action, machine.Now)))
-        {
-            reasons.Add(action == "decision" ? "the step is a decision, which only an operator makes, never an agent" : $"the step is a reserved action, {action}, and no grant of {action} in force covers it");
+            return new Candidate(principal, name, kind, false, null, reasons);
         }
 
         string? product = record.Body.TryGetProperty("agent", out JsonElement agent) && agent.ValueKind == JsonValueKind.Object && agent.TryGetProperty("product", out JsonElement p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
@@ -393,7 +390,7 @@ public static partial class Routing
             launching.Add($"no launcher for its harness, {product ?? "which its principal record does not name"}, is available on this machine ({(named.Count == 0 ? "none is" : string.Join(", ", named))})");
         }
 
-        List<RecordEnvelope> admitted = model.Current("device").Where(d => EstateModel.BodyString(d, "principal") == principal && SignatureChecks.IsAdmitted(model, d)).ToList();
+        List<RecordEnvelope> admitted = AdmittedDevicesOf(model, principal).ToList();
         if (admitted.Count == 0)
         {
             reasons.Add("it has no admitted device, so it could sign no attempt and no result");
@@ -423,6 +420,43 @@ public static partial class Routing
         reasons.AddRange(AgentRuns.Exhausted(model, ledger, assignment?.Id));
         return new Candidate(principal, name, kind, reasons.Count == 0, session is null ? launcher : null, reasons) { Session = session };
     }
+
+    /// <summary>The assignment's principal when the records establish that it can carry its role, regardless of this machine's launch and session routes.</summary>
+    internal static string? EligibleHolder(EstateModel model, RecordEnvelope assignment, DateTimeOffset at)
+    {
+        string? principal = EstateModel.BodyString(assignment, "contributor");
+        string? role = RoleOf(model, assignment);
+        if (principal is null || role is null || model.CurrentPrincipal(principal) is not RecordEnvelope record)
+        {
+            return null;
+        }
+
+        string kind = EstateModel.BodyString(record, "kind") ?? "?";
+        return RecordedRoleRefusal(model, principal, kind, role, at) is null
+            && !DispatchAuthority.DispatcherAt(model, principal, RecordParser.FormatTimestamp(at))
+            && (kind != "agent" || AdmittedDevicesOf(model, principal).Any())
+            ? principal : null;
+    }
+
+    private static string? RecordedRoleRefusal(EstateModel model, string principal, string kind, string role, DateTimeOffset at)
+    {
+        string? action = ReservedAction(role);
+        return kind switch
+        {
+            "human" when role == "decider" && !model.HasRole(principal, Roles.Operator) =>
+                "the decider role is an operator's, and it holds the operator role no longer",
+            "human" when action is not null && !Holds(model, principal, action, at) =>
+                $"the step is a reserved action, {Describe(action)}, and it holds neither the operator role nor a grant of {action} in force",
+            "agent" when action == "decision" => "the step is a decision, which only an operator makes, never an agent",
+            "agent" when action is not null && !model.HasScope(principal, action, at) =>
+                $"the step is a reserved action, {action}, and no grant of {action} in force covers it",
+            "human" or "agent" => null,
+            _ => $"a {kind} principal carries no step",
+        };
+    }
+
+    private static IEnumerable<RecordEnvelope> AdmittedDevicesOf(EstateModel model, string principal) =>
+        model.Current("device").Where(device => EstateModel.BodyString(device, "principal") == principal && SignatureChecks.IsAdmitted(model, device));
 
     /// <summary>
     /// From 0.9.4 (GOAL-11): when a person is away at a time, as their current own-scope communication setting declares, when they are

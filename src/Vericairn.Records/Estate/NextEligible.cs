@@ -66,10 +66,10 @@ public static partial class NextEligible
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(order);
-        return Relations(model, order, EstateStatus.WorkItems(model).ToDictionary(i => i.Id, i => i.Status, StringComparer.Ordinal));
+        return Relations(model, order, status: null);
     }
 
-    private static List<Relation> Relations(EstateModel model, RecordEnvelope order, IReadOnlyDictionary<string, string> status)
+    private static List<Relation> Relations(EstateModel model, RecordEnvelope order, IReadOnlyDictionary<string, string>? status)
     {
         var relations = new List<Relation>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -109,14 +109,16 @@ public static partial class NextEligible
         return relations;
     }
 
-    private static Relation WorkOrder(EstateModel model, string kind, string id, IReadOnlyDictionary<string, string> status, string[] free)
+    private static Relation WorkOrder(EstateModel model, string kind, string id, IReadOnlyDictionary<string, string>? status, string[] free)
     {
         if (Find(model, id, "work-order") is not RecordEnvelope holder)
         {
             return new Relation(kind, "work-order", id, null, null, "absent", true, [], []);
         }
 
-        string state = status.GetValueOrDefault(holder.Id) ?? "planned";
+        string state = status is null && model.IsCurrent(holder)
+            ? EstateStatus.StatusOf(model, holder)
+            : status?.GetValueOrDefault(holder.Id) ?? "planned";
         RecordEnvelope? basis = EstateStatus.StatusRecord(model, holder);
         return new Relation(kind, "work-order", id, holder, EstateModel.BodyString(holder, "key"), state, Array.IndexOf(free, state) < 0, basis is null ? [] : [basis], []);
     }

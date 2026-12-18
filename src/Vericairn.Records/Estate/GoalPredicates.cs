@@ -121,10 +121,12 @@ public static class GoalPredicates
         MovePlacement,
     }
 
-    internal sealed record PlacedWorkBlocker(RecordEnvelope Order, string State, PlacedWorkChange Change, string? TargetState = null)
+    internal sealed record PlacedWorkBlocker(RecordEnvelope Order, string State, PlacedWorkChange Change, string? TargetState = null,
+        RecordReference? EarlierRevision = null)
     {
         internal string Action => Change switch
         {
+            PlacedWorkChange.Accept when EarlierRevision is not null => $"Accept the earlier revision {EarlierRevision.Id}",
             PlacedWorkChange.Accept => "Accept the current revision",
             PlacedWorkChange.MovePlacement => "Move the placement out of this carrier",
             PlacedWorkChange.ChangeState when TargetState is not null => $"Change the work state to {TargetState}",
@@ -243,21 +245,23 @@ public static class GoalPredicates
             }
             else if (state is not null && states is not null && known < min)
             {
-                // Use the same candidates and derived states as the verdict. A status change or acceptance of the current
-                // revision can add a match. An earlier acceptance cannot be entered by either of those acts.
+                // Use the same candidates and derived states as the verdict. An earlier-acceptance minimum needs an exact
+                // acceptance of a revision outside the current revision's placement equivalence.
                 foreach (RecordEnvelope order in candidates)
                 {
                     string derived = states.WorkOrderState(order);
-                    PlacedWorkChange? change = (state, derived) switch
+                    PlacedWorkBlocker? blocker = (state, derived) switch
                     {
                         _ when derived == "accepted" || derived == state => null,
-                        ("accepted", _) => PlacedWorkChange.Accept,
-                        (not "accepted (earlier revision)", not "accepted (earlier revision)") => PlacedWorkChange.ChangeState,
+                        ("accepted", _) => new(order, derived, PlacedWorkChange.Accept, state),
+                        ("accepted (earlier revision)", _) => WorkOrderRevisions.EarlierAcceptanceSubject(model, order) is { } earlier
+                            ? new(order, derived, PlacedWorkChange.Accept, state, earlier) : null,
+                        (_, not "accepted (earlier revision)") => new(order, derived, PlacedWorkChange.ChangeState, state),
                         _ => null,
                     };
-                    if (change is PlacedWorkChange needed)
+                    if (blocker is not null)
                     {
-                        waiting.Add(new PlacedWorkBlocker(order, derived, needed, state));
+                        waiting.Add(blocker);
                     }
                 }
             }
