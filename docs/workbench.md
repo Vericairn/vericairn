@@ -102,18 +102,23 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   The center keeps at least 120 layout units across, including a 24-unit ‹ button, a 24-unit › button and room to show the
   selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
   this space, Workbench fits their widths proportionally and restores their requested widths when the window widens
-  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. Workbench
-  reserves 60 units of center height, so documents beside Home get at least 40 units for the full 38-unit strip and its pointer
-  controls. Opening the estate picker with Cmd+O (Ctrl+O) keeps the existing tabs above a separate scrollable picker, with
-  at least 72 units reserved for the picker while the estate is open. The path field takes focus. Workbench fits Activity into
+  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. While an
+  estate is open, Workbench reserves 60 units of center height, so documents beside Home get at least 40 units for the full
+  38-unit strip and its pointer controls. Opening the estate picker with Cmd+O (Ctrl+O) keeps the existing tabs above a separate
+  scrollable picker, with at least 72 units reserved for the picker while the estate is open. The path field takes focus. When
+  an open is canceled with Escape or stops on a failure such as a timeout, the estate stays open as far as it was read, with
+  both reserves and the picker below its tabs. The path field then holds the estate's root, and the status line names what
+  stopped the open and says to choose Open or press Enter there to open it again. Workbench fits Activity into
   the remaining height on restore, resize and when the picker opens or closes. The bottom splitter stops at the combined
   reserve. Fitting leaves the preferred Activity height available when there is room again.
   Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, requested widths of 332/320, 350/350 and 340/330
   at the minimum, both side splitters dragged inward, and a saved 350/350 layout reopened at the minimum. With default side
   panes, they also cover saved Activity heights of 260 and 400 on shrink to 720 by 480 and on reopening at that size, and an
   upward drag of the Activity splitter at the minimum. At that size a real pointer click closes the Progress tab beside Home
-  while the picker is open. Two combined saved-pane checks reveal and close 32 tabs by pointer with the picker open. The tests
-  verify that preferred sizes return in the larger window.
+  while the picker is open. Two combined saved-pane checks reveal and close 32 tabs by pointer with the picker open. At both
+  sizes, after a first open canceled with Escape and after one that timed out, a real pointer click closes a Progress tab
+  opened beside the picker, and opening the estate again closes the picker. The tests verify that preferred sizes return in
+  the larger window.
   With focus on a tab, Left Arrow and Right Arrow select neighboring tabs and bring them into view.
   Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
   The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records

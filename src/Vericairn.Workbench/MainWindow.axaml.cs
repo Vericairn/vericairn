@@ -34,6 +34,8 @@ public partial class MainWindow : Window
     private double appliedLeftWidth;
     private double appliedRightWidth;
     private double appliedBottomHeight;
+    private bool? appliedHasEstate;
+    private bool? appliedShowPicker;
     private bool rememberingPaneSizes;
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
@@ -465,6 +467,15 @@ public partial class MainWindow : Window
     {
         bool hasEstate = shell.HasEstate;
         bool showPicker = shell.ShowEstatePicker;
+        // Every command announces the estate when it ends. Lay out and fit Activity only when the estate or the picker changed, so a
+        // background refresh never resets a splitter the person is dragging.
+        if (appliedHasEstate == hasEstate && appliedShowPicker == showPicker)
+        {
+            return;
+        }
+
+        appliedHasEstate = hasEstate;
+        appliedShowPicker = showPicker;
         double pickerReserve = hasEstate && showPicker ? MinimumPickerHeight : 0;
         EstateColumn.RowDefinitions[0].MinHeight = hasEstate ? MinimumCenterHeight : 0;
         EstateColumn.RowDefinitions[0].Height = new GridLength(hasEstate ? 1 : 0, GridUnitType.Star);
@@ -485,8 +496,9 @@ public partial class MainWindow : Window
         {
             ApplyCenter();
         }
-        else if (e.PropertyName == nameof(ShellViewModel.ShowEstatePicker))
+        else if (e.PropertyName is nameof(ShellViewModel.ShowEstatePicker) or nameof(ShellViewModel.HasEstate))
         {
+            // From 0.9.7 (FIX-205) an estate that opens, or stays open after an open stopped, gets the picker layout with it.
             ApplyEstatePickerLayout();
         }
     }

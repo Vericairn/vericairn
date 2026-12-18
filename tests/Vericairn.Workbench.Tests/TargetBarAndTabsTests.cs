@@ -635,6 +635,177 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
         Assert.Equal(saved, preferences.LoadLayout());
     }
 
+    /// <summary>
+    /// From 0.9.7 (FIX-205), a first open that is canceled with Escape, or that stops on a failure the command catches, leaves one state
+    /// at every size: the estate it reached stays open with the picker open below it, both rows keep their reserves, and the status says
+    /// what stopped the open and how to open it again. Revision 4 drew the center zero units tall there, so a tab opened then could not be
+    /// closed by pointer, where main kept 180 units at 1200 by 800. Nothing the open started is left pending: its read has finished, its
+    /// connection and the files that connection holds are released when the next open replaces it, and the runtime was asked only to start.
+    /// </summary>
+    [Theory]
+    [InlineData(1200, 800, true)]
+    [InlineData(720, 480, true)]
+    [InlineData(1200, 800, false)]
+    [InlineData(720, 480, false)]
+    public async Task AStoppedFirstOpenKeepsTheCenterAndAClickableTabCloseTarget(int width, int height, bool canceled)
+    {
+        string root = Seed.Temp("wb-stopped-open");
+        Seed.Init(root);
+        var runtime = new FakeRuntimeManager();
+        var connections = new List<IEstateConnection>();
+        var shell = new ShellViewModel(r =>
+        {
+            IEstateConnection made = connections.Count == 0 ? new StoppingConnection(r, canceled) : new ServiceConnection(r);
+            connections.Add(made);
+            return made;
+        }, runtime, new Preferences(Seed.Temp("wb-stopped-open-prefs")));
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = width, Height = height };
+            window.Show();
+            try
+            {
+                SettleLayout(window);
+                Task opening = shell.OpenEstateAsync(root, cancel);
+                var stopping = Assert.IsType<StoppingConnection>(Assert.Single(connections));
+                await stopping.Entered.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+                if (canceled)
+                {
+                    Assert.True(shell.IsBusy);
+                    window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                }
+
+                await opening.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                bool centerShown = window.Center.IsEffectivelyVisible, pickerShown = window.FirstRun.IsEffectivelyVisible;
+                Size center = window.Center.Bounds.Size, picker = window.FirstRun.Bounds.Size, column = window.EstateColumn.Bounds.Size;
+                string status = shell.Status;
+                string stopped = $"center {center}, picker {picker}, column {column}, " +
+                    $"Activity {window.BottomPanel.Bounds.Height}, status '{status}'";
+                output.WriteLine($"Stopped open at {width} x {height}: {stopped}");
+                Assert.False(shell.IsBusy);
+                Assert.True(stopping.Stalled?.IsCompleted, "The stopped read is still pending.");
+                Assert.Equal(canceled ? "cancelled" : "timed-out", shell.RequestState);
+
+                // A tab opened now shares the reserved center with Home, and a real click on its close target's midpoint closes it.
+                window.KeyPress(Key.P, RawInputModifiers.Meta | RawInputModifiers.Shift, PhysicalKey.P, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                var progress = Assert.IsType<ProgressDocument>(shell.SelectedDocument);
+                (int stoppedHits, string layout) = CloseByMidpointClick(window, shell, progress);
+                output.WriteLine($"Tab after the stopped open: {layout}");
+                // The status naming the stop can take more than one line; the rows share what is left and keep their reserves either way.
+                Assert.True(centerShown && center.Height >= 60 && pickerShown && picker.Height >= 72, stopped);
+                Assert.Equal(column.Height, center.Height + picker.Height, 1.0);
+                Assert.True(window.FirstRun.IsEffectivelyVisible && window.Center.Bounds.Height >= 60 && window.FirstRun.Bounds.Height >= 72, layout);
+                Assert.Equal(window.EstateColumn.Bounds.Height, window.Center.Bounds.Height + window.FirstRun.Bounds.Height, 1.0);
+                Assert.True(shell.HasEstate && shell.ShowEstatePicker, stopped);
+                Assert.Equal($"Opening {root} stopped: {(canceled ? "The request was cancelled." : "The request timed out.")} " +
+                    "The estate picker stays open with its path in Estate root: choose Open or press Enter there to open it again.", status);
+                Assert.Equal(root, shell.EstatePath);
+                Assert.Equal(["start"], runtime.Calls);
+
+                // Cmd+O focuses the path the status names; Enter opens the estate again, which closes the picker and restores Activity.
+                window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+                SettleLayout(window);
+                Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+                Assert.Equal(root, window.EstatePathBox.Text);
+                window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                Assert.Equal(2, connections.Count);
+                Assert.True(stopping.Disposed && stopping.Inner.Service is null, "The stopped open's connection still holds the estate.");
+                Assert.Equal(["start"], runtime.Calls);
+                Assert.True(shell.HasEstate && !shell.ShowEstatePicker && !window.FirstRun.IsEffectivelyVisible);
+                Assert.Equal("idle", shell.RequestState);
+                Assert.StartsWith("Example Estate: ", shell.Status, StringComparison.Ordinal);
+                Assert.Equal(window.EstateColumn.Bounds.Height, window.Center.Bounds.Height, 1.0);
+                Assert.Equal(ShellLayout.Default.BottomHeight, window.BottomPanel.Bounds.Height);
+
+                // The same tab, now unobstructed, has the same pointer target as it had beside the picker.
+                window.KeyPress(Key.P, RawInputModifiers.Meta | RawInputModifiers.Shift, PhysicalKey.P, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                (int reopenedHits, string reopened) = CloseByMidpointClick(window, shell, Assert.IsType<ProgressDocument>(shell.SelectedDocument));
+                output.WriteLine($"Tab after the reopen: {reopened}");
+                Assert.Equal(reopenedHits, stoppedHits);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+        Assert.Null(Assert.IsType<ServiceConnection>(connections[^1]).Service);
+    }
+
+    private static (int Hits, string Layout) CloseByMidpointClick(MainWindow window, ShellViewModel shell, Document document)
+    {
+        Button close = CloseControl(window, document);
+        Rect target = BoundsInWindow(window, close);
+        Rect strip = VisibleTabStrip(window).Intersect(BoundsInWindow(window, window.DocumentTabs));
+        Rect header = BoundsInWindow(window, TabHeader(window, document));
+        int hits = CountPointerHits(window, close, target);
+        bool midpointHit = HitsControl(window, close, target.Center);
+        string layout = $"center {window.Center.Bounds.Size}, picker {(window.FirstRun.IsEffectivelyVisible ? window.FirstRun.Bounds.Size : default)}, " +
+            $"Home {window.HomePanel.Bounds.Height}, documents {window.DocumentTabs.Bounds.Size}, strip {strip}, close {target}, " +
+            $"Activity {window.BottomPanel.Bounds.Height}, pointer hits {hits}/{target.Width * target.Height}, midpoint {midpointHit}";
+        window.MouseDown(target.Center, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(target.Center, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+        Assert.True(strip.Contains(header) && strip.Contains(target) && hits > 0 && midpointHit && !shell.Documents.Contains(document), layout);
+        return (hits, layout);
+    }
+
+    /// <summary>
+    /// A connection to an estate whose daemon does not answer when it is opened, so the open starts the runtime. The open's next read then
+    /// stops: it waits until the open is canceled, or it fails as a read that timed out. The embedded service stands in for the socket a
+    /// daemon connection holds, and it is released only when the connection is disposed.
+    /// </summary>
+    private sealed class StoppingConnection(string root, bool waitForCancel) : IEstateConnection
+    {
+        private int reads;
+
+        public ServiceConnection Inner { get; } = new(root);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task? Stalled { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public string Root { get; } = root;
+
+        public Vericairn.Protocol.IEstateApi? Api => null;
+
+        public string Mode => "unavailable";
+
+        public string Where => "no daemon answers for this estate";
+
+        public void Refresh()
+        {
+        }
+
+        public Task RefreshAsync(CancellationToken cancellationToken = default)
+        {
+            if (++reads == 1)
+            {
+                return Task.CompletedTask;
+            }
+
+            Stalled = waitForCancel ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken)
+                : Task.FromException(new TimeoutException("The daemon did not answer the read in time."));
+            Entered.TrySetResult();
+            return Stalled;
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+            Inner.Dispose();
+        }
+    }
+
     private void AssertWholeCloseTargetAndClick(MainWindow window, ShellViewModel shell, Document document, int unobstructedHits)
     {
         Button close = CloseControl(window, document);
