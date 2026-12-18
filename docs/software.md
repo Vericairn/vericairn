@@ -599,7 +599,7 @@ Declare the release repository and its check in the format-3 product record's
 `release.verification`. An operator or a principal with the `administer` scope records
 the declaration. Set `repository` to the original ID of the repository resource. Set `ci.workflow` to the
 GitHub Actions workflow's numeric ID as a string and `ci.method` to `github-actions`.
-`gh workflow view ci.yml --repo owner/name --json id --jq .id` shows that ID for `ci.yml`.
+`gh api repos/owner/name/actions/workflows/ci.yml --jq .id` shows that ID for `ci.yml`.
 For a product without declared CI, set `local.command` to the program and its arguments
 as an array. If both are present, the flow requires the declared CI.
 
