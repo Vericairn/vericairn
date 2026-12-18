@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -76,6 +77,12 @@ public class FlowRevisionSurfaceTests(HeadlessFixture fixture)
              "flow":{"pin":{"id":"example/flow","version":"2.0.0","hash":"sha256:0123"},"available":false,"unavailable":"the flow is not installed here"}}
             """);
         Assert.Equal("Flow example/flow, version 2.0.0, hash sha256:0123; not run here: the flow is not installed here", GoalPresentation.From(elsewhere.RootElement, next.RootElement).Flow);
+
+        using var noReason = System.Text.Json.JsonDocument.Parse("""
+            {"status":"active","goal":{"id":"G2","body":{"title":"Run the flow"}},
+             "flow":{"pin":{"id":"example/flow","version":"2.0.0","hash":"sha256:0123"},"available":false}}
+            """);
+        Assert.Equal("Flow example/flow, version 2.0.0, hash sha256:0123; not run here: unavailable", GoalPresentation.From(noReason.RootElement, next.RootElement).Flow);
     }
 
     [Fact]
@@ -85,22 +92,72 @@ public class FlowRevisionSurfaceTests(HeadlessFixture fixture)
             {"status":"active","goal":{"id":"G3","body":{"title":"Decide and ship"}},
              "flow":{"pin":{"id":"example/flow","version":"1.0.0","hash":"sha256:0123"},"available":true,"complete":false,"steps":[
                {"key":"gate","kind":"decision","state":"done","reasons":["decided: path ship (publish), by Operator, a person at 2026-12-11T10:00:00Z"],
-                "result":{"type":"result","id":"R1","hash":"sha256:aaaa"},
-                "decision":{"state":"decided","decider":"person","record":{"type":"result","id":"R1","hash":"sha256:aaaa"},"review":{"type":"review","id":"V1","hash":"sha256:bbbb"}}},
-               {"key":"publish","kind":"operation","state":"done","reasons":["done"],"result":{"type":"result","id":"R2","hash":"sha256:cccc"}},
-               {"key":"watch","kind":"effect","state":"done","reasons":["its done predicates hold"]},
+                "result":{"type":"result","id":"R0"},"review":{"type":"review","id":"V0"},
+                "decision":{"state":"decided","decider":"person","record":{"type":"result","id":"R1","hash":"sha256:aaaa"},"review":{"type":"review","id":"V1"}}},
+               {"key":"fallback","kind":"decision","state":"done","result":{"type":"result","id":"R2"},
+                "decision":{"review":{"type":"review","id":"V2","hash":"sha256:bbbb"}}},
+               {"key":"review","kind":"review","state":"done","result":{"type":"result","id":"R3"},"review":{"type":"review","id":"V3"}},
+               {"key":"publish","kind":"operation","state":"done","reasons":["its done predicates hold"],
+                "result":{"type":"result","id":"R4","hash":"sha256:cccc"},"review":{"type":"review","id":"V4"}},
+               {"key":"watch","kind":"effect","state":"done","reasons":["","its done predicates hold","a later reason"]},
                {"key":"tidy","kind":"effect","state":"done","reasons":["done"]},
-               {"key":"later","kind":"work","state":"blocked","reasons":["it waits on publish"],"result":{"type":"result","id":"R3","hash":"sha256:dddd"}}]}}
+               {"key":"reserve","kind":"effect","state":"done","reasons":["","done","a later reason"]},
+               {"key":"empty","kind":"effect","state":"done","reasons":[""]},
+               {"key":"later","kind":"work","state":"blocked","reasons":["it waits on publish"],"result":{"type":"result","id":"R5","hash":"sha256:dddd"}}]}}
             """);
         using var next = System.Text.Json.JsonDocument.Parse("""
             {"format":"vericairn.next/1","next":null,"steps":[
-              {"key":"gate","title":"Decide","status":"done"},{"key":"publish","title":"Publish","status":"done"},{"key":"watch","title":"Watch","status":"done"},
-              {"key":"tidy","title":"Tidy","status":"done"},{"key":"later","title":"Later","status":"blocked"}]}
+              {"key":"gate","title":"Decide","status":"done"},{"key":"fallback","title":"Fallback","status":"done"},
+              {"key":"review","title":"Review","status":"done"},{"key":"publish","title":"Publish","status":"done"},
+              {"key":"watch","title":"Watch","status":"done"},{"key":"tidy","title":"Tidy","status":"done"},
+              {"key":"reserve","title":"Reserve","status":"done"},{"key":"empty","title":"Empty","status":"done"},
+              {"key":"later","title":"Later","status":"blocked"}]}
             """);
         GoalPresentation view = GoalPresentation.From(goal.RootElement, next.RootElement);
         Assert.Equal(
-            ["Settled by decision result R1 at sha256:aaaa and review V1 at sha256:bbbb.", "Settled by result R2 at sha256:cccc.", "Settled: its done predicates hold.", null, null],
+            ["Settled by decision result R1 at sha256:aaaa and review V0.",
+             "Settled by decision result R2 and review V2 at sha256:bbbb.",
+             "Settled by review V3.",
+             "Settled by result R4 at sha256:cccc and review V4.",
+             "Settled: its done predicates hold.", null, null, null, null],
             view.Steps.Select(s => s.Settled));
+    }
+
+    [Theory]
+    [InlineData("docs/workbench.md")]
+    [InlineData("docs/changes/0.9.7/FIX-205.md")]
+    public void GoalsGuidesExplainWhenDoneStepsShowSettlement(string relativePath)
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+
+        Assert.NotNull(root);
+        string path = Path.Combine(root, relativePath);
+        if (!File.Exists(path) && relativePath.EndsWith("/FIX-205.md", StringComparison.Ordinal))
+        {
+            // The documentation set moves the fragment into the operator guide.
+            string frozenGuide = Path.Combine(root, "docs", "releases", "0.9.7", "operator-guide.md");
+            path = File.Exists(frozenGuide) ? frozenGuide : Path.Combine(root, "docs", "operator-guide.md");
+        }
+
+        string document = File.ReadAllText(path).ReplaceLineEndings("\n").Replace("\n> ", "\n", StringComparison.Ordinal);
+        string paragraph = Assert.Single(document.Split("\n\n"), p => p.Contains("the flow revision the run pins", StringComparison.Ordinal));
+        string guidance = Regex.Replace(paragraph, @"\s+", " ");
+        string[] rules =
+        [
+            "Only done steps can show a settlement line.",
+            "A decision step uses its decision record when the position includes one, with its result as the fallback.",
+            "A review step omits the result. Other steps use their result.",
+            "The step's review takes precedence over the decision's review.",
+            "The line gives each record's ID and includes its hash when the position supplies one.",
+            "Without a record reference, the line shows the first nonempty reason.",
+            "The line is omitted when no reason is supplied or the first nonempty reason is `done`.",
+        ];
+        string[] missing = rules.Where(rule => !guidance.Contains(rule, StringComparison.Ordinal)).ToArray();
+        Assert.True(missing.Length == 0, $"{relativePath} omits settlement rules:\n{string.Join("\n", missing)}");
     }
 
     [Fact]

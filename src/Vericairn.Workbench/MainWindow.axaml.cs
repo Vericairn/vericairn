@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private const double SideSplitterWidth = 4;
     // Beside Home, two thirds of 60 units leaves 40 for the 38-unit strip and its document.
     private const double MinimumCenterHeight = 60;
+    private const double MinimumPickerHeight = 72;
     private const double BottomSplitterHeight = 4;
 
     private readonly ShellViewModel shell;
@@ -63,7 +64,6 @@ public partial class MainWindow : Window
         shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
         TargetBar.SizeChanged += OnTargetBarSized;
         Body.ColumnDefinitions[2].MinWidth = MinimumCenterWidth;
-        Body.RowDefinitions[0].MinHeight = MinimumCenterHeight;
         SizeChanged += (_, change) =>
         {
             if (change.WidthChanged)
@@ -85,7 +85,8 @@ public partial class MainWindow : Window
         LeftSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
         RightSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
         BottomSplitter.AddHandler(KeyDownEvent, OnBottomSplitterKeyDown, handledEventsToo: true);
-        ApplyLayout();
+        ApplySideWidths();
+        ApplyEstatePickerLayout();
         ApplyCenter();
         // Home's lists sit in a scroll viewer from 0.9.7 (FIX-205); its content joins the visual tree when its template is applied, so apply it
         // now, and Home's lists can take the keyboard as soon as an estate opens, before the first layout pass reaches them.
@@ -418,7 +419,7 @@ public partial class MainWindow : Window
     {
         ShellLayout layout = shell.Layout;
         double splitter = layout.BottomVisible ? BottomSplitterHeight : 0;
-        double available = Math.Max(0, Body.Bounds.Height - MinimumCenterHeight - splitter);
+        double available = Math.Max(0, Body.Bounds.Height - Body.RowDefinitions[0].MinHeight - splitter);
         appliedBottomHeight = layout.BottomVisible ? Math.Clamp(layout.BottomHeight, 0, available) : 0;
         Body.RowDefinitions[1].Height = new GridLength(splitter);
         Body.RowDefinitions[2].Height = new GridLength(appliedBottomHeight);
@@ -460,6 +461,20 @@ public partial class MainWindow : Window
         Center.RowDefinitions[1].Height = !documents && home ? new GridLength(0) : new GridLength(home ? 2 : 1, GridUnitType.Star);
     }
 
+    private void ApplyEstatePickerLayout()
+    {
+        bool hasEstate = shell.HasEstate;
+        bool showPicker = shell.ShowEstatePicker;
+        double pickerReserve = hasEstate && showPicker ? MinimumPickerHeight : 0;
+        EstateColumn.RowDefinitions[0].MinHeight = hasEstate ? MinimumCenterHeight : 0;
+        EstateColumn.RowDefinitions[0].Height = new GridLength(hasEstate ? 1 : 0, GridUnitType.Star);
+        EstateColumn.RowDefinitions[1].MinHeight = pickerReserve;
+        EstateColumn.RowDefinitions[1].Height = new GridLength(showPicker ? 1 : 0, GridUnitType.Star);
+        // Constrain Activity and its splitter with the same minimum that protects the picker and retained tabs.
+        Body.RowDefinitions[0].MinHeight = MinimumCenterHeight + pickerReserve;
+        ApplyActivityHeight();
+    }
+
     private void OnShellChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ShellViewModel.Layout) && !rememberingPaneSizes)
@@ -469,6 +484,10 @@ public partial class MainWindow : Window
         else if (e.PropertyName is nameof(ShellViewModel.HomeSelected))
         {
             ApplyCenter();
+        }
+        else if (e.PropertyName == nameof(ShellViewModel.ShowEstatePicker))
+        {
+            ApplyEstatePickerLayout();
         }
     }
 
@@ -910,7 +929,10 @@ public partial class MainWindow : Window
     private void FocusOpenEstate()
     {
         shell.ShowOpenEstate();
+        // The path box joins the visual tree when the picker's scroll template is laid out.
+        UpdateLayout();
         FocusRegion(EstatePathBox);
+        EstatePathBox.BringIntoView();
     }
 
     private void OnRefresh(object? sender, RoutedEventArgs e) => _ = shell.RefreshAsync();

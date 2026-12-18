@@ -532,6 +532,109 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
             Assert.Empty(shell.Documents);
         });
 
+    [Fact]
+    public Task OpeningTheEstatePickerKeepsTheProgressTabCloseTargetClickable() =>
+        WithTabsBesideHomeAsync(720, 480, async (window, shell, _) =>
+        {
+            await shell.OpenProgressAsync(TestContext.Current.CancellationToken);
+            var progress = Assert.IsType<ProgressDocument>(shell.SelectedDocument);
+            SettleLayout(window);
+            Button close = CloseControl(window, progress);
+            Rect before = BoundsInWindow(window, close);
+            int unobstructedHits = CountPointerHits(window, close, before);
+            Assert.True(unobstructedHits > 0);
+            output.WriteLine($"Picker closed: center {window.Center.Bounds.Size}, documents {window.DocumentTabs.Bounds.Size}, close {before}");
+
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+
+            Assert.True(shell.ShowEstatePicker && window.FirstRun.IsEffectivelyVisible);
+            Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+            Assert.True(shell.HomeSelected);
+            output.WriteLine($"Picker open: picker {window.FirstRun.Bounds.Size}");
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+            Assert.True(shell.ShowEstatePicker && window.FirstRun.IsEffectivelyVisible);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Rect visiblePath = BoundsInWindow(window, window.EstatePathBox).Intersect(BoundsInWindow(window, window.FirstRun));
+            Assert.True(visiblePath.Width >= 24 && visiblePath.Height >= 24, $"The focused path field exposes only {visiblePath} in the picker.");
+            Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+
+            await shell.OpenEstateAsync(Assert.Single(shell.Recent), cancellationToken: TestContext.Current.CancellationToken);
+            SettleLayout(window);
+            Assert.False(shell.ShowEstatePicker || window.FirstRun.IsEffectivelyVisible);
+            Assert.Equal(ShellLayout.Default.BottomHeight, window.BottomPanel.Bounds.Height);
+        });
+
+    [Theory]
+    [InlineData(13)]
+    [InlineData(26)]
+    public Task LongRuntimeStatusKeepsTheProgressTabCloseTargetClickable(int lines) =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Document progress = documents[0];
+            shell.Open(progress);
+            SettleLayout(window);
+            Button close = CloseControl(window, progress);
+            int unobstructedHits = CountPointerHits(window, close, BoundsInWindow(window, close));
+            Assert.True(unobstructedHits > 0);
+
+            shell.Status = string.Join('\n', Enumerable.Repeat("runtime: status detail", lines));
+            SettleLayout(window);
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+
+            shell.Open(progress);
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+        });
+
+    [Theory]
+    [InlineData(350, 350, 260)]
+    [InlineData(340, 330, 400)]
+    public async Task TheEstatePickerPreservesSavedPanesAndPointerOverflow(int left, int right, int activity)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-picker-saved-panes"));
+        ShellLayout saved = ShellLayout.Default with { LeftWidth = left, RightWidth = right, BottomHeight = activity };
+        preferences.SaveLayout(saved);
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Document[] many = [.. documents, .. Enumerable.Range(1, 20)
+                .Select(index => new TextDocument($"Additional record {index} from the annual service review", "A readable record", "record"))];
+            foreach (Document document in many)
+            {
+                shell.Open(document);
+            }
+            Document middle = many[many.Length / 2];
+            shell.SelectedDocument = middle;
+            SettleLayout(window);
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            AssertSelectedTabInView(window, shell, middle);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            AssertPaneWidths(window, left, right);
+            Assert.Equal(activity, window.BottomPanel.Bounds.Height);
+            AssertSelectedTabInView(window, shell, middle);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            AssertSelectedTabInView(window, shell, middle);
+            AssertTabsCloseByPointer(window, shell, many);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            Assert.Equal(saved, shell.Layout);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+    }
+
     private void AssertWholeCloseTargetAndClick(MainWindow window, ShellViewModel shell, Document document, int unobstructedHits)
     {
         Button close = CloseControl(window, document);
@@ -722,7 +825,14 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
         Assert.True(window.Navigation.IsKeyboardFocusWithin);
     }
 
-    private async Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check, Preferences? preferences = null)
+    private Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check, Preferences? preferences = null) =>
+        WithTabsBesideHomeAsync(width, height, (window, shell, documents) =>
+        {
+            check(window, shell, documents);
+            return Task.CompletedTask;
+        }, preferences);
+
+    private async Task WithTabsBesideHomeAsync(int width, int height, Func<MainWindow, ShellViewModel, Document[], Task> check, Preferences? preferences = null)
     {
         string root = Seed.Temp("wb-tabs-scroll");
         Seed.Init(root);
@@ -747,7 +857,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
                         ? new TextDocument($"Readable record {index} from the quarterly service review", "A readable record", "record")
                         : new ComparisonDocument($"Comparison {index} of revisions from the quarterly service review", "Earlier", "Old text", "Later", "New text")),
                 ];
-                check(window, shell, documents);
+                await check(window, shell, documents);
             }
             finally
             {

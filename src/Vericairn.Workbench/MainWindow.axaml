@@ -123,41 +123,11 @@
       </Border>
       <GridSplitter Name="LeftSplitter" Grid.Column="1" Grid.Row="0" Grid.RowSpan="3" Width="4" IsVisible="{Binding LeftVisible}" />
 
-      <Grid Grid.Column="2" Grid.Row="0" RowDefinitions="Auto,*">
-        <StackPanel Name="FirstRun" Grid.Row="0" Margin="16" Spacing="8" IsVisible="{Binding ShowEstatePicker}" AutomationProperties.Name="Open an estate">
-          <!-- The identity: the cairn mark drawn as geometry (brand/cairn-mark.svg at half scale) and the wordmark in the title face. -->
-          <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
-            <Canvas Width="32" Height="32" AutomationProperties.Name="Vericairn mark">
-              <Border Canvas.Left="4.5" Canvas.Top="23" Width="23" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="8.5" Canvas.Top="16.5" Width="17" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="6.5" Canvas.Top="10" Width="15" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="12" Canvas.Top="4" Width="9" Height="4.5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-            </Canvas>
-            <TextBlock Text="Vericairn" FontFamily="{DynamicResource BrandTitleFont}" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center" />
-          </StackPanel>
-          <TextBlock Text="Open an estate" FontSize="20" FontWeight="SemiBold" FontFamily="{DynamicResource BrandHeadingFont}" />
-          <TextBlock TextWrapping="Wrap" Text="Open an estate by its root directory or choose a connection already paired on this machine." />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Name="EstatePathBox" Width="520" MinHeight="32" PlaceholderText="Path of the estate root (the directory with estate/manifest.json)" Text="{Binding EstatePath}" AutomationProperties.Name="Estate root" />
-            <Button Name="OpenButton" Content="Open" MinHeight="32" MinWidth="80" Click="OnOpenEstate" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <ComboBox x:Name="PairedEstatesBox" ItemsSource="{Binding PairedEstates}" PlaceholderText="Paired connection" MinWidth="300" AutomationProperties.Name="Paired connections">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="local:PairedEstateTarget">
-                  <TextBlock Text="{Binding Name}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-            <Button Content="Connect" Click="OnOpenPairedEstate" AutomationProperties.Name="Open paired connection" />
-          </StackPanel>
-          <TextBlock Text="Recent" FontWeight="SemiBold" Margin="0,8,0,0" />
-          <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
-        </StackPanel>
+      <Grid Name="EstateColumn" Grid.Column="2" Grid.Row="0" RowDefinitions="0,*">
 
         <!-- From 0.9.7 (FIX-205) Home's summary scrolls, and while a tab is open beside it, it takes the top third and the documents the
              rest (MainWindow.ApplyCenter), so a document opened from Home is never drawn below the window's edge. -->
-        <Grid Grid.Row="1" Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
+        <Grid Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
           <Border Grid.Row="0" Name="HomePanel" IsVisible="{Binding HomeSelected}" Padding="8" AutomationProperties.Name="Home">
             <ScrollViewer Name="HomeScroll">
               <StackPanel Spacing="4">
@@ -959,6 +929,40 @@
             </TabControl.DataTemplates>
           </TabControl>
         </Grid>
+        <!-- A retained document keeps its strip above the picker. The picker scrolls within its own row. -->
+        <ScrollViewer Grid.Row="1" Name="FirstRun" IsVisible="{Binding ShowEstatePicker}"
+                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Open an estate">
+          <StackPanel Margin="16" Spacing="8">
+            <!-- The identity: the cairn mark drawn as geometry (brand/cairn-mark.svg at half scale) and the wordmark in the title face. -->
+            <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
+              <Canvas Width="32" Height="32" AutomationProperties.Name="Vericairn mark">
+                <Border Canvas.Left="4.5" Canvas.Top="23" Width="23" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="8.5" Canvas.Top="16.5" Width="17" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="6.5" Canvas.Top="10" Width="15" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="12" Canvas.Top="4" Width="9" Height="4.5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+              </Canvas>
+              <TextBlock Text="Vericairn" FontFamily="{DynamicResource BrandTitleFont}" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Text="Open an estate" FontSize="20" FontWeight="SemiBold" FontFamily="{DynamicResource BrandHeadingFont}" />
+            <TextBlock TextWrapping="Wrap" Text="Open an estate by its root directory or choose a connection already paired on this machine." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBox Name="EstatePathBox" Width="520" MinHeight="32" PlaceholderText="Path of the estate root (the directory with estate/manifest.json)" Text="{Binding EstatePath}" AutomationProperties.Name="Estate root" />
+              <Button Name="OpenButton" Content="Open" MinHeight="32" MinWidth="80" Click="OnOpenEstate" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <ComboBox x:Name="PairedEstatesBox" ItemsSource="{Binding PairedEstates}" PlaceholderText="Paired connection" MinWidth="300" AutomationProperties.Name="Paired connections">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:PairedEstateTarget">
+                    <TextBlock Text="{Binding Name}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Content="Connect" Click="OnOpenPairedEstate" AutomationProperties.Name="Open paired connection" />
+            </StackPanel>
+            <TextBlock Text="Recent" FontWeight="SemiBold" Margin="0,8,0,0" />
+            <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
+          </StackPanel>
+        </ScrollViewer>
       </Grid>
 
       <GridSplitter Name="RightSplitter" Grid.Column="3" Grid.Row="0" Grid.RowSpan="3" Width="4" IsVisible="{Binding RightVisible}" />
