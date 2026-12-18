@@ -262,7 +262,10 @@ public sealed class DaemonHost : IAsyncDisposable
         return Path.Combine(SocketDirectory(), name[..16] + ".sock");
     }
 
-    /// <summary>The user's private runtime directory for socket files.</summary>
+    /// <summary>
+    /// The user's private runtime directory for socket files. A directory this user owns with a wider mode is restricted to 0700 through
+    /// the descriptor that verified its owner; a linked directory, or one owned by another user, is refused.
+    /// </summary>
     public static string SocketDirectory()
     {
         string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
@@ -278,7 +281,7 @@ public sealed class DaemonHost : IAsyncDisposable
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(candidate);
             else
             {
-                using var directory = RegularFileHandle.OpenPrivateDirectory(candidate, create: true);
+                using var directory = RegularFileHandle.OpenPrivateDirectory(candidate, create: true, tighten: true);
             }
 
             return candidate;

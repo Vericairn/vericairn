@@ -11,7 +11,11 @@ internal static partial class RegularFileHandle
     internal const UnixFileMode PrivateDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    internal static OpenedDirectory OpenPrivateDirectory(string path, bool create = false)
+    /// <summary>
+    /// Opens a directory without following links and requires it to be private to this user. With <paramref name="tighten"/>, a
+    /// directory this user owns with a wider mode is restricted to 0700 through the descriptor that verified its owner.
+    /// </summary>
+    internal static OpenedDirectory OpenPrivateDirectory(string path, bool create = false, bool tighten = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         bool windows = OperatingSystem.IsWindows();
@@ -23,7 +27,7 @@ internal static partial class RegularFileHandle
         OpenedDirectory directory = OpenUnredirectedRoot(full, windowsRelativeEntries: windows);
         try
         {
-            directory.RequirePrivateUnixDirectory();
+            directory.RequirePrivateUnixDirectory(tighten);
             return directory;
         }
         catch
@@ -53,22 +57,36 @@ internal static partial class RegularFileHandle
 
     internal sealed partial class OpenedDirectory
     {
-        internal void RequirePrivateUnixDirectory()
+        /// <summary>
+        /// Requires a directory reached without links, owned by this user, with mode 0700 and, on macOS, no extended access control
+        /// list. With <paramref name="tighten"/>, a directory this user owns with another mode is restricted to 0700 through the
+        /// descriptor that verified its owner; no path is resolved again for that change.
+        /// </summary>
+        internal void RequirePrivateUnixDirectory(bool tighten = false)
         {
             if (OperatingSystem.IsWindows()) return;
 
-            byte[] stat = new byte[256];
-            int result = OperatingSystem.IsMacOS() ? StatMacPrivateDirectory(stat) : fstat(DirectoryHandle, stat);
-            if (result != 0) throw NativeFailure("the daemon launch directory could not be verified.");
-
+            byte[] stat = ReadPrivateDirectoryStatus();
             int ownerOffset = OperatingSystem.IsMacOS() ? 16
                 : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 24 : 28;
             Entry entry = Stat(stat);
-            if (entry.Type != DirectoryMode || (entry.Mode & 0xfff) != (int)PrivateDirectoryMode
-                || BitConverter.ToUInt32(stat, ownerOffset) != geteuid())
-            {
+            if (entry.Type != DirectoryMode || BitConverter.ToUInt32(stat, ownerOffset) != geteuid())
                 throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
-            }
+            if ((entry.Mode & 0xfff) == (int)PrivateDirectoryMode) return;
+            if (!tighten) throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
+
+            if (fchmod(DirectoryHandle, (int)PrivateDirectoryMode) != 0)
+                throw NativeFailure("the daemon launch directory could not be restricted to mode 0700.");
+            if ((Stat(ReadPrivateDirectoryStatus()).Mode & 0xfff) != (int)PrivateDirectoryMode)
+                throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
+        }
+
+        private byte[] ReadPrivateDirectoryStatus()
+        {
+            byte[] stat = new byte[256];
+            int result = OperatingSystem.IsMacOS() ? StatMacPrivateDirectory(stat) : fstat(DirectoryHandle, stat);
+            if (result != 0) throw NativeFailure("the daemon launch directory could not be verified.");
+            return stat;
         }
 
         private int StatMacPrivateDirectory(byte[] stat)

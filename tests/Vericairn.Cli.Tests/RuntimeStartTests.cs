@@ -326,7 +326,7 @@ public class RuntimeStartTests
         }
     }
 
-    private static void IsolateRuntimeChild(ProcessStartInfo info)
+    internal static void IsolateRuntimeChild(ProcessStartInfo info)
     {
             info.Environment.Clear();
             foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "DOTNET_ROOT", "VERICAIRN_HOME" })

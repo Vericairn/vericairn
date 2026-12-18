@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Processes;
 
@@ -241,6 +242,58 @@ public sealed class DaemonLaunchReceiptTests
         if (fault == "link to regular receipt") Assert.Equal(contents, File.ReadAllText(target));
         if (fault == "directory") Assert.Equal("keep this file", File.ReadAllText(Path.Combine(path, "keep")));
         AssertPreserved(log, receipt.InstanceId);
+    }
+
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ASocketDirectoryThisUserOwnsWithAWiderModeIsRestrictedThroughItsDescriptor()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows daemons serve named pipes.");
+        using var scratch = new Scratch();
+        const UnixFileMode wide = RegularFileHandle.PrivateDirectoryMode | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+        string directory = Directory.CreateDirectory(Path.Combine(scratch.Root, "wide"), wide).FullName;
+        File.SetUnixFileMode(directory, wide);
+        File.WriteAllText(Path.Combine(directory, "keep"), "keep this file");
+
+        // Launch evidence still requires a private directory as it is; only the socket directory is restricted.
+        Assert.ThrowsAny<IOException>(() => RegularFileHandle.OpenPrivateDirectory(directory).Dispose());
+        Assert.Equal(wide, File.GetUnixFileMode(directory));
+
+        RegularFileHandle.OpenPrivateDirectory(directory, tighten: true).Dispose();
+
+        Assert.Equal(RegularFileHandle.PrivateDirectoryMode, File.GetUnixFileMode(directory));
+        Assert.Equal("keep this file", File.ReadAllText(Path.Combine(directory, "keep")));
+    }
+
+    [Theory]
+    [InlineData("linked directory")]
+    [InlineData("linked parent")]
+    [UnsupportedOSPlatform("windows")]
+    public void ALinkedSocketDirectoryIsRefusedAndItsTargetLeftUnchanged(string fault)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows daemons serve named pipes.");
+        using var scratch = new Scratch();
+        const UnixFileMode wide = RegularFileHandle.PrivateDirectoryMode | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+        string target = Directory.CreateDirectory(Path.Combine(scratch.Root, "target", "sockets"), wide).FullName;
+        File.SetUnixFileMode(target, wide);
+        string link = Path.Combine(scratch.Root, "link");
+        string requested;
+        if (fault == "linked directory")
+        {
+            Directory.CreateSymbolicLink(link, target);
+            requested = link;
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(link, Path.GetDirectoryName(target)!);
+            requested = Path.Combine(link, "sockets");
+        }
+
+        Assert.ThrowsAny<IOException>(() => RegularFileHandle.OpenPrivateDirectory(requested, create: true, tighten: true).Dispose());
+
+        Assert.Equal(wide, File.GetUnixFileMode(target));
     }
 
     [Fact]
