@@ -20,7 +20,7 @@ public sealed class OperatorActCommandTests
     {
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
         Command act = Assert.IsType<OperatorActCommand>(root.Subcommands.Single(c => c.Name == "operator").Subcommands.Single(c => c.Name == "act"));
-        Assert.Equal(["--ready", "--all", "--select", "--skip", "--dismiss", "--by", "--stake", "--from", "--review-request", "--device"], act.Options.Select(o => o.Name));
+        Assert.Equal(["--ready", "--all", "--select", "--skip", "--dismiss", "--by", "--stake", "--from", "--review-request", "--device", "--out", "--replay-items", "--encoded-args"], act.Options.Select(o => o.Name));
         Assert.Empty(root.Parse(["operator", "act", "--ready"]).Errors);
         Assert.Empty(root.Parse(["operator", "act", "--ready", "--all", "--skip", "a", "--dismiss", "b=gone", "--by", "operator"]).Errors);
     }
