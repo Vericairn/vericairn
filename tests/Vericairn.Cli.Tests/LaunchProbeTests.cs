@@ -72,11 +72,17 @@ public class LaunchProbeTests
         }
     }
 
+    // A test-owned process that keeps the program it started with while it waits on its input. On macOS, git on the PATH can be a
+    // shim that runs the real tool by exec after it starts, which gives the process a new identity, so a launch captured before that
+    // exec rightly stops matching it. Windows has no exec, and a Windows launch holds a handle to its process.
     private static Process StartIdleChild()
     {
-        var start = new ProcessStartInfo("git") { UseShellExecute = false, RedirectStandardInput = true };
-        start.ArgumentList.Add("hash-object");
-        start.ArgumentList.Add("--stdin");
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "git" : "/bin/cat") { UseShellExecute = false, RedirectStandardInput = true };
+        if (OperatingSystem.IsWindows())
+        {
+            start.ArgumentList.Add("hash-object");
+            start.ArgumentList.Add("--stdin");
+        }
         start.Environment.Clear();
         foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "HOME", "USERPROFILE" })
         {
