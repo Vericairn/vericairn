@@ -8,6 +8,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
@@ -50,9 +51,8 @@ public sealed partial class EstateService
         }
     }
 
-    private static bool OperatorReviewStop(RecordEnvelope record) =>
-        OutwardExposure.IsStop(record) && record.Body.TryGetProperty("target", out JsonElement target)
-        && ChangeText(target, "operatorRecord") is not null;
+    private static bool OperatorReviewStop(RecordEnvelope record) => ChangeOperationRulesForRuntime(record)
+        && OutwardExposure.IsStop(record) && ChangeText(RunExposure.Child(record.Body, "target"), "operatorRecord") is not null;
 
     private static bool WaitingForOperatorReview(RecordEnvelope current) =>
         current.Body.TryGetProperty("target", out JsonElement target) && ChangeText(target, "operatorRecord") is not null

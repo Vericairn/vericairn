@@ -13,10 +13,10 @@ namespace Vericairn.Cli;
 /// dismissing a request with a reason. From 0.9.7 (FIX-202) a work-order key names the one item about that work order, the listing shows
 /// apart each item that is not offered with what holds it, and every refusal prints the exact command that would work.
 /// </summary>
-internal sealed class OperatorActCommand : Command
+internal sealed partial class OperatorActCommand : Command
 {
     public OperatorActCommand(CommandContext context)
-        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Not exposed through MCP.")
+        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Use --review-request and --device to read a complete held rendering over the signed local connection. Not exposed through MCP.")
     {
         var ready = new Option<bool>("--ready") { Description = "List, or act on, every operator item whose command is ready. Required." };
         var all = new Option<bool>("--all") { Description = "Sign every listed item except those skipped or dismissed; refuses if the list changes." };
@@ -29,10 +29,26 @@ internal sealed class OperatorActCommand : Command
         var from = new Option<string?>("--from") { Description = "The saved operator act --ready --json listing you read, or '-' for standard input; the act signs only its exact pins. Required to act unless you confirm in a terminal." };
         var output = OperatorShellCommand.OutputOption();
         var replayItems = new Option<string?>(OperatorCommandLines.ReplayItemsOption) { Hidden = true };
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, output, replayItems }) Options.Add(option);
+        var reviewRequest = new Option<string?>("--review-request") { Description = "Read the complete canonical rendering of this current held request on the runtime's desktop." };
+        var device = new Option<string?>("--device") { Description = "The addressed operator's admitted local device for --review-request." };
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, reviewRequest, device, output, replayItems }) Options.Add(option);
         var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss);
         SetAction(parse =>
         {
+            if (parse.GetValue(reviewRequest) is { } heldRequest)
+            {
+                if (parse.GetValue(device) is not { Length: > 0 } signer)
+                    return context.Fail("A complete held rendering requires --device <id>.");
+                if (parse.GetValue(ready) || parse.GetValue(all) || parse.GetResult(select) is { Implicit: false }
+                    || parse.GetResult(skip) is { Implicit: false } || parse.GetResult(dismiss) is { Implicit: false }
+                    || parse.GetResult(stake) is { Implicit: false } || parse.GetValue(from) is not null)
+                    return context.Fail("Read a held rendering with --review-request and --device before choosing or signing any item.");
+                return ReadHeldRendering(context, parse.GetValue(context.EstateOption)!, parse.GetValue(by), heldRequest, signer,
+                    parse.GetValue(context.JsonOption));
+            }
+            if (parse.GetValue(device) is not null)
+                return context.Fail("Use --device with --review-request to read a held rendering.");
+
             bool encoded = parse.GetValue(encoding);
             string? Decode(string? value) => OperatorShellCommand.Decode(value, encoded);
             bool every = parse.GetValue(all);
@@ -124,7 +140,7 @@ internal sealed class OperatorActCommand : Command
 
             int Execute(OperatorActListResponse? input) => context.WithApi(estate, api =>
             {
-                return Run(input ?? api.OperatorActItems(actor));
+                return Run(input ?? api.OperatorActItems(actor, heldCommands: true));
 
                 int Run(OperatorActListResponse listing)
                 {
@@ -152,7 +168,8 @@ internal sealed class OperatorActCommand : Command
                         return context.Fail("Supply an intact operator act --ready --json listing of --by's items."
                             + Guidance(api, unreadable: true));
 
-                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
+                    // Resolve saved names only after reading the current listing, including its held-command guidance.
+                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor, heldCommands: true);
                     if (!live.Ok) return Refused(live.Problem!, true, Guidance(api, live: live));
                     IReadOnlyList<OperatorHeldItem> held = live.Held ?? [];
                     OperatorSelection original = Select(listing.Items, saved is null ? held : []);
@@ -239,11 +256,11 @@ internal sealed class OperatorActCommand : Command
             string Guidance(IEstateApi api, OperatorActListResponse? source = null, OperatorActListResponse? live = null,
                 bool allowReplay = false, string? request = null, string? output = null, bool unreadable = false, bool addReady = false)
             {
-                live ??= api.OperatorActItems(actor);
+                live ??= api.OperatorActItems(actor, heldCommands: true);
                 OperatorActLine line = asked;
                 if (!live.Ok && actor is not null)
                 {
-                    live = api.OperatorActItems();
+                    live = api.OperatorActItems(principal: null, heldCommands: true);
                     request ??= OperatorCommandLines.EligibleSigner(live.Ok ? live.By : null);
                     allowReplay = false;
                     line = line with { By = live.By };

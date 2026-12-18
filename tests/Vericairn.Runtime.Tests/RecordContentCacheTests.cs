@@ -316,7 +316,7 @@ public sealed class RecordContentCacheTests
         fixture.Scanner.BeforeScan = () => scans++;
         fixture.Scanner.Result = new("scanner", "1.2.3", ChangesFlowTests.Basis + ".." + ChangesFlowTests.Head, "findings", 1);
 
-        ChangeResponse outcome = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse outcome = fixture.Service.ExerciseCheckedPush(fixture.Push);
 
         Assert.False(outcome.Ok);
         Assert.Contains("did not pass", outcome.Message, StringComparison.Ordinal);

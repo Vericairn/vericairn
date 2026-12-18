@@ -9,6 +9,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Tests;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
 
@@ -245,6 +246,7 @@ public partial class GoalJourneyTests
             CliHarness.Ok("--estate", root, "--json", "devices", "admit", builderDevice, "--by", op, "--note", "The builder's.");
             string clone = Path.Combine(scratch, "widget");
             Directory.CreateDirectory(clone);
+            RepositoryProgramProbe.MakePrivateCheckout(clone);
             Git(clone, "init", "-q", "-b", "main");
             File.WriteAllText(Path.Combine(clone, "README.md"), "widget\n");
             Git(clone, "add", "README.md");

@@ -11,6 +11,9 @@ public sealed record ChangesPushRequest(string Product, string Branch, string He
 
     /// <summary>An absolute path on the runtime machine to a worktree of the registered clone.</summary>
     public string? Worktree { get; init; }
+
+    /// <summary>A held operation ID whose interrupted preparation or request the current operator will recover.</summary>
+    public string? Recover { get; init; }
 }
 
 /// <summary>Open a pull request from an exact head already pushed through a recorded, scanned operation.</summary>

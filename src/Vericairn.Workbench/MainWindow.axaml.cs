@@ -534,6 +534,12 @@ public partial class MainWindow : Window
 
     private async void OnRefreshOperatorAct(object? sender, RoutedEventArgs e) => await shell.RefreshOperatorActAsync(DocumentOf<OperatorActDocument>(sender)).ConfigureAwait(true);
 
+    private void OnOpenHeldEffect(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is OperatorEffectStopRow row)
+            _ = OpenAndFocusAsync(shell.OpenHeldEffectAsync(row));
+    }
+
     private async void OnSignOperatorAct(object? sender, RoutedEventArgs e) => await shell.SignOperatorActAsync(DocumentOf<OperatorActDocument>(sender)).ConfigureAwait(true);
 
     private void OnOpenHandoff(object? sender, RoutedEventArgs e)

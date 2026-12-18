@@ -102,7 +102,8 @@ public sealed partial class GitleaksScanner : ISecretScanner
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
     /// <summary>Each scanner invocation is bounded to five minutes, and its output to an object of the estate's object limit.</summary>
-    public GitleaksScanner() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(5), OutputLimit)) { }
+    public GitleaksScanner() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(5), OutputLimit,
+        cancellationToken: PushGuardCancellation.Token)) { }
 
     internal GitleaksScanner(Func<ProcessStartInfo, ProcessResult> run) => this.run = run;
 

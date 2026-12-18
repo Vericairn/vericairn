@@ -13,7 +13,34 @@ public sealed record RunExposureRow(string Run, string Status, string? Goal, str
 public sealed record ReadingRunsRow(string? Machine, IReadOnlyList<string> Runs);
 
 /// <summary>An outward effect awaiting a person, with the exact operation and request it relies on.</summary>
-public sealed record ExposureStopRow(AttentionReference Operation, AttentionReference Request, string Action, string Code, string Reason, JsonElement Exposure);
+public sealed record ExposureStopRow(AttentionReference Operation, AttentionReference? Request, string Action, string Code, string Reason, JsonElement Exposure)
+{
+    /// <summary>The current shared disposition of an effect review, when available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? State { get; init; }
+
+    /// <summary>The applicable next step for the addressed operator.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextStep { get; init; }
+
+    /// <summary>Whether the next step is a command or guidance.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextStepKind { get; init; }
+
+    /// <summary>The bounded result of verifying the exact effect material.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Availability { get; init; }
+
+    /// <summary>The addressed operator's exact recovery command, when the runtime's recovery writer would accept it.</summary>
+    /// <remarks>Only command-enabled consumers show it. Surfaces whose held commands are deferred show the reason and guidance.</remarks>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryCommand { get; init; }
+
+    /// <summary>The command that reads the complete exact rendering on the runtime's desktop, when available.</summary>
+    /// <remarks>Only command-enabled consumers show it.</remarks>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CompleteReviewCommand { get; init; }
+}
 
 /// <summary>A refusal observed by this worker installation; the refused run has no signed intent.</summary>
 public sealed record ExposureRefusalRow(string At, string? Goal, string? Assignment, string? Step, string Code, string Reason,
@@ -57,7 +84,11 @@ public static class RunExposurePresentation
 
     /// <summary>Identifies a recorded outward effect and the request that is waiting on a person.</summary>
     public static string Stop(ExposureStopRow row) =>
-        $"  [{row.Code}] {row.Action}, operation {row.Operation.Id} at {row.Operation.Hash}, request {row.Request.Id} at {row.Request.Hash}: {row.Reason}";
+        $"  [{row.Code}] {row.Action}, operation {row.Operation.Id} at {row.Operation.Hash}"
+        + (row.Request is { } request ? $", request {request.Id} at {request.Hash}" : row.State == "request-pending" ? ", request pending" : "")
+        + ": " + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "")
+        + (row.RecoveryCommand is { Length: > 0 } recover ? "\n    Recover: " + recover : "")
+        + (row.CompleteReviewCommand is { Length: > 0 } review ? "\n    Read the complete rendering on the runtime's desktop: " + review : "");
 
     /// <summary>Identifies a refused launch and explains the local observation in words.</summary>
     public static string Refusal(ExposureRefusalRow row) =>

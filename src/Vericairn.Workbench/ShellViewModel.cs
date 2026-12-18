@@ -182,6 +182,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             if (actingOverride == value) return;
             actingOverride = value;
             ClearRemoteHandoffViews();
+            RefreshHeldPreviewAccess();
         }
     }
 
@@ -203,6 +204,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 }
 
                 ClearRemoteHandoffViews();
+                RefreshHeldPreviewAccess();
                 _ = RefreshActingAsync();
             }
         }
@@ -458,6 +460,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 : $"{connection.Root}: {StateLanguage.Label("runtime", "unavailable")}; the last view is kept as cached.";
             RequestState = "unavailable";
             Freshness = "cached";
+            RefreshHeldPreviewAccess();
             InvalidateCompanions();
             foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             {
@@ -542,6 +545,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                     ? held.FirstOrDefault(d => d.Principal == ActingOverride)
                     : held.FirstOrDefault(d => d.Id == previous) ?? held.FirstOrDefault();
                 Raise(nameof(SelectedActing));
+                RefreshHeldPreviewAccess();
             }
             finally
             {
@@ -568,6 +572,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Status = "The runtime did not answer: " + exception.Message;
             RequestState = "unavailable";
             Freshness = "cached";
+            RefreshHeldPreviewAccess();
             InvalidateCompanions();
             foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             {
@@ -825,7 +830,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         HandoffDocument? page = Documents.OfType<HandoffDocument>().FirstOrDefault();
         if (page is null)
         {
-            page = new HandoffDocument(() => connection?.Api, () => communication, () => ActingPrincipalId, DesktopHandoffDevice);
+            page = new HandoffDocument(() => connection?.Api, () => communication, () => ActingPrincipalId, SignedDesktopClient);
             await page.PrepareAsync(cancellationToken).ConfigureAwait(true);
         }
 
@@ -842,7 +847,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         return page;
     }
 
-    private VericairnClient? DesktopHandoffDevice(IEstateApi estate, string principal) =>
+    private VericairnClient? SignedDesktopClient(IEstateApi estate, string principal) =>
         ReferenceEquals(connection?.Api, estate) && estate is VericairnClient runtimeClient && SelectedActing is { } device && device.Principal == principal &&
         DeviceRequestSigner.Find(device.Id) is { } signer ? new VericairnClient(runtimeClient.Endpoint, signer) : null;
 

@@ -110,7 +110,7 @@ public sealed class CheckedPushScanTests : IDisposable
         f.Service.Providers = new() { PushAdapter = Adapter(), SecretScanner = Scanner() };
         f.Service.Providers.Register(f.Provider);
         scans.Clear();
-        ChangeResponse response = f.Service.ChangesPush(new(f.Product, "work/change", head, f.Estate.OperatorId));
+        ChangeResponse response = f.Service.ExerciseCheckedPush(new(f.Product, "work/change", head, f.Estate.OperatorId));
         (bool emptySource, string[] variables) = Assert.Single(scans);
         Assert.True(emptySource, "gitleaks' source was not an empty folder outside the clone.");
         Assert.Empty(variables);

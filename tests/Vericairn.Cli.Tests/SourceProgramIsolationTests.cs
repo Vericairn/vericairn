@@ -40,7 +40,13 @@ public class SourceProgramIsolationTests
             string resource = adopt.Json.GetProperty("resource").GetProperty("id").GetString()!;
             CliHarness.Ok("--estate", root, "--json", "sources", "observe", probe.Repository, "--resource", resource, "--by", op);
             Assert.False(probe.Ran, $"sources observe ran the program the repository's {kind} configuration names.");
-            CliHarness.Ok("--estate", root, "--json", "sources", "clone", probe.Repository, "--resource", resource);
+            CliHarness.Outcome clone = CliHarness.Run("--estate", root, "--json", "sources", "clone", probe.Repository, "--resource", resource);
+            if (kind == RepositoryProgramProbe.Hooks)
+            {
+                Assert.Equal(2, clone.Code);
+                Assert.Contains("core.hooksPath", clone.Err, StringComparison.Ordinal);
+            }
+            else Assert.True(clone.Code == 0, clone.Err);
             Assert.False(probe.Ran, $"sources clone ran the program the repository's {kind} configuration names.");
             if (kind is RepositoryProgramProbe.Fsmonitor or RepositoryProgramProbe.Filter or RepositoryProgramProbe.Signature)
                 Assert.True(probe.Control(), $"Plain git did not run the configured {kind} fixture program.");

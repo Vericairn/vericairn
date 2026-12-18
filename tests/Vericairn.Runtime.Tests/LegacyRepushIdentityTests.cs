@@ -18,7 +18,7 @@ public sealed class LegacyRepushIdentityTests
         RecordEnvelope observed = RecordLegacyRepush(fixture, observed: true);
         int count = fixture.Service.Session.Load().OfType("operation").Count();
 
-        ChangeResponse repeated = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse repeated = fixture.Service.ExerciseCheckedPush(fixture.Push);
 
         Assert.False(repeated.Ok, repeated.Message);
         Assert.Equal("observed-success", repeated.Status);
@@ -36,7 +36,7 @@ public sealed class LegacyRepushIdentityTests
         RecordEnvelope failed = RecordLegacyRepush(fixture, observed: false);
         int count = fixture.Service.Session.Load().OfType("operation").Count();
 
-        ChangeResponse refused = fixture.Service.ChangesPush(fixture.Push);
+        ChangeResponse refused = fixture.Service.ExerciseCheckedPush(fixture.Push);
 
         Assert.False(refused.Ok, refused.Message);
         Assert.Equal("known-failure", refused.Status);
@@ -47,7 +47,7 @@ public sealed class LegacyRepushIdentityTests
         Assert.Equal(0, fixture.Adapter.Pushes);
 
         const string reconciliation = "The scanner is available again. The earlier attempt did not push.";
-        ChangeResponse retried = fixture.Service.ChangesPush(fixture.Push with { Reconciliation = reconciliation });
+        ChangeResponse retried = fixture.Service.ExerciseCheckedPush(fixture.Push with { Reconciliation = reconciliation });
 
         Assert.True(retried.Ok, retried.Message);
         Assert.Equal("observed-success", retried.Status);
