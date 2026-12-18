@@ -422,7 +422,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         InvalidateCompanions();
         connection = connect(root);
         // From 0.9.7 (FIX-205) the picker stays open over the estate until the open completes, so an open canceled with Escape or stopped by
-        // a failure leaves one state: the estate open as far as it was read, with the picker below its tabs and the layout of both.
+        // a failure leaves one state: this connection held as the estate's, with the picker below its tabs and the layout of both.
         choosingEstate = true;
         Raise(nameof(CanManageRuntime));
         await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);

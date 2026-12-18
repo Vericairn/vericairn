@@ -106,9 +106,9 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   estate is open, Workbench reserves 60 units of center height, so documents beside Home get at least 40 units for the full
   38-unit strip and its pointer controls. Opening the estate picker with Cmd+O (Ctrl+O) keeps the existing tabs above a separate
   scrollable picker, with at least 72 units reserved for the picker while the estate is open. The path field takes focus. When
-  an open is canceled with Escape or stops on a failure such as a timeout, the estate stays open as far as it was read, with
-  both reserves and the picker below its tabs. The path field then holds the estate's root, and the status line names what
-  stopped the open and says to choose Open or press Enter there to open it again. Workbench fits Activity into
+  an open is canceled with Escape or stops on a failure such as a timeout, the picker stays open below the tabs with both
+  reserves. The path field then holds the root that was being opened, and the status line names what stopped the open and
+  says to choose Open or press Enter there to open it again. Workbench fits Activity into
   the remaining height on restore, resize and when the picker opens or closes. The bottom splitter stops at the combined
   reserve. Fitting leaves the preferred Activity height available when there is room again.
   Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, requested widths of 332/320, 350/350 and 340/330
