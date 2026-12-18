@@ -96,9 +96,14 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
 - The acting line for a principal named with `--as` leads with what happens to its writes, such as `Sample Approver: writes will be
   refused (named with --as; …)`, so a shortened line keeps that part. It is a Tab stop, after the chooser and before the record box:
   focused, it shows the whole line in the inspector (Cmd+3, or Ctrl+3, reaches the inspector), and a screen reader reads it whole.
-- Every center tab is announced by its title and has its own close control (×) at the right of its header, named "Close" and the
-  tab's title for a screen reader. Hover a shortened title to read it in full. Tabs scroll in one row at every supported window
-  size. Use the strip's ‹ and › buttons to reveal any tab and its close control. With focus on a tab, Left Arrow and Right Arrow
+- Center tabs expose their title and the name `Close <title>` on their × control to assistive technology. The native macOS
+  announcement check is pending. Hover a shortened title or its close control to see its tooltip. Tabs scroll in one row.
+  The center keeps at least 120 layout units across, including a 24-unit ‹ button, a 24-unit › button and room to show the
+  selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
+  this space, Workbench fits their widths proportionally and restores their requested widths as room returns. The side
+  splitters stop at the same reserve. Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, and
+  at the minimum with requested widths of 332/320, 350/350 and 340/330, both side splitters dragged inward, and a saved
+  350/350 layout reopened at the minimum. With focus on a tab, Left Arrow and Right Arrow
   select neighboring tabs and bring them into view. Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
   The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
   and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the

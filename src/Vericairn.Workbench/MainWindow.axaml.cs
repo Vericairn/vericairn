@@ -19,10 +19,17 @@ namespace Vericairn.Workbench;
 /// <summary>The shell window: regions, keyboard alternatives for every pointer arrangement, and the handlers that call the view model.</summary>
 public partial class MainWindow : Window
 {
+    // Two 24-unit scroll buttons leave a 72-unit viewport for the title, padding and 24-unit close control.
+    private const double MinimumCenterWidth = 120;
+    private const double SideSplitterWidth = 4;
+
     private readonly ShellViewModel shell;
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer updatesTimer = new() { Interval = TimeSpan.FromHours(1) };
     private ScrollViewer? documentTabScroll;
+    private double appliedLeftWidth;
+    private double appliedRightWidth;
+    private bool rememberingPaneSizes;
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
 
@@ -51,6 +58,18 @@ public partial class MainWindow : Window
         shell.PropertyChanged += OnShellChanged;
         shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
         TargetBar.SizeChanged += OnTargetBarSized;
+        Body.ColumnDefinitions[2].MinWidth = MinimumCenterWidth;
+        SizeChanged += (_, change) =>
+        {
+            if (change.WidthChanged)
+            {
+                ApplySideWidths();
+            }
+        };
+        LeftSplitter.DragCompleted += OnSideSplitterDragCompleted;
+        RightSplitter.DragCompleted += OnSideSplitterDragCompleted;
+        LeftSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
+        RightSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
         ApplyLayout();
         ApplyCenter();
         // Home's lists sit in a scroll viewer from 0.9.7 (FIX-205); its content joins the visual tree when its template is applied, so apply it
@@ -350,7 +369,7 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private static void FocusRegion(Control control)
+    private static void FocusRegion(Control control, NavigationMethod method = NavigationMethod.Unspecified)
     {
         if (!control.IsEffectivelyVisible)
         {
@@ -366,23 +385,44 @@ public partial class MainWindow : Window
 
             if (items.ContainerFromIndex(items.SelectedIndex) is Control container && container.Focusable)
             {
-                container.Focus();
+                container.Focus(method);
                 return;
             }
         }
 
-        control.Focus();
+        control.Focus(method);
     }
 
     private void ApplyLayout()
     {
+        ApplySideWidths();
         ShellLayout layout = shell.Layout;
-        Body.ColumnDefinitions[0].Width = layout.LeftVisible ? new GridLength(layout.LeftWidth) : new GridLength(0);
-        Body.ColumnDefinitions[1].Width = layout.LeftVisible ? new GridLength(4) : new GridLength(0);
-        Body.ColumnDefinitions[4].Width = layout.RightVisible ? new GridLength(layout.RightWidth) : new GridLength(0);
-        Body.ColumnDefinitions[3].Width = layout.RightVisible ? new GridLength(4) : new GridLength(0);
-        Body.RowDefinitions[2].Height = layout.BottomVisible ? new GridLength(layout.BottomHeight) : new GridLength(0);
-        Body.RowDefinitions[1].Height = layout.BottomVisible ? new GridLength(4) : new GridLength(0);
+        Body.RowDefinitions[2].Height = new GridLength(layout.BottomVisible ? layout.BottomHeight : 0);
+        Body.RowDefinitions[1].Height = new GridLength(layout.BottomVisible ? 4 : 0);
+    }
+
+    private void ApplySideWidths()
+    {
+        ShellLayout layout = shell.Layout;
+        double leftSplitter = layout.LeftVisible ? SideSplitterWidth : 0;
+        double rightSplitter = layout.RightVisible ? SideSplitterWidth : 0;
+        double available = Math.Max(MinWidth, ClientSize.Width) - MinimumCenterWidth - leftSplitter - rightSplitter;
+        double left = layout.LeftVisible ? Math.Max(0, layout.LeftWidth) : 0;
+        double right = layout.RightVisible ? Math.Max(0, layout.RightWidth) : 0;
+        if (left + right > available)
+        {
+            // Divide the available width in the ratio of the visible panes' preferences.
+            double larger = Math.Max(left, right);
+            left = available * (left / larger) / (left / larger + right / larger);
+            right = available - left;
+        }
+
+        appliedLeftWidth = left;
+        appliedRightWidth = right;
+        Body.ColumnDefinitions[0].Width = new GridLength(left);
+        Body.ColumnDefinitions[1].Width = new GridLength(leftSplitter);
+        Body.ColumnDefinitions[3].Width = new GridLength(rightSplitter);
+        Body.ColumnDefinitions[4].Width = new GridLength(right);
     }
 
     /// <summary>
@@ -399,7 +439,7 @@ public partial class MainWindow : Window
 
     private void OnShellChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ShellViewModel.Layout) or nameof(ShellViewModel.LeftVisible) or nameof(ShellViewModel.RightVisible) or nameof(ShellViewModel.BottomVisible))
+        if (e.PropertyName == nameof(ShellViewModel.Layout) && !rememberingPaneSizes)
         {
             ApplyLayout();
         }
@@ -409,16 +449,41 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnSideSplitterDragCompleted(object? sender, VectorEventArgs e) => RememberPaneSizes(shell.Layout.BottomHeight);
+
+    private void OnSideSplitterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right)
+        {
+            RememberPaneSizes(shell.Layout.BottomHeight);
+        }
+    }
+
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        double bottom = Body.RowDefinitions[2].ActualHeight;
+        RememberPaneSizes(shell.Layout.BottomVisible && bottom > 0 ? bottom : shell.Layout.BottomHeight);
+    }
+
+    private void RememberPaneSizes(double bottom)
+    {
         ShellLayout layout = shell.Layout;
-        double left = layout.LeftVisible ? Body.ColumnDefinitions[0].ActualWidth : layout.LeftWidth;
-        double right = layout.RightVisible ? Body.ColumnDefinitions[4].ActualWidth : layout.RightWidth;
-        double bottom = layout.BottomVisible ? Body.RowDefinitions[2].ActualHeight : layout.BottomHeight;
-        if (left > 0 && right > 0 && bottom > 0)
+        double left = Body.ColumnDefinitions[0].Width.Value;
+        double right = Body.ColumnDefinitions[4].Width.Value;
+        // A splitter changes a column's pixel length. Window fitting only changes the lengths we last applied ourselves.
+        // Save just the widths changed by the splitter, and leave that layout in place until the next window or preference change.
+        rememberingPaneSizes = true;
+        try
         {
-            shell.RememberSizes(left, right, bottom);
+            shell.RememberSizes(left != appliedLeftWidth ? left : layout.LeftWidth,
+                right != appliedRightWidth ? right : layout.RightWidth, bottom);
         }
+        finally
+        {
+            rememberingPaneSizes = false;
+        }
+        appliedLeftWidth = left;
+        appliedRightWidth = right;
     }
 
     private async void OnOpenPairedEstate(object? sender, RoutedEventArgs e)
@@ -837,8 +902,7 @@ public partial class MainWindow : Window
 
     private void OnDocumentTabsTemplateApplied(object? sender, TemplateAppliedEventArgs e)
     {
-        if (e.NameScope.Find<Grid>("DocumentTabStrip") is not Grid strip ||
-            e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
+        if (e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
             e.NameScope.Find<Button>("PreviousDocumentTab") is not Button previous ||
             e.NameScope.Find<Button>("NextDocumentTab") is not Button next)
         {
@@ -847,13 +911,6 @@ public partial class MainWindow : Window
 
         documentTabScroll = scroll;
         scroll.AddHandler(PointerWheelChangedEvent, OnDocumentTabWheel, RoutingStrategies.Tunnel);
-        strip.SizeChanged += (_, change) =>
-        {
-            // Leave room for the 24-unit close control, its margin and the header padding when the side panels are resized.
-            var edgeWidth = new GridLength(Math.Clamp((change.NewSize.Width - 42) / 2, 0, 24));
-            strip.ColumnDefinitions[0].Width = edgeWidth;
-            strip.ColumnDefinitions[2].Width = edgeWidth;
-        };
         scroll.ScrollChanged += (_, change) =>
         {
             previous.IsEnabled = scroll.Offset.X > 0;
@@ -936,13 +993,14 @@ public partial class MainWindow : Window
         shell.Close(document);
         if (shell.Documents.Count == 0)
         {
-            FocusRegion(Navigation);
+            FocusRegion(Navigation, NavigationMethod.Tab);
             return;
         }
 
         // Closing can move every following header. Lay out the remaining tabs before scrolling to the selection.
         DocumentTabs.UpdateLayout();
-        FocusRegion(DocumentTabs);
+        // Show the focus adorner on the new target even when the close came from a pointer click.
+        FocusRegion(DocumentTabs, NavigationMethod.Tab);
         RevealSelectedDocumentTab();
     }
 

@@ -380,38 +380,139 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             AssertSelectedTabInView(window, shell, documents[2]);
         });
 
-    [Fact]
-    public Task ResizedSidePanelsLeaveRoomForTabCloseControls() =>
-        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+    [Theory]
+    [InlineData(332, 320)] // The former 60-unit center.
+    [InlineData(350, 350)] // The selected close control was completely outside the 12-unit viewport.
+    [InlineData(340, 330)] // Both scroll buttons had zero width beside the 42-unit viewport.
+    public Task NarrowingTheWindowKeepsSavedPaneWidthsAndEveryTabReachable(int left, int right) =>
+        WithTabsBesideHome(1200, 800, (window, shell, documents) =>
         {
-            shell.RememberSizes(332, 320, shell.Layout.BottomHeight);
-            Document[] open = [documents[0], documents[2], documents[3]];
-            foreach (Document document in open)
-            {
-                shell.Open(document);
-            }
-
+            shell.RememberSizes(left, right, shell.Layout.BottomHeight);
             SettleLayout(window);
-            Assert.Equal(60, window.Center.Bounds.Width);
-            for (int index = 0; index < open.Length; index++)
-            {
-                Document document = open[index];
-                BringTabIntoViewByPointer(window, document, open.Length - index);
-                Button close = CloseControl(window, document);
-                Rect bounds = BoundsInWindow(window, close);
-                Assert.True(VisibleTabStrip(window).Inflate(0.5).Contains(bounds),
-                    $"The close control for {document.Title} at {bounds} leaves the narrow viewport {VisibleTabStrip(window)}.");
-                AssertInWindow(window, close);
-                ClickAt(window, close, close);
-                Assert.Equal(open.Skip(index + 1), shell.Documents.AsEnumerable());
-            }
+            AssertPaneWidths(window, left, right);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(new Size(720, 480), window.ClientSize);
+            AssertTabsCloseByPointer(window, shell, documents);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            double expectedLeft = 592.0 * left / (left + right);
+            AssertPaneWidths(window, expectedLeft, 592 - expectedLeft);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            AssertPaneWidths(window, left, right);
         });
 
-    private async Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DraggingEitherSideSplitterPreservesTheTabStrip(bool left) =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            GridSplitter splitter = left ? window.LeftSplitter : window.RightSplitter;
+            Point start = BoundsInWindow(window, splitter).Center;
+            Point end = start + new Vector(left ? 140 : -140, 0);
+            window.MouseMove(start, RawInputModifiers.None);
+            var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
+            Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
+            window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            SettleLayout(window);
+            double centerDuringDrag = window.Center.Bounds.Width;
+            window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
+            SettleLayout(window);
+
+            AssertTabsCloseByPointer(window, shell, documents);
+            Assert.Equal(120, centerDuringDrag, precision: 0);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            AssertPaneWidths(window, left ? 272 : 240, left ? 320 : 352);
+            Assert.Equal(left ? 272 : 240, shell.Layout.LeftWidth);
+            Assert.Equal(left ? 320 : 352, shell.Layout.RightWidth);
+        });
+
+    [Fact]
+    public async Task OpeningAndClosingAtTheMinimumPreservesTheWiderSavedPanes()
+    {
+        var preferences = new Preferences(Seed.Temp("wb-tabs-saved-panes"));
+        ShellLayout saved = ShellLayout.Default with { LeftWidth = 350, RightWidth = 350 };
+        preferences.SaveLayout(saved);
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Assert.Equal(saved, shell.Layout);
+            AssertTabsCloseByPointer(window, shell, documents);
+            AssertPaneWidths(window, 296, 296);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+        await WithTabsBesideHome(1200, 800, (window, shell, _) =>
+        {
+            Assert.Equal(saved, shell.Layout);
+            AssertPaneWidths(window, 350, 350);
+        }, preferences);
+    }
+
+    private static void AssertPaneWidths(MainWindow window, double left, double right)
+    {
+        Assert.InRange(window.Body.ColumnDefinitions[0].ActualWidth, left - 0.5, left + 0.5);
+        Assert.InRange(window.Body.ColumnDefinitions[4].ActualWidth, right - 0.5, right + 0.5);
+    }
+
+    private static void AssertTabsCloseByPointer(MainWindow window, ShellViewModel shell, Document[] documents)
+    {
+        foreach (Document document in documents)
+        {
+            shell.Open(document);
+        }
+
+        SettleLayout(window);
+        Rect strip = VisibleTabStrip(window);
+        Rect selectedClose = BoundsInWindow(window, CloseControl(window, documents[^1]));
+        Assert.True(strip.Inflate(0.5).Contains(selectedClose),
+            $"The selected close control {selectedClose} leaves the viewport {strip} in a {window.Center.Bounds.Width}-unit center.");
+        AssertSelectedTabInView(window, shell, documents[^1]);
+
+        foreach (string name in new[] { "PreviousDocumentTab", "NextDocumentTab" })
+        {
+            Button edge = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), button => button.Name == name);
+            Assert.True(edge.Bounds.Width >= 24, $"{name} is {edge.Bounds.Width} units wide in a {window.Center.Bounds.Width}-unit center.");
+            AssertInWindow(window, edge);
+        }
+
+        Assert.InRange(strip.Width, 71.5, 72.5);
+        BringTabIntoViewByPointer(window, documents[0], documents.Length);
+        BringTabIntoViewByPointer(window, documents[^1], documents.Length);
+        // Keep the last tab selected so each background close returns to that end of the strip.
+        for (int index = 0; index < documents.Length; index++)
+        {
+            Document document = documents[index];
+            BringTabIntoViewByPointer(window, document, documents.Length - index);
+            Button close = CloseControl(window, document);
+            Rect bounds = BoundsInWindow(window, close);
+            Assert.True(bounds.Width >= 24 && bounds.Height >= 24, $"The close target for {document.Title} is {bounds}.");
+            Assert.True(VisibleTabStrip(window).Inflate(0.5).Contains(bounds),
+                $"The close control for {document.Title} at {bounds} leaves the viewport {VisibleTabStrip(window)}.");
+            AssertInWindow(window, close);
+            ClickAt(window, close, close);
+            Assert.Equal(documents.Skip(index + 1), shell.Documents.AsEnumerable());
+            if (index < documents.Length - 1)
+            {
+                AssertSelectedTabInView(window, shell, documents[^1]);
+                Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+            }
+        }
+
+        Assert.True(shell.HomeSelected);
+        Assert.True(window.Navigation.IsKeyboardFocusWithin);
+    }
+
+    private async Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check, Preferences? preferences = null)
     {
         string root = Seed.Temp("wb-tabs-scroll");
         Seed.Init(root);
-        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-scroll-prefs")));
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(),
+            preferences ?? new Preferences(Seed.Temp("wb-tabs-scroll-prefs")));
         // Layout and pointer input must use the same headless application and compositor.
         await fixture.UiAsync(async () =>
         {
