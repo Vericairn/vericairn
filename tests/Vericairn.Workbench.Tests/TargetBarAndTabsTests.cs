@@ -639,8 +639,9 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
     /// From 0.9.7 (FIX-205), a first open that is canceled with Escape, or that stops on a failure the command catches, leaves one state
     /// at every size: the estate it reached stays open with the picker open below it, both rows keep their reserves, and the status says
     /// what stopped the open and how to open it again. Revision 4 drew the center zero units tall there, so a tab opened then could not be
-    /// closed by pointer, where main kept 180 units at 1200 by 800. Nothing the open started is left pending: its read has finished, its
-    /// connection and the files that connection holds are released when the next open replaces it, and the runtime was asked only to start.
+    /// closed by pointer, where main kept 180 units at 1200 by 800. The open stops at its first read, before it can start the runtime, so
+    /// the case does not depend on how the open goes on from there. Nothing the open started is left pending: its read has finished, and
+    /// its connection and the files that connection holds are released when the next open replaces it. The runtime is never asked to act.
     /// </summary>
     [Theory]
     [InlineData(1200, 800, true)]
@@ -704,7 +705,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
                 Assert.Equal($"Opening {root} stopped: {(canceled ? "The request was cancelled." : "The request timed out.")} " +
                     "The estate picker stays open with its path in Estate root: choose Open or press Enter there to open it again.", status);
                 Assert.Equal(root, shell.EstatePath);
-                Assert.Equal(["start"], runtime.Calls);
+                Assert.Empty(runtime.Calls);
 
                 // Cmd+O focuses the path the status names; Enter opens the estate again, which closes the picker and restores Activity.
                 window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
@@ -716,7 +717,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
                 SettleLayout(window);
                 Assert.Equal(2, connections.Count);
                 Assert.True(stopping.Disposed && stopping.Inner.Service is null, "The stopped open's connection still holds the estate.");
-                Assert.Equal(["start"], runtime.Calls);
+                Assert.Empty(runtime.Calls);
                 Assert.True(shell.HasEstate && !shell.ShowEstatePicker && !window.FirstRun.IsEffectivelyVisible);
                 Assert.Equal("idle", shell.RequestState);
                 Assert.StartsWith("Example Estate: ", shell.Status, StringComparison.Ordinal);
@@ -758,14 +759,12 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
     }
 
     /// <summary>
-    /// A connection to an estate whose daemon does not answer when it is opened, so the open starts the runtime. The open's next read then
-    /// stops: it waits until the open is canceled, or it fails as a read that timed out. The embedded service stands in for the socket a
-    /// daemon connection holds, and it is released only when the connection is disposed.
+    /// A connection whose first read, the one every open makes before it starts the runtime or reads the estate, stops: it waits until the
+    /// open is canceled, or it fails as a read that timed out. The embedded service stands in for the files and socket a daemon connection
+    /// holds from the moment it is made, and it is released only when the connection is disposed.
     /// </summary>
     private sealed class StoppingConnection(string root, bool waitForCancel) : IEstateConnection
     {
-        private int reads;
-
         public ServiceConnection Inner { get; } = new(root);
 
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -788,11 +787,6 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper ou
 
         public Task RefreshAsync(CancellationToken cancellationToken = default)
         {
-            if (++reads == 1)
-            {
-                return Task.CompletedTask;
-            }
-
             Stalled = waitForCancel ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken)
                 : Task.FromException(new TimeoutException("The daemon did not answer the read in time."));
             Entered.TrySetResult();
