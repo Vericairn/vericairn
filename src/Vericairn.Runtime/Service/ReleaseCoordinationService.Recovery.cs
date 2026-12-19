@@ -54,6 +54,24 @@ internal sealed partial class ReleaseCoordinationService
         return identity[..(providerEnd + 1)] + destination + identity[versionStart..];
     }
 
+    internal Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? AttemptEvidenceReader(string action) =>
+        action == ReleaseFlow.DispatchAction ? ReadAttemptEvidence : null;
+
+    private EffectAttemptEvidence? ReadAttemptEvidence(EffectAttemptEvidenceContext context)
+    {
+        RecordEnvelope attempt = context.Attempt;
+        if (!OutwardExposure.IsStop(attempt)
+            || EstateModel.BodyString(attempt, "provider") is not { } provider || Providers.Release(provider) is null
+            || EstateModel.BodyString(attempt, "identity") is not { } identity)
+            return null;
+
+        string journalIdentity = JournalIdentity(identity);
+        if (dispatchJournal.BlocksDispatch(journalIdentity))
+            return new(attempt.Reference, EffectAttemptState.PossibleDispatch);
+        return dispatchJournal.ProvesNeverDispatched(attempt, journalIdentity)
+            ? new(attempt.Reference, EffectAttemptState.NeverDispatched) : null;
+    }
+
     private static DispatchRequest DispatchFor(string destination, IReadOnlyDictionary<string, string> settings, string version, string? commit) =>
         new(destination, settings, new Dictionary<string, string>(StringComparer.Ordinal) { ["version"] = version }, commit);
 
