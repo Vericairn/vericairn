@@ -22,6 +22,7 @@ internal sealed class ContainedProcess
 
     internal Func<int[], (int Count, int Error)>? ProcessInventory { get; set; }
     internal Func<IEnumerable<string>>? ProcfsDirectories { get; set; }
+    internal Func<int, int>? LinuxNamedDescriptorOpen { get; set; }
     internal Func<int, int, int>? UnixSignal { get; set; }
     internal Func<uint>? WindowsJobInventory { get; set; }
     private bool exited;
@@ -163,8 +164,7 @@ internal sealed class ContainedProcess
         return UnixMembersExited();
     }
 
-    // A reparented descendant can remain a zombie until its new parent reaps it. Its kernel exit state is an observed exit,
-    // whereas kill(group, 0) alone still reports that group present. Require two stable exited-member inventories so a child
+    // A reparented descendant can remain present until reaped. Require two stable inventories with observed exits so a child
     // created while its parent exits cannot disappear between enumeration and exit inspection. Unreadable is never exited.
     private bool UnixMembersExited() => ExitedMembers(out HashSet<int> first) && ExitedMembers(out HashSet<int> second) && first.SetEquals(second);
 
@@ -231,14 +231,15 @@ internal sealed class ContainedProcess
             return true;
         }
 
-        if (!ProcfsInventoryVisible(File.ReadAllText("/proc/mounts")))
+        // The procfs inventory and the pidfds used to check member exit must name the same PIDs.
+        if (RunProcesses.ReadLinuxPidNamespace() is null || !ProcfsInventoryVisible(File.ReadAllText("/proc/mounts")))
         {
             return false;
         }
 
         foreach (string directory in ProcfsDirectories?.Invoke() ?? Directory.EnumerateDirectories("/proc"))
         {
-            if (!int.TryParse(Path.GetFileName(directory), out _))
+            if (!int.TryParse(Path.GetFileName(directory), out int member))
             {
                 continue;
             }
@@ -254,8 +255,11 @@ internal sealed class ContainedProcess
 
                 if (group == Id)
                 {
-                    members.Add(int.Parse(Path.GetFileName(directory), System.Globalization.CultureInfo.InvariantCulture));
-                    if (fields[0] is not ("Z" or "X"))
+                    members.Add(member);
+                    // The owned root's wait already proves exit. Other leader states need whole-process evidence.
+                    if (!(member == Id && exited)
+                        && (fields[0] is not ("Z" or "X" or "x") || !LinuxProcessDescriptor.HasExited(member, LinuxNamedDescriptorOpen,
+                            procfsGroupExited: RunProcesses.ParseLinuxStat(stat) is { WholeGroupExited: true })))
                     {
                         return false;
                     }
@@ -277,7 +281,11 @@ internal sealed class ContainedProcess
 
     // A run whose worker died has no owner to inventory its group. Only ESRCH, no process left in the group, is an absence;
     // a member owned by another user (EPERM) or a zombie not yet reaped by its new parent still counts as present.
-    internal static bool UnixGroupGone(int group) => group > 0 && kill(-group, 0) != 0 && Marshal.GetLastPInvokeError() == 3;
+    internal static bool UnixGroupGone(int group) => group > 0 && UnixIdGone(-group);
+
+    internal static bool UnixProcessGone(int process) => process > 0 && UnixIdGone(process);
+
+    private static bool UnixIdGone(int id) => kill(id, 0) != 0 && Marshal.GetLastPInvokeError() == 3;
 
     internal static bool ProcfsInventoryVisible(string mounts)
     {
