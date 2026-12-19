@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
@@ -41,7 +42,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         [
             new ProviderSetting("repository", "GitHub owner/name of the repository whose workflow builds the release.", true),
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
-            new ProviderSetting("ref", "The branch or tag the workflow runs on.", false, "main"),
+            new ProviderSetting("ref", "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", false, "main"),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
         ],
         "repository",
@@ -61,16 +62,18 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     public DispatchReceipt Dispatch(DispatchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.ExpectedCommit is { } expected && ResolveCommit(request.Destination, request.Settings) != expected)
-            throw new ProviderRefusedException("The prepared release commit no longer matches the provider's build ref; prepare and evaluate the new exact commit before retrying.");
-        if (Gh(out string auth, "auth", "status") != 0)
+        string reference = request.Setting("ref", "");
+        if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
+            !reference[TagPrefix.Length..].Split('/').All(FileName))
+            throw new ProviderRefusedException("Pin the operator-approved protected release tag as refs/tags/<name> in the reviewed release flow under PROC-25.");
+        if (request.ExpectedCommit is not { } expected || !Patterns.Commit.IsMatch(expected))
+            throw new ProviderRefusedException("Supply the exact reviewed commit for the protected release tag before dispatch.");
+        if (Gh(out _, "auth", "status") != 0)
         {
             throw new ProviderRefusedException("The GitHub CLI is not logged in on this machine; run 'gh auth login' yourself. Vericairn stores no token.");
         }
 
-        DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
         string workflow = request.Setting("workflow", "release.yml");
-        string reference = request.Setting("ref", "main");
         List<string> arguments = ["workflow", "run", workflow, "-R", request.Destination, "--ref", reference];
         foreach ((string key, string value) in request.Inputs.OrderBy(i => i.Key, StringComparer.Ordinal))
         {
@@ -78,6 +81,8 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
             arguments.Add($"{key}={value}");
         }
 
+        RequireProtectedTag(request.Destination, reference, expected);
+        DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
         int code = Gh(out string output, mayHaveEffect: true, [.. arguments]);
         if (code != 0)
         {

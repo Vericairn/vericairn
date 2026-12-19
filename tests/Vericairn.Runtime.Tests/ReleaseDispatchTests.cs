@@ -18,6 +18,21 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class ReleaseDispatchTests
 {
+
+    [Fact]
+    public void ProviderRefusalTellsTheOperatorWhatToRepairInHumanAndJsonOutput()
+    {
+        using var fixture = new ReleaseFixture(null);
+        const string reason = "The reviewed release tag is missing. Set up the protected tag under PROC-25.";
+        fixture.Provider.OnDispatch = _ => throw new ProviderRefusedException(reason);
+
+        ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request);
+
+        Assert.False(response.Ok);
+        Assert.Contains(reason, response.Message, StringComparison.Ordinal);
+        string json = JsonSerializer.Serialize(response, ProtocolJson.Options);
+        Assert.Contains(reason, JsonDocument.Parse(json).RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
     [Theory]
     [InlineData("none")]
     [InlineData("before-intent")]

@@ -69,12 +69,8 @@ public sealed class ProviderProcessTests
         {
             Assert.Equal("gh", info.FileName);
             Assert.Equal("1", info.Environment["GH_PROMPT_DISABLED"]);
-            if (++calls == 1)
-            {
-                Assert.Equal("auth", info.ArgumentList[0]);
-                return Success();
-            }
-
+            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            calls++;
             Assert.Equal("workflow", info.ArgumentList[0]);
             return Failure(outcome, started);
         });
@@ -87,7 +83,7 @@ public sealed class ProviderProcessTests
             Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(Request()));
         }
 
-        Assert.Equal(2, calls);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -112,18 +108,14 @@ public sealed class ProviderProcessTests
         int calls = 0;
         var provider = new GitHubReleaseProvider(info =>
         {
-            if (++calls == 1)
-            {
-                Assert.Equal(["auth", "status"], info.ArgumentList);
-                return Success();
-            }
-
-            Assert.Equal(["workflow", "run", "release.yml", "-R", "Example/widget", "--ref", "main", "-f", "version=1.0.0"], info.ArgumentList);
+            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            calls++;
+            Assert.Equal(["workflow", "run", "release.yml", "-R", "example/widget", "--ref", GitHubReleaseTagTests.Tag, "-f", "version=1.0.0"], info.ArgumentList);
             return new(ProcessOutcome.Exited, true, 0, output, string.Empty);
         });
 
         Assert.Equal(expected, provider.Dispatch(Request()).RunId);
-        Assert.Equal(2, calls);
+        Assert.Equal(1, calls);
     }
 
     [Theory]
@@ -132,7 +124,12 @@ public sealed class ProviderProcessTests
     public void ACompletedNonzeroGhExitKeepsItsRefusedOrUncertainMeaning(string error, bool refused)
     {
         int calls = 0;
-        var provider = new GitHubReleaseProvider(_ => ++calls == 1 ? Success() : new(ProcessOutcome.Exited, true, 1, string.Empty, error));
+        var provider = new GitHubReleaseProvider(info =>
+        {
+            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            calls++;
+            return new(ProcessOutcome.Exited, true, 1, string.Empty, error);
+        });
         if (refused)
         {
             Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(Request()));
@@ -142,7 +139,7 @@ public sealed class ProviderProcessTests
             Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
         }
 
-        Assert.Equal(2, calls);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -151,12 +148,16 @@ public sealed class ProviderProcessTests
         int calls = 0;
         using var child = new ProcessHarness.Scenario("silent");
         var clock = new WorkerClock();
-        var provider = new GitHubReleaseProvider(_ => ++calls == 1 ? Success()
-            : BoundedProcess.Run(child.Command, TimeSpan.FromMilliseconds(300), cancellationToken: TestContext.Current.CancellationToken,
-                clock: clock, launched: () => child.WhenReady(() => clock.Advance(TimeSpan.FromMilliseconds(300)))));
+        var provider = new GitHubReleaseProvider(info =>
+        {
+            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            calls++;
+            return BoundedProcess.Run(child.Command, TimeSpan.FromMilliseconds(300), cancellationToken: TestContext.Current.CancellationToken,
+                clock: clock, launched: () => child.WhenReady(() => clock.Advance(TimeSpan.FromMilliseconds(300))));
+        });
         ProviderUncertainException uncertain = Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
         Assert.Contains("deadline", uncertain.Message, StringComparison.Ordinal);
-        Assert.Equal(2, calls);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -188,5 +189,5 @@ public sealed class ProviderProcessTests
 
     private static ProcessResult Success() => new(ProcessOutcome.Exited, true, 0, string.Empty, string.Empty);
     private static ProcessResult Failure(string outcome, bool started) => new(Enum.Parse<ProcessOutcome>(outcome), started, null, "partial output", "partial error");
-    private static DispatchRequest Request() => new("Example/widget", new Dictionary<string, string>(), new Dictionary<string, string> { ["version"] = "1.0.0" });
+    private static DispatchRequest Request() => GitHubReleaseTagTests.Request();
 }

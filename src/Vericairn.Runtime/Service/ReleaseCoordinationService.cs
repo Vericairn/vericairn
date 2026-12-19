@@ -719,6 +719,7 @@ internal sealed partial class ReleaseCoordinationService(
             }
             // The provider is called outside the gate: a dispatch may wait for the host, and every other operation must keep answering.
             JsonObject body;
+            Problem? providerRefusal = null;
             using IDisposable dispatch = ClientOperationActivity.Dispatched();
             try
             {
@@ -728,6 +729,7 @@ internal sealed partial class ReleaseCoordinationService(
             catch (ProviderRefusedException exception)
             {
                 body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
+                providerRefusal = new("provider", $"Nothing was dispatched. {exception.Message}", []);
             }
             catch (ProviderUncertainException exception)
             {
@@ -749,7 +751,8 @@ internal sealed partial class ReleaseCoordinationService(
                 "uncertain" => "The dispatch may or may not have started a run. Observe and reconcile under this identity before any retry.",
                 _ => "Nothing was dispatched. Fix the cause, then retry with a reconciliation.",
             };
-            return new ReleaseResponse(identity, newStatus, message, newStatus == "dispatched", revision.Written, Run: run, Policies: admitted.View, BasisEvidence: basisEvidence);
+            return new ReleaseResponse(identity, newStatus, providerRefusal?.Message ?? message, newStatus == "dispatched",
+                revision.Written, Problem: providerRefusal, Run: run, Policies: admitted.View, BasisEvidence: basisEvidence);
         }
         finally
         {
