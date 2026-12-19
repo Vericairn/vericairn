@@ -32,7 +32,10 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
     internal bool RecordNeverDispatched(RecordEnvelope stop) => Create("held", stop.Id, stop.ComputedHash);
 
     internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) =>
-        !BlocksDispatch(identity) && Matches("held", stop);
+        !BlocksDispatch(identity) && !Exists("ordinary", identity) && Matches("held", stop);
+
+    internal bool CanResume(RecordEnvelope stop, string identity) =>
+        ProvesNeverDispatched(stop, identity) && !Exists("retired", stop.Id);
 
     internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior)
     {
@@ -104,9 +107,11 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
     }
 
     private bool HasUnclaimedHold(SqliteConnection connection, SqliteTransaction transaction, string key, RecordEnvelope stop) =>
-        !LegacyFenceExists("claimed", key) && !LegacyFenceExists("reconcile", key)
+        !LegacyFenceExists("claimed", key) && !LegacyFenceExists("reconcile", key) && !LegacyFenceExists("ordinary", key)
         && Read(connection, transaction, "claimed", key) is null
         && Read(connection, transaction, "reconcile", key) is null
+        && Read(connection, transaction, "ordinary", key) is null
+        && Read(connection, transaction, "retired", Key(stop.Id)) is null
         && Read(connection, transaction, "held", stop.Id) == stop.ComputedHash;
 
     private static string Key(string identity) => ContentHash.Sha256(Encoding.UTF8.GetBytes(identity))[7..];
@@ -217,4 +222,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         command.Parameters.AddWithValue("$key", key);
         return command;
     }
+
+    internal bool RetireStop(string identity, RecordEnvelope stop) =>
+        Commit((connection, transaction) =>
+            HasUnclaimedHold(connection, transaction, Key(identity), stop)
+            && Insert(connection, transaction, "retired", Key(stop.Id), stop.ComputedHash));
 }

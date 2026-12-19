@@ -178,6 +178,13 @@ public sealed partial class ReleaseExposureExitTests
         Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "release.exposure");
         Assert.Empty(fixture.Provider.Builds.Dispatches);
         Assert.Equal(stop.ComputedHash, fixture.Service.Session.Load().ById[stop.Id].ComputedHash);
+        ReleaseRecovery replacement = Assert.IsType<ReleaseRecovery>(refused.Recovery);
+        Assert.NotEqual(stop.Id, replacement.StopOperation);
+        Assert.Equal("verified-non-dispatch", replacement.Evidence);
+        Assert.Equal("review", replacement.NextAction);
+        Assert.NotNull(replacement.Request);
+        Assert.False(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Ok);
+        Assert.Empty(fixture.Provider.Builds.Dispatches);
     }
 
     [Fact]

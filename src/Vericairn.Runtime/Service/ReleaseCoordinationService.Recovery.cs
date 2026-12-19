@@ -111,7 +111,7 @@ internal sealed partial class ReleaseCoordinationService
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
-            : dispatchJournal.ProvesNeverDispatched(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
+            : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
         string action = evidence switch
         {
             "canceled" or "settled" => "none",
@@ -135,6 +135,7 @@ internal sealed partial class ReleaseCoordinationService
             && model.ById.TryGetValue(prior, out RecordEnvelope? original))
             current = model.Latest(original);
         string identity = EstateModel.BodyString(current, "identity")!;
+        if (StoppedRelease(model, current, identity)?.Id != stopped.Id) return null;
         ReleaseRecovery recovery = Recovery(model, current, stopped, identity, by);
         return recovery.Evidence is "canceled" or "settled" ? null : recovery;
     }
@@ -190,8 +191,8 @@ internal sealed partial class ReleaseCoordinationService
             string identity = EstateModel.BodyString(current, "identity")!;
             if (StoppedRelease(model, current, identity) is not { } stopped || stopped.Id != request.Resume || !model.Counts(stopped))
                 return ReleaseProblem(identity, "held", "release.resume", "The selected operation is not the current stop for this release.");
-            if (!dispatchJournal.ProvesNeverDispatched(stopped, JournalIdentity(identity)) || model.Latest(stopped).Id != stopped.Id
-                || ReleasePin(current.Body.GetProperty("target"), "releaseStop") is not null)
+            if (!dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || model.Latest(stopped).Id != stopped.Id
+                || ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id)
                 return HeldRelease(model, current, stopped, identity, request.By);
             RecordEnvelope? approved = stopApproval(model, stopped, request.By);
             if (approved is null)
