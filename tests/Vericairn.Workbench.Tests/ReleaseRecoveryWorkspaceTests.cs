@@ -3,14 +3,122 @@
 
 using System.Reflection;
 using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
 
 namespace Vericairn.Workbench.Tests;
 
-public sealed class ReleaseRecoveryWorkspaceTests
+[Collection("workbench")]
+public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task EnterOnAHeldDestinationKeepsItsProductAndOperationWhenAnotherProductHasACandidate()
+    {
+        const string version = "0.9.7";
+        const string provider = "fixture-release";
+        const string candidateDestination = "example/candidate";
+        const string heldDestination = "example/held";
+        string candidateProduct = Ulid.NewUlid().Value;
+        string heldProduct = Ulid.NewUlid().Value;
+        string candidateId = Ulid.NewUlid().Value;
+        string candidateOperation = Ulid.NewUlid().Value;
+        string hold = Ulid.NewUlid().Value;
+        string request = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        string commit = new string('b', 40);
+        string heldIdentity = $"{provider}:{heldDestination}:v{version}";
+        string root = Seed.Temp("wb-release-exact-selection");
+        string operatorId = Seed.Init(root);
+        using var runtime = new ServiceConnection(root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, ReleaseNavigationApi>();
+        var transport = (ReleaseNavigationApi)api;
+        transport.Target = runtime.Api!;
+        transport.Candidate = new("fixture", candidateId, "release", hash, true, JsonSerializer.SerializeToElement(new
+        {
+            subject = new { type = "product", id = candidateProduct },
+            body = new { version, status = "candidate", repository = candidateDestination, commit },
+        }));
+        transport.Operations =
+        [
+            Operation(candidateOperation, "observed-success", candidateProduct, candidateDestination),
+            Operation(hold, "not-started", heldProduct, heldDestination),
+        ];
+        transport.Status = new("Fixture status", JsonSerializer.SerializeToElement(new
+        {
+            releases = new[] { new { id = candidateId, version, status = "candidate", commit, product = candidateProduct, repository = candidateDestination } },
+            exposureStops = new[]
+            {
+                new
+                {
+                    action = "dispatch-release-workflow",
+                    operation = new { type = "operation", id = hold, hash },
+                    request = new { type = "operator-request", id = request, hash },
+                    recovery = new { stopOperation = hold, request, evidence = "verified-non-dispatch", nextAction = "review" },
+                },
+            },
+        }), false);
+        transport.Preview = new(heldIdentity, "not-started", "Held for exact review.", true)
+        {
+            Recovery = new(hold, request, "verified-non-dispatch", "review"),
+        };
+        using var shell = new ShellViewModel(_ => new ReleaseNavigationConnection(runtime, api), new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-release-exact-selection-prefs"))) { ActingOverride = operatorId };
+
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell);
+            window.Show();
+            try
+            {
+                CancellationToken token = TestContext.Current.CancellationToken;
+                await shell.OpenEstateAsync(root, cancellationToken: token);
+                window.Focus();
+                window.KeyPress(Key.E, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.E, null);
+                await shell.PendingOperation;
+                ReleaseWorkspace workspace = Assert.IsType<ReleaseWorkspace>(shell.SelectedDocument);
+                DestinationRow held = Assert.Single(workspace.Destinations, destination => destination.OperationId == hold);
+                Assert.Equal(hold, held.ExposureStop?.Recovery?.StopOperation);
+
+                Keys.Focus(window, "Release destinations");
+                var list = Assert.Single(window.GetVisualDescendants().OfType<ListBox>(), element => ReferenceEquals(element.ItemsSource, workspace.Destinations));
+                list.SelectedItem = held;
+                Assert.True(list.IsFocused);
+                Assert.Same(list, window.FocusManager?.GetFocusedElement());
+                Assert.Same(held, list.SelectedItem);
+                window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                await shell.PendingOperation;
+
+                Assert.Same(workspace, shell.SelectedDocument);
+                if (transport.Requests.Count == 0)
+                    Assert.Fail($"Expected a recovery preview. Shell: {shell.Status} Workspace: {workspace.Status}");
+                ReleaseObserveRequest preview = Assert.Single(transport.Requests);
+                Assert.Equal((heldProduct, provider, heldDestination), (preview.Product, preview.Provider, preview.Repository));
+                Assert.True(preview.PreviewRecovery);
+                Assert.Null(held.ReleaseId);
+                Assert.Equal(candidateId, Assert.Single(workspace.Destinations, destination => destination.OperationId == candidateOperation).ReleaseId);
+            }
+            finally { window.Close(); }
+        });
+
+        RecordResponse Operation(string id, string status, string product, string repository) => new("fixture", id, "operation", hash, true,
+            JsonSerializer.SerializeToElement(new
+            {
+                body = new
+                {
+                    action = "dispatch-release-workflow",
+                    identity = $"{provider}:{repository}:v{version}",
+                    provider,
+                    status,
+                    target = new { product, repository, version, releaseCommit = commit },
+                },
+            }));
+    }
+
     [Fact]
     public async Task ReviewOpensTheExactRenderingAndResumeUsesOnlyTheApprovedStop()
     {
@@ -107,3 +215,37 @@ public sealed class ReleaseRecoveryWorkspaceTests
         }
     }
 }
+
+    private sealed class ReleaseNavigationConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
+    {
+        public string Root => runtime.Root;
+        public IEstateApi Api => api;
+        public string Mode => runtime.Mode;
+        public string Where => runtime.Where;
+        public void Refresh() { }
+        public void Dispose() { }
+    }
+
+    public class ReleaseNavigationApi : FirstLaunchTests.ApiMeter
+    {
+        internal RecordResponse Candidate { get; set; } = null!;
+        internal IReadOnlyList<RecordResponse> Operations { get; set; } = [];
+        internal StatusResponse Status { get; set; } = null!;
+        internal ReleaseResponse Preview { get; set; } = null!;
+        internal List<ReleaseObserveRequest> Requests { get; } = [];
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod?.Name)
+            {
+                case nameof(IEstateApi.StatusAsync): return Task.FromResult(Status);
+                case nameof(IEstateApi.RecordsAsync) when Equals(args![0], "operation"): return Task.FromResult(Operations);
+                case nameof(IEstateApi.RecordsAsync) when Equals(args![0], "release"): return Task.FromResult<IReadOnlyList<RecordResponse>>([Candidate]);
+                case nameof(IEstateApi.RecordAsync) when Equals(args![0], Candidate.Id): return Task.FromResult<RecordResponse?>(Candidate);
+                case nameof(IEstateApi.ReleaseObserveAsync):
+                    Requests.Add(Assert.IsType<ReleaseObserveRequest>(args![0]));
+                    return Task.FromResult(Preview);
+                default: return base.Invoke(targetMethod, args);
+            }
+        }
+    }

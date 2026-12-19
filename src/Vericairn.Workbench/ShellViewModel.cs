@@ -962,8 +962,21 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private async Task FillReleaseAsync(ReleaseWorkspace page, CancellationToken cancellationToken = default)
     {
         page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
+        IEstateApi? api = connection?.Api;
+        IReadOnlyList<RecordResponse> releaseRecords = api is null ? []
+            : await TryAsync(() => api.RecordsAsync("release", cancellationToken)).ConfigureAwait(true) ?? [];
+        var releases = releaseRecords.Select(record =>
+        {
+            JsonElement subject = record.Envelope.TryGetProperty("subject", out JsonElement pin) ? pin : default;
+            JsonElement body = record.Envelope.TryGetProperty("body", out JsonElement content) ? content : default;
+            return (Product: Str(subject, "type") == "product" ? Str(subject, "id") : null,
+                Repository: Str(body, "repository"),
+                Release: new ReleaseRowView(Str(body, "version"), Str(body, "status"), Str(body, "commit"), record.Id));
+        }).ToList();
         var rows = new List<DestinationRow>();
-        foreach (RecordResponse operation in (await TryAsync(async () => connection?.Api is IEstateApi current ? (await current.RecordsAsync("operation", cancellationToken).ConfigureAwait(true)) : []).ConfigureAwait(true)) ?? [])
+        IReadOnlyList<RecordResponse> operations = api is null ? []
+            : await TryAsync(() => api.RecordsAsync("operation", cancellationToken)).ConfigureAwait(true) ?? [];
+        foreach (RecordResponse operation in operations)
         {
             JsonElement body = operation.Envelope.TryGetProperty("body", out JsonElement b) ? b : default;
             if (Str(body, "action") != "dispatch-release-workflow")
@@ -975,9 +988,24 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             string status = Str(body, "status") ?? "?";
             string version = Str(target, "version") ?? "?";
             string? run = Str(target, "run");
-            ReleaseRowView? release = Releases.FirstOrDefault(r => r.Version == version);
+            string? product = Str(target, "product");
+            string identity = Str(body, "identity") ?? operation.Id;
+            string provider = Str(body, "provider") ?? "?";
+            int first = identity.IndexOf(':', StringComparison.Ordinal);
+            int last = identity.LastIndexOf(":v", StringComparison.Ordinal);
+            string destination = first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?";
+            string repository = Str(target, "releaseDestination") ?? destination;
+            string? commit = Str(target, "releaseCommit");
             string stopId = Str(target, "releaseStop") ?? operation.Id;
             ExposureStopView? exposureStop = estate.ExposureStops.FirstOrDefault(stop => stop.ReleaseOperation?.Id == stopId);
+            ReleaseRowView? release = null;
+            if (status == "observed-success" && product is not null)
+            {
+                ReleaseRowView[] matches = [.. releases.Where(row => row.Product == product && row.Repository == repository
+                    && row.Release.Version == version && (commit is null || row.Release.Commit == commit)).Select(row => row.Release).Take(2)];
+                if (matches.Length == 1) release = matches[0];
+            }
+
             string submission = exposureStop?.Recovery?.Evidence ?? (status switch
             {
                 "not-started" => "not dispatched",
@@ -1000,21 +1028,18 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 "published" => "published, observed",
                 _ => StateLanguage.Label("release", release.Status),
             };
-            string identity = Str(body, "identity") ?? operation.Id;
-            string provider = Str(body, "provider") ?? "?";
-            int first = identity.IndexOf(':', StringComparison.Ordinal);
-            int last = identity.LastIndexOf(":v", StringComparison.Ordinal);
-            string destination = first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?";
-            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, Str(target, "product"))
+            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, product)
             {
                 ExposureStop = exposureStop,
             });
         }
 
-        string? selectedIdentity = page.Selected?.Identity;
+        DestinationRow? selected = page.Selected;
         Replace(page.Destinations, rows);
         Replace(page.Releases, Releases.ToList());
-        page.Selected = rows.FirstOrDefault(r => r.Identity == selectedIdentity) ?? rows.LastOrDefault();
+        page.Selected = rows.FirstOrDefault(row => row.OperationId == selected?.OperationId)
+            ?? rows.FirstOrDefault(row => row.Identity == selected?.Identity && row.Product == selected?.Product)
+            ?? rows.LastOrDefault();
     }
 
     private async Task<List<ProductRow>> ProductRowsAsync(CancellationToken cancellationToken = default)

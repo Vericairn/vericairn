@@ -326,13 +326,14 @@ public partial class MainWindow : Window
 
         if (list?.DataContext is ReleaseWorkspace workspace && list.SelectedItem is DestinationRow destination)
         {
-            if (destination.ReleaseId is not null)
-            {
-                _ = shell.OpenReviewAsync(destination.ReleaseId);
-            }
-            else if (destination.ExposureStop?.Recovery is not null)
+            workspace.Selected = destination;
+            if (destination.ExposureStop?.Recovery is not null)
             {
                 _ = shell.PreviewReleaseRecoveryAsync(workspace);
+            }
+            else if (destination.ReleaseId is not null)
+            {
+                _ = shell.OpenReviewAsync(destination.ReleaseId);
             }
             else
             {
