@@ -89,6 +89,91 @@ public sealed class CheckedChangeMessageSettingsTests
         Assert.Contains(evidence, row => row.Contains(decision, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void ACheckedPushStopsWhenItsWarningApprovalChangesBeforeDispatch()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        JsonObject rule = CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        });
+        rule["version"] = 2;
+        CommitMessageTests.Declare(f.Estate, signing, "message-warning", rule);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+        f.Adapter.BeforeMessages = () =>
+        {
+            f.Adapter.BeforeMessages = null;
+            CommitMessageTests.Declare(f.Estate, signing, "message-refusal",
+                CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "refuse" }));
+        };
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.False(pushed.Ok);
+        Assert.Contains("message policy changed", pushed.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-push" && EstateModel.BodyString(operation, "status") == "dispatched");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACheckedMergeStopsWhenItsWarningApprovalChangesBeforeDispatch(bool queued)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        JsonObject rule = CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        });
+        rule["version"] = 2;
+        CommitMessageTests.Declare(f.Estate, signing, "message-warning", rule);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
+        f.Provider.Memory.QueueRequired = queued;
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head,
+            "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))
+        {
+            Title = "Add the " + Term + " widget",
+            Body = "Further details.",
+        });
+
+        bool revised = false;
+        f.Service.PolicyClock = new DispatchClock(() =>
+        {
+            CommitMessageTests.Declare(f.Estate, signing, "message-refusal",
+                CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "refuse" }));
+            revised = true;
+        });
+
+        ChangeResponse merged = f.Service.ChangesMerge(f.Merge);
+
+        Assert.True(revised);
+        Assert.False(merged.Ok);
+        Assert.Contains("message policy changed", merged.Message, StringComparison.Ordinal);
+        Assert.Null(f.Provider.MergedHead);
+        Assert.Null(f.Provider.EnqueuedHead);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-merge" && EstateModel.BodyString(operation, "status") == "dispatched");
+    }
+
+    private sealed class DispatchClock(Action revise) : TimeProvider
+    {
+        private Action? afterSnapshot = revise;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Exchange(ref afterSnapshot, null)?.Invoke();
+            return base.GetUtcNow();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

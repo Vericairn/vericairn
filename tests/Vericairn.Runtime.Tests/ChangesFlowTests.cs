@@ -1567,7 +1567,14 @@ public sealed class ChangesFlowTests
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];
         internal int MessageReads { get; private set; }
-        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) { MessageReads++; return Commits; }
+        internal Action? BeforeMessages { get; set; }
+
+        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan)
+        {
+            MessageReads++;
+            BeforeMessages?.Invoke();
+            return Commits;
+        }
         internal IReadOnlyDictionary<string, IReadOnlyList<string>>? Paths { get; set; }
         internal int PathReads { get; private set; }
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) { PathReads++; return Paths; }

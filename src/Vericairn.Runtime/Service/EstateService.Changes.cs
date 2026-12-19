@@ -47,6 +47,7 @@ public sealed partial class EstateService
         internal string? MergeTargetHead { get; set; }
         internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
+        internal string? ApprovedMessagePolicy { get; set; }
         internal RecordEnvelope? PriorAttempt { get; init; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
@@ -219,7 +220,7 @@ public sealed partial class EstateService
         ChangeMessageSettings(ChangeConfiguration configuration)
     {
         CommitMessages.Settings estate;
-        lock (gate) estate = CommitMessages.In(session.Load(), DateTimeOffset.UtcNow);
+        lock (gate) estate = CommitMessages.In(session.Load(), PolicyClock.GetUtcNow());
         return (estate, configuration.Declaration.Settings.Messages(estate, configuration.Declaration.Key),
             configuration.Declaration.Settings.EffectiveRelaxations(estate));
     }
@@ -233,7 +234,10 @@ public sealed partial class EstateService
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
         if (trailer is not null && RequiresWaivedTrailer(estate, messages))
+        {
+            claim.ApprovedMessagePolicy = MessagePolicyJudgment(estate);
             trailerNotice = RecordChangeRelaxation(claim, trailer.Setting, trailer.Reason, trailer.Decision);
+        }
         string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings, "pushed");
         if (settings.Checks)
         {
@@ -246,7 +250,7 @@ public sealed partial class EstateService
                     + (warned is null ? "; none was refused." : ". " + warned),
             });
         }
-        warned = RecordWarningRelaxations(claim, settings, relaxations, warned);
+        warned = RecordWarningRelaxations(claim, estate, settings, relaxations, warned);
         return warned is null ? trailerNotice : trailerNotice is null ? warned : warned + " " + trailerNotice;
     }
 
@@ -313,14 +317,23 @@ public sealed partial class EstateService
         return settings.WarningRelaxations.Select(approval => (approval.Reason, approval.Decision, (string?)approval.Policy));
     }
 
-    private static string? RecordWarningRelaxations(ChangeClaim claim, CommitMessages.Settings settings,
-        IReadOnlyList<CheckedChangeRelaxation> relaxations, string? warning)
+    private static string? RecordWarningRelaxations(ChangeClaim claim, CommitMessages.Settings estate,
+        CommitMessages.Settings settings, IReadOnlyList<CheckedChangeRelaxation> relaxations, string? warning)
     {
         if (warning is null) return null;
         foreach (var (reason, decision, policy) in WarningApprovals(settings, relaxations))
+        {
+            if (decision is not null) claim.ApprovedMessagePolicy ??= MessagePolicyJudgment(estate);
             warning += " " + RecordChangeRelaxation(claim, CheckedChangeSettings.BlockedTermsSetting, reason, decision, policy);
+        }
         return warning;
     }
+
+    // Compare by value at handoff. Rule arrays are rebuilt on every estate read.
+    private static string MessagePolicyJudgment(CommitMessages.Settings estate) => JsonSerializer.Serialize(new
+    {
+        estate.Level, estate.LevelPolicies, estate.Lists, estate.Trailers, estate.Alternatives, estate.WarningRelaxations,
+    }, ChangeJson);
 
     private void RefusePublicOutsideRecords(RecordEnvelope repository, IPushAdapter adapter, string directory, PushPlan plan,
         (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null)
@@ -623,7 +636,7 @@ public sealed partial class EstateService
     // the host creates. Returns the message to merge with, null where the estate checks no commit message, and the warning, if any.
     private (string? Message, string? Warned) CheckMergeMessage(ChangeClaim claim, PullRequestObservation pull, bool queued)
     {
-        var (_, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
+        var (estate, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
         if (settings.Lists.IsEmpty) return (null, null);
         if (queued && (pull.Title is null || pull.Body is null))
             throw new ProviderRefusedException("The estate checks commit messages, and the pull request's title and description, which the merge queue's merge commit may carry, could not be observed; nothing was merged.");
@@ -643,7 +656,7 @@ public sealed partial class EstateService
             ["summary"] = (queued ? "The message the merge queue composes for this change's merge commit, with the pull request's description it may add, was checked" : "The merge commit's message was checked, and the merge sets it exactly,")
                 + " against the estate's blocked terms" + (warned is null ? "; none was refused." : ". " + warned),
         });
-        return (message, RecordWarningRelaxations(claim, settings, relaxations, warned));
+        return (message, RecordWarningRelaxations(claim, estate, settings, relaxations, warned));
     }
 
     /// <summary>
@@ -1405,6 +1418,9 @@ public sealed partial class EstateService
                 if (checkDeclaration)
                 {
                     RequireCurrentChangeDeclaration(model, claim.Configuration);
+                    if (claim.ApprovedMessagePolicy is { } policy
+                        && policy != MessagePolicyJudgment(CommitMessages.In(model, PolicyClock.GetUtcNow())))
+                        throw new ProviderRefusedException("The estate's commit-message policy changed before dispatch. Review its current settings and prepare the change again.");
                     CheckChangeDispatchExposure(claim);
                 }
                 verifyHandoff?.Invoke();
