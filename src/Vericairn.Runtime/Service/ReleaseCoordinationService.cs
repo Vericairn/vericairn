@@ -39,6 +39,7 @@ internal sealed partial class ReleaseCoordinationService(
     Func<EstateModel, RecordEnvelope, string, JsonElement?> renderRecovery)
 {
     private readonly object gate = recordAccess.Gate;
+    private const string LiveOperatorRequired = "Only the current human operator can submit or observe a live release.";
     private readonly EstateSession session = recordAccess.Session;
     private readonly HashSet<string> releaseDispatches = new(StringComparer.Ordinal);
     private readonly ReleaseDispatchJournal dispatchJournal = new(recordAccess.Session);
@@ -56,7 +57,10 @@ internal sealed partial class ReleaseCoordinationService(
         lock (gate)
         {
             EstateModel model = session.Load();
+            using WorkingTreeLock.Hold? authority = session.WriteLock is null ? null : session.HoldWriteLock();
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
+            if (!isRecoveryOperator(model, request.By, false))
+                return WriteOutcome.Fail(new("release.operator", LiveOperatorRequired, []));
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
             return writeRecord(request);
         }
@@ -177,8 +181,8 @@ internal sealed partial class ReleaseCoordinationService(
             AddDocuments(proposedBody, compared);
             objections.AddRange(recordAccess.CheckReleaseRecord(new("operation", request.By, Element(proposedBody), new("product", request.Product, null), previous, now()), model));
         }
-        else if (!model.HasRole(request.By, Roles.Operator) && !model.HasScope(request.By, Scopes.LocalEngineering, now()))
-            objections.Add(new("error", "release.author", "release", "Release authority is no longer in force for the acting principal."));
+        else if (!isRecoveryOperator(model, request.By, true))
+            objections.Add(new("error", "release.operator", "release", LiveOperatorRequired));
         return (assessment, objections.Distinct().ToList(), compared, basis.LongLength);
     }
 
@@ -417,6 +421,8 @@ internal sealed partial class ReleaseCoordinationService(
         EstateModel prepared;
         lock (gate) prepared = ReadModel();
         List<FindingDto> setup = [];
+        if (!checkOnly && !isRecoveryOperator(prepared, request.By, true))
+            return ReleaseProblem("release " + request.Version, "not-started", "release.operator", LiveOperatorRequired);
         if (!Ulid.IsValid(request.By) || !Ulid.IsValid(request.Product))
             setup.Add(new("error", "release.principal", "release", "The recording principal and the product must be ULIDs."));
         RecordEnvelope? product = prepared.ById.GetValueOrDefault(request.Product);
@@ -502,6 +508,8 @@ internal sealed partial class ReleaseCoordinationService(
             using WorkingTreeLock.Hold? claimLock = checkOnly || session.WriteLock is null ? null : session.HoldWriteLock();
             EstateModel beforeCheckpoint = ReadModel();
             RecordEnvelope[] origins = [.. ReleaseIdentity(beforeCheckpoint.Current("operation"), providerId, destination, request.Version, provider).Take(2)];
+            if (!checkOnly && !isRecoveryOperator(beforeCheckpoint, request.By, true))
+                return ReleaseProblem(identity, "not-started", "release.operator", LiveOperatorRequired);
             if (origins.Length > 1)
                 return ReleaseProblem(identity, "held", "release.identity", "Multiple recorded identities name the same release destination and version. Reconcile them before submission.");
             RecordEnvelope? prior = origins.FirstOrDefault();
@@ -844,6 +852,8 @@ internal sealed partial class ReleaseCoordinationService(
                         if (!fresh.IsCurrent(current) || !isRecoveryOperator(fresh, request.By, true)
                             || !dispatchJournal.FenceForReconciliation(JournalIdentity(identity), releaseStop))
                             return ReleaseProblem(identity, "held", "release.fence", "The local resumption path could not be fenced. Recheck the original release.");
+            if (!request.PreviewRecovery && !isRecoveryOperator(model, request.By, false))
+                return ReleaseProblem(pending, "unknown", "release.operator", LiveOperatorRequired);
                         recovery = Recovery(fresh, current, releaseStop, identity, request.By);
                     }
                     catch (WorkingTreeLockException conflict)
