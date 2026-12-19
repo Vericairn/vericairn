@@ -584,6 +584,8 @@ internal sealed partial class ReleaseCoordinationService(
                 _ => null,
             };
             if (identityProblem is not null) first.Objections.Add(new("error", "release.identity", identity, identityProblem));
+            else if (resume is null && !dispatchJournal.CanClaimOrdinary(JournalIdentity(identity), current))
+                first.Objections.Add(new("error", "release.reconcile", identity, "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
             if (checkOnly)
             {
                 List<ReleaseObjection> objections = first.Objections.Distinct().Select(Objection).ToList();
@@ -724,6 +726,13 @@ internal sealed partial class ReleaseCoordinationService(
                     excluded.Add(session.Load().ById[previousId].Reference);
                 }
                 previousBody = Element(checkedBody);
+                if (resume is null)
+                {
+                    RecordEnvelope handoff = session.Load().ById[previousId];
+                    RecordEnvelope? prior = claimRevision.Supersedes is { } predecessor ? currentModel.ById.GetValueOrDefault(predecessor) : null;
+                    if (!dispatchJournal.ClaimOrdinary(JournalIdentity(identity), prior, handoff))
+                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release. Reconcile the original identity.");
+                }
             }
             // The provider is called outside the gate: a dispatch may wait for the host, and every other operation must keep answering.
             JsonObject body;
@@ -751,6 +760,15 @@ internal sealed partial class ReleaseCoordinationService(
                 return ReleaseProblem(identity, "uncertain", problem);
             }
 
+            if (providerRefusal is not null && resume is null)
+            {
+                lock (gate)
+                {
+                    using WorkingTreeLock.Hold proof = session.HoldWriteLock();
+                    RecordEnvelope recordedRefusal = session.Load().ById[revision.Written!.Id];
+                    _ = dispatchJournal.RecordOrdinaryRefusal(recordedRefusal);
+                }
+            }
             string newStatus = body["status"]!.GetValue<string>();
             string? run = body["target"]!.AsObject().TryGetPropertyValue("run", out JsonNode? runNode) ? runNode?.GetValue<string>() : null;
             string message = newStatus switch
@@ -876,6 +894,8 @@ internal sealed partial class ReleaseCoordinationService(
 
             if (request.Cancel is not null)
             {
+                if (releaseStop is null && !dispatchJournal.ProvesOrdinaryRefusal(current))
+                    return ReleaseProblem(identity, status, "release.reconcile", "The original operation lacks verified non-dispatch. Observe and reconcile its provider outcome before cancellation.");
                 if (status is not ("not-started" or "uncertain" or "known-failure"))
                 {
                     return ReleaseProblem(identity, status, "refused", $"An operation that is {status} is not canceled; cancellation settles an intent that was never dispatched or an outcome reconciled as having had no effect.");
@@ -883,6 +903,11 @@ internal sealed partial class ReleaseCoordinationService(
 
                 if (withPresence) Presence.Expect([ReleaseOperation(request.Version, "canceled")], "the intent is canceled");
                 WriteOutcome canceled = WriteRecord(new NewRecordRequest("operation", request.By, Element(ReleaseFlow.Canceled(body, request.Cancel)), $"product:{product}", current.Id));
+                if (canceled.Ok && releaseStop is null)
+                {
+                    using WorkingTreeLock.Hold proof = session.HoldWriteLock();
+                    _ = dispatchJournal.RecordOrdinaryRefusal(session.Load().ById[canceled.Written!.Id]);
+                }
                 return canceled.Ok ? new ReleaseResponse(identity, "canceled", $"{identity}: canceled; {request.Cancel}", true, canceled.Written) : ReleaseProblem(identity, status, canceled.Problem!);
             }
 

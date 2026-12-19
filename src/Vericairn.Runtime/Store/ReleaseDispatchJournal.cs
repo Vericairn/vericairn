@@ -27,15 +27,34 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
     // The working tree write lock serializes changes to the journal and its corresponding release records.
     internal bool RecordNeverDispatched(RecordEnvelope stop) => Create("held", stop.Id, stop.ComputedHash);
 
-    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity)
+    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) =>
+        !BlocksDispatch(identity) && Matches("held", stop);
+
+    internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior)
+    {
+        if (prior is null) return !Exists("ordinary", identity);
+        return Matches("refused", prior) && !Exists("retry", prior.Id);
+    }
+
+    internal bool ClaimOrdinary(string identity, RecordEnvelope? prior, RecordEnvelope attempt)
+    {
+        if (!CanClaimOrdinary(identity, prior)) return false;
+        if (!Exists("ordinary", identity) && !Create("ordinary", Key(identity), attempt.ComputedHash)) return false;
+        return prior is null || Create("retry", Key(prior.Id), attempt.ComputedHash);
+    }
+
+    internal bool RecordOrdinaryRefusal(RecordEnvelope rejected) => Create("refused", rejected.Id, rejected.ComputedHash);
+
+    internal bool ProvesOrdinaryRefusal(RecordEnvelope operation) => Matches("refused", operation);
+
+    private bool Matches(string kind, RecordEnvelope operation)
     {
         try
         {
-            if (BlocksDispatch(identity)) return false;
-            string path = Path.Combine(DirectoryPath, "held-" + stop.Id);
+            string path = Path.Combine(DirectoryPath, kind + "-" + operation.Id);
             return File.Exists(path) && OwnerOnlyState.IsOwnRegularFile(path) != false
                 && (OperatingSystem.IsWindows() || File.GetUnixFileMode(path) == OwnerOnlyState.FileMode)
-                && new FileInfo(path).Length == stop.ComputedHash.Length && File.ReadAllText(path) == stop.ComputedHash;
+                && new FileInfo(path).Length == operation.ComputedHash.Length && File.ReadAllText(path) == operation.ComputedHash;
         }
         catch (Exception exception) when (HistoryMemory.Unavailable(exception)) { return false; }
     }

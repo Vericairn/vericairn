@@ -12,6 +12,7 @@ using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -288,21 +289,42 @@ public sealed class ReleaseDispatchTests
     }
 
     [Fact]
+    public void CancelingAnUnreceiptedOrdinaryDispatchCannotEnableARepeatAfterReopening()
+    {
+        using var fixture = new ReleaseFixture(null);
+        fixture.Provider.OnDispatch = _ => throw new ProviderUncertainException("The provider effect occurred and the response was lost.");
+        ReleaseResponse initial = fixture.Service.ReleaseSubmit(fixture.Request with { Reconciliation = null });
+        Assert.Equal("uncertain", initial.Status);
+        Assert.Null(initial.Run);
+        Assert.Equal(1, fixture.Provider.Calls);
+
+        fixture.Reopen();
+        fixture.Provider.OnDispatch = null;
+        var cancel = new ReleaseObserveRequest(fixture.Request.Version, fixture.Request.Repository, fixture.Request.By,
+            Cancel: "No run receipt was available after reopening.", Product: fixture.Request.Product, Provider: fixture.Provider.Provider);
+        _ = fixture.Service.ReleaseObserve(cancel);
+        ReleaseResponse retried = fixture.Service.ReleaseSubmit(fixture.Request with { Reconciliation = "I believe the earlier attempt had no effect." });
+
+        Assert.Equal(1, fixture.Provider.Calls);
+        Assert.False(retried.Ok);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void AnUnreceiptedIntentCanBeObservedAndReconciledButIsNeverAssumedNotDispatched()
     {
         using var fixture = new ReleaseFixture("not-started");
         ReleaseResponse observed = fixture.Service.ReleaseObserve(new ReleaseObserveRequest("1.0.0", "Example/widget", fixture.Estate.OperatorId));
         Assert.True(observed.Ok, observed.Message);
-        Assert.Equal("uncertain", observed.Status);
+        Assert.Equal("held", observed.Status);
         Assert.NotNull(observed.Operation);
-        Assert.DoesNotContain("Nothing recorded", observed.Message, StringComparison.Ordinal);
         Assert.Equal(observed.Operation.Id, Assert.Single(fixture.Service.Session.Load().Current("operation")).Id);
-        Assert.Contains("no run is identified", observed.Pending, StringComparison.Ordinal);
+        Assert.Equal("provider reconciliation", observed.Pending);
         Assert.Equal(0, fixture.Provider.Calls);
         ReleaseResponse canceled = fixture.Service.ReleaseObserve(new ReleaseObserveRequest("1.0.0", "Example/widget", fixture.Estate.OperatorId, Cancel: "The provider confirms no run or release exists."));
-        Assert.True(canceled.Ok, canceled.Message);
-        Assert.True(fixture.Service.ReleaseSubmit(fixture.Request).Ok);
-        Assert.Equal(1, fixture.Provider.Calls);
+        Assert.False(canceled.Ok);
+        Assert.False(fixture.Service.ReleaseSubmit(fixture.Request).Ok);
+        Assert.Equal(0, fixture.Provider.Calls);
     }
 
     [Theory]
@@ -351,6 +373,12 @@ public sealed class ReleaseDispatchTests
             }
 
             Service = Open();
+            if (previous is "known-failure" or "canceled")
+            {
+                using WorkingTreeLock.Hold held = Service.Session.HoldWriteLock();
+                RecordEnvelope settled = Assert.Single(Service.Session.Load().Current("operation"));
+                Assert.True(new ReleaseDispatchJournal(Service.Session).RecordOrdinaryRefusal(settled));
+            }
         }
 
         public void Reopen()
