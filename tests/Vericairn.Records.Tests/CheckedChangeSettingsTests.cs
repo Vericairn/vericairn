@@ -11,6 +11,10 @@ namespace Vericairn.Records.Tests;
 public sealed class CheckedChangeSettingsTests
 {
     [Fact]
+    public void CoreWorkflowSettingsLeaveTheDefaultLocationToTheProvider() =>
+        Assert.Null(CheckedChangeSettings.Default.WorkflowAllowList);
+
+    [Fact]
     public void EntriesKeepIndependentValuesAndRecordAllLooserSettings()
     {
         using var fixture = new PolicyFixture();
@@ -46,6 +50,7 @@ public sealed class CheckedChangeSettingsTests
         Assert.False(codeSettings.GuardEnabled);
         Assert.True(codeSettings.GuardTagsAllowed);
         Assert.False(codeSettings.HostStatusRequired);
+        Assert.False(codeSettings.WorkflowChecksEnabled);
         Assert.Null(codeSettings.WorkflowAllowList);
         Assert.Equal(settings, codeSettings.EffectiveRelaxations(estate).Select(item => item.Setting));
         Assert.All(codeSettings.Relaxations, item =>
@@ -58,6 +63,7 @@ public sealed class CheckedChangeSettingsTests
         CommitMessages.Settings siteMessages = siteSettings.Messages(estate, "site");
         Assert.Equal(CommitMessages.Refuse, siteMessages.Level);
         Assert.Equal("Reviewed-by: Site Maintainer", Assert.Single(siteMessages.Trailers).Line);
+        Assert.True(siteSettings.WorkflowChecksEnabled);
         Assert.Equal("checks/actions.allow", siteSettings.WorkflowAllowList);
         Assert.Empty(siteSettings.EffectiveRelaxations(estate));
 
@@ -67,7 +73,8 @@ public sealed class CheckedChangeSettingsTests
         Assert.False(docsSettings.GuardTagsAllowed);
         Assert.Empty(docsSettings.GuardExemptBranches);
         Assert.True(docsSettings.HostStatusRequired);
-        Assert.Equal(".github/workflows/actions.allow", docsSettings.WorkflowAllowList);
+        Assert.True(docsSettings.WorkflowChecksEnabled);
+        Assert.Null(docsSettings.WorkflowAllowList);
         Assert.Empty(docsSettings.EffectiveRelaxations(estate));
     }
 

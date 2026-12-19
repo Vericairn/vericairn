@@ -210,7 +210,7 @@ public static class ProductChanges
             {
                 if (settings.Element.GetProperty("workflows").ValueKind == JsonValueKind.String)
                 {
-                    if (settings.Enum("workflows", true, "none") == "none") values = values with { WorkflowAllowList = null };
+                    if (settings.Enum("workflows", true, "none") == "none") values = values with { WorkflowChecksEnabled = false };
                 }
                 else if (settings.Nested("workflows", true) is { } workflows)
                 {

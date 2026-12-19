@@ -19,7 +19,6 @@ internal sealed record CheckedChangeSettings
     internal const string GuardTagsSetting = "guard.tags";
     internal const string WorkflowsSetting = "workflows";
     internal const string HostStatusSetting = "hostStatus";
-    internal const string DefaultWorkflowAllowList = ".github/workflows/actions.allow";
 
     internal static CheckedChangeSettings Default { get; } = new();
 
@@ -28,7 +27,9 @@ internal sealed record CheckedChangeSettings
     internal bool GuardEnabled { get; init; } = true;
     internal bool GuardTagsAllowed { get; init; }
     internal ImmutableArray<string> GuardExemptBranches { get; init; } = [];
-    internal string? WorkflowAllowList { get; init; } = DefaultWorkflowAllowList;
+    // The provider supplies its default location when the declaration leaves it unset.
+    internal bool WorkflowChecksEnabled { get; init; } = true;
+    internal string? WorkflowAllowList { get; init; }
     internal bool HostStatusRequired { get; init; } = true;
     internal ImmutableArray<CheckedChangeRelaxation> Relaxations { get; init; } = [];
 
@@ -47,7 +48,7 @@ internal sealed record CheckedChangeSettings
         GuardStateSetting => !GuardEnabled,
         GuardExemptBranchesSetting => !GuardExemptBranches.IsEmpty,
         GuardTagsSetting => GuardTagsAllowed,
-        WorkflowsSetting => WorkflowAllowList is null,
+        WorkflowsSetting => !WorkflowChecksEnabled,
         HostStatusSetting => !HostStatusRequired,
         _ => false,
     };
