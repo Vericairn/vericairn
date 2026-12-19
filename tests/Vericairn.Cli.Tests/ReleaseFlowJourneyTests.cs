@@ -88,9 +88,9 @@ public class ReleaseFlowJourneyTests
             Assert.Equal(("done", "done", "done"), (State(root, goal, "reviews-at-commit"), State(root, goal, "gate"), State(root, goal, "submit")));
             Assert.Equal("next", State(root, goal, "candidate"));
 
-            // The provider's run completes: the candidate is observed, and the review is next; no reserved step shows a command yet.
+            // The operator observes the candidate after the provider's run completes. Review is next, before a reserved step shows its command.
             provider.CompleteRun(Repository, submitted.Json.GetProperty("run").GetString()!, true, Version);
-            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", Version, "--repository", Repository, "--by", builder, "--qualified", "linux-x64", "--limitation", "Nothing signed.");
+            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", Version, "--repository", Repository, "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.");
             string candidate = built.Json.GetProperty("candidate").GetProperty("id").GetString()!;
             string candidateHash = built.Json.GetProperty("candidate").GetProperty("hash").GetString()!;
             Assert.Equal(("done", "next", "blocked"), (State(root, goal, "candidate"), State(root, goal, "review"), State(root, goal, "accept")));
@@ -104,7 +104,7 @@ public class ReleaseFlowJourneyTests
             Assert.Equal(("request", "accept"), (accepting.GetProperty("outcome").GetString(), accepting.GetProperty("step").GetString()));
             Assert.Contains(accept, CliHarness.Ok("--estate", root, "operator", "list").Out, StringComparison.Ordinal);
             Assert.DoesNotContain("--draft=false", CliHarness.Ok("--estate", root, "goal", "show", goal).Out, StringComparison.Ordinal);
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0 from the recorded evidence.","basis":[],"self":false}"""));
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0 from the recorded evidence.","basis":[],"self":true}"""));
             Assert.Equal("done", State(root, goal, "accept"));
 
             // Publication is next: its request carries the provider's stable-channel command, which the operator runs and observes.
