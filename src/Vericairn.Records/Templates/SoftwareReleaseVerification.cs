@@ -14,7 +14,9 @@ namespace Vericairn.Records.Templates;
 internal static class SoftwareReleaseVerification
 {
     internal const string BindingId = "vericairn.software/release-verification";
+    internal const string CiEvidenceMatcher = "vericairn.software/release-ci";
     internal const string GitHubReleaseEvent = "workflow_dispatch";
+    private const string LocalWait = "Release-commit waits for the enrolled observer (CODE-217, 0.9.8) or a declared CI.";
     private const string Field = "verification";
 
     internal static FlowDoneBindings Bindings { get; } = new(
@@ -54,6 +56,12 @@ internal static class SoftwareReleaseVerification
 
                 string? trigger = ci.Text("event", ci.Has("workflowHash"), 40);
                 ci.Hash("workflowHash", ci.Has("event"));
+                IReadOnlyList<string>? jobs = ci.StringArray("requiredJobs", false, allowEmpty: false, maxItemLength: 200);
+                if (jobs is not null && !ValidJobs(jobs))
+                {
+                    ci.Error("product.release-verification", "requiredJobs", "Name up to 256 distinct, nonblank GitHub Actions job names.");
+                }
+
                 if (trigger is not null && trigger != GitHubReleaseEvent)
                 {
                     ci.Error("product.release-verification", "event", "Use workflow_dispatch for a release workflow with a reviewed exact-checkout contract.");
@@ -135,25 +143,31 @@ internal static class SoftwareReleaseVerification
         JsonElement ci = TJson.Object(declaration, "ci");
         if (ci.ValueKind == JsonValueKind.Object)
         {
-            if (TJson.Text(ci, "method") is string method && method != "command" && TJson.Text(ci, "workflow") is string workflow)
+            if (TJson.Text(ci, "method") is not { } method || method == "command" || TJson.Text(ci, "workflow") is not { } workflow)
             {
-                if (method == "github-actions")
-                {
-                    if (TJson.Text(ci, "event") != GitHubReleaseEvent || TJson.Text(ci, "workflowHash") is not string workflowHash
-                        || !ContentHash.IsValid(workflowHash))
-                    {
-                        return new(null, $"Waiting for a passing verification of release commit {commit} from the declared CI ({method} workflow {workflow} in {origin}). The declaration needs its reviewed {GitHubReleaseEvent} workflow hash.");
-                    }
-
-                    return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} on {GitHubReleaseEvent} in {origin})",
-                        record => MatchesCi(record, method, origin, commit, workflow) && MatchesGitHubCheckout(record, workflowHash));
-                }
-
-                return Bound(method, workflow, $"the declared CI ({method} workflow {workflow} in {origin})",
-                    record => MatchesCi(record, method, origin, commit, workflow));
+                return new(null, $"Release commit {commit} needs a complete CI declaration.");
             }
 
-            return new(null, $"Release commit {commit} needs a complete CI declaration.");
+            if (method != "github-actions")
+            {
+                return new(null, $"This runtime cannot confirm the declared CI ({method} workflow {workflow} in {origin}). Declare a GitHub Actions workflow to verify release commit {commit} in 0.9.7.");
+            }
+
+            if (TJson.Text(ci, "event") != GitHubReleaseEvent || TJson.Text(ci, "workflowHash") is not string workflowHash
+                || !ContentHash.IsValid(workflowHash) || !ValidJobs(TJson.Strings(ci, "requiredJobs").ToArray()))
+            {
+                return new(null, $"Waiting for a passing verification of release commit {commit} from the declared CI ({method} workflow {workflow} in {origin}). Set its reviewed {GitHubReleaseEvent} workflow hash and exact required job names.");
+            }
+
+            string source = $"the declared CI ({method} workflow {workflow} on {GitHubReleaseEvent} in {origin})";
+            return Bound(method, workflow, $"Waiting for a passing verification of release commit {commit} from {source}.",
+                record => MatchesCi(record, origin, commit, workflow) && MatchesGitHubCheckout(record, workflowHash),
+                record =>
+                {
+                    EvidenceMatch match = model.MatchExternalEvidence?.Invoke(CiEvidenceMatcher, record, ci) ?? default;
+                    return match.ObservedAt is not null ? match : new(null,
+                        $"Verification {record.Id} of release commit {commit} awaits confirmation from {source}. {match.Reason ?? "Open the goal through a runtime that can confirm GitHub Actions runs."}");
+                });
         }
 
         JsonElement command = TJson.Object(TJson.Object(declaration, "local"), "command");
@@ -161,14 +175,17 @@ internal static class SoftwareReleaseVerification
             && command.EnumerateArray().All(argument => argument.ValueKind == JsonValueKind.String))
         {
             string commandLine = string.Join(' ', command.EnumerateArray().Select(argument => argument.GetString()));
+            string source = $"the declared local check ({CanonicalJson.Serialize(command)} in {origin})";
             return Bound("command", SoftwareVerificationSource.Command(command),
-                $"the declared local check ({CanonicalJson.Serialize(command)} in {origin})",
-                record => MatchesLocal(record, command, commandLine));
+                $"Release commit {commit} has {source}. {LocalWait}",
+                record => MatchesLocal(record, command, commandLine),
+                record => new(null, $"Verification {record.Id} of release commit {commit} matches {source}. {LocalWait}"));
         }
 
-        return new(null, $"Release commit {commit} needs a declared local check because the product declares no CI.");
+        return new(null, $"Release commit {commit} needs a declared CI or local check. {LocalWait}");
 
-        FlowDoneBindings.Values Bound(string method, string source, string description, Func<RecordEnvelope, bool> matches) => new(
+        FlowDoneBindings.Values Bound(string method, string source, string reason, Func<RecordEnvelope, bool> matches,
+            Func<RecordEnvelope, EvidenceMatch> confirm) => new(
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["value.commit"] = commit,
@@ -178,9 +195,11 @@ internal static class SoftwareReleaseVerification
                 ["value.source"] = source,
                 ["value.origin"] = origin,
             },
-            $"Waiting for a passing verification of release commit {commit} from {description}.", matches,
-            record => $"Verification {record.Id} of release commit {commit} can be evaluated only on the machine that observed it.");
+            reason, matches, confirm);
     }
+
+    private static bool ValidJobs(IReadOnlyList<string> jobs) => jobs.Count is > 0 and <= 256
+        && jobs.All(job => !string.IsNullOrWhiteSpace(job)) && jobs.Distinct(StringComparer.Ordinal).Count() == jobs.Count;
 
     private static bool MatchesLocal(RecordEnvelope record, JsonElement command, string commandLine) =>
         TJson.Text(record.Body, "evidenceClass") == "observation"
@@ -191,13 +210,12 @@ internal static class SoftwareReleaseVerification
         && record.Body.TryGetProperty(VerificationType.CommandArguments, out JsonElement observed)
         && JsonElement.DeepEquals(observed, command);
 
-    private static bool MatchesCi(RecordEnvelope record, string method, string origin, string commit, string workflow)
+    private static bool MatchesCi(RecordEnvelope record, string origin, string commit, string workflow)
     {
         JsonElement body = record.Body;
         JsonElement report = TJson.Object(body, "environment");
         if (TJson.Text(body, "evidenceClass") != "report" || TJson.Text(body, "observer") != "provider"
-            || TJson.Text(report, "runProvider") is not { Length: > 0 } provider
-            || method == "github-actions" && provider != "github-releases"
+            || TJson.Text(report, "runProvider") != "github-releases"
             || TJson.Text(report, "runWorkflow") != workflow || TJson.Text(report, "runHead") != commit
             || TJson.Text(report, "runStatus") != "completed" || TJson.Text(report, "runConclusion") != "success"
             || TJson.Text(report, "runId") is not { Length: > 0 } runId
@@ -206,11 +224,8 @@ internal static class SoftwareReleaseVerification
             return false;
         }
 
-        return TJson.Array(body, "evidence").Any(item =>
-            TJson.Text(item, "location") == runUrl)
-            && (method == "github-actions"
-                ? SoftwareVerificationSource.GitHubRunRepository(runUrl, runId) == origin
-                : Uri.TryCreate(runUrl, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps);
+        return SoftwareVerificationSource.GitHubRunRepository(runUrl, runId) == origin
+            && TJson.Array(body, "evidence").Any(item => TJson.Text(item, "location") == runUrl);
     }
 
     private static bool MatchesGitHubCheckout(RecordEnvelope record, string workflowHash)

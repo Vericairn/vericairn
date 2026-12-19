@@ -78,13 +78,13 @@ public sealed class ReleaseCommitVerificationExpiryTests
     }
 
     [Fact]
-    public void TheReceiptMustHaveBeenObservedAtTheEvaluationTime()
+    public void TheMatchedEvidenceMustHaveBeenObservedAtTheEvaluationTime()
     {
         using var flow = new ReleaseCommitVerificationFixture();
         RecordEnvelope verification = flow.VerifyCi();
         EstateModel model = flow.Run.Estate.Load();
         DateTimeOffset observedAt = verification.AtTime.AddTicks(1);
-        model.MatchObservationReceipt = record => record.Id == verification.Id ? observedAt : null;
+        model.MatchExternalEvidence = (_, record, _) => record.Id == verification.Id ? new(observedAt) : default;
 
         Assert.NotEqual("done", Evaluate(verification.AtTime).State);
         Assert.Equal("done", Evaluate(observedAt).State);
@@ -123,8 +123,8 @@ public sealed class ReleaseCommitVerificationExpiryTests
     private static FlowPosition.StepInstance EvaluateAtClock(ReleaseCommitVerificationFixture flow)
     {
         EstateModel model = flow.Run.Estate.Load();
-        // These record-layer tests exercise timing after an opaque receipt match. Runtime tests issue actual receipts.
-        model.MatchObservationReceipt = record => record.AtTime;
+        // These record-layer tests exercise timing after an opaque evidence match. Runtime tests stand in the provider.
+        model.MatchExternalEvidence = (_, record, _) => new(record.AtTime);
         FlowPosition.Position position = FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock);
         return Assert.Single(position.Steps, step => step.Name == Step);
     }

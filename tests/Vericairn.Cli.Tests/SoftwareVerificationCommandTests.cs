@@ -21,7 +21,7 @@ public sealed class SoftwareVerificationCommandTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void TheDeclaredLocalCheckWritesItsRecordAndCompletesOnlyWithAReceipt(bool canKeepReceipt)
+    public void TheDeclaredLocalCheckWritesItsRecordAndLeavesReleaseCommitOpen(bool canKeepReceipt)
     {
         string scratch = CliHarness.TempDirectory("release-check-observation");
         string checkout = Path.Combine(scratch, "checkout");
@@ -59,18 +59,33 @@ public sealed class SoftwareVerificationCommandTests
             string verification = passed.Json.GetProperty("verification").GetProperty("id").GetString()!;
             Assert.NotNull(api.Record(verification));
             JsonElement step = ReleaseCommit(api, flow.Run.Goal.Id);
-            Assert.Equal(canKeepReceipt, step.GetProperty("state").GetString() == "done");
-            var outputs = step.GetProperty("outputs").EnumerateArray();
+            Assert.NotEqual("done", step.GetProperty("state").GetString());
+            Assert.NotEqual("failed", step.GetProperty("state").GetString());
+            Assert.DoesNotContain(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+            CliHarness.Outcome text = CliHarness.RunWithApi(api, null, "--estate", root, "goal", "next", flow.Run.Goal.Id);
+            CliHarness.Outcome json = CliHarness.RunWithApi(api, null, "--estate", root, "--json", "goal", "next", flow.Run.Goal.Id);
+            Assert.Equal(0, text.Code);
+            Assert.Equal(0, json.Code);
+            Assert.Contains(text.Out.Split('\n'), NamesLocalWait);
+            JsonElement renderedStep = Assert.Single(json.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
+                entry => entry.GetProperty("key").GetString() == "release-commit");
+            Assert.Contains(renderedStep.GetProperty("reasons").EnumerateArray(), reason => NamesLocalWait(reason.GetString()!));
             if (canKeepReceipt)
             {
-                JsonElement check = Assert.Single(outputs, output => output.GetProperty("name").GetString() == "check");
-                Assert.Equal(verification, check.GetProperty("carrier").GetProperty("id").GetString());
+                var receipts = new ObservationReceipts(root, api.Session.Manifest.Estate, api.Session.Profile, api.Session.Home);
+                RecordEnvelope record = api.Session.Load().ById[verification];
+                Assert.NotNull(receipts.Matches(record));
             }
             else
             {
                 Assert.Contains("could not keep its local receipt", passed.Err, StringComparison.Ordinal);
-                Assert.DoesNotContain(outputs, output => output.GetProperty("name").GetString() == "check");
             }
+
+            bool NamesLocalWait(string reason) => reason.Contains(verification, StringComparison.Ordinal)
+                && reason.Contains(commit, StringComparison.Ordinal)
+                && reason.Contains("CODE-217", StringComparison.Ordinal)
+                && reason.Contains("0.9.8", StringComparison.Ordinal)
+                && reason.Contains("declared CI", StringComparison.Ordinal);
         }
         finally
         {

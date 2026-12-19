@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -51,14 +52,13 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
-    private ObservationReceipts? observationReceipts;
+    internal Func<string, RecordEnvelope, JsonElement, EvidenceMatch>? MatchExternalEvidence { get; set; }
 
-    private EstateModel AttachLocalVerification(EstateModel model)
+    private EstateModel AttachRuntimeJudgments(EstateModel model)
     {
         if (VerifyRecordedCut is { } verify) model.VerifyRecordedCut = (record, subject) => verify(model, record, subject);
         if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
-        observationReceipts ??= new ObservationReceipts(Root, Manifest.Estate, Manifest.Profile, home);
-        model.MatchObservationReceipt = observationReceipts.Matches;
+        model.MatchExternalEvidence = MatchExternalEvidence;
         return model;
     }
 
@@ -313,7 +313,7 @@ public sealed class EstateSession : IDisposable
     internal EstateModel Read()
     {
         using IDisposable pin = EstateFiles.Pin(Root);
-        return AttachLocalVerification(EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments));
+        return AttachRuntimeJudgments(EstateLoader.Load(Root, ReadFiles(), null, objects: ObjectReader, context: Judgments));
     }
 
     /// <summary>
@@ -338,7 +338,7 @@ public sealed class EstateSession : IDisposable
     /// <summary>Loads and validates a given set of this estate's record files, with its objects.</summary>
     internal EstateModel LoadFiles(IReadOnlyList<RecordFile> files, byte[]? manifestBytes = null,
         RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null) =>
-        AttachLocalVerification(EstateLoader.Load(Root, files, null, manifestBytes, ObjectReader, context: Judgments,
+        AttachRuntimeJudgments(EstateLoader.Load(Root, files, null, manifestBytes, ObjectReader, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency));
 
     /// <summary>Judges proposed records against current files, reusing the original bytes and their parsed envelopes.</summary>
@@ -364,7 +364,7 @@ public sealed class EstateSession : IDisposable
             try
             {
                 // Reuse parsing only. Validation, signatures and admission still judge the proposal and its current estate together.
-                return AttachLocalVerification(EstateLoader.Load(Root, combined, parseCache, objects: ObjectReader, context: Judgments));
+                return AttachRuntimeJudgments(EstateLoader.Load(Root, combined, parseCache, objects: ObjectReader, context: Judgments));
             }
             finally
             {
@@ -620,7 +620,7 @@ public sealed class EstateSession : IDisposable
             loadedFiles = files;
         }
         ClientOperationActivity.Report(JudgingStage(files.Files.Count));
-        EstateModel model = AttachLocalVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments));
+        EstateModel model = AttachRuntimeJudgments(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments));
         Live.SetMeta("lastLoadedAt", RecordParser.FormatTimestamp(DateTimeOffset.UtcNow));
         if (keeping)
         {
@@ -659,7 +659,7 @@ public sealed class EstateSession : IDisposable
             }
 
             ClientOperationActivity.Report(JudgingStage(files.Files.Count));
-            return (AttachLocalVerification(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments)), files.Files);
+            return (AttachRuntimeJudgments(EstateLoader.Load(Root, files.Files, parseCache, objects: ObjectReader, context: Judgments)), files.Files);
         }
     }
 
@@ -674,7 +674,7 @@ public sealed class EstateSession : IDisposable
         parseCache.Retain(byPath);
         loadedFiles = new LiveStore.FileSnapshot(read, byPath, 0);
         ClientOperationActivity.Report(JudgingStage(read.Count));
-        return (AttachLocalVerification(EstateLoader.Load(Root, read, parseCache, objects: ObjectReader, context: Judgments)), read);
+        return (AttachRuntimeJudgments(EstateLoader.Load(Root, read, parseCache, objects: ObjectReader, context: Judgments)), read);
     }
 
     // The stages of a judgment as a client operation stopped at its request limit names them (FIX-152).

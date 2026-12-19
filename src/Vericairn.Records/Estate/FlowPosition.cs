@@ -413,7 +413,8 @@ public static partial class FlowPosition
         }
 
         FlowRuns.Configuration configuration = FlowRuns.Configure(model, current, flow);
-        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null);
+        var evidence = new Dictionary<(string Binding, string? Result, string Record), EvidenceMatch>();
+        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null, evidence);
         deriving.All();
 
         // From 0.9.4 (PROC-19) a decision that took a path back returns the run to that step, but only one that counts in its round, which
@@ -423,7 +424,7 @@ public static partial class FlowPosition
         IReadOnlySet<string> discounted = deriving.Discounted;
         if (deriving.Returning)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted);
+            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted, evidence);
             deriving.All();
         }
 
@@ -431,7 +432,7 @@ public static partial class FlowPosition
         // derivation can tell: the position is derived once more with those returns.
         if (deriving.BranchReturns() is { Count: > 0 } returns)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted);
+            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted, evidence);
             deriving.All();
         }
 
@@ -625,15 +626,17 @@ public static partial class FlowPosition
         private IReadOnlyDictionary<string, RecordEnvelope>? required;
         private readonly Dictionary<string, List<FlowDecisions.Recorded>> decisions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<(FlowDecisions.Recorded Decision, string Why)>> ignored = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence;
 
         public Deriving(EstateModel model, RecordEnvelope goal, FlowDefinition flow, FlowRuns.Configuration configuration, RecordEnvelope? work, DateTimeOffset at, IReadOnlyList<Return> branchReturns,
-            IReadOnlySet<string>? discounted)
+            IReadOnlySet<string>? discounted, Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence)
         {
             this.model = model;
             this.goal = goal;
             this.flow = flow;
             this.configuration = configuration;
             this.at = at;
+            this.evidence = evidence;
             judging = discounted is null;
             List<(FlowRuns.StepRef Ref, RecordEnvelope Assignment)> stepped = work is null ? []
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
@@ -2403,30 +2406,50 @@ public static partial class FlowPosition
                     (EstateModel.BodyString(record, "expires") is not string expires || string.CompareOrdinal(expires, evaluatedAt) > 0)
                     && (values.Matches is null || values.Matches(record));
 
-                var receipts = new Dictionary<string, DateTimeOffset?>(StringComparer.Ordinal);
+                var unconfirmed = new List<(RecordEnvelope Record, string Reason)>();
                 bool Filter(RecordEnvelope record)
                 {
-                    if (values.MissingReceipt is not null)
+                    if (!CurrentMatch(record))
                     {
-                        DateTimeOffset? observed = model.MatchObservationReceipt?.Invoke(record);
-                        receipts[record.Id] = observed;
-                        if (observed is not DateTimeOffset observedAt || observedAt > at)
-                            return false;
+                        return false;
                     }
-                    return CurrentMatch(record);
+
+                    if (values.Confirm is null)
+                    {
+                        return true;
+                    }
+
+                    // Failure routing and the step can read the same evidence in one derivation.
+                    var key = (provider, result?.ComputedHash, record.ComputedHash);
+                    if (!evidence.TryGetValue(key, out EvidenceMatch confirmation))
+                    {
+                        confirmation = values.Confirm(record);
+                        evidence.Add(key, confirmation);
+                    }
+                    if (confirmation.ObservedAt is DateTimeOffset observedAt && observedAt <= at)
+                    {
+                        return true;
+                    }
+
+                    if (confirmation.Reason is string detail)
+                    {
+                        unconfirmed.Add((record, detail));
+                    }
+                    return false;
                 }
 
                 (GoalPredicates.Verdict verdict, IReadOnlyList<RecordEnvelope> selected) =
                     GoalPredicates.Count(model, resolved, admit, at, filter: Filter);
                 string reason = values.Reason;
-                if (verdict.Value != "met" && values.MissingReceipt is { } missing)
+                if (verdict.Value != "met" && unconfirmed.Count != 0)
                 {
-                    RecordEnvelope? elsewhere = GoalPredicates.Count(model, resolved, admit, at, filter: CurrentMatch).Matches
-                        .LastOrDefault(record => receipts.TryGetValue(record.Id, out DateTimeOffset? observed) && observed is null);
-                    if (elsewhere is not null) reason += " " + missing(elsewhere);
+                    string? detail = unconfirmed.Where(entry => admit is null || admit(entry.Record))
+                        .OrderBy(entry => entry.Record.At, StringComparer.Ordinal).ThenBy(entry => entry.Record.Id, StringComparer.Ordinal)
+                        .Select(entry => entry.Reason).LastOrDefault();
+                    if (detail is not null) reason = detail;
                 }
 
-                // The predicate and the output must see the same receipt judgment even if local state changes during this read.
+                // The predicate and its output share one evidence judgment even if the source changes during this read.
                 return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = reason })
                 {
                     BindingReason = reason,

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -24,6 +27,20 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, Func<RecordEnvelope, JsonElement, EvidenceMatch>> evidenceMatchers = new(StringComparer.Ordinal);
+
+    internal void RegisterEvidenceMatcher(string name, Func<RecordEnvelope, JsonElement, EvidenceMatch> match)
+    {
+        lock (gate) evidenceMatchers.TryAdd(name, match);
+    }
+
+    internal EvidenceMatch MatchExternalEvidence(string name, RecordEnvelope record, JsonElement criteria)
+    {
+        Func<RecordEnvelope, JsonElement, EvidenceMatch>? match;
+        lock (gate) match = evidenceMatchers.GetValueOrDefault(name);
+        return match is null ? new(null, "This runtime has no implementation to confirm the declared source.") : match(record, criteria);
+    }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>
     public IProgressTargetAdapter? Register(IProgressTargetAdapter adapter)

@@ -12,7 +12,7 @@ internal sealed record FlowDoneBindings(
     Func<EstateModel, RecordEnvelope, FlowDefinition, RecordEnvelope?, FlowDoneBindings.Values> Read)
 {
     internal sealed record Values(IReadOnlyDictionary<string, string>? Fields, string Reason,
-        Func<RecordEnvelope, bool>? Matches = null, Func<RecordEnvelope, string>? MissingReceipt = null);
+        Func<RecordEnvelope, bool>? Matches = null, Func<RecordEnvelope, EvidenceMatch>? Confirm = null);
 
     private static readonly Dictionary<string, FlowDoneBindings> Installed = new(StringComparer.Ordinal)
     {

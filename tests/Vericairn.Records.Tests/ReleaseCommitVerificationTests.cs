@@ -53,6 +53,30 @@ public sealed class ReleaseCommitVerificationTests
         AssertOpen(flow, testDeclaration: true);
     }
 
+    [Fact]
+    public void TheReleaseGateWaitsForDeclaredRequiredJobs()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCiJobs: false);
+        flow.VerifyCi();
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = AssertOpen(flow, testDeclaration: true);
+        Assert.Contains(step.Reasons, reason => reason.Contains("required job names", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheReleaseGateExplainsAnUnsupportedCiDeclaration()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(ciMethod: "gitlab-ci");
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = AssertOpen(flow, testDeclaration: true);
+        Assert.Contains(step.Reasons, reason => reason.Contains("gitlab-ci", StringComparison.Ordinal)
+            && reason.Contains("Declare a GitHub Actions workflow", StringComparison.Ordinal)
+            && reason.Contains(ReleaseCommitVerificationFixture.Commit, StringComparison.Ordinal));
+        Assert.Null(step.Failed);
+    }
+
     [Theory]
     [InlineData("failed", true, ReleaseCommitVerificationFixture.CiWorkflow)]
     [InlineData("unknown", true, ReleaseCommitVerificationFixture.CiWorkflow)]
@@ -174,6 +198,53 @@ public sealed class ReleaseCommitVerificationTests
     }
 
     [Fact]
+    public void ADeclaredLocalVerificationWaitsForAnObserverOrCi()
+    {
+        using var flow = new ReleaseCommitVerificationFixture(declareCi: false);
+        RecordEnvelope local = flow.VerifyLocal();
+
+        flow.Run.AssertValid();
+        FlowPosition.StepInstance step = AssertOpen(flow, testDeclaration: true);
+        Assert.Contains(step.Reasons, reason => reason.Contains("enrolled observer (CODE-217, 0.9.8) or a declared CI", StringComparison.Ordinal)
+            && reason.Contains(local.Id, StringComparison.Ordinal)
+            && reason.Contains(ReleaseCommitVerificationFixture.Commit, StringComparison.Ordinal));
+        Assert.Null(step.Failed);
+    }
+
+    [Fact]
+    public void TheStepAndOutputShareOneConfirmationOfTheExactReport()
+    {
+        using var flow = new ReleaseCommitVerificationFixture();
+        flow.VerifyCi(commit: ReleaseFlowFixture.Commit);
+        RecordEnvelope passing = flow.VerifyCi();
+        flow.Run.AssertValid();
+        EstateModel model = flow.Run.Estate.Load();
+        var requests = new List<string>();
+        bool canConfirm = true;
+        model.MatchExternalEvidence = (matcher, record, declaration) =>
+        {
+            Assert.Equal(SoftwareReleaseVerification.CiEvidenceMatcher, matcher);
+            Assert.Equal(ReleaseCommitVerificationFixture.CiWorkflow, declaration.GetProperty("workflow").GetString());
+            Assert.Equal("check", Assert.Single(declaration.GetProperty("requiredJobs").EnumerateArray()).GetString());
+            requests.Add(record.Id);
+            return canConfirm ? new(record.AtTime) : new(null, "The provider is unavailable.");
+        };
+
+        FlowPosition.StepInstance step = Evaluate(flow, model);
+        Assert.Equal(passing.Id, Assert.Single(requests));
+        Assert.Equal("done", step.State);
+        Assert.Equal(passing.Id, Assert.Single(step.Outputs, output => output.Name == "check").Carrier.Id);
+
+        canConfirm = false;
+        requests.Clear();
+        FlowPosition.StepInstance waiting = Evaluate(flow, model);
+        Assert.Equal(passing.Id, Assert.Single(requests));
+        Assert.NotEqual("done", waiting.State);
+        Assert.Null(waiting.Failed);
+        Assert.Contains(waiting.Reasons, reason => reason.Contains("The provider is unavailable.", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void FrozenIndexAloneStillCompletesReleaseCommitWhenPinnedToTheOriginalFlow()
     {
         using var flow = new ReleaseCommitVerificationFixture(legacy: true, nameCommit: false);
@@ -206,14 +277,17 @@ public sealed class ReleaseCommitVerificationTests
         Assert.Equal("{value.commit}", bound.GetProperty("fields").GetProperty("summary").GetString());
     }
 
-    private static void AssertOpen(ReleaseCommitVerificationFixture flow, bool testDeclaration = false)
+    private static FlowPosition.StepInstance AssertOpen(ReleaseCommitVerificationFixture flow, bool testDeclaration = false)
     {
         EstateModel model = flow.Run.Estate.Load();
-        // Exercise the declaration independently of the runtime's receipt store.
-        if (testDeclaration) model.MatchObservationReceipt = record => record.AtTime;
-        FlowPosition.Position position = FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock);
-        FlowPosition.StepInstance step = Assert.Single(position.Steps, step => step.Name == Step);
+        // Exercise the declaration independently of the runtime's provider adapter.
+        if (testDeclaration) model.MatchExternalEvidence = (_, record, _) => new(record.AtTime);
+        FlowPosition.StepInstance step = Evaluate(flow, model);
         Assert.NotEqual("done", step.State);
         Assert.DoesNotContain(step.Outputs, o => o.Kind == "verification");
+        return step;
     }
+
+    private static FlowPosition.StepInstance Evaluate(ReleaseCommitVerificationFixture flow, EstateModel model) =>
+        Assert.Single(FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock).Steps, step => step.Name == Step);
 }

@@ -15,15 +15,17 @@ namespace Vericairn.Providers.GitHub;
 public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
+    private readonly HttpClient verificationClient;
 
     /// <summary>Runs the GitHub CLI with a two-minute deadline and bounded output for each command.</summary>
     public GitHubReleaseProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)))
     {
     }
 
-    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run)
+    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run, HttpClient? verificationClient = null)
     {
         this.run = run;
+        this.verificationClient = verificationClient ?? VerificationClient;
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>

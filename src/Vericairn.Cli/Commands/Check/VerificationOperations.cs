@@ -228,7 +228,7 @@ internal sealed class VerificationOperations(CommandContext context)
                 return context.ReportOutcome(outcome, json);
             }
 
-            // Only an observed success with an exact checkout can back a release check.
+            // Keep the local observation for inspection. The release flow confirms its run with the provider.
             if (health.RecordFormat >= 3 && provider is GitHubReleaseProvider
                 && observed["outcome"]?.GetValue<string>() == "passed"
                 && run.Environment?.ContainsKey("runWorkflowHash") == true)
@@ -260,7 +260,7 @@ internal sealed class VerificationOperations(CommandContext context)
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            context.Error.WriteLine($"Verification {written.Id} was recorded. The observing runtime could not keep its local receipt. The release check will wait for a receipt. {exception.Message}");
+            context.Error.WriteLine($"Verification {written.Id} was recorded. The observing runtime could not keep its local receipt. {exception.Message}");
         }
     }
 }

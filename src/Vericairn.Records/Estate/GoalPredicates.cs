@@ -215,10 +215,10 @@ public static class GoalPredicates
             .Where(r => subjectIdentity is null || (r.Subject is not null && LivingDocuments.ProductIdentity(model, r.Subject.Id) == subjectIdentity))
             .Where(r => subjectHash is null || r.Subject?.Hash == subjectHash)
             .Where(r => product is null || (type == "living-document" && LivingDocuments.NamesProduct(model, r, product)))
-            .Where(r => filter is null || filter(r))
             .Where(r => fields.All(f => FieldString(r, f.Name) == f.Value))
             .Where(r => asOf is null || r.AtTime <= asOf)
             .DistinctBy(r => r.Id)
+            .Where(r => filter is null || filter(r))
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
 

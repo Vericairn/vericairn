@@ -883,24 +883,22 @@ release flow's `review` option
 candidate's release review covers.
 
 In release flow 1.0.1, `release-commit` collects two required outputs, the
-`frozen-index` file by hash and a current passing verification backed by the
-observing runtime's local receipt. The signed result's `change.head` identifies
-the release commit for that index. The verification names the same commit in
-`body.commit` and comes from the source declared by the product for that
-repository. The predicate's installed
-`vericairn.software/release-verification` binding provider reads the result and
-the declaration, supplies the `{value.*}` strings the predicate compares, and
-checks the recorded command arguments or the provider report fields. For a
-GitHub Actions report it matches the event and the reviewed workflow hash for
-the dispatch that checks out the release commit. The runtime checks the local
-receipt against the verification's exact ID, hash and observed fields before
-applying the declaration and time checks. An expired verification stops
-satisfying the predicate and cannot supply the `check` output. On a runtime
-without a matching receipt, the step stays open. Both forms of `goal next`
-identify an otherwise qualifying verification and the full commit, and explain
-that the verification can be evaluated only on the machine that observed it. Use
-[the release check procedure](software.md#verifying-the-release-commit-in-101)
-to declare and record that evidence.
+`frozen-index` file by hash and a current passing verification of the same
+commit from the product's declared CI. The signed result's `change.head`
+identifies the release commit for that index. The verification names the same
+commit in `body.commit`. The installed `vericairn.software/release-verification`
+binding reads the result and declaration, supplies the `{value.*}` strings
+the predicate compares, and checks the report fields. The runtime confirms
+the exact GitHub Actions dispatch, attempt, checkout pin and required successful
+jobs with the provider when it evaluates the step. An expired verification
+stops satisfying the predicate and supplying the `check` output.
+
+A restored clone can use a signed verification once its own runtime confirms
+the run. When CI confirmation is unavailable, the step stays open with the
+reason. A declared local check still runs and keeps its receipt. The step
+waits for the enrolled observer (CODE-217, 0.9.8) or a declared CI. Both forms
+of `goal next` name the full commit and the verification when one is waiting.
+See the [release check procedure](software.md#verifying-the-release-commit-in-101).
 
 An estate extends them in its own `docs/templates`, as Vericairn's estate does
 with `vericairn.first-party/release`: a flow that names the shipped pin in

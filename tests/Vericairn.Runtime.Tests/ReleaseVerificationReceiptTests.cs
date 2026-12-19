@@ -13,14 +13,31 @@ public sealed class ReleaseVerificationReceiptTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void AStoredReceiptWithoutProviderConfirmationLeavesReleaseCommitOpen(bool providerReportsAnotherCommit)
+    {
+        var (provider, hash) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true,
+            available: providerReportsAnotherCommit, configureLiveRun: run => run["head_sha"] = new string('b', 40));
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: hash);
+        using var runtime = new ReleaseVerificationRuntime(flow, provider);
+        RecordEnvelope record = flow.VerifyCi(configure: body => body["environment"]!["runWorkflowHash"] = hash);
+        runtime.Receipts.Remember(record.Reference, flow.Repository.Reference, flow.Run.Estate.Clock, record.Body);
+
+        flow.Run.AssertValid();
+        Assert.NotNull(runtime.Receipts.Matches(record));
+        AssertOpenWithoutCheck(runtime);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void APlantedPayloadOrReplayedStoreCannotQualifyOnAnotherRuntime(bool copyMembership)
     {
         using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
-        using var observer = new ReleaseVerificationRuntime(flow);
+        using var observer = new ReleaseVerificationRuntime(flow, GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true).Provider);
         RecordEnvelope observed = GitHubVerificationCheckoutTests.ObserveDispatch(flow, observer.Receipts);
         Assert.Equal("done", observer.Step().GetProperty("state").GetString());
 
-        using var elsewhere = new ReleaseVerificationRuntime(flow);
+        using var elsewhere = new ReleaseVerificationRuntime(flow, GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true, available: false).Provider);
         string payload = elsewhere.Receipts.ReceiptPath(observed.Reference);
         WorkerConfigurationStore.CreateOwnerDirectory(Path.GetDirectoryName(payload)!);
         WorkerConfigurationStore.CreateOwnerDirectory(elsewhere.Receipts.IndexPath);
@@ -35,10 +52,10 @@ public sealed class ReleaseVerificationReceiptTests
     }
 
     [Fact]
-    public void EditingAReceiptInvalidatesItsMembership()
+    public void EditingAReceiptInvalidatesMembershipAndCannotReplaceProviderConfirmation()
     {
         using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
-        using var observer = new ReleaseVerificationRuntime(flow);
+        using var observer = new ReleaseVerificationRuntime(flow, GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true).Provider);
         RecordEnvelope observed = GitHubVerificationCheckoutTests.ObserveDispatch(flow, observer.Receipts);
         Assert.Equal("done", observer.Step().GetProperty("state").GetString());
 
@@ -50,7 +67,10 @@ public sealed class ReleaseVerificationReceiptTests
 
         Assert.True(WorkerConfigurationStore.HasOwnerOnlyPermissions(path, isDirectory: false));
         Assert.Null(observer.Receipts.Matches(observed));
+        observer.SetProvider(GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true, available: false).Provider);
         AssertOpenWithoutCheck(observer);
+        observer.SetProvider(GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true).Provider);
+        Assert.Equal("done", observer.Step().GetProperty("state").GetString());
 
         RewritePayload(path, original);
         Assert.NotNull(observer.Receipts.Matches(observed));
@@ -58,10 +78,10 @@ public sealed class ReleaseVerificationReceiptTests
     }
 
     [Fact]
-    public void AReceiptCopiedFromAnotherRecordCannotQualifyTheNewRecord()
+    public void CopyingAReceiptCannotReplaceProviderConfirmation()
     {
         using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
-        using var observer = new ReleaseVerificationRuntime(flow);
+        using var observer = new ReleaseVerificationRuntime(flow, GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true).Provider);
         RecordEnvelope observed = GitHubVerificationCheckoutTests.ObserveDispatch(flow, observer.Receipts);
         RecordEnvelope authored = flow.Run.Add("verification", PolicyFixture.Body(observed), builder: true, subject: flow.Repository.Reference);
         Copy(observer.Receipts.ReceiptPath(observed.Reference), observer.Receipts.ReceiptPath(authored.Reference));
@@ -72,9 +92,9 @@ public sealed class ReleaseVerificationReceiptTests
         var step = observer.Step();
         Assert.Equal("done", step.GetProperty("state").GetString());
         var check = Assert.Single(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
-        Assert.Equal(observed.Id, check.GetProperty("carrier").GetProperty("id").GetString());
+        Assert.Contains(check.GetProperty("carrier").GetProperty("id").GetString(), new[] { observed.Id, authored.Id });
 
-        File.Delete(observer.Receipts.ReceiptPath(observed.Reference));
+        observer.SetProvider(GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true, available: false).Provider);
         AssertOpenWithoutCheck(observer);
     }
 
@@ -99,6 +119,7 @@ public sealed class ReleaseVerificationReceiptTests
     {
         var step = observer.Step();
         Assert.NotEqual("done", step.GetProperty("state").GetString());
+        Assert.NotEqual("failed", step.GetProperty("state").GetString());
         Assert.DoesNotContain(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
     }
 }
