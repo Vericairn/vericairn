@@ -81,7 +81,10 @@ internal static class CliHarness
         finally { Console.SetIn(previous); }
     }
 
-    private static Outcome RunCommand(ReleaseUpdates? updates, IEstateApi? api, params string[] args)
+    internal static Outcome RunWithOperatorInput(IEstateApi api, byte[] input, params string[] args) =>
+        RunCommand(new(new(), new NoReleaseSource(), TimeProvider.System), api, args, () => input);
+
+    private static Outcome RunCommand(ReleaseUpdates? updates, IEstateApi? api, string[] args, Func<byte[]>? operatorStandardInput = null)
     {
         var standardOut = new StringWriter { NewLine = "\n" };
         var standardError = new StringWriter { NewLine = "\n" };
@@ -91,7 +94,7 @@ internal static class CliHarness
         Console.SetError(standardError);
         try
         {
-            int code = CliApp.Build(updates, borrowedApi: api).Parse(args).Invoke();
+            int code = CliApp.Build(updates, borrowedApi: api, operatorStandardInput: operatorStandardInput).Parse(args).Invoke();
             return new Outcome(code, standardOut.ToString(), standardError.ToString());
         }
         finally

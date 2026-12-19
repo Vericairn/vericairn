@@ -133,6 +133,8 @@ public sealed partial class EstateService
         private readonly List<Action> publications = [];
         private bool complete;
 
+        internal Dictionary<(EstateModel Model, RecordReference Request), OperatorRequests.Disposition?> HeldRequests { get; } = [];
+
         internal void Stage(Action publish) => publications.Add(publish);
 
         internal T Complete<T>(T result)

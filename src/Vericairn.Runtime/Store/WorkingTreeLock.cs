@@ -53,9 +53,12 @@ internal sealed class WorkingTreeLock : IDisposable
     /// The lock of the store that holds an estate's records: a repository-synced estate's working tree, in its <c>.vericairn</c>
     /// directory; a local-only estate's live store, whose directory under the home holds the records, beside it.
     /// </summary>
-    internal static WorkingTreeLock For(string root, string profile, string liveStorePath, string home) => new(profile == "local-only"
+    internal static WorkingTreeLock For(string root, string profile, string liveStorePath, string home) =>
+        new(DirectoryFor(root, profile, liveStorePath), home);
+
+    internal static string DirectoryFor(string root, string profile, string liveStorePath) => profile == "local-only"
         ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(liveStorePath))!, DirectoryName)
-        : Path.Combine(Path.GetFullPath(root), ".vericairn", DirectoryName), home);
+        : Path.Combine(Path.GetFullPath(root), ".vericairn", DirectoryName);
 
     /// <summary>How long this writer waits; tests shorten it.</summary>
     internal TimeSpan Wait { get; set; } = DefaultWait;

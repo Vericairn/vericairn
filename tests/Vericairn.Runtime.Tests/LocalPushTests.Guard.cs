@@ -235,7 +235,7 @@ public sealed partial class LocalPushTests
         };
         fixture.Service.Providers.Register(fixture.Provider);
 
-        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+        var result = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = head, Worktree = worktree });
 
         const string summary = "The worktree is not a checkout of this repository's registered clone at the branch and head.";
         Assert.False(result.Ok);
@@ -280,7 +280,7 @@ public sealed partial class LocalPushTests
         };
         fixture.Service.Providers.Register(fixture.Provider);
 
-        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+        var result = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = head, Worktree = worktree });
 
         Assert.True(changed);
         Assert.False(pushed);
@@ -323,7 +323,7 @@ public sealed partial class LocalPushTests
         };
         fixture.Service.Providers.Register(fixture.Provider);
 
-        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+        var result = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = head, Worktree = worktree });
 
         Assert.True(replaced);
         Assert.Equal(replaceDuringHandoff, scanned);
@@ -381,7 +381,7 @@ public sealed partial class LocalPushTests
         };
         fixture.Service.Providers.Register(fixture.Provider);
 
-        var result = fixture.Service.ChangesPush(fixture.Push with { Head = head, Worktree = worktree });
+        var result = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = head, Worktree = worktree });
 
         Assert.False(scanned);
         Assert.Equal("known-failure", result.Status);

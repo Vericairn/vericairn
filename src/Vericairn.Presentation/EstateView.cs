@@ -283,10 +283,13 @@ public sealed class EstateView
     public IReadOnlyList<AttentionItem> Attention { get; private set; } = [];
 
     /// <summary>Builds the view from the runtime's status response.</summary>
-    public static EstateView From(StatusResponse status, string asOf)
+    public static EstateView From(StatusResponse status, string asOf) => From(status, asOf, heldCommands: true);
+
+    /// <summary>Builds the view with the held-effect guidance appropriate to the surface.</summary>
+    public static EstateView From(StatusResponse status, string asOf, bool heldCommands)
     {
         ArgumentNullException.ThrowIfNull(status);
-        EstateView view = From(status.Json, asOf);
+        EstateView view = From(status.Json, asOf, heldCommands);
         if (status.LiveWaitingWork is { ValueKind: JsonValueKind.Object } live)
         {
             view.LiveWaitingWork = (Str(live, "asOf"), Rows(live, "steps", step => WaitingStep(step, Str(step, "goalTitle") ?? "?")));
@@ -295,7 +298,9 @@ public sealed class EstateView
     }
 
     /// <summary>Builds the view from the canonical status document.</summary>
-    public static EstateView From(JsonElement document, string asOf)
+    public static EstateView From(JsonElement document, string asOf) => From(document, asOf, heldCommands: true);
+
+    private static EstateView From(JsonElement document, string asOf, bool heldCommands)
     {
         var view = new EstateView { AsOf = asOf };
         if (document.ValueKind != JsonValueKind.Object)
@@ -346,7 +351,7 @@ public sealed class EstateView
                 WaitingSteps = Rows(e, "waitingSteps", step => WaitingStep(step, goalTitle)),
             };
         });
-        view.ExposureStops = ExposureStopView.From(document);
+        view.ExposureStops = ExposureStopView.From(document, heldCommands);
         view.ReadingRuns = Rows(document, "readingRunsByMachine", row => new ReadingRunsRow(Str(row, "machine"),
             ExposurePresentation.Items(row, "runs").Where(run => run.ValueKind == JsonValueKind.String).Select(run => run.GetString()!).ToArray()))
             .Select(RunExposurePresentation.ReadingRuns).ToArray();

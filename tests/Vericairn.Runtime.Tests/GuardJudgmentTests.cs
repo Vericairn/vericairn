@@ -168,7 +168,7 @@ public sealed class GuardJudgmentTests
     public void ACompleteCheckedPushProvidesARecordedBasisToTheGuard()
     {
         using var f = new Fixture();
-        Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         string next = new('d', 40);
         f.Adapter.ChooseBase = recorded => Assert.Single(recorded);
         f.Scanner.Result = new("scanner", "1.2.3", Head + ".." + next, "passed", 0);

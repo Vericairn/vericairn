@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -19,7 +21,8 @@ namespace Vericairn.Cli.Tests;
 /// client passed its deadline wrote only to standard error. A push stalled past its deadline before dispatch answers with its recorded
 /// no-effect outcome and how the same command runs again, and the command answers only once that is recorded; a push that stalls before
 /// its intent stops waiting, saying truthfully that nothing was written and the same command runs again. Time passes only on the
-/// runtime's operation clock.
+/// runtime's operation clock. The legacy scanner and transport outcomes come from the checked pipeline fixture because a public
+/// standalone push now renders and holds before ordinary preparation.
 /// </summary>
 [Collection("cli")]
 public sealed class ChangesDeadlineCommandTests
@@ -38,7 +41,7 @@ public sealed class ChangesDeadlineCommandTests
             Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout), "The client asks the push to stop at its next safe point.");
         };
 
-        CliHarness.Outcome result = await Task.Run(() => push.Run(), Token).WaitAsync(TestTiming.HangTimeout, Token);
+        CliHarness.Outcome result = await Task.Run(() => push.Run(checkedTransport: true), Token).WaitAsync(TestTiming.HangTimeout, Token);
 
         Assert.True(result.Code == 1, result.Out + result.Err);
         Assert.True("known-failure" == result.Json.GetProperty("status").GetString() && result.Json.GetProperty("problem").ValueKind == JsonValueKind.Object, result.Out);
@@ -64,7 +67,7 @@ public sealed class ChangesDeadlineCommandTests
             released = true;
         };
 
-        Task<CliHarness.Outcome> running = Task.Run(() => push.Run(), Token);
+        Task<CliHarness.Outcome> running = Task.Run(() => push.Run(checkedTransport: true), Token);
         await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
         for (int i = 0; i < 3; i++)
         {
@@ -292,16 +295,37 @@ public sealed class ChangesDeadlineCommandTests
             Service.OperationClock = Clock;
             Service.Providers = new() { PushAdapter = new StandInPushAdapter(), SecretScanner = Scanner };
             Service.Providers.Register(new MemoryPullRequestProvider());
+            SoftwareEffectReviews.Register(Service.Providers);
         }
 
-        internal CliHarness.Outcome Run() => CliHarness.RunWithApi(Service, null, "--estate", Estate.Root, "--json", "changes", "push",
-            "--product", product, "--branch", "work/change", "--head", new string('a', 40), "--by", Estate.OperatorId);
+        internal CliHarness.Outcome Run(bool checkedTransport = false)
+        {
+            IEstateApi api = Service;
+            if (checkedTransport)
+            {
+                api = DispatchProxy.Create<IEstateApi, CheckedPushApi>();
+                ((CheckedPushApi)api).Service = Service;
+            }
+
+            return CliHarness.RunWithApi(api, null, "--estate", Estate.Root, "--json", "changes", "push",
+                "--product", product, "--branch", "work/change", "--head", new string('a', 40), "--by", Estate.OperatorId);
+        }
 
         public void Dispose()
         {
             Service.Dispose();
             Estate.Dispose();
         }
+    }
+
+    public class CheckedPushApi : DispatchProxy
+    {
+        internal EstateService Service { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod!.Name == nameof(IEstateApi.ChangesPushAsync) && args is [ChangesPushRequest request, CancellationToken token]
+                ? Service.ExerciseCheckedPushAsync(request, token)
+                : targetMethod.Invoke(Service, args);
     }
 
     private sealed class StandInScanner : ISecretScanner

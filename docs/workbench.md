@@ -42,7 +42,7 @@ The setting is reread at Workbench's next hourly check or when it is reopened. S
 - The shell (WB-01): primary navigation on the left (Home, Work, Goals, Products, Releases, Runtime, Records), documents in the center as tabs, the inspector on the right, the activity log at the bottom, the target context on top (estate, pinned release, runtime state, the acting principal by its current name with the device the runtime signs with, freshness) and a status line. Panels resize with splitters and hide, show and reset with keyboard alternatives; the layout is a per-user preference saved under the Vericairn home.
 - First run and returning user: open an estate's root (recent estates are remembered); a directory without `estate/manifest.json` is refused and nothing is created; when no daemon answers, Workbench starts one through the command line beside it, waits for that command to finish (never for the end of its output, which 0.3.0 did and so never opened the estate on a first launch), and reconnects.
 - Home: attention items of the six kinds, derived from the status document and, from 0.6.0, from what waits on each principal (`GET /v1/asks`), each with why it matters, its state, freshness and the next action; selecting explains, Enter opens the subject. A result awaiting review opens in the review workspace. In 0.7.3, shared compact attention items retain exact source references, current state and an inspection command. Each delivered ask, at most three a principal, opens its full recommendation, alternatives and no-answer consequence; the item also names the number waiting behind the delivery. Enter on an ask opens the Goals workspace of its goal, or the ask's record when it names no goal; acknowledging or dismissing it answers nothing, since an ask is answered by a decision of the principal asked. From 0.9.2, the stops of the estate's runs follow, as canonical status gives them, as of its newest record: each step that waits on a person, why, on whom and how it reaches them; a reserved step's command shows in the Goals workspace, a live read ([stops](operator-guide.md#stops-and-their-surfaces-092)). From 0.9.4, the due times of the runs' timed steps follow, each with when it is due and why, its timing, zone, deadline and a missed-time rule it took, as canonical status gives them, before the step runs. From 0.9.4 (PROC-19), the decisions of the runs' decision steps follow, who decided each path, a rule, its default, a deadline, an agent or a person, when and why, with the evidence or the records a rule read by hash, or that a step waits on its decider, as canonical status gives them. Below them, the progress summary: one row for each section of the progress report the runtime renders (`GET /v1/progress`), where the estate stands, the work orders by state, the published releases, what comes next, the next eligible work and what waits on the operator, each counted from the report and worded in the state language. Enter on a row, the button below the rows or Ctrl+Shift+P (Cmd+Shift+P on macOS) opens the whole report, every line naming the records it rests on; F5 refreshes the summary and the open report in place. A report the runtime does not give is shown as unavailable, never as empty. From 0.9.2, below the last human observation, the history line, in the words `status` prints: whether the estate has adopted history checkpoints, its heads by the sixteen hexadecimal digits `estate check --expect` accepts, how many records they witness, the unwitnessed tail and the standing problems ([history checkpoints](operator-guide.md#history-checkpoints-092)).
-- Goals workspace (Ctrl+Shift+G, Cmd+Shift+G on macOS, or Goals in the navigation), from 0.6.0: the estate's goals with their status, and for the one selected its objective, who sponsors and accepts it and whether it is ready, its conditions with their current verdicts (met, not met or unknown here) beside the current evaluation's, its plan and steps with the principal each reaches from the runtime's machine or what holds it (`GET /v1/goals/{id}/next`), what comes next, spend against its budget from the agent-run ledger with the runs in flight and why a new run would be fenced, its asks with the recommendation first, and its evaluations; from 0.9.2, for a run of a flow, its stops as the goal view gives them, each with why it waits, on whom, how it reaches them and a reserved step's exact command, and from 0.9.4 each timed step's due time, read now, and each decision step's decision, who decided what and why (PROC-19); from 0.9.7, for a run of a flow, the flow revision it runs, by id, version and hash, and for each done step the result or review that settled it, by id and hash (FIX-205, [below](#tabs-the-record-box-and-the-flow-revision-097)). The workspace shows them and decides nothing, as it takes no step: a person decides with `vericairn goal decide`, or through the API. From 0.9.3, when the goal's plan says `sponsor-approves`, the work orders proposed for it that wait for the sponsor's approval are listed apart from its steps, each with who proposed it and the command that approves it, and home shows each as a decision needed, waiting for the sponsor. The page shows and never acts: it activates, accepts, funds and answers nothing and takes no step, which use the CLI or API under their authority rules (`vericairn ask` only reads; a decision record answers an ask); Workbench never does any of them for an agent. F5 renews it in place.
+- Goals workspace (Ctrl+Shift+G, Cmd+Shift+G on macOS, or Goals in the navigation), from 0.6.0: the estate's goals with their status, and for the one selected its objective, who sponsors and accepts it and whether it is ready, its conditions with their current verdicts (met, not met or unknown here) beside the current evaluation's, its plan and steps with the principal each reaches from the runtime's machine or what holds it (`GET /v1/goals/{id}/next`), what comes next, spend against its budget from the agent-run ledger with the runs in flight and why a new run would be fenced, its asks with the recommendation first, and its evaluations; from 0.9.2, for a run of a flow, its stops as the goal view gives them, each with why it waits, on whom, how it reaches them and a reserved step's exact command, and from 0.9.4 each timed step's due time, read now, and each decision step's decision, who decided what and why (PROC-19); from 0.9.7, for a run of a flow, the flow revision it runs, by id, version and hash, and available settlement details for done steps (FIX-205, [below](#tabs-the-record-box-and-the-flow-revision-097)). The workspace shows them and decides nothing, as it takes no step: a person decides with `vericairn goal decide`, or through the API. From 0.9.3, when the goal's plan says `sponsor-approves`, the work orders proposed for it that wait for the sponsor's approval are listed apart from its steps, each with who proposed it and the command that approves it, and home shows each as a decision needed, waiting for the sponsor. The page shows and never acts: it activates, accepts, funds and answers nothing and takes no step, which use the CLI or API under their authority rules (`vericairn ask` only reads; a decision record answers an ask); Workbench never does any of them for an agent. F5 renews it in place.
   From 0.9.7 (FIX-222), a live run's Goals workspace shows the waiting placed work from goal next once per step instance.
   Each row gives the order's evaluated state, a clearing action, and the next actor when authorized at the time of the read.
   If a signed-history closing refuses the root operator's proposed acceptance, the actor is unknown.
@@ -97,14 +97,37 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
 - The record box stays at the right of the target bar, 300 units wide, or 200 in a narrow window, so Cmd+G (Ctrl+G on Windows and
   Linux) lands in a box in view at any window width; type a record's id, or a work order's key, and press Enter. Beside it the
   context takes two short rows: the estate, its runtime and its pinned release, then the acting principal's chooser, who acts and
-  the freshness. The usual context shows in full at the default window width; a part that does not fit, such as a long acting line
-  or any part in a narrower window, shortens with an ellipsis, the last in its row first, and its tooltip gives it whole.
-- The acting line for a principal named with `--as` leads with what happens to its writes, such as `Sample Approver: writes will be
-  refused (named with --as; …)`, so a shortened line keeps that part. It is a Tab stop, after the chooser and before the record box:
-  focused, it shows the whole line in the inspector (Cmd+3, or Ctrl+3, reaches the inspector), and a screen reader reads it whole.
-- Every center tab is announced by its title and has its own close control (×) at the right of its header, named "Close" and the
-  tab's title for a screen reader; a long title shortens before the control, which stays inside the tab. Cmd+W (Ctrl+W), or **View
-  → Close the open tab**, closes the open one; the tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
+  the freshness. Shortened labels that retain a pointer target show their full text on hover. A later label can have zero width
+  and no hover target. For example, a long acting line can leave no room for freshness at 720 by 480.
+- When a local principal is named with `--as` and has no admitted device held here, its name comes before the write disposition.
+  With a long name, the write disposition can be clipped. Tab from the acting chooser reaches the acting line before the record
+  box. Focusing the acting line puts its full text in the inspector (Cmd+3 or Ctrl+3 focuses the inspector). The acting line’s automation name
+  also contains its full text. The native macOS announcement check is pending.
+- Center tabs expose their title and the name `Close <title>` on their × control to assistive technology. The native macOS
+  announcement check is pending. Hover a shortened title or its close control to see its tooltip. Tabs scroll in one row.
+  The center keeps at least 120 layout units across, including a 24-unit ‹ button, a 24-unit › button and room to show the
+  selected header with its complete close control. Use the buttons to reveal more tabs. When visible side panes would use
+  this space, Workbench fits their widths proportionally and restores their requested widths when the window widens
+  enough. The side splitters stop at the same reserve. Dragging a pane to zero keeps its last positive saved width. While an
+  estate is open, Workbench reserves 60 units of center height, so documents beside Home get at least 40 units for the full
+  38-unit strip and its pointer controls. Opening the estate picker with Cmd+O (Ctrl+O) keeps the existing tabs above a separate
+  scrollable picker, with at least 72 units reserved for the picker while the estate is open. The path field takes focus. When
+  an open is canceled with Escape or stops on a failure such as a timeout, the picker stays open below the tabs with both
+  reserves. The path field then holds the root that was being opened, and the status line names what stopped the open and
+  says to choose Open or press Enter there to open it again. Workbench fits Activity into
+  the remaining height on restore, resize and when the picker opens or closes. The bottom splitter stops at the combined
+  reserve. Fitting leaves the preferred Activity height available when there is room again.
+  Headless pointer checks cover the default panes at 1200 by 800 and 720 by 480, requested widths of 332/320, 350/350 and 340/330
+  at the minimum, both side splitters dragged inward, and a saved 350/350 layout reopened at the minimum. With default side
+  panes, they also cover saved Activity heights of 260 and 400 on shrink to 720 by 480 and on reopening at that size, and an
+  upward drag of the Activity splitter at the minimum. At that size a real pointer click closes the Progress tab beside Home
+  while the picker is open. Two combined saved-pane checks reveal and close 32 tabs by pointer with the picker open. At both
+  sizes, after a first open canceled with Escape and after one that timed out, a real pointer click closes a Progress tab
+  opened beside the picker, and opening the estate again closes the picker. The tests verify that preferred sizes return in
+  the larger window.
+  With focus on a tab, Left Arrow and Right Arrow select neighboring tabs and bring them into view.
+  Cmd+W (Ctrl+W), or **View → Close the open tab**, closes the open one.
+  The tab beside it opens, and the keyboard stays in the tabs. Closing sends, records
   and cancels nothing: a draft that was not sent goes with its tab, and an effect the session could not confirm stays in the
   reconciliation notice under the status line until its original operation is reconciled; the activity log says so when such a
   tab closes. Once no tab is left, Home's summary returns.
@@ -112,19 +135,24 @@ From 0.9.7 (FIX-205), after the operator's own run of Workbench on macOS:
   documents take two thirds and Home's summary scrolls in the top third, where before a busy Home could leave the document no
   height at all. Cmd+2 (Ctrl+2) then focuses the document. Hand-over and resume, communication settings and the operator act are
   the exception: as before, they move the navigation to Work and take the whole center. Home's summary scrolls whenever it is
-  taller than the center. At the smallest window the documents' share is small, and the tab strip can take most of it.
+  taller than the center. In the headless check at 720 by 480 with the default panels and the picker closed, 41 of the documents'
+  79 units are available below the strip.
 - For a run of a flow, the Goals workspace names the flow revision the run pins, its id, version and hash, which `vericairn goal show`
-  prints as `Flow: <id> <version> (<hash>)`, and adds that the run is complete once it is, or why it is not run here. Each done
-  step names what settled it, by id and hash, from the run's position: a decision step its decision and a review of it, a review
-  step its review, and any other step its result and the review that passed it. A step that no record settled says why in the
-  runtime's words, such as that its done predicates hold, and a step for which the runtime gives no more than "done" names nothing.
-  A revised result leaves the approval of the earlier one unsettled until it is approved again. The ids can be selected and copied
+  prints as `Flow: <id> <version> (<hash>)`, and adds that the run is complete once it is, or why it is not run here.
+  Only done steps can show a settlement line. A decision step uses its decision record when the position includes one,
+  with its result as the fallback. A review step omits the result. Other steps use their result. The step's review
+  takes precedence over the decision's review. The line gives each record's ID and includes its hash when the position
+  supplies one. Without a record reference, the line shows the first nonempty reason. The line is omitted when no
+  reason is supplied or the first nonempty reason is `done`.
+  A revised result leaves the approval of the earlier one unsettled until it is approved again. The IDs can be selected and copied
   into the record box.
 - On macOS the menus show each shortcut with Cmd, and the [keyboard](#keyboard) table gives both forms.
 
-Headless tests check the target bar at 1200 by 800 and at 720 by 480, the acting line and its keyboard route, the Tab order of the
-bar, each tab's accessible name, the close controls inside the tab strip at 720 by 480, Cmd+W, Ctrl+W and the View menu's item,
-closing a tab with an unconfirmed effect, the center shared with Home, and the Goals page's flow revision and settling records.
+Headless tests check the target bar at 1200 by 800 and 720 by 480, the acting line and its keyboard route, and the Tab order of
+the bar. At both sizes they reveal and close every tab in a twelve-tab strip by pointer, check that it stays one row tall,
+and check that the selected tab comes into view after opening, keyboard selection, and closing its neighbor. They also check
+each tab's accessible name, Cmd+W, Ctrl+W and the View menu's item, closing a tab with an unconfirmed effect, the center shared
+with Home, and the Goals page's flow revision and settling records.
 They do not establish the native desktop: a native check on macOS is observed by a person and recorded per cell in the platform
 obligations, as for the rest of Workbench.
 
@@ -220,7 +248,7 @@ Escape and Tab are the same everywhere.
 | Send the open document's request, then its second request | Ctrl+Enter, Ctrl+Shift+Enter | Cmd+Enter, Cmd+Shift+Enter |
 | Refresh | F5 | F5 |
 | Open the selected item | Enter | Enter |
-| Return to the navigation, or cancel a request in flight | Escape | Escape |
+| Return focus to visible navigation with a keyboard focus indicator, or cancel a request in flight | Escape | Escape |
 
 Enter opens the selected item: an attention item, a row of the progress summary, an inbox row, an assignment, an attempt's result
 or a release destination's candidate. The Estate, Work, Runtime and View menus carry the same actions, and every pointer

@@ -19,6 +19,8 @@
     <Using Include="Vericairn.TestSupport" />
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
+    <Compile Include="../TestSupport/BookEffectReview.cs" Link="Fixtures/BookEffectReview.cs" />
+    <Compile Include="../Vericairn.Records.Tests/ExposureStopFixture.cs" Link="Fixtures/ExposureStopFixture.cs" />
     <Compile Include="../TestSupport/CompanionWriteFixture.cs" Link="TestSupport/CompanionWriteFixture.cs" />
     <Compile Include="../TestSupport/PlacedWorkSurfaceFixture.cs" Link="TestSupport/PlacedWorkSurfaceFixture.cs" />
     <EmbeddedResource Include="shared-api-values.json" />

@@ -93,6 +93,65 @@ public sealed class OperatorAcceptanceCutTests
         AssertHeld(fixture, step.Result);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FindingsAndAMissingRenderedPassAreSeparateHoldConditions(bool renderFirst)
+    {
+        using var fixture = new OperatorCloseFixture();
+        var step = OutsideResult(fixture, "ordinary");
+        RecordEnvelope finding = Review(fixture, step.Result, AddReviewer(fixture).Id, "independent-agent", outcome: "findings");
+
+        OperatorHeldItem hold = LiveHold();
+        Assert.Equal("review", hold.Hold);
+        Assert.Equal(finding.Id, Assert.Single(hold.Reviews).Id);
+        Assert.Contains($"review {finding.Id} by {finding.By} has outcome findings.", hold.Reason, StringComparison.Ordinal);
+        Assert.Contains("No current passing rendered review by an operator", hold.Reason, StringComparison.Ordinal);
+        string pin = $"result:{step.Result.Id}:{step.Result.ComputedHash}";
+        Assert.Contains("clears that review condition. Prepare the review body", hold.Clears, StringComparison.Ordinal);
+        Assert.Contains($"--by {finding.By} --subject {pin} --supersedes {finding.Id} --expected {finding.ComputedHash}", hold.Clears, StringComparison.Ordinal);
+        Assert.Contains("clears the rendered-review condition. Prepare the review body, choose an operator who can sign with verified presence", hold.Clears, StringComparison.Ordinal);
+        Assert.Contains($"--by \"<operator-id>\" --subject {pin} --expected {step.Result.ComputedHash}", hold.Clears, StringComparison.Ordinal);
+
+        if (renderFirst)
+        {
+            RecordWritten cut = RenderReview(fixture, step.Result);
+            fixture.Estate.SetClock(fixture.Estate.Load().ById[cut.Id].AtTime);
+            hold = LiveHold();
+            Assert.Contains(finding.Id, hold.Reason, StringComparison.Ordinal);
+            Assert.DoesNotContain("rendered review", hold.Reason, StringComparison.OrdinalIgnoreCase);
+            fixture.Revise(finding, "outcome", "pass");
+        }
+        else
+        {
+            fixture.Revise(finding, "outcome", "pass");
+            hold = LiveHold();
+            Assert.DoesNotContain(finding.Id, hold.Reason, StringComparison.Ordinal);
+            Assert.Contains("rendered review", hold.Reason, StringComparison.OrdinalIgnoreCase);
+            RenderReview(fixture, step.Result);
+        }
+
+        Assert.Empty(fixture.Api.OperatorCloseCandidates().Held);
+        Assert.Empty(fixture.Api.OperatorActItems().Held);
+        Assert.Equal(step.Result.Id, Assert.Single(fixture.Api.OperatorCloseCandidates().Items).Result.Id);
+        Assert.Equal(step.Result.Id, Assert.Single(fixture.Api.OperatorActItems().Items).Subject.Id);
+
+        OperatorHeldItem LiveHold()
+        {
+            OperatorCloseCandidatesResponse close = fixture.Api.OperatorCloseCandidates();
+            OperatorActListResponse act = fixture.Api.OperatorActItems();
+            Assert.True(close.Ok, close.Problem?.Message);
+            Assert.True(act.Ok, act.Problem?.Message);
+            Assert.Empty(close.Items);
+            Assert.Empty(act.Items);
+            OperatorHeldItem closeHold = Assert.Single(close.Held);
+            OperatorHeldItem actHold = Assert.Single(act.Held);
+            Assert.Equal((closeHold.Subject, closeHold.Hold, closeHold.Reason, closeHold.Clears),
+                (actHold.Subject, actHold.Hold, actHold.Reason, actHold.Clears));
+            return closeHold;
+        }
+    }
+
     private static OperatorCloseFixture.StepRecords OutsideResult(OperatorCloseFixture fixture, string kind)
     {
         var step = fixture.Add("OUTSIDE-1", kind: kind);
@@ -105,12 +164,12 @@ public sealed class OperatorAcceptanceCutTests
         """{"kind":"agent","name":"Test Reviewer","roles":["reviewer"],"agent":{"vendor":"Example","product":"Example Reviewer"}}""");
 
     private static RecordEnvelope Review(OperatorCloseFixture fixture, RecordEnvelope result, string reviewer, string independence,
-        string? renderedHash = null)
+        string? renderedHash = null, string outcome = "pass")
     {
         var body = new Dictionary<string, object>
         {
             ["independence"] = independence,
-            ["outcome"] = "pass",
+            ["outcome"] = outcome,
             ["summary"] = "Reviewed the exact result.",
             ["findings"] = Array.Empty<string>(),
         };
@@ -159,7 +218,13 @@ public sealed class OperatorAcceptanceCutTests
         Assert.True(close.Ok, close.Problem?.Message);
         Assert.DoesNotContain(act.Items, item => item.Subject.Id == result.Id);
         Assert.Empty(close.Items);
-        Assert.Contains("rendered review", Assert.Single(act.Held, item => item.Subject.Id == result.Id).Reason, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("rendered review", Assert.Single(close.Held).Reason, StringComparison.OrdinalIgnoreCase);
+        OperatorHeldItem actHold = Assert.Single(act.Held, item => item.Subject.Id == result.Id);
+        OperatorHeldItem closeHold = Assert.Single(close.Held);
+        Assert.Contains("rendered review", actHold.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(actHold.Reason, closeHold.Reason);
+        Assert.Contains("Prepare the review body, choose an operator who can sign with verified presence and fill in this template. Run it from the estate root", closeHold.Clears, StringComparison.Ordinal);
+        Assert.EndsWith($"vericairn --embedded records new review --by \"<operator-id>\" --subject result:{result.Id}:{result.ComputedHash} --expected {result.ComputedHash} --body \"<review.json>\"",
+            closeHold.Clears, StringComparison.Ordinal);
+        Assert.Equal(closeHold.Clears, actHold.Clears);
     }
 }

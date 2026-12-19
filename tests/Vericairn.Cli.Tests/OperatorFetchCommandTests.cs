@@ -47,6 +47,180 @@ public sealed class OperatorFetchCommandTests
     }
 
     [Fact]
+    public void AStoppedStandalonePushFetchesAHeldGuideWithoutAnApprovalCommand()
+    {
+        using var fixture = new StoppedChangeFixture();
+        string folder = Path.Combine(fixture.Service.Session.Root, "held-request-kit");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Session.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        string guide = File.ReadAllText(Path.Combine(folder, "guide.md"));
+        Assert.Contains("## Held", guide, StringComparison.Ordinal);
+        Assert.Contains("0.9.8", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator dismiss", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FetchWritesOnlyTheOperationGuideWhenTheRequestIsMissingOrUnverified(bool unverifiedSuccessor)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: !unverifiedSuccessor);
+        RecordEnvelope? unverified = unverifiedSuccessor ? fixture.ImportRequestWithUnverifiedContent() : null;
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        string? reason = row.GetProperty("reason").GetString();
+        string? next = row.GetProperty("nextStep").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(reason));
+        Assert.False(string.IsNullOrWhiteSpace(next));
+        string[] ids = unverifiedSuccessor ? [fixture.Operation.Id, fixture.Request.Id] : [fixture.Operation.Id];
+        foreach (string id in ids)
+        {
+            string folder = Path.Combine(fixture.Service.Root, "held-guide-" + id);
+            CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+                ["--estate", fixture.Service.Root, "operator", "fetch", id, "--to", folder, "--json"]);
+
+            Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+            Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+            string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+            Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+            Assert.Contains(reason, guide, StringComparison.Ordinal);
+            Assert.Contains(next, guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("operator dismiss", guide, StringComparison.Ordinal);
+            if (unverified is not null)
+            {
+                Assert.DoesNotContain(unverified.Id, guide, StringComparison.Ordinal);
+                Assert.DoesNotContain(fixture.Request.Id, guide, StringComparison.Ordinal);
+            }
+        }
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnreadableHeldOperationCanBeFetchedWithoutRequestCustody(bool requestPending)
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: requestPending, preparationUnavailable: true);
+        fixture.DuplicateOperation();
+        string[] ids = requestPending ? [fixture.Operation.Id] : [fixture.Operation.Id, fixture.Request.Id];
+
+        foreach (string id in ids)
+        {
+            string folder = Path.Combine(fixture.Service.Root, "contested-guide-" + id);
+            CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+                ["--estate", fixture.Service.Root, "operator", "fetch", id, "--to", folder, "--json"]);
+
+            Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+            Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+            string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+            Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+            Assert.Contains("exact outgoing", guide, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Reconcile", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("--cancel", guide, StringComparison.Ordinal);
+            Assert.DoesNotContain("--review-request", guide, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void ACountedUnsignedStopCanBeFetchedByOperationId()
+    {
+        using var fixture = new StoppedChangeFixture();
+        Assert.False(fixture.Operation.HasSignatures);
+        Assert.False(fixture.Request.HasSignatures);
+        string folder = Path.Combine(fixture.Service.Root, "unsigned-held-operation");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Operation.Id, "--to", folder, "--json"]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        Assert.Equal(fixture.Operation.Id, outcome.Json.GetProperty("operation").GetString());
+        string guide = File.ReadAllText(Assert.Single(Directory.EnumerateFiles(folder)));
+        Assert.Contains(fixture.Operation.ComputedHash, guide, StringComparison.Ordinal);
+        Assert.Contains("0.9.8", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void FetchShowsTheActiveHoldAfterDismissalAndReportsItsCorruptCustody()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.Dismiss();
+        fixture.LoseReviewMaterial(corrupt: true);
+        string folder = Path.Combine(fixture.Service.Root, "closed-held-request");
+        OperatorHeldItem held = Assert.Single(fixture.Service.OperatorActItems(fixture.Resume.By, heldCommands: true).Held);
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.True(outcome.Code == 0, outcome.Err + outcome.Out);
+        string guide = File.ReadAllText(Path.Combine(folder, "guide.md"));
+        Assert.Contains("## Held", guide, StringComparison.Ordinal);
+        Assert.Contains("Exact review unavailable", guide, StringComparison.Ordinal);
+        Assert.Contains(held.Reason, guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", guide, StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", guide, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FetchShowsOnlyTheOperationAndRepairAfterTheAddressedOperatorLosesTheRole()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        fixture.RotateOperator();
+        string folder = Path.Combine(fixture.Service.Root, "former-operator-request");
+
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(fixture.Service, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", folder]);
+
+        Assert.Equal(1, outcome.Code);
+        Assert.Contains(fixture.Operation.ComputedHash, outcome.Err, StringComparison.Ordinal);
+        JsonElement row = Assert.Single(fixture.Service.Status().Json.GetProperty("exposureStops").EnumerateArray());
+        string? next = row.GetProperty("nextStep").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(next));
+        Assert.Contains(next, outcome.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Request.Id, outcome.Err + outcome.Out, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
+    public void AfterTurnoverTheFetchedGuidesCarryTheCurrentOperatorsExactRecovery()
+    {
+        using var fixture = new StoppedChangeFixture(signedBuilder: true);
+        fixture.InterruptReplacement();
+        fixture.EndRepositoryWriteAuthority();
+        Assert.Contains("repository-write authority", fixture.Service.ChangesPush(fixture.Push).Message, StringComparison.Ordinal);
+
+        using var runtime = Vericairn.Runtime.Service.EstateService.Open(fixture.Service.Root);
+        runtime.Providers = fixture.Service.Providers;
+        using var signer = fixture.DesktopSigner(runtime);
+        using var local = runtime.ForLocalSocketRequest();
+        using var device = runtime.ForDeviceRequest(signer.Device, signer.PublicKey);
+        string recover = $"vericairn changes push --recover {fixture.Operation.Id} --by {fixture.Resume.By}";
+        string requestFolder = Path.Combine(fixture.Service.Root, "turnover-request");
+        string operationFolder = Path.Combine(fixture.Service.Root, "turnover-operation");
+
+        CliHarness.Outcome request = CliHarness.RunWithApi(runtime, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Request.Id, "--to", requestFolder]);
+        CliHarness.Outcome operation = CliHarness.RunWithApi(runtime, null,
+            ["--estate", fixture.Service.Root, "operator", "fetch", fixture.Operation.Id, "--to", operationFolder]);
+
+        Assert.True(request.Code == 0, request.Err + request.Out);
+        Assert.True(operation.Code == 0, operation.Err + operation.Out);
+        string requestGuide = File.ReadAllText(Path.Combine(requestFolder, "guide.md"));
+        Assert.Contains("## Held", requestGuide, StringComparison.Ordinal);
+        Assert.Contains("Recover: " + recover, requestGuide, StringComparison.Ordinal);
+        Assert.Contains("Recover: " + recover, File.ReadAllText(Path.Combine(operationFolder, "guide.md")), StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public void AMissingObjectWritesNothing()
     {
         using var f = new OperatorCloseFixture();

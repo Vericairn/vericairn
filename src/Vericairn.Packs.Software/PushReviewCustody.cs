@@ -5,10 +5,9 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Objects;
 
-namespace Vericairn.Runtime.Workers;
+namespace Vericairn.Packs.Software;
 
-/// <summary>The exact bytes of a stopped opening, kept outside the synced estate and indexed by their digest.</summary>
-internal static class ChangeOpeningPayload
+internal static class PushReviewCustody
 {
     internal static string Put(string home, string estate, byte[] bytes)
     {
@@ -25,12 +24,12 @@ internal static class ChangeOpeningPayload
         return hash;
     }
 
-    internal static byte[]? Read(string home, string estate, string hash)
+    internal static byte[]? Read(string home, string estate, string hash, int maximumBytes)
     {
-        using var store = new FileObjectStore(DirectoryAt(home, estate));
-        return store.Read(hash);
+        using var custody = new FileObjectStore(DirectoryAt(home, estate));
+        return custody.Read(hash, maximumBytes);
     }
 
     private static string DirectoryAt(string home, string estate) =>
-        Path.Combine(home, "estates", estate, "change-opening-payloads");
+        Path.Combine(home, "estates", estate, "change-push-payloads");
 }
