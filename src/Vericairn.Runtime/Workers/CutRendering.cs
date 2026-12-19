@@ -231,14 +231,14 @@ internal sealed record CutRendering(JsonElement Document, string Hash)
                         && (provider is null || draft.By != Text(request.Body, "to"))) return false;
                     if (effectReviews is { } context && !AddEffectMaterial(context, provider, requested, pins, judging))
                         return false;
-                    if (Text(requested.Body, "action") == Release.ReleaseFlow.DispatchAction && Text(pins, "releaseProductHash") is { } productHash)
+                    if (effectReviews?.References?.Invoke(requested) is { } references)
                     {
-                        if (Add(Text(pins, "product"), productHash, "product") is null) return false;
-                        foreach (JsonElement evidence in Items(requested.Body, "evidence"))
+                        foreach (RecordReference record in references.Records)
+                            if (Add(record.Id, record.Hash, record.Type) is null) return false;
+                        foreach (EffectReviewStoredFile stored in references.Files)
                         {
-                            if (Text(evidence, "hash") is not { } reference) continue;
-                            if (effectReviews?.ReadEvidence?.Invoke(reference) is not { Content: { } bytes, Problems.Count: 0 }
-                                || !AddFile(new("Release evidence at " + reference, ContentHash.Sha256(bytes), bytes))) return false;
+                            if (effectReviews.ReadEvidence?.Invoke(stored.Reference) is not { Content: { } bytes, Problems.Count: 0 }
+                                || !AddFile(new(stored.Name, ContentHash.Sha256(bytes), bytes))) return false;
                         }
                     }
                 }

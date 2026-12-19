@@ -56,7 +56,7 @@ public sealed partial class EstateService
         read = null;
         if (action is null || provider is null) return false;
         localEffectAttemptEvidence.TryGetValue((action, provider), out var own);
-        var releaseReader = releaseCoordination.AttemptEvidenceReader(action);
+        var releaseReader = releaseCoordination.AttemptEvidenceReader(action, provider);
         if (own is not null && releaseReader is not null) return true;
         own ??= releaseReader;
         bool local = own is not null;

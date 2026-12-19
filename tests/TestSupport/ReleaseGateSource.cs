@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -41,5 +42,6 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         else id = resource.Id;
         RepositoryClones.Register(model.Manifest!.Estate, id, service.Root);
         service.Providers.Register(new ReleaseGateSource(commit, files, trees, publications));
+        SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
     }
 }

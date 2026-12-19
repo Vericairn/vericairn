@@ -25,7 +25,7 @@ internal sealed partial class RunDispatchService(
     RunAdmissionService runAdmission,
     Func<ProviderRegistry> providers,
     Func<WorkerOptions> workerOptions,
-    Func<EstateModel, RecordEnvelope, ReleaseRecovery?> releaseRecovery) : IDisposable
+    Func<EstateModel, RecordEnvelope, HeldEffectProjection?> releaseRecovery) : IDisposable
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;

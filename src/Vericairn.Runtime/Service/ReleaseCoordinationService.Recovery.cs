@@ -54,8 +54,8 @@ internal sealed partial class ReleaseCoordinationService
         return identity[..(providerEnd + 1)] + destination + identity[versionStart..];
     }
 
-    internal Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? AttemptEvidenceReader(string action) =>
-        action == ReleaseFlow.DispatchAction ? ReadAttemptEvidence : null;
+    internal Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? AttemptEvidenceReader(string action, string provider) =>
+        action == ReleaseFlow.DispatchAction && Providers.Release(provider) is not null ? ReadAttemptEvidence : null;
 
     private EffectAttemptEvidence? ReadAttemptEvidence(EffectAttemptEvidenceContext context)
     {
@@ -126,10 +126,24 @@ internal sealed partial class ReleaseCoordinationService
         };
     }
 
-    internal ReleaseRecovery? StatusRecovery(EstateModel model, RecordEnvelope stopped)
+    internal static EffectReviewReferences? ReviewReferences(RecordEnvelope operation)
     {
+        JsonElement target = RunExposure.Child(operation.Body, "target");
+        if (EstateModel.BodyString(operation, "action") != ReleaseFlow.DispatchAction
+            || ReleasePin(target, "releaseProductHash") is not { } productHash) return null;
+        var product = new RecordReference("product", ReleasePin(target, "product") ?? "", productHash);
+        EffectReviewStoredFile[] evidence = [.. RunExposure.Items(RunExposure.Child(operation.Body, "evidence"))
+            .Select(item => ReleasePin(item, "hash")).OfType<string>().Select(hash => new EffectReviewStoredFile("Release evidence at " + hash, hash))];
+        return new([product], evidence);
+    }
+
+    internal HeldEffectProjection? StatusRecovery(EstateModel model, RecordEnvelope stopped)
+    {
+        if (EstateModel.BodyString(stopped, "action") != ReleaseFlow.DispatchAction
+            || ReleasePin(RunExposure.Child(stopped.Body, "target"), "releaseProductHash") is null)
+            return null;
         string? by = model.CurrentEstate is { } estate ? EstateModel.BodyString(estate, "operator") : null;
-        if (by is null || !isRecoveryOperator(model, by, false)) return null;
+        if (by is null || !isRecoveryOperator(model, by, false)) return new(null);
         RecordEnvelope current = model.Latest(stopped);
         if (ReleasePin(stopped.Body.GetProperty("target"), "priorReleaseIntent") is { } prior
             && model.ById.TryGetValue(prior, out RecordEnvelope? original))
@@ -137,7 +151,15 @@ internal sealed partial class ReleaseCoordinationService
         string identity = EstateModel.BodyString(current, "identity")!;
         if (StoppedRelease(model, current, identity)?.Id != stopped.Id) return null;
         ReleaseRecovery recovery = Recovery(model, current, stopped, identity, by);
-        return recovery.Evidence is "canceled" or "settled" ? null : recovery;
+        if (recovery.Evidence is "canceled" or "settled") return new(null);
+        EffectReviewStop? pack = Providers.EffectReview(stopped)?.DescribeStop(model, stopped, by);
+        return recovery.NextAction switch
+        {
+            "resume" when pack?.Resume is { } command => new(recovery, EffectReviewText.Bounded(command), "command"),
+            "reconcile" when pack?.Reconcile is { Length: > 0 } command => new(recovery, EffectReviewText.Bounded(command), "command"),
+            "review" when pack?.ReviewProblem is { } problem => new(recovery, EffectReviewText.Bounded(problem), "guidance"),
+            _ => new(recovery),
+        };
     }
 
     private ReleaseResponse HeldRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity,
@@ -235,8 +257,8 @@ internal sealed partial class ReleaseCoordinationService
 
         var intent = prepared.DeepClone().AsObject();
         intent.Remove("exposure");
-        _ = setOutwardExposure(model, by, intent, effect.Reference, null,
-            ReleaseEffectInputs(model, provider, destination, commit, intent["target"]!["version"]!.GetValue<string>()));
+        if (SetReleaseExposure(model, by, intent, effect.Reference, null, provider, destination, commit) is { Code: "release.source-unavailable" } unavailable)
+            return unavailable;
         if (intent["exposure"] is not JsonObject exposure)
             return new("release.exposure", "The runtime could not verify the acting device's exposure.", []);
 

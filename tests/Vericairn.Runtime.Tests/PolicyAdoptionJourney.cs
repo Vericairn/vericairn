@@ -129,6 +129,7 @@ public static class PolicyAdoptionJourney
             var providers = new ProviderRegistry();
             providers.Register(provider);
             providers.Register(new GitCommandAdapter());
+            SoftwareEffectReviews.RegisterCheckedCompatibility(providers);
             Api.Providers = providers;
             PolicySources.Register(ReferenceCoverage.Registration(PolicySources.Digest(typeof(ReferenceCoverage).Assembly)));
             PolicySources.RepositorySource = new GitPolicySource();

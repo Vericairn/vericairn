@@ -40,6 +40,7 @@ public sealed partial class EstateService
             {
                 MissingHistoricalDeclaration = HistoricalEffectDeclarationMissing,
                 ReadEvidence = ReadCutEvidence,
+                References = ReleaseCoordinationService.ReviewReferences,
             });
 
     private SplitObjectContent ReadCutEvidence(string hash) => SplitObject.Read(hash, new BasisObjects(this), ReleaseBasisBound);

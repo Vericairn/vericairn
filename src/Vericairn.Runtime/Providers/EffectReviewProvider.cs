@@ -298,12 +298,19 @@ public interface IEffectReviewProvider
     EffectReviewStop? DescribeStop(EstateModel model, RecordEnvelope operation, string by) => null;
 }
 
+/// <summary>A retained file named by its exact object reference, or split root reference.</summary>
+internal sealed record EffectReviewStoredFile(string Name, string Reference);
+
+/// <summary>Additional exact material that the owning effect route includes in its rendered judgment.</summary>
+internal sealed record EffectReviewReferences(IReadOnlyList<RecordReference> Records, IReadOnlyList<EffectReviewStoredFile> Files);
+
 /// <summary>The installed effect review providers and the local custody for one estate.</summary>
 internal sealed record EffectReviewContext(ProviderRegistry Providers, string Home, string Estate,
     int MaximumBytes = EffectReviewMaterialPins.MaximumCustodyBytes)
 {
     internal Func<RecordEnvelope, bool>? MissingHistoricalDeclaration { get; init; }
     internal Func<string, SplitObjectContent>? ReadEvidence { get; init; }
+    internal Func<RecordEnvelope, EffectReviewReferences?>? References { get; init; }
 }
 
 internal static class EffectReviewText
