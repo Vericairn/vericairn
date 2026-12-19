@@ -12,6 +12,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Updates;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
@@ -195,6 +196,80 @@ public class RuntimeStartTests
         finally
         {
             CliHarness.Delete(root);
+        }
+    }
+
+    [Fact]
+    public async Task AStartRecordsItsLaunchWhenTheVericairnHomeIsReachedThroughALink()
+    {
+        CliHarness.RequireDaemonTransport();
+        // The Vericairn home is reached through a link inside this test's own folder, as a home under a linked folder is.
+        string scratch = CliHarness.TempDirectory("linked-home");
+        string target = Directory.CreateDirectory(Path.Combine(scratch, "target")).FullName;
+        string home = Path.Combine(scratch, "home");
+        string root = Directory.CreateDirectory(Path.Combine(scratch, "estate")).FullName;
+        string? previousHome = Environment.GetEnvironmentVariable(VericairnHome.EnvironmentVariable);
+        try
+        {
+            try { Directory.CreateSymbolicLink(home, target); }
+            catch (Exception failure) when (OperatingSystem.IsWindows()
+                && (failure is UnauthorizedAccessException || (failure.HResult & 0xffff) == 1314))
+            {
+                Assert.Skip("Creating a symbolic link requires Windows Developer Mode or symbolic link privileges.");
+            }
+
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, home);
+            new ReleaseUpdateStore(home).Configure(false);
+            CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Runtime start.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit);
+            var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (string argument in new[] { "--estate", root, "runtime", "start" })
+                info.ArgumentList.Add(argument);
+
+            IsolateRuntimeChild(info);
+            Assert.Equal(home, info.Environment[VericairnHome.EnvironmentVariable]);
+            await using LaunchedDaemons daemons = HoldLaunches(root);
+            Guid request = daemons.Request(info);
+            using Process process = Process.Start(info)!;
+            CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+            Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            Task<string> error = process.StandardError.ReadToEndAsync(cancellationToken);
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken).WaitAsync(TestTiming.HangTimeout, cancellationToken);
+                string said = await error.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+                Assert.True(process.ExitCode == 0, $"runtime start exited {process.ExitCode}.{Environment.NewLine}{said}{await output}");
+
+                // The launch is recorded under the home the link names, and its receipt identifies the live daemon.
+                string receipt = DaemonLaunchReceipt.PathFor(root, request);
+                Assert.StartsWith(home + Path.DirectorySeparatorChar, receipt, StringComparison.Ordinal);
+                Assert.True(File.Exists(Path.Combine(target, Path.GetRelativePath(home, receipt))), receipt);
+                DaemonLaunchProcess launched = Assert.IsType<DaemonLaunchProcess>(daemons.Held(request));
+                Assert.True(launched.IsAlive, "The launch receipt must identify the live daemon.");
+                JsonElement status = CliHarness.Ok("--estate", root, "--json", "runtime", "status").Json;
+                Assert.Equal("daemon", status.GetProperty("mode").GetString());
+                Assert.Equal(launched.Receipt.ProcessId, status.GetProperty("daemon").GetProperty("processId").GetInt32());
+            }
+            finally
+            {
+                try
+                {
+                    await daemons.StopAsync();
+                }
+                finally
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                }
+            }
+
+            Assert.Contains("no daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, previousHome);
+            CliHarness.Delete(scratch);
         }
     }
 

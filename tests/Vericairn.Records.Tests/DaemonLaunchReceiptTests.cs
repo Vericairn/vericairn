@@ -205,6 +205,24 @@ public sealed class DaemonLaunchReceiptTests
         Assert.Equal(wide, File.GetUnixFileMode(target));
     }
 
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AReceiptBelowALinkedRuntimeDirectoryIsPublishedAndReadInTheLinkTarget()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows receipt directories carry no Unix mode.");
+        using var scratch = new Scratch();
+        string link = Path.Combine(scratch.Root, "l");
+        Directory.CreateSymbolicLink(link, scratch.Runtime);
+        DaemonLaunchReceipt receipt = DeadLaunch();
+
+        receipt.Publish(DaemonLaunchReceipt.PathIn(link, receipt.InstanceId));
+
+        Assert.Equal(receipt, DaemonLaunchReceipt.ReadIn(link, receipt.InstanceId));
+        Assert.Equal(receipt, DaemonLaunchReceipt.ReadIn(scratch.Runtime, receipt.InstanceId));
+        string receipts = Path.GetDirectoryName(DaemonLaunchReceipt.PathIn(scratch.Runtime, receipt.InstanceId))!;
+        Assert.Equal(RegularFileHandle.PrivateDirectoryMode, File.GetUnixFileMode(receipts));
+    }
+
     [Theory]
     [InlineData("FIFO")]
     [InlineData("link to FIFO")]
