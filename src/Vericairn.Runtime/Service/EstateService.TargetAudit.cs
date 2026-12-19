@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -17,6 +18,7 @@ namespace Vericairn.Runtime.Service;
 public sealed partial class EstateService
 {
     private const string TargetHistory = "target-history";
+    private const string AuditQuestion = "How should the target audit findings be resolved? The pinned audit lists every finding.";
 
     private static bool AuditsCheckedMerges(ChangeConfiguration configuration) => !configuration.Declaration.IsLegacy
         || configuration.Provider.Descriptor.Operations.Contains("observe-target-history", StringComparer.Ordinal)
@@ -97,7 +99,7 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 RecordEnvelope[] observations = CompletedMergeAudits(model, merge.Configuration).ToArray();
                 existing = observations.FirstOrDefault(audit => ChangeText(audit.Body.GetProperty("target"), "operation") == merge.Written.Id);
-                baseline = observations.FirstOrDefault(audit => !AuditNeedsAsk(audit) || FindAuditAsk(model, audit.Id) is not null) is { } previous
+                baseline = observations.FirstOrDefault(audit => !AuditNeedsAsk(audit) || FindAuditAsk(model, audit.Reference) is not null) is { } previous
                     ? ChangeText(previous.Body.GetProperty("target"), "observedHead") ?? through
                     : TargetAuditBaseline(model, merge.Configuration) ?? through;
             }
@@ -237,25 +239,32 @@ public sealed partial class EstateService
 
     private static bool AuditNeedsAsk(RecordEnvelope audit) => ChangeText(audit.Body.GetProperty("target"), "attention") == "true";
 
-    private static RecordEnvelope? FindAuditAsk(EstateModel model, string audit) => model.Current("ask").FirstOrDefault(ask => ask.Subject?.Id == audit);
+    private static RecordEnvelope? FindAuditAsk(EstateModel model, RecordReference audit) =>
+        model.Current("ask").FirstOrDefault(ask => ask.Subject == audit && EstateModel.BodyString(ask, "to") == model.RootOperator
+            && EstateModel.BodyString(ask, "question") is { } question && question.StartsWith(AuditQuestion, StringComparison.Ordinal));
 
     private RecordWritten RaiseTargetAuditAsk(string by, RecordWritten audit)
     {
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (FindAuditAsk(model, audit.Id) is { } existing) return new(existing.ExpectedPath, existing.Id, existing.ComputedHash);
             RecordEnvelope recorded = model.ById[audit.Id];
+            if (FindAuditAsk(model, recorded.Reference) is { } existing) return new(existing.ExpectedPath, existing.Id, existing.ComputedHash);
             string[] findings = recorded.Body.GetProperty("evidence").EnumerateArray().Select(item => ChangeText(item, "summary"))
                 .OfType<string>().Where(summary => !summary.StartsWith("Target history, visibility", StringComparison.Ordinal)).ToArray();
             // The ask has a text limit. Its exact audit pin retains the complete set of commit identities and findings.
-            const string question = "How should the target audit findings be resolved? The pinned audit lists every finding.";
-            string listed = string.Join(" ", findings.Take(30));
+            const int questionLimit = 4000;
+            var question = new StringBuilder(AuditQuestion);
+            foreach (string finding in findings)
+            {
+                if (question.Length + 1 + finding.Length > questionLimit) break;
+                question.Append(' ').Append(finding);
+            }
             ExpectPresence(by, [new("ask", "operation " + audit.Id, "records a question that waits on its principal")],
                 "the target audit found discrepancies and asks you how to resolve them");
             JsonObject body = new()
             {
-                ["to"] = model.RootOperator!, ["state"] = "open", ["question"] = question + " " + listed,
+                ["to"] = model.RootOperator!, ["state"] = "open", ["question"] = question.ToString(),
                 ["recommendation"] = "Review the pinned target-history observation and reconcile the target branch and host settings.",
                 ["consequence"] = "The target audit findings remain unresolved.",
             };

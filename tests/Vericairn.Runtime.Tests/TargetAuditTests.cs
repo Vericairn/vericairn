@@ -79,6 +79,67 @@ public sealed class TargetAuditTests
     }
 
     [Fact]
+    public void AnAuditAskUsesTheAvailableSpaceToNameItsFindings()
+    {
+        using var fixture = new Fixture();
+        string[] commits = [.. Enumerable.Range(1, 35).Select(number => number.ToString("x40", System.Globalization.CultureInfo.InvariantCulture))];
+        fixture.Provider.TargetHistory = (_, _) => new(commits[^1], commits.Select(commit => new TargetHistoryCommit(commit, false)).ToArray());
+
+        ChangeResponse audited = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(audited.Ok, audited.Message);
+        RecordWritten askReceipt = Assert.IsType<RecordWritten>(audited.Ask);
+        RecordEnvelope ask = fixture.Service.Session.Load().ById[askReceipt.Id];
+        string question = EstateModel.BodyString(ask, "question")!;
+        Assert.All(commits, commit => Assert.Contains(commit, question, StringComparison.Ordinal));
+        Assert.InRange(question.Length, 1, 4000);
+        Assert.Equal(Assert.IsType<RecordWritten>(audited.Observation).Hash, ask.Subject!.Hash);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ObservingAMergeRepairsItsMissingAuditAskDespiteAnotherQuestionAboutTheAudit(bool exactSubject, bool operatorRecipient)
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.SupportsTargetAudit = true;
+        fixture.Provider.TargetHistory = (_, _) => new(Merged, [new(DirectPush, false), new(Merged, false)]);
+        fixture.SeedPull();
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "ask"))
+                throw new IOException("The audit ask write was interrupted.");
+        };
+        ChangeResponse merge = fixture.Service.ChangesMerge(fixture.Merge);
+        fixture.Service.BeforeValidatingRecords = null;
+        Assert.True(merge.Ok, merge.Message);
+        EstateModel interrupted = fixture.Service.Session.Load();
+        Assert.Empty(interrupted.Current("ask"));
+        RecordEnvelope audit = Assert.Single(interrupted.Current("operation"), operation =>
+            operation.Body.GetProperty("target").TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-history"));
+        Assert.Equal("observed-success", EstateModel.BodyString(audit, "status"));
+        fixture.Estate.SetClock(audit.AtTime);
+        string addressee = operatorRecipient ? fixture.Estate.OperatorId : fixture.Estate.BuilderId;
+        RecordReference subject = exactSubject ? audit.Reference : new("operation", audit.Id, null);
+        RecordEnvelope unrelated = fixture.Estate.Add("ask", fixture.Estate.OperatorId, $$"""
+            {"to":"{{addressee}}","state":"open","question":"When should we review this observation?",
+             "recommendation":"Discuss it at the next meeting.","consequence":"The meeting item stays open."}
+            """, subject);
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(new(merge.Operation!.Id, fixture.Estate.OperatorId));
+
+        Assert.Equal(audit.Id, observed.Audit?.Id);
+        RecordWritten written = Assert.IsType<RecordWritten>(observed.AuditAsk);
+        Assert.NotEqual(unrelated.Id, written.Id);
+        RecordEnvelope ask = fixture.Service.Session.Load().ById[written.Id];
+        Assert.Equal(audit.Reference, ask.Subject);
+        Assert.Equal(fixture.Estate.OperatorId, EstateModel.BodyString(ask, "to"));
+        Assert.Contains(DirectPush, EstateModel.BodyString(ask, "question")!, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void AnObservedOperationWithoutACheckedMergeDispatchCannotCoverAnOutsideLanding()
     {
         using var fixture = new Fixture();
