@@ -1524,15 +1524,20 @@ public static partial class FlowPosition
             }
 
             string? decider = Routing.Decider(model, goal);
-            return GoalRules.IsPerson(model, decider) && Routing.MayAssignOrdinaryWork(model, decider, work.Order, at) ? decider : null;
+            return decider is not null && GoalRules.IsPerson(model, decider) &&
+                Routing.AllowsProposedAct(model, decider, "assignment", work.Order.Reference, at,
+                    act => Routing.MayAssignOrdinaryWork(model, decider, work.Order, at, act))
+                ? decider : null;
         }
 
         private string? PlacedWorkAnswerer(RecordEnvelope ask)
         {
             string? addressee = EstateModel.BodyString(ask, "to");
             // An unanswered ask belongs to its addressee. A different operator cannot answer it in their place.
-            return GoalRules.IsPerson(model, addressee) &&
-                (answerablePlacedWorkAsks ??= OperatorAnswers.Answerable(model).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)).Contains(ask.Id)
+            return addressee is not null && GoalRules.IsPerson(model, addressee) &&
+                (answerablePlacedWorkAsks ??= OperatorAnswers.Answerable(model).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)).Contains(ask.Id) &&
+                Routing.AllowsProposedAct(model, addressee, "decision", null, at,
+                    act => model.HasRoleAt(addressee, Roles.Operator, act))
                 ? addressee : null;
         }
 

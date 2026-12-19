@@ -266,6 +266,14 @@ public static partial class Routing
         new(type, "\uFFFF", RecordParser.FormatTimestamp(at), by, subject, null, default, string.Empty, string.Empty, [],
             model.Manifest?.RecordFormat ?? RecordFormats.Current);
 
+    /// <summary>Authority for the next act named by a waiting row, on the row's observation basis.</summary>
+    internal static bool AllowsProposedAct(EstateModel model, string principal, string type, RecordReference? subject, DateTimeOffset at,
+        Func<RecordEnvelope, bool> hasAuthority)
+    {
+        RecordEnvelope act = ProposedAct(model, principal, type, subject, at);
+        return hasAuthority(act) && model.Trust.GrantRefuser(act) is null && model.Trust.UnsignedRoleRefuser(act) is null;
+    }
+
     /// <summary>
     /// When an assignment is a hand-over (design/goals.md § 6, step 4), the assignment it takes the step over from: the latest assignment
     /// of the same work order, by any revision, and of the same step, review or occurrence, recorded before it, when that one's contributor is
@@ -441,14 +449,12 @@ public static partial class Routing
         }
 
         string kind = EstateModel.BodyString(record, "kind") ?? "?";
-        RecordEnvelope act = kind == "agent"
-            ? ProposedAct(model, principal, "attempt", assignment.Reference, at)
-            : ProposedAct(model, principal, "work-status", assignment.Subject, at);
-        return RecordedRoleRefusal(model, principal, kind, role, at, act) is null
-            && model.Trust.GrantRefuser(act) is null
-            && model.Trust.UnsignedRoleRefuser(act) is null
+        string type = kind == "agent" ? "attempt" : "work-status";
+        RecordReference? subject = kind == "agent" ? assignment.Reference : assignment.Subject;
+        return AllowsProposedAct(model, principal, type, subject, at, act =>
+            RecordedRoleRefusal(model, principal, kind, role, at, act) is null
             && !DispatchAuthority.DispatcherAt(model, principal, act)
-            && (kind != "agent" || AdmittedDevicesOf(model, principal).Any())
+            && (kind != "agent" || AdmittedDevicesOf(model, principal).Any()))
             ? principal : null;
     }
 

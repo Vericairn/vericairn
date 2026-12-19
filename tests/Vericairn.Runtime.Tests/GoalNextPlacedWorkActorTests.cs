@@ -8,7 +8,9 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.History;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Service;
@@ -118,6 +120,94 @@ public class GoalNextPlacedWorkActorTests
     }
 
     [Fact]
+    public void ClosingTheSponsorsUnexpiredSpendingGrantClearsTheActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        RecordEnvelope sponsor = Person(run, "Test Sponsor", "contributor");
+        var signer = run.Records.AdmitSigner(sponsor.Id);
+        DateTimeOffset expires = run.Estate.Clock.AddHours(1);
+        run.Add("authority", Grant(Scopes.LocalEngineering));
+        RecordEnvelope spending = run.Add("authority", Grant("spending"));
+        RecordEnvelope goal = ActivateAs(run, sponsor.Id, signer);
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+        Assert.True(SignedHistory.Adopted(run.Estate.Load()));
+        Assert.False(Routing.DecidesForStep(run.Estate.Load(), sponsor.Id, run.First));
+        using EstateService service = Open(run);
+        CheckActors(service, goal, ("WORK-1", sponsor.Id, "Test Sponsor"), ("WORK-2", sponsor.Id, "Test Sponsor"));
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("grant", spending.Id));
+        RecordEnvelope after = run.Add("decision", run.Records.DecisionBody());
+        run.AssertValid();
+        Assert.True(run.Estate.Clock.AddMinutes(1) < expires);
+        EstateModel closed = run.Estate.Load();
+        Assert.True(closed.HasScopeAt(sponsor.Id, Scopes.LocalEngineering, closed.ById[after.Id]));
+        Assert.False(closed.HasScopeAt(sponsor.Id, "spending", closed.ById[after.Id]));
+        AssertActRefused(run, closing, signer, "assignment", sponsor.Id, OrdinaryAssignment(run.Estate.BuilderId), run.First.Reference);
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
+        CheckActors(service, goal, ("WORK-1", null, null), ("WORK-2", null, null));
+
+        JsonObject Grant(string scope) => new()
+        {
+            ["grantee"] = sponsor.Id, ["scope"] = new JsonArray(scope), ["reserved"] = new JsonArray(),
+            ["conditions"] = new JsonArray(), ["basis"] = run.Records.Decision.Id,
+            ["expires"] = RecordParser.FormatTimestamp(expires),
+        };
+    }
+
+    [Fact]
+    public void ClosingTheSponsorsOperatorRoleClearsTheActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        RecordEnvelope sponsor = Person(run, "Operator Sponsor", Roles.Operator);
+        var signer = run.Records.AdmitSigner(sponsor.Id);
+        RecordEnvelope goal = ActivateAs(run, sponsor.Id, signer);
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+        Assert.True(SignedHistory.Adopted(run.Estate.Load()));
+        using EstateService service = Open(run);
+        CheckActors(service, goal, ("WORK-1", sponsor.Id, "Operator Sponsor"), ("WORK-2", sponsor.Id, "Operator Sponsor"));
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("role", sponsor.Id));
+        run.AssertValid();
+        AssertActRefused(run, closing, signer, "assignment", sponsor.Id, OrdinaryAssignment(run.Estate.BuilderId), run.First.Reference);
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
+        CheckActors(service, goal, ("WORK-1", null, null), ("WORK-2", null, null));
+    }
+
+    [Fact]
+    public void ClosingTheScopedAskAddresseeRoleClearsTheActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        run.Accept(run.Second);
+        RecordEnvelope addressee = Person(run, "Ask Addressee", Roles.Operator);
+        var signer = run.Records.AdmitSigner(addressee.Id);
+        RecordEnvelope ask = run.Add("ask", new JsonObject
+        {
+            ["to"] = addressee.Id, ["goal"] = run.Goal.Id, ["question"] = "Can the first order proceed?",
+            ["recommendation"] = "Proceed with it.", ["consequence"] = "The placed work waits.", ["state"] = "open",
+        }, subject: run.First.Reference);
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+        Assert.True(SignedHistory.Adopted(run.Estate.Load()));
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", addressee.Id, "Ask Addressee"));
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("role", addressee.Id));
+        run.AssertValid();
+        Assert.Equal(ask.Id, Assert.Single(OperatorAnswers.Answerable(run.Estate.Load(), addressee.Id)).Id);
+        DateTimeOffset at = run.Estate.Clock.AddSeconds(1);
+        JsonObject answer = OperatorAnswers.DecisionBody(ask, addressee.Id, Ulid.NewUlid(at).Value,
+            RecordParser.FormatTimestamp(at), 1, "medium");
+        AssertActRefused(run, closing, signer, "decision", addressee.Id, answer);
+
+        service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
+        CheckActors(service, run.Goal, ("WORK-1", null, null));
+    }
+
+    [Fact]
     public void ClosingTheAssignedPublishersUnexpiredGrantClearsTheActor()
     {
         using var run = new ReleaseFlowFixture();
@@ -188,14 +278,8 @@ public class GoalNextPlacedWorkActorTests
         Assert.Equal(successor.Id, closed.CurrentPrincipal(person.Id)!.Id);
         Assert.True(closed.HasRole(person.Id, "contributor"));
 
-        // Test the write on a separate in-memory record basis so the waiting projection reads the valid fixture.
-        AuthoredRecord attempted = RecordAuthor.Create(new RecordDraft("work-status", person.Id,
-            PolicyFixture.Element(new JsonObject { ["status"] = "active", ["note"] = "The assigned person starts." }),
-            run.First.Reference, null, run.Estate.Clock.AddSeconds(1), null, run.Estate.RecordFormat), [signer]);
-        EstateModel refused = EstateLoader.Load(run.Estate.Root, [.. EstateLoader.EnumerateRecordFiles(run.Estate.Root),
-            new RecordFile(attempted.RelativePath, attempted.Bytes)]);
-        Assert.Contains(refused.Findings, finding => finding.Code == "history.after-closing" &&
-            finding.Location.StartsWith(attempted.RelativePath, StringComparison.Ordinal) && finding.Message.Contains(closing.Id, StringComparison.Ordinal));
+        AssertActRefused(run, closing, signer, "work-status", person.Id,
+            new JsonObject { ["status"] = "active", ["note"] = "The assigned person starts." }, run.First.Reference);
 
         service.FlowClock = new WorkerClock(run.Estate.Clock.AddMinutes(1));
         CheckActors(service, run.Goal, ("WORK-1", null, null));
@@ -233,12 +317,41 @@ public class GoalNextPlacedWorkActorTests
         CheckActors(service, run.Goal, ("WORK-1", assignee.Id, "Assigned Contributor"));
     }
 
-    private static void Assign(ReleaseFlowFixture run, RecordEnvelope order, string contributor)
+    private static RecordEnvelope Person(ReleaseFlowFixture run, string name, string role) =>
+        run.Add("principal", new JsonObject { ["kind"] = "human", ["name"] = name, ["roles"] = new JsonArray(role) });
+
+    private static RecordEnvelope ActivateAs(ReleaseFlowFixture run, string sponsor, IRecordSigner signer)
+    {
+        JsonObject body = run.GoalBody(ReleaseFlowFixture.Version);
+        body["sponsor"] = sponsor;
+        RecordEnvelope goal = run.Add("goal", body, supersedes: run.Goal.Id);
+        run.Estate.Add("goal-status", sponsor, """{"status":"active","note":"The sponsor activated the release."}""",
+            goal.Reference, signer: signer);
+        return goal;
+    }
+
+    private static void AssertActRefused(ReleaseFlowFixture run, RecordEnvelope closing, IRecordSigner signer,
+        string type, string by, JsonObject body, RecordReference? subject = null)
+    {
+        // Load the proposed act separately so the waiting projection still reads a valid estate.
+        AuthoredRecord attempted = RecordAuthor.Create(new RecordDraft(type, by, PolicyFixture.Element(body),
+            subject, null, run.Estate.Clock.AddSeconds(1), null, run.Estate.RecordFormat), [signer]);
+        EstateModel refused = EstateLoader.Load(run.Estate.Root, [.. EstateLoader.EnumerateRecordFiles(run.Estate.Root),
+            new RecordFile(attempted.RelativePath, attempted.Bytes)]);
+        Assert.Contains(refused.Findings, finding => finding.Code == "history.after-closing" &&
+            finding.Location.StartsWith(attempted.RelativePath, StringComparison.Ordinal) && finding.Message.Contains(closing.Id, StringComparison.Ordinal));
+        Assert.False(refused.Counts(refused.ById[attempted.Envelope.Id]));
+    }
+
+    private static JsonObject OrdinaryAssignment(string contributor)
     {
         JsonObject assignment = FlowFixture.AssignmentBody("carry-work", contributor);
         assignment.Remove("step");
-        run.Add("assignment", assignment, subject: order.Reference);
+        return assignment;
     }
+
+    private static void Assign(ReleaseFlowFixture run, RecordEnvelope order, string contributor) =>
+        run.Add("assignment", OrdinaryAssignment(contributor), subject: order.Reference);
 
     private static EstateService Open(ReleaseFlowFixture run)
     {
@@ -267,11 +380,9 @@ public class GoalNextPlacedWorkActorTests
         Assert.Equal("record-time", recorded.GetProperty("waitingStepsBasis").GetString());
         JsonElement liveStep = Assert.Single(status.LiveWaitingWork!.Value.GetProperty("steps").EnumerateArray());
         JsonElement recordedStep = Assert.Single(recorded.GetProperty("waitingSteps").EnumerateArray());
-        foreach (JsonElement projection in new[] { step, liveStep, recordedStep })
-        {
+        Assert.All(new[] { step, liveStep, recordedStep }, projection =>
             Assert.Equal(actors, projection.GetProperty("waitingWork").EnumerateArray().Select(row =>
-                (row.GetProperty("key").GetString(), row.GetProperty("waitsOn").GetString(), row.GetProperty("waitsOnName").GetString())));
-        }
+                (row.GetProperty("key").GetString(), row.GetProperty("waitsOn").GetString(), row.GetProperty("waitsOnName").GetString()))));
     }
 
     private static RecordEnvelope Checkpoint(ReleaseFlowFixture run, string trigger, (string Kind, string Id)? closes = null)
