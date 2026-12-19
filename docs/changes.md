@@ -77,8 +77,9 @@ A repository can require an exact trailer line of its own. Include
 or supplying an exact trailer. Readers that only support the declaration list
 refuse entries with this marker. An exemption pattern
 can use `*` within a branch-name segment and `**` across segments. A pattern that
-matches the target is refused. The guard, workflow check and host status use
-these settings through their respective implementations.
+matches the target is refused. CODE-101 will apply the workflow setting before
+a push and CODE-103 will apply the host status setting. The Software Domain Pack
+supplies the default workflow allow-list path.
 
 Record each looser setting once in the entry's `relaxations` array. Each item
 names the setting, a nonblank reason of up to 2,000 characters and the id of the
