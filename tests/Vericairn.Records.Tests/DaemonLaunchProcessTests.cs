@@ -23,6 +23,34 @@ public sealed class DaemonLaunchProcessTests
     }
 
     [Fact]
+    public void AHostWithoutALifetimeBoundReferenceRefusesToSignalByProcessNumber()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A Windows launch always holds its process handle.");
+        var start = new ProcessStartInfo("/bin/cat") { UseShellExecute = false, RedirectStandardInput = true };
+        start.Environment.Clear();
+        start.Environment["VERICAIRN_TEST_MARKER"] = "numeric signal";
+        using Process child = Assert.IsType<Process>(Process.Start(start));
+        try
+        {
+            var receipt = new DaemonLaunchReceipt(child.Id, DaemonLaunchReceipt.ReadCreationMarker(child), Guid.NewGuid());
+            // A launch on a host that offers neither a Linux process descriptor nor a macOS process version: only the number remains.
+            using var launch = new DaemonLaunchProcess(child, receipt, descriptor: null, macIdentity: null, ownsProcess: false);
+            Assert.True(launch.IsAlive);
+
+            InvalidOperationException refused = Assert.Throws<InvalidOperationException>(() => launch.TryKill());
+
+            Assert.Contains($"daemon {child.Id}", refused.Message, StringComparison.Ordinal);
+            Assert.False(child.WaitForExit(500), "A numeric signal reached the process.");
+            Assert.True(launch.IsAlive);
+        }
+        finally
+        {
+            child.StandardInput.Close();
+            if (!child.WaitForExit(5000)) child.Kill();
+        }
+    }
+
+    [Fact]
     public async Task MacSignalHonorsThePidVersionCapturedForTheLaunch()
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS() && DaemonLaunchProcess.MacSignalIdentity.IsAvailable,

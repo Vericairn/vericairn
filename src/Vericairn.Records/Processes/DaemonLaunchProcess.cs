@@ -168,9 +168,9 @@ internal sealed partial class DaemonLaunchProcess(Process process, DaemonLaunchR
             return CheckSignalError(identity.Signal(KillSignal));
         }
 
-        // Keep the original child observation when available, and require fresh creation evidence for a numeric signal.
-        if (!ownsProcess && process.HasExited) return false;
-        return MatchesLivePid() && SignalSucceeded(Kill(receipt.ProcessId, KillSignal));
+        // Only the process number remains, and another process can take that number between any check of it and a signal to it.
+        throw new InvalidOperationException(
+            $"This host offers no reference bound to daemon {receipt.ProcessId}'s lifetime, so it is not signaled by its process number.");
     }
 
     private bool MatchesLivePid()
