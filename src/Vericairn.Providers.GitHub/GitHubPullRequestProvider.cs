@@ -306,7 +306,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 foreach (JsonElement job in Items(jobs, "jobs"))
                 {
                     string name = Text(job, "name");
-                    if (requireCheckedPushJob && name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushStatus.QueueWorkflow) continue;
+                    if (requireCheckedPushJob && name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushQueueWorkflow) continue;
                     checks.Add(Check(name, Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
                 }
             }

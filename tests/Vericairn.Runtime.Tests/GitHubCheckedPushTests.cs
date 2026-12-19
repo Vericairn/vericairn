@@ -67,11 +67,11 @@ public sealed class GitHubCheckedPushTests
     [InlineData(false)]
     public void TheQueueJobMustComeFromTheDeclaredWorkflowOnTheMergeGroup(bool expectedWorkflow)
     {
-        string groupPath = expectedWorkflow ? CheckedPushStatus.QueueWorkflow : ".github/workflows/other.yml";
+        string groupPath = expectedWorkflow ? GitHubPullRequestProvider.CheckedPushQueueWorkflow : ".github/workflows/other.yml";
         var provider = new GitHubPullRequestProvider(info => info.ArgumentList[1] switch
         {
             var route when route == Route + $"/actions/runs?head_sha={Head}&branch=main&event=push&per_page=100" =>
-                QueueWorkflowRun(1, Head, "push", "main", CheckedPushStatus.QueueWorkflow),
+                QueueWorkflowRun(1, Head, "push", "main", GitHubPullRequestProvider.CheckedPushQueueWorkflow),
             var route when route == Route + $"/actions/runs?head_sha={Head}&event=merge_group&per_page=100" =>
                 QueueWorkflowRun(2, Head, "merge_group", "gh-readonly-queue/main/one", groupPath),
             Route + "/actions/runs/1/jobs?filter=latest&per_page=100" or Route + "/actions/runs/2/jobs?filter=latest&per_page=100" =>
@@ -119,7 +119,7 @@ public sealed class GitHubCheckedPushTests
                 || route == Route + $"/actions/runs?head_sha={group}&branch=main&event=push&per_page=100" =>
                 Reply(new[] { new { total_count = 0, workflow_runs = Array.Empty<object>() } }),
             var route when route == Route + $"/actions/runs?head_sha={group}&event=merge_group&per_page=100" =>
-                QueueWorkflowRun(2, group, "merge_group", "gh-readonly-queue/main/one", CheckedPushStatus.QueueWorkflow),
+                QueueWorkflowRun(2, group, "merge_group", "gh-readonly-queue/main/one", GitHubPullRequestProvider.CheckedPushQueueWorkflow),
             Route + "/actions/runs/1/jobs?filter=latest&per_page=100" => QueueJob("ordinary", Head),
             Route + "/actions/runs/2/jobs?filter=latest&per_page=100" => QueueJob(CheckedPushStatus.QueueCheck, group),
             Route + "/activity?ref=refs%2Fheads%2Fmain&activity_type=merge_queue_merge&per_page=20" =>

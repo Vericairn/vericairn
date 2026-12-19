@@ -21,9 +21,6 @@ public static class CheckedPushStatus
 
     /// <summary>The exact check name of the job that verifies queue members.</summary>
     public const string QueueCheck = "vericairn-checked-push";
-
-    /// <summary>The repository-relative workflow file implementing the queue job.</summary>
-    public const string QueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
 }
 
 /// <summary>The active target rules relevant to the ordinary checked-push status.</summary>
