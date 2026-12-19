@@ -691,21 +691,31 @@ state keeps the kernel tick, boot ID, PID namespace, and reader's boot-time offs
 keeps a valid field 22 tick for its unreaped harness child and leaves the inode unset if a repeat
 descriptor lookup fails. On 64-bit Linux it can keep a verified pidfs inode when the kernel and C
 library provide one. A matching tick and inode on the same boot in compatible views identify a live
-process. Different verified inodes in the same boot and PID namespace prove reuse even at equal ticks
-or when the boot-time offset differs or is unavailable. Different ticks can establish reuse when
-both boot IDs are known and the boot-time offsets match. An equal tick with an unavailable
-discriminator or a conflicting boot ID leaves
-identity unresolved, as does a conflicting tick for the same verified inode. macOS and Windows
-continue to use native UTC process starts.
+process. Different verified inodes on the same boot in a verified common PID view prove reuse even
+without readable `/proc/<pid>/stat`, at equal ticks, or when the boot-time offset differs or is
+unavailable. A repeat descriptor lookup confirms the identity before a readable stat is associated
+with its inode. Different ticks can establish reuse when both boot IDs are known and the boot-time
+offsets match. An equal tick with an unavailable discriminator or a conflicting boot ID leaves identity
+unresolved, as does a conflicting tick for the same verified inode. macOS and Windows reconciliation
+still uses the exact retained UTC start when recorded, the launch-time check when unrecorded, and
+the native group or job rules.
 
 Proven Linux PID reuse in the same PID view establishes that the original group is gone.
 Reconciliation also uses a valid retained boundary exit together with independently established
-reuse. A present leader marked exited requires process descriptor readiness as proof of whole-process
-exit. A whole-process exit or absence alone still requires a group check. A legacy Linux snapshot
+reuse. Lost-supervisor observation uses process descriptor readiness to prove whole-process exit
+for a present leader. Ordinary supervision can use its owned root's child wait and requires the
+same process descriptor evidence for other present group members whose leaders show exit. A
+whole-process exit or absence alone still requires a group check. A legacy Linux snapshot
 cannot prove that its wall clock ran continuously. A UTC start or the launch time therefore cannot
 establish reuse. Process or group absence or exit requires proof that the retained PID numbers belong
 to the reader's PID view. Legacy state without that proof leaves the check unresolved. Live or
 unresolved boundaries stay out of the batch.
+
+On macOS and Windows, lost-observation recovery still applies the five-second launch-time check to
+the supervisor and harness. macOS checks for group absence, and Windows checks the supervisor before
+relying on job closure. The local presence guard checks the harness against launch and the supervisor by
+numeric PID. If the launch time is missing or unparseable or the harness PID is missing, it checks the
+supervisor alone.
 
 Eligible terminal revisions can have another author. A person who independently verifies that the
 whole boundary exited can sign an individual terminal reconciliation. The individual decision preserves

@@ -1450,12 +1450,14 @@ the reader's boot-time offset. While it owns the unreaped harness child, it keep
 if a repeat process descriptor lookup fails. In that case it leaves the inode unset. On 64-bit Linux
 it retains a process descriptor's inode when the kernel and C library expose verified pidfs identity.
 A matching live tick and inode on the same boot in compatible views establish that the recorded
-process is alive. Different verified inodes in the same boot and PID namespace prove reuse even
-when start ticks match or the boot-time offsets differ or are unavailable. Different ticks
-can establish reuse when both boot IDs are known and the boot-time offsets match. An unavailable
-discriminator or a conflicting boot ID leaves an equal tick unresolved. A conflicting tick for the
-same verified inode also leaves identity unresolved. macOS and Windows continue to use native UTC
-process starts.
+process is alive. Different verified inodes on the same boot in a verified common PID view prove
+reuse even without readable `/proc/<pid>/stat`, at equal ticks, or when the boot-time offsets differ or
+are unavailable. A repeat descriptor lookup confirms the identity before the reader associates a
+readable stat with its inode. Different ticks can establish reuse when both boot IDs are known and
+the boot-time offsets match. An unavailable discriminator or a conflicting boot ID leaves an equal
+tick unresolved. A conflicting tick for the same verified inode also leaves identity unresolved.
+macOS and Windows reconciliation still uses the exact retained UTC start when recorded, the
+launch-time check when unrecorded, and the native group or job rules.
 
 On Linux, proven PID reuse in the same PID view establishes that the old group is gone even if a
 replacement leads a new group with the same number. Reconciliation also accepts independently
@@ -1619,10 +1621,12 @@ that ran it: no worker there supervises it; nothing, neither its last heartbeat 
 for longer than its stall limit (the `stallSeconds` its intent pinned, and at least the freshness window); the recorded
 worker process is gone; and the harness's whole boundary is gone. On Linux and macOS no member of its process group may
 remain from that run. On Windows its Job Object closed with the worker's last handle, which ended every member.
-From 0.9.7 the lost-worker check also uses the recorded process starts when available. A live or
+From 0.9.7 the Linux lost-worker check uses the recorded process evidence to judge the
+supervisor and harness boundary. Proven reuse of the leader's PID in the same process view also proves
+the original group is gone. An absent or exited leader still requires a group check. On macOS and
+Windows, the supervisor and harness still use the five-second launch-time check for reuse. macOS also
+requires group absence, and Windows checks the supervisor before relying on job closure. A live or
 unresolved supervisor or harness boundary keeps the run in flight, charged at its cap, with its branch reserved.
-On Linux, proven reuse of the leader's PID in the same process view also proves the original group is gone.
-An absent or exited leader still requires a group check.
 
 The settlement is `known-failure`. Its observed summary and evidence say that the exit was not observed; its scope and
 attempt audits are unverified, with an `audit-unverified` warning; a stop asked of the run is recorded with the facts
@@ -1633,12 +1637,14 @@ no launcher reads a price. The settlement releases the branch and leaves the wor
 uncommitted files, for the next attempt; no branch is fetched into the registered clone. It is recorded once, like any
 settlement; a later stop, settle or start finds it settled.
 
-The stop or settle reply says what evidence is missing. While either process check remains alive or
-unresolved, the local presence guard keeps its extra checks. On Linux and macOS a harness can outlive its
-worker. A stop request in that case can remain queued without a worker to transmit it.
-Retry `worker settle` with a valid retained whole-boundary exit or once the supervisor and whole boundary can be
-proven gone in the recorded PID view. If the original PID view is unproven, absence in the current view leaves
-the run unresolved. The individually signed reconciliation procedure is available after a person independently
+The stop or settle reply says what evidence is missing. On Linux, the local presence guard keeps its
+extra checks while either process check remains alive or unresolved. On macOS and Windows, the guard
+still checks the harness against launch and the supervisor by numeric PID. If the launch time is missing
+or unparseable or the harness PID is missing, it checks the supervisor alone. On Linux and macOS a harness
+can outlive its worker. A stop request in that case can remain queued without a worker to transmit it.
+Retry `worker settle` with a valid retained whole-boundary exit or once the supervisor and whole boundary are
+proven gone. On Linux, absence in the current PID view leaves the run unresolved when the original PID view
+is unproven. The individually signed reconciliation procedure is available after a person independently
 verifies that the whole boundary ended.
 
 The same principals who may stop a run may request settlement. Startup uses the original run author's current
@@ -1768,10 +1774,13 @@ only under the existing record and chronology rules, without granting a new stat
 first settlement's usage, so a revision cannot return spent allowance to the goal.
 
 Harnesses enter a containment boundary before executing: a Windows Job Object with no breakaway, or a new POSIX process
-group on Linux and macOS. Escalation terminates that boundary. Root exit alone does not establish containment: a
-successful inventory must show every remaining member exited, including kernel zombie exit state. Failed job or
-process queries, unavailable or filtered Linux procfs, and macOS inventory errors leave the run uncontained and
-reserved, and are retried. A failed escalation is retained as evidence and retried without claiming a kill.
+group on Linux and macOS. Escalation terminates that boundary. After the root exits, a successful
+inventory must show every remaining member exited. On Linux a zombie leader can still have live
+threads. The worker can confirm its owned root's exit through the child wait. Other present group
+members whose leaders show exit require process descriptor readiness to establish whole-process
+exit, just as in lost-supervisor observation. Failed job or process queries, unavailable or filtered
+Linux procfs, and macOS inventory errors leave the run uncontained and reserved, and are retried.
+A failed escalation is retained as evidence and retried without claiming a kill.
 
 After root exit, the worker allows one shutdown grace for the boundary to empty naturally, keeping its reservation and
 retrying inventory throughout. This includes a Windows console host finishing after its client. A boundary still not
