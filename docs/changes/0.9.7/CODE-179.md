@@ -4,7 +4,7 @@
 
 ### In the software release procedure, before submitting the build
 
-> Under PROC-25, the operator approves the exact commit and creates a GitHub tag dedicated to dispatch. Read it back with its active repository tag ruleset. The ruleset must explicitly include the full tag ref, forbid updates and deletion, and have no exclusions or bypass actors. Pin the full `refs/tags/<name>` and the reviewed commit in the reviewed release flow. The dispatch tag can differ from the version tag the workflow uses for its draft.
+> Under PROC-25, the operator approves the exact commit and creates a GitHub tag dedicated to dispatch. Read it back with its active repository tag ruleset. The ruleset must explicitly include the full tag ref, forbid updates and deletion, and have no exclusions or bypass actors. Use a reviewed release flow revision that assigns live submission and observation to the current operator and pins the full `refs/tags/<name>` and reviewed commit. The dispatch tag can differ from the version tag the workflow uses for its draft.
 >
 > Immediately before submitting the workflow call, the runtime reads the selected tag, its protection and its commit from GitHub. Use credentials whose ruleset readback includes the bypass list. A missing or unreadable tag, unverified protection, or a commit mismatch holds dispatch and reports what to repair in both human and JSON output. The runtime uses the full tag ref for the workflow call. The operator creates and manages the tag and its protection.
 

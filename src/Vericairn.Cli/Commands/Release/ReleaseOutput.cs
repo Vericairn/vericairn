@@ -49,7 +49,9 @@ internal static class ReleaseOutput
                 WriteRecovery(context.Output, response, recovery, version, by, product);
         }
 
-        return response.Problem is { Code: "rejected" } ? HasErrors : response.Problem is not null ? Failed : response.Ok ? Clean : HasErrors;
+        if (response.Problem is { Code: "rejected" } || response is { Status: "known-failure", Problem.Code: "provider" })
+            return HasErrors;
+        return response.Problem is not null ? Failed : response.Ok ? Clean : HasErrors;
     }
 
     private static void WriteRecovery(TextWriter output, ReleaseResponse response, ReleaseRecovery recovery, string? version, string? by, string? product)
