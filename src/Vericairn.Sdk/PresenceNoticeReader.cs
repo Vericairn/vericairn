@@ -158,6 +158,7 @@ internal sealed class PresenceSessionView
                 text.Append(" of ").Append(entry.Observation switch
                 {
                     "push-head" => "the pushed head",
+                    "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request",
                     "target-run" => "the target branch's run",
                     _ => entry.Observation,

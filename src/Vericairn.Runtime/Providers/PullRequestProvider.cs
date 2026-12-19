@@ -1,10 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Records.Types;
+
 namespace Vericairn.Runtime.Providers;
 
 /// <summary>A named check as the host observed it, bound to the commit it tested.</summary>
-public sealed record ChangeCheck(string Name, string Head, string Status, string? Conclusion);
+public sealed record ChangeCheck(string Name, string Head, string Status, string? Conclusion)
+{
+    /// <summary>Whether the host reported a commit status rather than a check run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsCommitStatus { get; init; }
+}
+
+/// <summary>The host commit status and the queue job that checks it for each pull request in a group.</summary>
+public static class CheckedPushStatus
+{
+    /// <summary>The context written to an exact checked-push head.</summary>
+    public const string Context = "vericairn/checked-push";
+
+    /// <summary>The exact check name of the job that verifies queue members.</summary>
+    public const string QueueCheck = "vericairn-checked-push";
+
+    /// <summary>The repository-relative workflow file implementing the queue job.</summary>
+    public const string QueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
+}
+
+/// <summary>The active target rules relevant to the ordinary checked-push status.</summary>
+public sealed record CheckedPushRulesObservation(bool Complete, IReadOnlyList<string> RequiredChecks, bool MergeQueueRequired);
 
 /// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>
 public sealed record PullRequestObservation(string Number, string Branch, string Target, string Head, string State,
@@ -130,6 +153,16 @@ public interface IPullRequestProvider
     /// or none when that group cannot be established. A provider that does not override this reads the push runs alone.
     /// </summary>
     TargetObservation ObserveQueuedTarget(string destination, string branch, string commit) => ObserveTarget(destination, branch, commit);
+
+    /// <summary>Sets the fixed success status on the exact commit of an observed complete checked push.</summary>
+    void SetCheckedPushStatus(string destination, string head) =>
+        throw new ProviderRefusedException("This pull-request provider cannot set the checked-push status.");
+
+    /// <summary>Observes the host's relevant required checks and queue rule on the exact target branch.</summary>
+    CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(false, [], false);
+
+    /// <summary>Observes whether the given pull request at its exact head changes the queue workflow. Null means unavailable.</summary>
+    bool? ObserveQueueWorkflowChange(string destination, string number, string head) => null;
 }
 
 /// <summary>An independent in-memory implementation for conformance tests; qualifies no external service.</summary>
@@ -138,6 +171,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     private readonly object gate = new();
     private readonly Dictionary<string, PullRequestObservation> pulls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TargetObservation> targets = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Destination, string Head)> publishedStatuses = [];
     private int nextNumber;
 
     /// <inheritdoc />
@@ -145,7 +179,8 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("memory-pull-requests", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue"], ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status"],
+        ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
 
     private readonly Dictionary<string, MergeQueueObservation> queue = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TargetObservation> queuedTargets = new(StringComparer.Ordinal);
@@ -162,8 +197,17 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <summary>The commit produced by the next merge.</summary>
     public string MergeCommit { get; set; } = new('b', 40);
 
-    /// <summary>The number of effects requested.</summary>
+    /// <summary>The number of pull-request openings, merges and enqueues requested.</summary>
     public int Effects { get; private set; }
+
+    /// <summary>The number of requests to set the checked-push commit status.</summary>
+    public int StatusRequests { get; private set; }
+
+    /// <summary>The target rules supplied by the fixture, or null when they are unavailable.</summary>
+    public CheckedPushRulesObservation? CheckedPushRules { get; set; }
+
+    /// <summary>Whether the fixture reports a queue workflow change at the observed pull request's exact head.</summary>
+    public bool? QueueWorkflowChanged { get; set; }
 
     /// <inheritdoc />
     public string PushRemote(string destination) => "https://example.invalid/" + destination;
@@ -189,9 +233,16 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
             PullRequestObservation? observation = pulls.TryGetValue(destination + "#" + numberOrBranch, out PullRequestObservation? pull) ? pull
                 : pulls.Where(p => p.Key.StartsWith(destination + "#", StringComparison.Ordinal)).Select(p => p.Value)
                     .SingleOrDefault(p => p.Branch == numberOrBranch);
-            return observation is not null && TargetHead is not null ? observation with { TargetHead = TargetHead } : observation;
+            if (observation is null) return null;
+            if (TargetHead is not null) observation = observation with { TargetHead = TargetHead };
+            if (!publishedStatuses.Contains((destination, observation.Head))) return observation;
+            return observation with { Checks = PublishedChecks(observation) };
         }
     }
+
+    private static ChangeCheck[] PublishedChecks(PullRequestObservation observation) =>
+        [.. observation.Checks.Where(check => !(check.IsCommitStatus && check.Name == CheckedPushStatus.Context && check.Head == observation.Head)),
+            new(CheckedPushStatus.Context, observation.Head, "completed", "success") { IsCommitStatus = true }];
 
     /// <summary>Supplies an observation, including a moved head or a failure.</summary>
     public void Set(string destination, PullRequestObservation observation)
@@ -321,4 +372,23 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     {
         lock (gate) return queuedTargets.GetValueOrDefault(destination + "#" + branch + "#" + commit) ?? ObserveTarget(destination, branch, commit);
     }
+
+    /// <inheritdoc />
+    public void SetCheckedPushStatus(string destination, string head)
+    {
+        if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("An exact commit is required.");
+        lock (gate)
+        {
+            publishedStatuses.Add((destination, head));
+            StatusRequests++;
+        }
+    }
+
+    /// <inheritdoc />
+    public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
+        CheckedPushRules ?? new(false, [], false);
+
+    /// <inheritdoc />
+    public bool? ObserveQueueWorkflowChange(string destination, string number, string head) =>
+        Observe(destination, number) is { Complete: true } pull && pull.Number == number && pull.Head == head ? QueueWorkflowChanged : null;
 }

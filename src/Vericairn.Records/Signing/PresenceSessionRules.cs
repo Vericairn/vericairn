@@ -61,7 +61,7 @@ internal static class PresenceSessionProtocol
     internal static readonly FrozenSet<string> ReleaseStatuses = FrozenSet.ToFrozenSet(["candidate", "published"], StringComparer.Ordinal);
 
     /// <summary>The observations of the closed set.</summary>
-    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(["push-head", "pull-request", "target-run"], StringComparer.Ordinal);
+    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(["push-head", "push-status", "pull-request", "target-run"], StringComparer.Ordinal);
 
     /// <summary>The change actions, whose records state a head.</summary>
     internal static readonly FrozenSet<string> ChangeActions = FrozenSet.ToFrozenSet(["change-push", "change-open", "change-merge", "change-observe"], StringComparer.Ordinal);
@@ -879,6 +879,8 @@ internal sealed class PresenceSessionRules
             if (!PresenceText.IsUlid(observedId)) return "An observation names no operation.";
             bool named = entry.Observes is int observedEntry ? signedUnder.GetValueOrDefault(observedEntry, []).Contains(observedId!, StringComparer.Ordinal) : entry.ObservesReference == observedId;
             if (!named || RecordNamed(observedId) is not PresenceRecord operation) return "An observation names an operation neither signed under the entry it observes nor referenced.";
+            if (entry.Observation == "push-status" && operation.Field("action") != "change-push")
+                return "The operation is outside this observation kind.";
             if (record.Subject is not { } subject || subject.Type != "operation" || subject.Id != observedId || subject.Hash is not null && subject.Hash != operation.Hash)
                 return "An observation's subject names the operation it observes.";
             if (operation.Field("identity") is not string baseIdentity) return "The observed operation states no identity.";

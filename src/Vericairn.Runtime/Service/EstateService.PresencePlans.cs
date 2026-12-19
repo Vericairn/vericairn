@@ -83,11 +83,15 @@ public sealed partial class EstateService
                 }, $"records the {OperationName(step.Action)}'s intent, dispatch and outcome", $"adds or revises the {OperationName(step.Action)} of {key} {at}"));
             }
 
-            foreach ((string observation, int count, bool atMost) in step.Observations)
+            List<(string, int, bool)> observations = [.. step.Observations];
+            if (RequiresCheckedPushStatus(pinned) && step.Action == "change-push" && step.Observations.Any(item => item.Item1 == "push-head"))
+                observations.Add(("push-status", 3, true));
+            foreach ((string observation, int count, bool atMost) in observations)
             {
                 string what = observation switch
                 {
                     "push-head" => "the pushed branch at the remote",
+                    "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request and its checks",
                     _ => "the target branch's run at the merge commit",
                 };

@@ -48,7 +48,13 @@ internal static class PushCoverage
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(push);
-        if (!model.IsCurrent(push) || !Observed(push) || Text(push, "repository") is not string repository || Text(push, "destination") is not string destination
+        return EstateModel.BodyString(push, "status") == "observed-success" && CompleteWhenObserved(model, push, target);
+    }
+
+    // Used before settling an exact remote observation, so the resulting push includes the status request in its evidence.
+    internal static bool CompleteWhenObserved(EstateModel model, RecordEnvelope push, string target)
+    {
+        if (!model.IsCurrent(push) || !Scanned(push) || Text(push, "repository") is not string repository || Text(push, "destination") is not string destination
             || Text(push, "branch") is not string branch || Text(push, "target") != target) return false;
         return new Judge(model, Pushes(model, repository, destination, branch, target)).Complete(push);
     }
@@ -59,8 +65,10 @@ internal static class PushCoverage
             && Text(o, "branch") == branch && Text(o, "target") == target)];
 
     // A checked push observed at the remote after its scan of exactly base..head passed with no finding, as the record rules require of it.
-    private static bool Observed(RecordEnvelope push) => EstateModel.BodyString(push, "action") == "change-push"
-        && EstateModel.BodyString(push, "status") == "observed-success" && Text(push, "head") is string head && Patterns.Commit.IsMatch(head)
+    private static bool Observed(RecordEnvelope push) => EstateModel.BodyString(push, "status") == "observed-success" && Scanned(push);
+
+    private static bool Scanned(RecordEnvelope push) => EstateModel.BodyString(push, "action") == "change-push"
+        && Text(push, "head") is string head && Patterns.Commit.IsMatch(head)
         && Text(push, "base") is string basis && Patterns.Commit.IsMatch(basis)
         && push.Body.TryGetProperty("scan", out JsonElement scan) && scan.ValueKind == JsonValueKind.Object
         && Field(scan, "verdict") == "passed" && Field(scan, "range") == basis + ".." + head

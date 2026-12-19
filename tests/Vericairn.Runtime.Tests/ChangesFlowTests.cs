@@ -1582,6 +1582,9 @@ public sealed class ChangesFlowTests
 
     internal sealed class ControlledProvider : IPullRequestProvider
     {
+        internal bool? QueueWorkflowChanged { get; set; }
+        public bool? ObserveQueueWorkflowChange(string destination, string number, string head) => QueueWorkflowChanged;
+
         internal MemoryPullRequestProvider Memory { get; } = new();
         internal Action<string>? BeforeEffect { get; set; }
         internal Action? AfterEffect { get; set; }
@@ -1616,6 +1619,18 @@ public sealed class ChangesFlowTests
             BeforeEndpoint?.Invoke();
             return Remote ?? Memory.PushRemote(destination);
         }
+        internal Action<string, string>? BeforeCheckedPushStatus { get; set; }
+        internal List<(string Destination, string Head)> CheckedPushRequests { get; } = [];
+        internal bool CheckedPushStatusUnavailable { get; set; }
+        internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
+        public void SetCheckedPushStatus(string destination, string head)
+        {
+            BeforeCheckedPushStatus?.Invoke(destination, head);
+            CheckedPushRequests.Add((destination, head));
+            if (CheckedPushStatusUnavailable) throw new ProviderUncertainException("Status unconfirmed.");
+        }
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
+            CheckedPushRules ?? new(false, [], false);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

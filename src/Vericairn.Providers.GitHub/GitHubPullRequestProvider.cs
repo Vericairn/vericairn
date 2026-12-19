@@ -10,7 +10,7 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>Pull requests over bounded gh processes using the user's own login. No credential or diagnostic output is retained.</summary>
-public sealed class GitHubPullRequestProvider : IPullRequestProvider
+public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
@@ -24,7 +24,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("github-pull-requests-gh", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue"],
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status"],
         ["Requires the user's own gh login. Fork pull requests are refused. Check names, including matrix jobs, must be declared.",
          "Observes once per request; pending runs require another observation. An unconfirmed merge remains uncertain.",
          "Where the target branch requires a merge queue, enqueues the pinned head and observes the queue's outcome and its merge_group run of the merge commit."], Locations: ["github"]);
@@ -280,7 +280,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
     {
         TargetObservation pushed = ObserveTarget(destination, branch, commit);
         if (!pushed.Complete) return pushed;
-        List<ChangeCheck> checks = [.. pushed.Checks];
+        List<ChangeCheck> checks = [.. pushed.Checks.Where(check => check.Name != CheckedPushStatus.QueueCheck)];
         string queuePrefix = "gh-readonly-queue/" + branch + "/";
         using JsonDocument pages = Pages($"repos/{destination}/actions/runs?head_sha={commit}&event=merge_group&per_page=100");
         try
@@ -296,7 +296,11 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
-                    checks.Add(Check(Text(job, "name"), Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                {
+                    string name = Text(job, "name");
+                    if (name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushStatus.QueueWorkflow) continue;
+                    checks.Add(Check(name, Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                }
             }
             return new(branch, commit, checks);
         }
@@ -397,7 +401,7 @@ public sealed class GitHubPullRequestProvider : IPullRequestProvider
             {
                 string state = Text(check, "state");
                 checks.Add(Check(Text(check, "context"), Text(page, "sha"), state == "pending" ? "in_progress" : "completed",
-                    state == "success" ? "success" : state is "failure" or "error" ? "failure" : "unknown"));
+                    state == "success" ? "success" : state is "failure" or "error" ? "failure" : "unknown") with { IsCommitStatus = true });
             }
         return checks;
     }

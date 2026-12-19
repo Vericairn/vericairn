@@ -783,6 +783,43 @@ checks, or is `queued` while a change waits in a merge queue. The CLI's exit cod
 is zero only when `ok` is true. `--json` retains both states and the record
 references, including refusals.
 
+### Checked-push host status (0.9.7)
+
+The operator-record workflow records a complete checked push's exact remote
+head before the provider sets `vericairn/checked-push` to success on that commit. The
+request has a fixed description and carries no estate record ID. If its result
+is unconfirmed, the push remains `observed-success`. Run `changes observe` with
+the push's operation ID to confirm the branch head and set the status again.
+Standalone push intents stay held under the Software Domain Pack policy.
+
+List-form declarations default to `settings.hostStatus: required` and include
+`vericairn/checked-push` in `requiredChecks`. An ordinary target's host rules
+require the same context. A declaration may set `hostStatus: none` with a
+matching relaxation naming the reason and recorded operator decision. The
+runtime records the relaxation on the operations it affects. Existing
+single-form declarations opt in by naming the status in `requiredChecks`.
+
+#### Queue job contract
+
+Queue repositories keep the status in the declaration's pull-request
+`requiredChecks`. Add the check `vericairn-checked-push` to `queueChecks` and
+require that check in the host's target rules. The workflow lives at
+`.github/workflows/vericairn-checked-push.yml`. The queue job reports on
+`merge_group` at the group's exact commit and needs only read access to
+repository and pull-request metadata and commit statuses. It verifies a
+successful `vericairn/checked-push` commit status on the exact head of every
+pull request in that group. Missing members, missing or unsuccessful statuses,
+incomplete reads, and stale group or head information fail the job. A rebuilt
+group needs its own result. The checked merge verifies the raw status at the
+pull request's head and the job's result at the group that lands. Qualify the
+host's pull-request report and queue-group report together before making the
+job required, as in CI-11.
+
+The host accepts status writes from principals and workflows with status-write
+access. The group uses the workflow as it exists at the group commit.
+For a repository that requires the checked-push status, the checked merge
+records when the pinned pull request changes that workflow.
+
 ### Required merge queues (0.9.3)
 
 From 0.9.3, `changes merge` merges into a target branch that requires a merge

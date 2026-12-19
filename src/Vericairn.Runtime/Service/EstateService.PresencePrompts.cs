@@ -274,6 +274,7 @@ public sealed partial class EstateService
     private static string Observed(string? observation) => observation switch
     {
         "push-head" => "the pushed branch at the remote",
+        "push-status" => "the checked-push status on the exact head",
         "pull-request" => "the pull request and its checks",
         "target-run" => "the target branch's run at the merge commit",
         _ => "the original effect",

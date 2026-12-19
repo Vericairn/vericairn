@@ -747,7 +747,7 @@ public sealed partial class EstateService
             && ChangeText(t, "observation") == "target-run" && revisions.Contains(ChangeText(t, "operation") ?? string.Empty))
             .OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
         RecordEnvelope? ask = model.Current("ask").Where(a => a.Subject is not null && revisions.Contains(a.Subject.Id)).OrderBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-        return new(identity, checkpoint, record, stage, pull, merge, target, target is null ? null : TargetVerdict(merge!, target), ask);
+        return new(identity, checkpoint, record, stage, pull, merge, target, target is null ? null : TargetVerdict(merge!, target, TargetVerdictDeclaration(model, merge!)), ask);
 
         RecordEnvelope? Operation(string action, string field, string value) => operations.Where(o => EstateModel.BodyString(o, "action") == action
             && ChangeText(o.Body.GetProperty("target"), field) == value).OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
@@ -758,21 +758,29 @@ public sealed partial class EstateService
     private static string? QueueGate(JsonElement observed, string? commit) =>
         ChangeText(observed, "queueGroup") is string group && Patterns.Commit.IsMatch(group) ? group : commit;
 
+    private static ProductChangeDeclaration? TargetVerdictDeclaration(EstateModel model, RecordEnvelope merge)
+    {
+        JsonElement target = merge.Body.GetProperty("target");
+        return ChangeText(target, "product") is string product && model.ById.TryGetValue(product, out RecordEnvelope? pinned)
+            ? ProductChanges.Read(pinned.Body)?.SingleOrDefault(entry => entry.Key == (ChangeText(target, "declaration") ?? ProductChanges.DefaultKey))
+            : null;
+    }
+
     // A recorded target-run observation's verdict, by the rules the merge observation applies: passed, failed, pending or uncertain.
-    private static string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation)
+    private static string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation, ProductChangeDeclaration? declaration)
     {
         JsonElement merged = merge.Body.GetProperty("target");
         JsonElement observed = observation.Body.GetProperty("target");
         string? commit = ChangeText(merged, "mergeCommit");
         ChangeCheck[] checks = observation.Body.TryGetProperty("checks", out JsonElement recorded) && recorded.ValueKind == JsonValueKind.Array
             ? JsonSerializer.Deserialize<ChangeCheck[]>(recorded, ProtocolJson.Options) ?? [] : [];
-        string[] required = merge.Body.TryGetProperty("requiredChecks", out JsonElement names) && names.ValueKind == JsonValueKind.Array
-            ? names.EnumerateArray().Select(n => n.GetString()).OfType<string>().ToArray() : [];
+        bool queued = QueuedMerge(merge);
         bool exact = commit is not null && ChangeText(observed, "observedHead") == commit && ChangeText(observed, "observedTarget") == ChangeText(merged, "target")
             && ChangeText(observed, "complete") == "true";
         // A commit a merge queue landed inside a group is judged by the runs of that group's head (CODE-71).
-        string? gate = QueuedMerge(merge) ? QueueGate(observed, commit) : commit;
-        if (exact && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(gate!, required, checks, true) : ChangeGate.Refusals(gate!, required, checks, true)).Count == 0) return "passed";
+        string? gate = queued ? QueueGate(observed, commit) : commit;
+        if (declaration is null) return "uncertain";
+        if (exact && TargetRunRefusals(declaration, queued, gate!, checks).Count == 0) return "passed";
         if (exact && checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure")) return "failed";
         return !exact || checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown") ? "uncertain" : "pending";
@@ -928,10 +936,7 @@ public sealed partial class EstateService
             && ChangeText(observed, "operation") == merge.Id && ChangeText(observed, "observation") == "target-run"
             && ChangeText(observed, "complete") == "true" && ChangeText(observed, "observedHead") == completed.MergeCommit
             && ChangeText(observed, "observedTarget") == configuration.Target
-            && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(QueueGate(observed, completed.MergeCommit)!, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)
-            : ChangeGate.Refusals(completed.MergeCommit, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)).Count == 0;
+            && TargetVerdict(merge, observation, configuration.Declaration) == "passed";
     }
 
     private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head, out string reason)
@@ -947,7 +952,9 @@ public sealed partial class EstateService
                 reason = "The recorded pull-request observation is incomplete, closed or differs from the pinned branch, target or head.";
                 return "uncertain";
             }
-            ChangeCheck[] checks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
+            ChangeCheck[] observedChecks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
+            bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
+            IReadOnlyList<ChangeCheck> checks = MergeHeadChecks(configuration, head, observedChecks, queued);
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";

@@ -1592,7 +1592,9 @@ public sealed class OperatorRecordTests
         {
             Actor = Estate.OperatorId;
             Repository = Estate.Add("resource", Estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
-            string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} }""";
+            IReadOnlyList<string> checks = required ?? Required;
+            if (multipleRepositories) checks = [.. checks, CheckedPushStatus.Context];
+            string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(checks)}} }""";
             if (multipleRepositories)
             {
                 string other = Estate.Add("resource", Estate.OperatorId,
@@ -1616,6 +1618,7 @@ public sealed class OperatorRecordTests
             RepositoryClones.Register(Estate.Estate.Id, Repository, Estate.Root);
             Local = new(this);
             Remote = new(this);
+            if (multipleRepositories) Remote.Memory.CheckedPushRules = new(true, [CheckedPushStatus.Context], false);
             Service = Open();
             if (device)
             {
@@ -1763,8 +1766,13 @@ public sealed class OperatorRecordTests
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
         public string Provider => Memory.Provider;
-        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        public ProviderDescriptor Descriptor => Memory.Descriptor with
+        {
+            Operations = [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
+        };
         public string PushRemote(string destination) => Memory.PushRemote(destination);
+        public void SetCheckedPushStatus(string destination, string head) => Memory.SetCheckedPushStatus(destination, head);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => Memory.ObserveCheckedPushRules(destination, branch);
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         // The records' heads each preparation was given (FIX-154).

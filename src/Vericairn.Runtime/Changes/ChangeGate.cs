@@ -9,13 +9,16 @@ namespace Vericairn.Runtime.Changes;
 public static class ChangeGate
 {
     /// <summary>Every reason these observations do not authorize the expected head; no check name or platform is guessed.</summary>
-    public static IReadOnlyList<string> Refusals(string head, IReadOnlyList<string> required, IReadOnlyList<ChangeCheck> checks, bool complete)
+    public static IReadOnlyList<string> Refusals(string head, IReadOnlyList<string> required, IReadOnlyList<ChangeCheck> checks, bool complete) =>
+        Refusals(head, required, checks, complete, requireDeclared: true);
+
+    internal static IReadOnlyList<string> Refusals(string head, IReadOnlyList<string> required, IReadOnlyList<ChangeCheck> checks, bool complete, bool requireDeclared)
     {
         ArgumentNullException.ThrowIfNull(required);
         ArgumentNullException.ThrowIfNull(checks);
         List<string> reasons = [];
         if (!complete) reasons.Add("The host's check inventory is incomplete.");
-        if (required.Count == 0) reasons.Add("No required checks are declared on the product.");
+        if (requireDeclared && required.Count == 0) reasons.Add("No required checks are declared on the product.");
         foreach (string name in required)
         {
             if (!checks.Any(c => c.Name == name)) reasons.Add($"Required check '{name}' is missing.");
@@ -30,7 +33,7 @@ public static class ChangeGate
     }
 
     /// <summary>
-    /// As <see cref="Refusals"/>, for the target run of a merge a required merge queue made (CODE-71). The queue moved the branch to the
+    /// As <see cref="Refusals(string, IReadOnlyList{string}, IReadOnlyList{ChangeCheck}, bool)"/>, for the target run of a merge a required merge queue made (CODE-71). The queue moved the branch to the
     /// exact commit its group's run tested, so the branch's push run of that commit may skip what that run already passed: a check
     /// reported as skipped counts when a check of the same name completed successfully at the same commit. Every other check still has
     /// to complete successfully there, and every required check has to be present.

@@ -95,7 +95,8 @@ public sealed class ChangesApiTests
     {
         using var estate = new TestEstate(3);
         RecordEnvelope repository = estate.Add("resource", estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""");
-        string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}""";
+        string requiredChecks = multipleRepositories ? """["tests","vericairn/checked-push"]""" : """["tests"]""";
+        string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":{{requiredChecks}}}""";
         if (multipleRepositories)
         {
             string tools = estate.Add("resource", estate.OperatorId,
@@ -136,7 +137,11 @@ public sealed class ChangesApiTests
             RepositoryClones.Register(estate.Estate.Id, repository.Id, clone);
             AddHistoricalScannedPush(estate, product, repository, selection);
         }
-        var provider = new MemoryPullRequestProvider { Checks = [new("tests", head, "completed", "success")] };
+        var provider = new MemoryPullRequestProvider
+        {
+            Checks = [new("tests", head, "completed", "success")],
+            CheckedPushRules = new(true, [CheckedPushStatus.Context], false),
+        };
         var push = new LocalStandIn();
         await using DaemonHost? host = overListener
             ? await DaemonTestHome.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken) : null;
@@ -186,6 +191,8 @@ public sealed class ChangesApiTests
             Assert.Equal(2, push.GuardChecks);
         }
 
+        Assert.Equal(worktree is null ? 0 : 1, provider.StatusRequests);
+
         ChangeResponse opened = api.ChangesOpen(new(product.Id, "work/change", head, "Change", "Review it.", estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
@@ -205,6 +212,7 @@ public sealed class ChangesApiTests
         Assert.Equal("passed", observed.CheckStatus);
         Assert.Equal(2, provider.Effects);
         Assert.Equal(worktree is null ? 0 : 1, push.Pushes);
+
         Assert.Equal(0, service.Validate().Errors);
     }
 
