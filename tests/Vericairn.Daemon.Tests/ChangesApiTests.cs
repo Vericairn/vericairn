@@ -303,7 +303,8 @@ public sealed class ChangesApiTests
         }
 
         public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+        public (PushPlan? Plan, bool ExemptionUsed) PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, IReadOnlyList<string> recorded, bool allowNonFastForward) =>
             throw new NotSupportedException();
     }
 }
