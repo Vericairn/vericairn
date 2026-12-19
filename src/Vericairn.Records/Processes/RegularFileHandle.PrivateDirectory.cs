@@ -11,11 +11,8 @@ internal static partial class RegularFileHandle
     internal const UnixFileMode PrivateDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-    /// <summary>
-    /// Opens a directory without following links and requires it to be private to this user. With <paramref name="tighten"/>, a
-    /// directory this user owns with a wider mode is restricted to 0700 through the descriptor that verified its owner.
-    /// </summary>
-    internal static OpenedDirectory OpenPrivateDirectory(string path, bool create = false, bool tighten = false)
+    /// <summary>Opens a directory without following links and requires it to be private to this user.</summary>
+    internal static OpenedDirectory OpenPrivateDirectory(string path, bool create = false)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         bool windows = OperatingSystem.IsWindows();
@@ -27,7 +24,7 @@ internal static partial class RegularFileHandle
         OpenedDirectory directory = OpenUnredirectedRoot(full, windowsRelativeEntries: windows);
         try
         {
-            directory.RequirePrivateUnixDirectory(tighten);
+            directory.RequirePrivateUnixDirectory();
             return directory;
         }
         catch
@@ -52,16 +49,13 @@ internal static partial class RegularFileHandle
         }
     }
 
-    internal const int SocketMode = 0xc000;
-
     internal sealed partial class OpenedDirectory
     {
         /// <summary>
         /// Requires a directory reached without links, owned by this user, with mode 0700 and, on macOS, no extended access control
-        /// list. With <paramref name="tighten"/>, a directory this user owns with another mode is restricted to 0700 through the
-        /// descriptor that verified its owner; no path is resolved again for that change.
+        /// list.
         /// </summary>
-        internal void RequirePrivateUnixDirectory(bool tighten = false)
+        internal void RequirePrivateUnixDirectory()
         {
             if (OperatingSystem.IsWindows()) return;
 
@@ -69,14 +63,8 @@ internal static partial class RegularFileHandle
             int ownerOffset = OperatingSystem.IsMacOS() ? 16
                 : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 24 : 28;
             Entry entry = Stat(stat);
-            if (entry.Type != DirectoryMode || BitConverter.ToUInt32(stat, ownerOffset) != geteuid())
-                throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
-            if ((entry.Mode & 0xfff) == (int)PrivateDirectoryMode) return;
-            if (!tighten) throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
-
-            if (fchmod(DirectoryHandle, (int)PrivateDirectoryMode) != 0)
-                throw NativeFailure("the daemon launch directory could not be restricted to mode 0700.");
-            if ((Stat(ReadPrivateDirectoryStatus()).Mode & 0xfff) != (int)PrivateDirectoryMode)
+            if (entry.Type != DirectoryMode || BitConverter.ToUInt32(stat, ownerOffset) != geteuid()
+                || (entry.Mode & 0xfff) != (int)PrivateDirectoryMode)
                 throw new IOException("the daemon launch directory is not owned by the current user with mode 0700.");
         }
 
@@ -108,50 +96,6 @@ internal static partial class RegularFileHandle
                 filesec_free(security);
             }
         }
-
-        /// <summary>The file type bits of an entry, read without following a link at that name; null when the name is unused.</summary>
-        internal int? EntryType(string leaf)
-        {
-            byte[] stat = new byte[256];
-            int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
-            int result = MacIntel ? FstatAtMac(Descriptor, leaf, stat, flags) : fstatat(Descriptor, leaf, stat, flags);
-            if (result == 0) return Stat(stat).Type;
-            if (Marshal.GetLastPInvokeError() == 2) return null; // ENOENT
-            throw NativeFailure("the entry could not be classified without following links.");
-        }
-
-        /// <summary>Restricts the mode of an entry without following a link at its name. False when the platform cannot.</summary>
-        internal bool TrySetEntryMode(string leaf, UnixFileMode mode)
-        {
-            int flags = OperatingSystem.IsMacOS() ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
-            return fchmodat(Descriptor, leaf, (int)mode, flags) == 0;
-        }
-
-        /// <summary>Atomically gives an entry a second name's place only while that name is unused. False when the name is taken.</summary>
-        internal bool TryRenameExclusive(string leaf, string newLeaf)
-        {
-            int result = OperatingSystem.IsMacOS()
-                ? renameatx_np(Descriptor, leaf, Descriptor, newLeaf, 4) // RENAME_EXCL
-                : renameat2(Descriptor, leaf, Descriptor, newLeaf, 1); // RENAME_NOREPLACE
-            if (result == 0) return true;
-            if (Marshal.GetLastPInvokeError() == 17) return false; // EEXIST
-            throw NativeFailure("the entry could not be renamed without replacing another.");
-        }
-
-        /// <summary>
-        /// Atomically exchanges the entries at two names of this directory; neither entry is removed. False when the filesystem
-        /// offers no atomic exchange.
-        /// </summary>
-        internal bool TryExchange(string leaf, string otherLeaf)
-        {
-            int result = OperatingSystem.IsMacOS()
-                ? renameatx_np(Descriptor, leaf, Descriptor, otherLeaf, 2) // RENAME_SWAP
-                : renameat2(Descriptor, leaf, Descriptor, otherLeaf, 2); // RENAME_EXCHANGE
-            if (result == 0) return true;
-            int error = Marshal.GetLastPInvokeError();
-            if (error == 22 || error == (OperatingSystem.IsMacOS() ? 45 : 95)) return false; // EINVAL, ENOTSUP
-            throw NativeFailure("the entries could not be exchanged atomically.");
-        }
     }
 
     [DllImport("libc", SetLastError = true)] private static extern nint filesec_init();
@@ -164,11 +108,4 @@ internal static partial class RegularFileHandle
 
     [DllImport("libc")]
     private static extern uint geteuid();
-
-#pragma warning disable SYSLIB1054 // The project does not use unsafe code.
-#pragma warning disable CA2101 // Explicit UTF-8 Unix paths.
-    [DllImport("libc", SetLastError = true)]
-    private static extern int fchmodat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int mode, int flags);
-#pragma warning restore CA2101
-#pragma warning restore SYSLIB1054
 }

@@ -12,7 +12,7 @@ internal static partial class RegularFileHandle
 {
     internal const int DirectoryMode = 0x4000;
     internal const int RegularMode = 0x8000;
-    internal const int SymbolicLinkMode = 0xa000;
+    private const int SymbolicLinkMode = 0xa000;
     private const int FileTypeMask = 0xf000;
     private const int Interrupted = 4; // EINTR
 

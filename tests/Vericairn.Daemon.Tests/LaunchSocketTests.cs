@@ -7,121 +7,18 @@ using System.Net;
 using System.Net.Sockets;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Tests;
-using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
 
 /// <summary>
-/// A Unix daemon removes no entry at its socket addresses. It takes a free address, moves aside only a socket that refuses
-/// connections, refuses anything else and leaves it in place, and leaves its own sockets in place when it stops, because no
-/// operation on macOS or Linux removes a name only while it still holds the socket that was checked.
+/// A launched Unix daemon binds its private socket at the launch's fresh name and removes nothing at that name when it stops: no
+/// operation on macOS or Linux removes a name only while it still holds the socket that was bound, so whatever holds it is left.
 /// </summary>
-public sealed class LocalSocketRetirementTests
+public sealed class LaunchSocketTests
 {
     private const string Kept = "keep this file";
     private const int SocketMode = 0xc000;
     private const int SymbolicLinkMode = 0xa000;
-
-    [Theory]
-    [InlineData("regular file")]
-    [InlineData("link")]
-    [InlineData("live socket")]
-    [InlineData("directory")]
-    public async Task StartupRefusesAndLeavesAnEntryThatIsNotAStaleSocket(string entry)
-    {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows daemons serve named pipes.");
-        TestPrerequisites.RequireLocalIpc();
-        using var estate = new TestEstate();
-        using var entries = new Entries(DaemonHost.DefaultEndpoint(estate.Root));
-        string address = entries.Address;
-        using Socket? live = entries.Create(address, entry);
-        var log = new ConcurrentQueue<string>();
-
-        IOException? refused = null;
-        DaemonHost? started = null;
-        try { started = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: new DaemonOptions { Log = log.Enqueue }, cancellationToken: TestContext.Current.CancellationToken); }
-        catch (IOException exception) { refused = exception; }
-        finally
-        {
-            if (started is not null) await started.DisposeAsync();
-        }
-
-        Assert.NotNull(refused);
-        Assert.Contains($"Did not take the local socket address {address}", refused.Message, StringComparison.Ordinal);
-        Assert.Contains("The entry there was left in place", refused.Message, StringComparison.Ordinal);
-        const string unused = "This daemon's unused socket ";
-        int named = refused.Message.IndexOf(unused, StringComparison.Ordinal);
-        Assert.True(named >= 0, refused.Message);
-        string fresh = entries.Track(refused.Message[(named + unused.Length)..refused.Message.IndexOf(" was left in place", named, StringComparison.Ordinal)]);
-        Assert.Equal(Path.GetDirectoryName(address), Path.GetDirectoryName(fresh));
-        Assert.Equal(SocketMode, Entries.Type(fresh));
-        Assert.Contains(log, line => line.Contains($"Did not take the local socket address {address}", StringComparison.Ordinal));
-        entries.AssertUnchanged(address, entry, live);
-        Assert.Null(DaemonHost.Discover(estate.Root));
-    }
-
-    [Fact]
-    public async Task StartupMovesAStaleSocketAsideAndLeavesIt()
-    {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows daemons serve named pipes.");
-        TestPrerequisites.RequireLocalIpc();
-        using var estate = new TestEstate();
-        using var entries = new Entries(DaemonHost.DefaultEndpoint(estate.Root));
-        string address = entries.Address;
-        entries.Create(address, "stale socket");
-        var log = new ConcurrentQueue<string>();
-
-        await using (DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: new DaemonOptions { Log = log.Enqueue }, cancellationToken: TestContext.Current.CancellationToken))
-        {
-            using var client = new VericairnClient(host.Endpoint);
-            Assert.Equal(estate.Estate.Id, (await client.HealthAsync(TestContext.Current.CancellationToken)).Estate);
-        }
-
-        string prefix = $"Moved the stale socket that held {address} aside to ";
-        string moved = Assert.Single(log, line => line.StartsWith(prefix, StringComparison.Ordinal));
-        string aside = moved[prefix.Length..moved.IndexOf(" and left it there", StringComparison.Ordinal)];
-        entries.Track(aside);
-        Assert.Equal(Path.GetDirectoryName(address), Path.GetDirectoryName(aside));
-        Assert.Equal(SocketMode, Entries.Type(aside));
-        // The daemon's own socket stays at the address after it stops, for the next start to move aside.
-        Assert.Equal(SocketMode, Entries.Type(address));
-    }
-
-    [Theory]
-    [InlineData("own socket")]
-    [InlineData("regular file")]
-    [InlineData("link")]
-    [InlineData("live socket")]
-    public async Task ShutdownLeavesWhateverHoldsTheOrdinaryAddress(string entry)
-    {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows daemons serve named pipes.");
-        TestPrerequisites.RequireLocalIpc();
-        using var estate = new TestEstate();
-        var log = new ConcurrentQueue<string>();
-        DaemonHost host = await DaemonTestHome.StartAsync(estate.Root, loopback: false, options: new DaemonOptions { Log = log.Enqueue }, cancellationToken: TestContext.Current.CancellationToken);
-        using var entries = new Entries(host.Endpoint.Address);
-        string address = entries.Address;
-        Socket? live = null;
-        try
-        {
-            if (entry != "own socket")
-            {
-                // Something else takes the address while the daemon serves: the daemon's socket is moved aside and replaced.
-                File.Move(address, entries.Track(entries.Name("served")));
-                live = entries.Create(address, entry);
-            }
-        }
-        finally
-        {
-            await host.DisposeAsync();
-        }
-
-        using (live)
-        {
-            entries.AssertUnchanged(address, entry == "own socket" ? "stale socket" : entry, live);
-            Assert.Contains(log, line => line.StartsWith($"Left this daemon's socket {address} in place", StringComparison.Ordinal));
-        }
-    }
 
     [Theory]
     [InlineData("own socket")]

@@ -144,7 +144,6 @@ public sealed class DaemonHost : IAsyncDisposable
     private readonly object gate = new();
     private readonly object rotation = new();
     private readonly CancellationTokenSource schedule = new();
-    private bool bindsUnixSockets;
     private WebApplication? app;
     private WebApplication? publicMcpApp;
     private Task? scheduled;
@@ -262,10 +261,7 @@ public sealed class DaemonHost : IAsyncDisposable
         return Path.Combine(SocketDirectory(), name[..16] + ".sock");
     }
 
-    /// <summary>
-    /// The user's private runtime directory for socket files. A directory this user owns with a wider mode is restricted to 0700 through
-    /// the descriptor that verified its owner; a linked directory, or one owned by another user, is refused.
-    /// </summary>
+    /// <summary>The user's runtime directory for socket files, created owner-only; refused when it exists and cannot be made owner-only.</summary>
     public static string SocketDirectory()
     {
         string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
@@ -276,12 +272,12 @@ public sealed class DaemonHost : IAsyncDisposable
             string.IsNullOrWhiteSpace(tmp) ? string.Empty : Path.Combine(tmp, "vericairn"),
             Path.Combine("/tmp", "vericairn-" + Environment.UserName),
         ];
-        foreach (string candidate in candidates.Where(c => c.Length > 0 && Encoding.UTF8.GetByteCount(c) <= 80))
+        foreach (string candidate in candidates.Where(c => c.Length > 0 && c.Length <= 80))
         {
-            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(candidate);
-            else
+            Directory.CreateDirectory(candidate);
+            if (!OperatingSystem.IsWindows())
             {
-                using var directory = RegularFileHandle.OpenPrivateDirectory(candidate, create: true, tighten: true);
+                File.SetUnixFileMode(candidate, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
 
             return candidate;
@@ -336,10 +332,10 @@ public sealed class DaemonHost : IAsyncDisposable
             throw new InvalidOperationException("The launch receipt does not match the daemon's local listener.");
         }
 
-        // This daemon binds its own Unix listeners unless a test supplies the transport. Nothing at their addresses is removed here:
-        // the binding takes a free address, moves aside only a socket that refuses connections, and refuses anything else.
-        bool bindsUnixSockets = !pipe && options.LocalTransport is null;
-        DaemonLaunchReceipt.ReclaimStale(directory, options.Log);
+        if (!pipe && File.Exists(address))
+        {
+            File.Delete(address);
+        }
 
         RuntimeCertificates? certificates = null;
         RuntimeIdentity? identity = null;
@@ -380,7 +376,7 @@ public sealed class DaemonHost : IAsyncDisposable
         {
             Mcp = options.Mcp ?? settings.Mcp,
             McpAllowedOrigins = options.McpAllowedOrigins ?? settings.AllowedOrigins,
-        }, certificates, identity) { bindsUnixSockets = bindsUnixSockets };
+        }, certificates, identity);
         try
         {
             // The event journal is machine state beside the live store, in the directory just made owner-only.
@@ -403,16 +399,13 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         WebApplicationBuilder builder = host.CreateApplicationBuilder();
-        if (bindsUnixSockets)
+        if (!pipe && launchAddress is not null && options.LocalTransport is null)
         {
-            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint => endpoint switch
-            {
-                UnixDomainSocketEndPoint unix when unix.ToString() == address =>
-                    LocalSocketBinding.Bind(address, moveStaleAside: true, options.Log),
-                UnixDomainSocketEndPoint unix when launchAddress is not null && unix.ToString() == launchAddress =>
-                    LocalSocketBinding.Bind(launchAddress, moveStaleAside: false, options.Log),
-                _ => SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint),
-            });
+            // A launch's private socket is bound at its fresh name in the socket directory and left there when the daemon stops.
+            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint =>
+                endpoint is UnixDomainSocketEndPoint unix && unix.ToString() == launchAddress
+                    ? BindLaunchSocket(unix)
+                    : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
         }
         if (options.LocalTransport is { } localTransport)
             builder.Services.AddSingleton(localTransport.Factory);
@@ -541,8 +534,12 @@ public sealed class DaemonHost : IAsyncDisposable
         try
         {
             host.Authenticator.StartAccepting();
-            // The binding restricts each Unix socket to its owner before the socket takes its address.
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
+            // Restrict the local socket before the optional listener starts.
+            if (!pipe && File.Exists(address))
+            {
+                File.SetUnixFileMode(address, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
 
             if (host.Relay?.GatewayListener is { } gateway)
             {
@@ -1033,6 +1030,34 @@ public sealed class DaemonHost : IAsyncDisposable
         connection.Items[LocalSocketMarker] = true;
         return next(connection);
     };
+
+    // Socket.Dispose removes the path a UnixDomainSocketEndPoint bound, whatever entry holds that name by then. A launch's private
+    // socket is bound through a wrapper instead, so closing its listener removes nothing by name.
+    private static Socket BindLaunchSocket(UnixDomainSocketEndPoint endpoint)
+    {
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            socket.Bind(new KeptSocketEndPoint(endpoint));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class KeptSocketEndPoint(UnixDomainSocketEndPoint endpoint) : EndPoint
+    {
+        public override AddressFamily AddressFamily => endpoint.AddressFamily;
+
+        public override SocketAddress Serialize() => endpoint.Serialize();
+
+        public override EndPoint Create(SocketAddress socketAddress) => endpoint.Create(socketAddress);
+
+        public override string ToString() => endpoint.ToString();
+    }
 
     /// <summary>Completes any HTTP refusal before discarding its unread transport bytes, without parsing or binding them.</summary>
     internal static async Task CompleteRefusalAsync(HttpContext context, PipeReader body, TimeProvider? clock = null)
@@ -1607,10 +1632,9 @@ public sealed class DaemonHost : IAsyncDisposable
                 File.Delete(endpointFile);
             }
 
-            if (bindsUnixSockets)
+            if (Endpoint.Kind == "unix" && File.Exists(Endpoint.Address))
             {
-                // No operation on macOS or Linux removes a name only while it still holds the socket this daemon bound.
-                Log($"Left this daemon's socket {Endpoint.Address} in place: no operation on this platform removes exactly the socket it bound, so the next daemon for this estate moves it aside.");
+                File.Delete(Endpoint.Address);
             }
 
             options.Launch?.RemoveArtifacts(directory, Log);

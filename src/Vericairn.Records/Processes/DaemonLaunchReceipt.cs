@@ -39,14 +39,15 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         return kind switch
         {
             "pipe" => "vericairn-launch-" + instanceId.ToString("N"),
-            // Encode all 128 bits in 22 ASCII bytes to fit in the local socket directory.
+            // A name no longer than the ordinary socket's, so the launch's path fits wherever the ordinary socket's path does.
             "unix" when Path.GetDirectoryName(address) is { Length: > 0 } directory =>
                 Path.Combine(directory, SocketName(instanceId)),
             _ => null,
         };
     }
 
-    private static string SocketName(Guid instanceId) => System.Buffers.Text.Base64Url.EncodeToString(instanceId.ToByteArray());
+    // 15 of the identifier's 16 bytes give 20 ASCII characters; the ordinary socket's name has 21.
+    private static string SocketName(Guid instanceId) => System.Buffers.Text.Base64Url.EncodeToString(instanceId.ToByteArray().AsSpan(0, 15));
 
     private static bool IsLaunchSocket(string path, Guid instanceId) => Path.IsPathFullyQualified(path)
         && !path.Contains('\0') && Path.GetFullPath(path) == path && Path.GetFileName(path) == SocketName(instanceId);
@@ -168,40 +169,6 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         };
         string socket = SocketPath is null ? string.Empty : $", and any entry at its socket path {SocketPath} was left in place";
         log?.Invoke($"Retired daemon launch {InstanceId:N}: {receipt}{socket}. This platform has no operation that removes exactly a verified entry, so nothing was removed by name.");
-    }
-
-    internal static void ReclaimStale(string runtimeDirectory, Action<string>? log = null)
-    {
-        try
-        {
-            using OpenedDirectory directory = OpenReceiptDirectory(runtimeDirectory);
-            foreach (string name in directory.Names())
-            {
-                if (!Guid.TryParseExact(name, "N", out Guid id) || name != id.ToString("N")) continue;
-                try
-                {
-                    string text = ReadText(directory, name);
-                    // An empty receipt was retired in place, or is being written by a launch that has not finished publishing it.
-                    if (text.Length == 0) continue;
-                    if (Parse(text, id) is not { } receipt)
-                        throw new IOException("the daemon launch receipt could not be verified.");
-                    if (DaemonLaunchProcess.IsProvenDead(receipt))
-                        receipt.Retire(directory, log);
-                }
-                catch (Exception exception) when (EvidenceUnavailable(exception))
-                {
-                    LogPreserved(log, id, exception.Message);
-                }
-            }
-        }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            // Most runtimes have no detached launch state yet.
-        }
-        catch (Exception exception) when (EvidenceUnavailable(exception))
-        {
-            log?.Invoke($"Left the daemon launch directory in place: {exception.Message}");
-        }
     }
 
     private static void LogPreserved(Action<string>? log, Guid id, string reason) =>
