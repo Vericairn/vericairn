@@ -11,9 +11,9 @@ namespace Vericairn.Runtime.Tests;
 public sealed class ReleaseVerificationReceiptTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AStoredReceiptWithoutProviderConfirmationLeavesReleaseCommitOpen(bool providerReportsAnotherCommit)
+    [InlineData(false, "could not confirm the run attempt")]
+    [InlineData(true, "checkout")]
+    public void AStoredReceiptWithoutProviderConfirmationLeavesReleaseCommitOpen(bool providerReportsAnotherCommit, string reason)
     {
         var (provider, hash) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true,
             available: providerReportsAnotherCommit, configureLiveRun: run => run["head_sha"] = new string('b', 40));
@@ -24,7 +24,7 @@ public sealed class ReleaseVerificationReceiptTests
 
         flow.Run.AssertValid();
         Assert.NotNull(runtime.Receipts.Matches(record));
-        AssertOpenWithoutCheck(runtime);
+        ReleaseCommitGoalNextTests.AssertUnconfirmed(runtime.Next(), record, reason);
     }
 
     [Theory]
@@ -78,7 +78,7 @@ public sealed class ReleaseVerificationReceiptTests
     }
 
     [Fact]
-    public void CopyingAReceiptCannotReplaceProviderConfirmation()
+    public void AnIndependentRecordIsOnlyARunPointerEvenWithACopiedReceipt()
     {
         using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: GitHubVerificationCheckoutTests.ContractHash);
         using var observer = new ReleaseVerificationRuntime(flow, GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true).Provider);

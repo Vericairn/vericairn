@@ -50,27 +50,92 @@ public sealed class ReleaseCommitGoalNextTests
         var (provider, _) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true, available: providerAvailable);
         using var elsewhere = new ReleaseVerificationRuntime(flow, provider);
         Assert.Null(elsewhere.Receipts.Matches(observed));
-        NextResponse next = elsewhere.Next();
-        JsonElement step = ReleaseVerificationRuntime.Step(next);
-        string? state = step.GetProperty("state").GetString();
-        Assert.NotEqual("failed", state);
-        Assert.Equal(providerAvailable, state == "done");
         if (providerAvailable)
         {
-            var check = Assert.Single(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
-            Assert.Equal(observed.Id, check.GetProperty("carrier").GetProperty("id").GetString());
+            AssertConfirmed(elsewhere.Next(), observed);
         }
         else
         {
-            Assert.Contains(next.Text.Split('\n'), NamesProviderWait);
-            Assert.Contains(step.GetProperty("reasons").EnumerateArray(), reason => NamesProviderWait(reason.GetString()!));
-            Assert.DoesNotContain(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+            AssertUnconfirmed(elsewhere.Next(), observed, "could not confirm the run attempt");
         }
+    }
 
-        bool NamesProviderWait(string reason) => reason.Contains(observed.Id, StringComparison.Ordinal)
+    [Fact]
+    public void AnIndependentlyAuthoredRunPointerCountsOnlyAfterLiveConfirmation()
+    {
+        var (provider, hash) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true);
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: hash);
+        using var runtime = new ReleaseVerificationRuntime(flow);
+        RecordEnvelope pointer = flow.VerifyCi(configure: body => body["environment"]!["runWorkflowHash"] = hash);
+
+        flow.Run.AssertValid();
+        Assert.Null(runtime.Receipts.Matches(pointer));
+        AssertUnconfirmed(runtime.Next(), pointer, "no GitHub Actions confirmation adapter");
+
+        runtime.SetProvider(provider);
+        AssertConfirmed(runtime.Next(), pointer);
+    }
+
+    [Theory]
+    [InlineData(true, "could not read the run")]
+    [InlineData(false, "did not confirm")]
+    public void GoalNextConfirmsAgainAfterAPreviousPass(bool providerUnreachable, string reason)
+    {
+        bool providerStillConfirms = true;
+        int liveReads = 0;
+        var (provider, hash) = GitHubVerificationCheckoutTests.ObservedCheckout.Create(dispatch: true, configureLiveRun: run =>
+        {
+            liveReads++;
+            if (!providerStillConfirms)
+            {
+                if (providerUnreachable)
+                    throw new HttpRequestException("Simulated provider connection failure.");
+
+                run["conclusion"] = "failure";
+            }
+        });
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: hash);
+        using var runtime = new ReleaseVerificationRuntime(flow, provider);
+        RecordEnvelope observed = GitHubVerificationCheckoutTests.ObserveDispatch(flow, runtime.Receipts);
+
+        Assert.NotNull(runtime.Receipts.Matches(observed));
+        AssertConfirmed(runtime.Next(), observed);
+        int previousReads = liveReads;
+        Assert.True(previousReads > 0);
+
+        providerStillConfirms = false;
+        AssertUnconfirmed(runtime.Next(), observed, reason);
+        Assert.True(liveReads > previousReads);
+        previousReads = liveReads;
+
+        providerStillConfirms = true;
+        AssertConfirmed(runtime.Next(), observed);
+        Assert.True(liveReads > previousReads);
+    }
+
+    internal static void AssertUnconfirmed(NextResponse next, RecordEnvelope verification, string detail)
+    {
+        JsonElement step = ReleaseVerificationRuntime.Step(next);
+        string? state = step.GetProperty("state").GetString();
+        Assert.NotEqual("done", state);
+        Assert.NotEqual("failed", state);
+        Assert.Equal(JsonValueKind.Null, step.GetProperty("failed").ValueKind);
+        Assert.DoesNotContain(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+        Assert.Contains(next.Text.Split('\n'), NamesProviderWait);
+        Assert.Contains(step.GetProperty("reasons").EnumerateArray(), reason => NamesProviderWait(reason.GetString()!));
+
+        bool NamesProviderWait(string reason) => reason.Contains(verification.Id, StringComparison.Ordinal)
             && reason.Contains(ReleaseCommitVerificationFixture.Commit, StringComparison.Ordinal)
             && reason.Contains("awaits confirmation from the declared CI", StringComparison.Ordinal)
-            && reason.Contains("could not confirm the run attempt", StringComparison.Ordinal);
+            && reason.Contains(detail, StringComparison.Ordinal);
+    }
+
+    private static void AssertConfirmed(NextResponse next, RecordEnvelope pointer)
+    {
+        JsonElement step = ReleaseVerificationRuntime.Step(next);
+        Assert.Equal("done", step.GetProperty("state").GetString());
+        var check = Assert.Single(step.GetProperty("outputs").EnumerateArray(), output => output.GetProperty("name").GetString() == "check");
+        Assert.Equal(pointer.Id, check.GetProperty("carrier").GetProperty("id").GetString());
     }
 
     private static void AssertWaiting(NextResponse next, string sourceKind, string sourceName)

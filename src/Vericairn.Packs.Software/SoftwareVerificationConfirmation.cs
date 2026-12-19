@@ -11,9 +11,9 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
 
-internal delegate RunObservation? WorkflowVerification(string destination, string runId, string attempt, IReadOnlyList<string> requiredJobs);
+internal delegate (RunObservation? Run, string? Reason) WorkflowVerification(string destination, string runId, string attempt, IReadOnlyList<string> requiredJobs);
 
-/// <summary>Re-observes a release check at the declared CI before its signed evidence can count.</summary>
+/// <summary>Uses the signed record to locate a run and confirms it live with the declared CI on each evaluation.</summary>
 internal static class SoftwareVerificationConfirmation
 {
     internal static void Register(ProviderRegistry registry, Func<WorkflowVerification?> github) =>
@@ -33,15 +33,21 @@ internal static class SoftwareVerificationConfirmation
             return new(null, "The verification does not identify an exact GitHub Actions run and attempt.");
         }
 
-        RunObservation? run;
+        (RunObservation? run, string? reason) confirmation;
         try
         {
             string destination = new Uri(origin).AbsolutePath.TrimStart('/');
-            run = provider(destination, runId, attempt, TJson.Strings(ci, "requiredJobs").ToArray());
+            confirmation = provider(destination, runId, attempt, TJson.Strings(ci, "requiredJobs").ToArray());
         }
         catch (Exception exception) when (exception is ProviderUncertainException or ProviderRefusedException)
         {
             return new(null, "This runtime could not read the run from GitHub Actions. Check provider access and retry goal next.");
+        }
+
+        (RunObservation? run, string? reason) = confirmation;
+        if (reason is not null)
+        {
+            return new(null, reason);
         }
 
         if (run is null)
@@ -49,17 +55,33 @@ internal static class SoftwareVerificationConfirmation
             return new(null, "This runtime could not confirm the run attempt through the public GitHub Actions API. Check the repository, run, and provider access, then retry goal next.");
         }
 
-        if (run is not { Method: "github-actions", Status: "completed", Conclusion: "success", Environment: { } observed } ||
-            run.RunId != runId || run.HeadSha != TJson.Text(record.Body, "commit") ||
-            SoftwareVerificationSource.GitHubRunRepository(run.Url, runId) != origin ||
+        if (run is not { Method: "github-actions", Status: "completed", Conclusion: "success", Environment: { } observed })
+        {
+            return new(null, "GitHub Actions did not confirm a completed, successful run. Check the attempt's status and conclusion, then retry goal next.");
+        }
+
+        if (run.RunId != runId || SoftwareVerificationSource.GitHubRunRepository(run.Url, runId) != origin ||
             observed.GetValueOrDefault("repository") != origin || observed.GetValueOrDefault("runAttempt") != attempt ||
             observed.GetValueOrDefault("runWorkflow") != TJson.Text(ci, "workflow") ||
-            observed.GetValueOrDefault("runEvent") != TJson.Text(ci, "event") ||
-            observed.GetValueOrDefault("runWorkflowHash") != TJson.Text(ci, "workflowHash") ||
-            !DateTimeOffset.TryParseExact(observed.GetValueOrDefault("runCompletedAt"), "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            observed.GetValueOrDefault("runEvent") != TJson.Text(ci, "event"))
+        {
+            return new(null, "GitHub Actions did not confirm the declared repository, workflow, event, and run attempt. Check the declaration and run, then retry goal next.");
+        }
+
+        if (run.HeadSha != TJson.Text(record.Body, "commit"))
+        {
+            return new(null, "GitHub Actions did not confirm the exact release commit checkout. Record a run of the named commit.");
+        }
+
+        if (observed.GetValueOrDefault("runWorkflowHash") != TJson.Text(ci, "workflowHash"))
+        {
+            return new(null, "GitHub Actions did not confirm the pinned workflow bytes and checkout tree. Check the reviewed workflow manifest and the run, then retry goal next.");
+        }
+
+        if (!DateTimeOffset.TryParseExact(observed.GetValueOrDefault("runCompletedAt"), "yyyy-MM-dd'T'HH:mm:ss'Z'",
                 CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset completed) || completed > record.AtTime)
         {
-            return new(null, "GitHub Actions did not confirm that exact run attempt, checkout, reviewed inputs, and required jobs at the recorded time. Check the declared workflow, pin, and run, then retry goal next.");
+            return new(null, "GitHub Actions did not confirm that the run completed by the verification's recorded time. Record the verification after the run has completed.");
         }
 
         return new(completed);

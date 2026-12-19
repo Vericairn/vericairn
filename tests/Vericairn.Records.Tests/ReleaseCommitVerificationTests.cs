@@ -105,20 +105,22 @@ public sealed class ReleaseCommitVerificationTests
     public void ALocalVerificationCannotUseTheDeclaredDigestToClaimAnotherCommand()
     {
         using var flow = new ReleaseCommitVerificationFixture(declareCi: false);
-        flow.VerifyLocal(body => body["command"] = "dotnet build");
+        RecordEnvelope mismatch = flow.VerifyLocal(body => body["command"] = "dotnet build");
 
         flow.Run.AssertValid();
-        AssertOpen(flow, testDeclaration: true);
+        FlowPosition.StepInstance step = AssertOpen(flow, testDeclaration: true);
+        Assert.DoesNotContain(step.Reasons, reason => reason.Contains(mismatch.Id, StringComparison.Ordinal));
     }
 
     [Fact]
     public void ALocalVerificationMustHaveTheDeclaredArgumentBoundaries()
     {
         using var flow = new ReleaseCommitVerificationFixture(declareCi: false);
-        flow.VerifyLocal(body => body["commandArguments"] = new JsonArray(ReleaseCommitVerificationFixture.LocalCommand));
+        RecordEnvelope mismatch = flow.VerifyLocal(body => body["commandArguments"] = new JsonArray(ReleaseCommitVerificationFixture.LocalCommand));
 
         flow.Run.AssertValid();
-        AssertOpen(flow, testDeclaration: true);
+        FlowPosition.StepInstance step = AssertOpen(flow, testDeclaration: true);
+        Assert.DoesNotContain(step.Reasons, reason => reason.Contains(mismatch.Id, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -225,7 +227,7 @@ public sealed class ReleaseCommitVerificationTests
         {
             Assert.Equal(SoftwareReleaseVerification.CiEvidenceMatcher, matcher);
             Assert.Equal(ReleaseCommitVerificationFixture.CiWorkflow, declaration.GetProperty("workflow").GetString());
-            Assert.Equal("check", Assert.Single(declaration.GetProperty("requiredJobs").EnumerateArray()).GetString());
+            Assert.Equal("ci-gate", Assert.Single(declaration.GetProperty("requiredJobs").EnumerateArray()).GetString());
             requests.Add(record.Id);
             return canConfirm ? new(record.AtTime) : new(null, "The provider is unavailable.");
         };

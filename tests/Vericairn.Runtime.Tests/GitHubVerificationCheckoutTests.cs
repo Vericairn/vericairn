@@ -19,29 +19,10 @@ public sealed class GitHubVerificationCheckoutTests
     private const string MergeCheckout = "abcdef0123456789abcdef0123456789abcdef01";
     private const string CheckoutTree = "0123456789abcdef0123456789abcdef01234567";
     private const string PrimaryPath = ".github/workflows/ci.yml";
-    private const string ReusablePath = ".github/workflows/jobs.yml";
-    private const string Workflow = """
-        name: release-check
-        on: workflow_dispatch
-        jobs:
-          check:
-            runs-on: ubuntu-latest
-            steps:
-              - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-              - run: dotnet test
-          test:
-            uses: ./.github/workflows/jobs.yml
-        """;
-    private const string ReusableWorkflow = """
-        name: check-jobs
-        on: workflow_call
-        jobs:
-          check:
-            runs-on: ubuntu-latest
-            steps:
-              - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-              - run: dotnet test
-        """;
+    private const string ReusablePath = ".github/workflows/package.yml";
+    private const string GateCheckoutPlan = "          sparse-checkout: .github/test-shards.json";
+    private static readonly string Workflow = ReadWorkflow(PrimaryPath);
+    private static readonly string ReusableWorkflow = ReadWorkflow(ReusablePath);
 
     public static class ObservedCheckout
     {
@@ -52,9 +33,35 @@ public sealed class GitHubVerificationCheckoutTests
 
     private static string RunHead => ReleaseCommitVerificationFixture.Commit;
 
-    internal static string ContractHash => ContentHash.Sha256(Encoding.UTF8.GetBytes($$"""
-        {"{{PrimaryPath}}":"{{Hash(Workflow)}}","{{ReusablePath}}":"{{Hash(ReusableWorkflow)}}","checkoutTree":"{{CheckoutTree}}"}
+    internal static string ContractHash => WorkflowManifestHash(Workflow);
+
+    private static string WorkflowManifestHash(string workflow) => ContentHash.Sha256(Encoding.UTF8.GetBytes($$"""
+        {"{{PrimaryPath}}":"{{Hash(workflow)}}","{{ReusablePath}}":"{{Hash(ReusableWorkflow)}}","checkoutTree":"{{CheckoutTree}}"}
         """));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PinningAWorkflowThatChecksOutAnotherRefDoesNotQualify(bool anotherCheckout)
+    {
+        Assert.Contains(GateCheckoutPlan, Workflow, StringComparison.Ordinal);
+        string workflow = anotherCheckout
+            ? Workflow.Replace(GateCheckoutPlan, "          ref: refs/heads/alternate\n" + GateCheckoutPlan, StringComparison.Ordinal)
+            : Workflow;
+        // The provider reports the same successful dispatch and ci-gate job, including head_sha.
+        // Even a declaration pinning the changed bytes must leave this release open.
+        using var flow = new ReleaseCommitVerificationFixture(ciWorkflowHash: WorkflowManifestHash(workflow));
+        GitHubReleaseProvider provider = Provider("workflow_dispatch", [], workflow: workflow);
+        using var runtime = new ReleaseVerificationRuntime(flow, provider);
+        RecordEnvelope verification = Observe(flow, runtime.Receipts, provider);
+
+        Assert.NotNull(runtime.Receipts.Matches(verification));
+        var next = runtime.Next();
+        var step = ReleaseVerificationRuntime.Step(next);
+        Assert.Equal(!anotherCheckout, step.GetProperty("state").GetString() == "done");
+        if (anotherCheckout)
+            ReleaseCommitGoalNextTests.AssertUnconfirmed(next, verification, "checkout");
+    }
 
     [Theory]
     [InlineData("pull_request", false)]
@@ -138,7 +145,7 @@ public sealed class GitHubVerificationCheckoutTests
                     run.Remove("referenced_workflows");
                 }
             },
-            changedWorkflow ? ReusableWorkflow.Replace("dotnet test", "dotnet build", StringComparison.Ordinal) : ReusableWorkflow,
+            liveReusable: changedWorkflow ? ReusableWorkflow + "\n# Workflow bytes differ from the declaration.\n" : null,
             // The stand-in provider reports a different tree when a checkout-resident test script changes.
             liveTree: changedScript ? new string('4', 40) : CheckoutTree);
         using var runtime = new ReleaseVerificationRuntime(flow, provider);
@@ -146,8 +153,14 @@ public sealed class GitHubVerificationCheckoutTests
         RecordEnvelope verification = Observe(flow, runtime.Receipts, provider);
 
         flow.Run.AssertValid();
-        Assert.Equal(expectedDone, runtime.Step().GetProperty("state").GetString() == "done");
+        var next = runtime.Next();
+        Assert.Equal(expectedDone, ReleaseVerificationRuntime.Step(next).GetProperty("state").GetString() == "done");
         if (expectedDone) Assert.NotNull(runtime.Receipts.Matches(verification));
+        if (changedWorkflow)
+        {
+            Assert.NotNull(runtime.Receipts.Matches(verification));
+            ReleaseCommitGoalNextTests.AssertUnconfirmed(next, verification, "checkout");
+        }
         if (changedScript)
         {
             Assert.NotNull(runtime.Receipts.Matches(verification));
@@ -158,7 +171,8 @@ public sealed class GitHubVerificationCheckoutTests
     [Theory]
     [InlineData("no required job")]
     [InlineData("skipped required job")]
-    [InlineData("another job checkout")]
+    [InlineData("failed required job")]
+    [InlineData("another job head")]
     [InlineData("another job attempt")]
     [InlineData("another run attempt")]
     [InlineData("later completion")]
@@ -180,7 +194,9 @@ public sealed class GitHubVerificationCheckoutTests
                     job["name"] = "other";
                 if (disagreement == "skipped required job")
                     job["conclusion"] = "skipped";
-                if (disagreement == "another job checkout")
+                if (disagreement == "failed required job")
+                    job["conclusion"] = "failure";
+                if (disagreement == "another job head")
                     job["head_sha"] = MergeCheckout;
                 if (disagreement == "another job attempt")
                     job["run_attempt"] = 2;
@@ -189,9 +205,13 @@ public sealed class GitHubVerificationCheckoutTests
         RecordEnvelope verification = Observe(flow, runtime.Receipts, provider);
 
         Assert.NotNull(runtime.Receipts.Matches(verification));
-        string? state = runtime.Step().GetProperty("state").GetString();
-        Assert.NotEqual("done", state);
-        Assert.NotEqual("failed", state);
+        string reason = disagreement switch
+        {
+            "another run attempt" => "run attempt",
+            "later completion" => "recorded time",
+            _ => "required jobs",
+        };
+        ReleaseCommitGoalNextTests.AssertUnconfirmed(runtime.Next(), verification, reason);
         Assert.Contains("repos/example/example/actions/runs/42/attempts/1", requests);
     }
 
@@ -221,8 +241,8 @@ public sealed class GitHubVerificationCheckoutTests
         Checks.VerificationOfRun(provider.ObserveVerificationRun(ReleaseFlowFixture.Repository, "42")!, ReleaseCommitVerificationFixture.CiWorkflow);
 
     private static GitHubReleaseProvider Provider(string eventName, List<string> requests, Action<JsonObject>? configure = null,
-        string reusable = ReusableWorkflow, string liveTree = CheckoutTree, bool available = true, Action<JsonObject>? configureLiveRun = null,
-        Action<JsonObject>? configureJob = null)
+        string liveTree = CheckoutTree, bool available = true, Action<JsonObject>? configureLiveRun = null,
+        Action<JsonObject>? configureJob = null, string? workflow = null, string? liveReusable = null)
     {
         var client = new HttpClient(new VerificationHandler(endpoint => available
             ? Reply(endpoint, live: true) : new ProcessResult(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404")));
@@ -264,7 +284,7 @@ public sealed class GitHubVerificationCheckoutTests
                     return Success(run.ToJsonString());
                 case "repos/example/example/actions/runs/42/attempts/1/jobs?per_page=100&page=1" when live:
                     JsonObject job = JsonNode.Parse($$"""
-                        {"id":43,"name":"check","run_id":42,"run_attempt":1,"head_sha":"{{RunHead}}",
+                        {"id":43,"name":"ci-gate","run_id":42,"run_attempt":1,"head_sha":"{{RunHead}}",
                          "status":"completed","conclusion":"success","completed_at":"{{ReleaseCommitVerificationFixture.CiCompletedAt}}"}
                         """)!.AsObject();
                     configureJob?.Invoke(job);
@@ -277,11 +297,11 @@ public sealed class GitHubVerificationCheckoutTests
                     }
                     if (endpoint == $"repos/example/example/contents/{PrimaryPath}?ref={RunHead}")
                     {
-                        return Success(Contents(PrimaryPath, Workflow));
+                        return Success(Contents(PrimaryPath, workflow ?? Workflow));
                     }
                     if (endpoint == $"repos/example/example/contents/{ReusablePath}?ref={RunHead}")
                     {
-                        return Success(Contents(ReusablePath, reusable));
+                        return Success(Contents(ReusablePath, live && liveReusable is not null ? liveReusable : ReusableWorkflow));
                     }
                     return new ProcessResult(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404");
             }
@@ -308,6 +328,16 @@ public sealed class GitHubVerificationCheckoutTests
     private static string Contents(string path, string body) => $$"""
         {"type":"file","path":"{{path}}","encoding":"base64","content":"{{Convert.ToBase64String(Encoding.UTF8.GetBytes(body))}}"}
         """;
+
+    private static string ReadWorkflow(string path)
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx")))
+            root = Path.GetDirectoryName(root);
+
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine(root, path));
+    }
 
     private static string Hash(string text) => ContentHash.Sha256(Encoding.UTF8.GetBytes(text));
 }

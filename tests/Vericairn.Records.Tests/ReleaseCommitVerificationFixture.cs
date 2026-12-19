@@ -89,7 +89,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
                 }
                 if (declareCiJobs)
                 {
-                    ci["requiredJobs"] = new JsonArray("check");
+                    ci["requiredJobs"] = new JsonArray("ci-gate");
                 }
             }
 

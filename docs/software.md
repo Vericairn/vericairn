@@ -565,10 +565,10 @@ The progress report uses the same classification for each published release.
 From 0.9.2 (PROC-07) the software pack declares a release and an estate's upgrade as flows, built-in template versions every
 estate has without copying files. It ships `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0.
 From 0.9.7 (FIX-224), the release flow also has version 1.0.1. A release runs as a goal on the release flow, from its placed
-work to its closed carrier. Records of work done outside the run can satisfy the pinned flow's steps. On 1.0.1,
-`release-commit` also requires the evaluating runtime to confirm CI evidence with the declared provider. A restored clone
-that holds the signed verification can complete the step when its runtime confirms that run. The step stays open while
-confirmation is unavailable or when the product declares only a local check. See the
+work to its closed carrier. Records of work done outside the run can satisfy the pinned flow's steps. On 1.0.1, the recorded
+verification only names the CI run for the gate. Each evaluation of `release-commit` requires live confirmation with the
+declared CI provider. A restored clone that holds the signed verification can complete the step when its runtime confirms
+the run. The step stays open while confirmation is unavailable or when the product declares only a local check. See the
 [release check procedure](#verifying-the-release-commit-in-101) and the
 [operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) for the steps, their owners and their traps.
 
@@ -603,25 +603,26 @@ complete it.
 
 Declare the release repository and its check in the format-3 product record's
 `release.verification`. An operator or a principal with the `administer` scope records
-the declaration. Set `repository` to the original ID of the repository resource. Set `ci.workflow` to the
-GitHub Actions workflow's numeric ID as a string and `ci.method` to `github-actions`.
-`gh api repos/owner/name/actions/workflows/ci.yml --jq .id` shows that ID for `ci.yml`.
-Set `ci.event` to `workflow_dispatch` and `ci.requiredJobs` to the exact names
-GitHub reports for the jobs required to succeed. Review the dispatch path before
-pinning it. Those jobs must require the qualifying checks to run and pass on a
-checkout of the dispatch commit in that repository. Review the checkout, actions,
-inputs, scripts and any same-repository reusable workflows at the same commit.
-For Vericairn's CI, the required job is `ci-gate`. It requires the full checks
-and the planned platform shards for a dispatch.
+the declaration. Set `repository` to the original ID of the repository resource.
+
+In 0.9.7, the supported CI contract is the reviewed Vericairn GitHub Actions dispatch.
+Set `ci.method` to `github-actions`, `ci.event` to `workflow_dispatch` and
+`ci.requiredJobs` to `["ci-gate"]`. Set `ci.workflow` to the numeric ID of
+`.github/workflows/ci.yml` as a string. The command
+`gh api repos/owner/name/actions/workflows/ci.yml --jq .id` displays the ID.
+The runtime requires the exact reviewed bytes of `.github/workflows/ci.yml` and
+its same-commit reusable `.github/workflows/package.yml`. Jobs that check out
+repository files use the dispatch commit, and `ci-gate` requires the full checks
+and all shards in that commit's platform plan.
 
 Set `ci.workflowHash` to the SHA-256 of a canonical JSON manifest. The manifest
 maps the entry workflow and each same-commit reusable workflow's repository-relative
 path to the SHA-256 of its bytes. Its `checkoutTree` entry is the Git root tree ID
 of the reviewed commit, binding the full checkout including scripts, configuration
 and local actions. Each distinct release tree needs its own pin. Review changes
-that affect the checkout or the checks before updating it. For example, calculate
-the pin for a reviewed `ci.yml` that calls `package.yml` by passing their paths
-and the reviewed commit to this command.
+to the checked-in inputs before updating it. Changes to either workflow need
+runtime support for the new reviewed bytes. Calculate the pin by passing the
+reviewed commit and both workflow paths to this command.
 
 ```sh
 python3 - "$reviewed_commit" .github/workflows/ci.yml .github/workflows/package.yml <<'PY'
@@ -710,32 +711,33 @@ The gate matches the method, `environment.checkSource` and the observed reposito
 in `environment.repository`. That repository is identified by its canonical origin
 or, for a local repository with no remote, by its declared root commit.
 
-- CI evidence is a provider report of a completed, successful run. `check observe`
-  records the GitHub Actions workflow, run, attempt, outcome and commit. For an
-  exact dispatch it also records the manifest hash. The evidence cites the run's URL. Use a dispatch of the
-  reviewed workflow at the full release commit. A pull request run can build a
-  synthetic merge that differs from the reported branch head.
+- `check observe` records the GitHub Actions workflow, run, attempt, outcome,
+  commit and run URL. For an exact dispatch it also records the manifest hash.
+  Dispatch the reviewed workflow at a ref pointing to the exact merged release
+  commit. Pull request runs may check out a synthetic merge and are ineligible.
 - Local evidence is an automated observation with exit code 0 and
   `body.commandArguments` containing the executed program and each argument in
   order. The local source ID is the SHA-256 of the canonical JSON argument array.
   The runtime retains the verification and its receipt for a passing declared
   check in its private state outside the estate checkout and run workspaces.
 
-The verification's signature authenticates its record author. To complete
-`release-commit`, the evaluating runtime uses the record to locate the CI run
-and confirms it directly over HTTPS with GitHub. It checks the declared
-repository, workflow, run, attempt and full commit, the manifest hash recomputed
-from that commit, and that the named jobs succeeded in that attempt at the
-reported commit. A restored clone can use the same signed verification after
-its runtime confirms the run. The evaluating machine can do this without a
-local receipt or an earlier invocation of `check observe`.
+The verification's signature identifies its author. For CI evidence, the record
+only names the run and attempt. Each time the runtime evaluates `release-commit`,
+it confirms directly over HTTPS with GitHub that the exact attempt completed
+successfully by the record time, ran the declared workflow for the full release
+commit in the declared repository, used the reviewed workflow bytes, and passed
+`ci-gate` under that checkout contract. It recomputes the manifest from that
+commit's tree and workflow bytes and compares it with the declared pin. The
+runtime needs a fresh provider response even if an earlier evaluation passed.
+A restored clone can use the same signed verification when its runtime confirms
+the run, even if that machine has never run `check observe`.
 
 The live check uses GitHub's public API. The step stays open if GitHub cannot
 be reached, rate-limits the request, requires authentication for the run, or
-reports different evidence. Restore access to the required run metadata or use a declared
-CI run whose metadata the runtime can confirm. If a product declares a CI method
-other than `github-actions`, the step stays open with the unsupported method
-named. Use the supported GitHub Actions declaration above for 0.9.7.
+cannot confirm the run or required job. Restore provider access or supply a run
+that the runtime can confirm. An unsupported CI method, workflow definition, or
+job declaration also leaves the step open. Use the supported GitHub Actions
+dispatch, job and tree pin described above for 0.9.7.
 
 A local check can run and record its pass while the step waits. A check uses the
 caller's checkout, and processes under the same OS account can write local
@@ -743,12 +745,11 @@ receipt state. In 0.9.7 the step waits for the enrolled observer (CODE-217, 0.9.
 or a declared CI. CODE-217 takes the fixed snapshot of the exact commit and an
 observer-only receipt write boundary.
 
-The gate can use a provider-confirmed verification once the observation has
-happened and the record exists, until its optional `expires` time. At expiry,
-the verification stops counting and a current passing verification can satisfy
-the step again. While the step waits, `goal next` and `goal next --json` name the
-full commit and declared source. Both forms also name a matching verification when one is recorded
-and explain why the step is waiting.
+At the optional `expires` time, the verification stops counting. A current
+passing verification can satisfy the step again after live confirmation. While
+the step waits, `goal next` and `goal next --json` name the full commit and
+declared source. Both forms also name a matching verification when one is
+recorded and explain why the step is waiting.
 
 Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
 [extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned

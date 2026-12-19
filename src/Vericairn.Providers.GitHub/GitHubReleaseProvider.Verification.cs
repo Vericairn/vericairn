@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
@@ -16,6 +17,13 @@ public sealed partial class GitHubReleaseProvider
 {
     private const string VerificationOrigin = "https://api.github.com/";
     private const string DispatchEvent = "workflow_dispatch";
+    private const string ReviewedWorkflow = ".github/workflows/ci.yml";
+    private const string ReviewedReusableWorkflow = ".github/workflows/package.yml";
+    private const string RequiredGate = "ci-gate";
+    // The reviewed dispatch uses the event checkout throughout, and ci-gate requires the full shard plan.
+    // Review both workflow definitions and their qualifying inputs before changing either digest.
+    private const string ReviewedWorkflowHash = "sha256:24073872ec27f242bd29c6f56e4a4e044a3428d39fe21f47876a332085b69e58";
+    private const string ReviewedReusableWorkflowHash = "sha256:b1982aea3dcb20f8caed1bf4d88c9a15488c91036d53dda4680602dc660ea9fc";
     private const int JobsPerPage = 100;
     private const int MaxJobs = 500;
     private const int MaxVerificationReads = 24;
@@ -35,47 +43,61 @@ public sealed partial class GitHubReleaseProvider
             return ObserveRun(destination, runId);
 
         string repository = destination.ToLowerInvariant();
-        return ReadVerificationRun(ReadCliVerificationApi, repository, runId, null, []) ?? ObserveRun(destination, runId);
+        return ReadVerificationRun(ReadCliVerificationApi, repository, runId, null, [], out _) ?? ObserveRun(destination, runId);
     }
 
     // Gate evaluation reads GitHub directly over TLS. The authenticated CLI is useful for recording, but
     // neither a local executable's response nor a previously kept receipt confirms the provider's result.
-    internal RunObservation? ConfirmVerificationRun(string destination, string runId, string attempt,
+    internal (RunObservation? Run, string? Reason) ConfirmVerificationRun(string destination, string runId, string attempt,
         IReadOnlyList<string> requiredJobs)
     {
         if (!Patterns.GitHubRepository.IsMatch(destination) || !SoftwareVerificationSource.IsGitHubId(runId)
-            || !SoftwareVerificationSource.IsGitHubId(attempt) || requiredJobs.Count == 0)
+            || !SoftwareVerificationSource.IsGitHubId(attempt))
         {
-            return null;
+            return (null, null);
+        }
+
+        if (requiredJobs.Count != 1 || requiredJobs[0] != RequiredGate)
+        {
+            return (null, "The reviewed GitHub Actions checkout contract requires ci-gate as the only declared required job. See the release-flow procedure.");
         }
 
         using var deadline = new CancellationTokenSource(VerificationDeadline);
         int requests = 0;
-        return ReadVerificationRun(ReadProvider, destination.ToLowerInvariant(), runId, attempt, requiredJobs);
+        try
+        {
+            RunObservation? run = ReadVerificationRun(ReadProvider, destination.ToLowerInvariant(), runId, attempt, requiredJobs, out string? reason);
+            return (run, reason);
+        }
+        catch (VerificationReadRefusedException exception)
+        {
+            return (null, exception.Message);
+        }
 
         JsonDocument? ReadProvider(string endpoint)
         {
             if (++requests > MaxVerificationReads || deadline.IsCancellationRequested)
-                throw new ProviderRefusedException("GitHub Actions confirmation exceeded its read budget. Retry goal next.");
+                throw new VerificationReadRefusedException("GitHub Actions confirmation exceeded its read budget. Retry goal next.");
 
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, VerificationOrigin + endpoint);
                 request.Headers.UserAgent.ParseAdd("Vericairn");
                 request.Headers.Accept.ParseAdd("application/vnd.github+json");
+                request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
                 using HttpResponseMessage response = verificationClient.SendAsync(request, deadline.Token).GetAwaiter().GetResult();
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
                 {
-                    throw new ProviderRefusedException("GitHub's public API refused access. Confirm the run is public and retry goal next when API access is available.");
+                    throw new VerificationReadRefusedException("GitHub's public API refused access. Confirm the run is public and retry goal next when API access is available.");
                 }
                 if ((int)response.StatusCode >= 500)
-                    throw new ProviderRefusedException("GitHub's public API is unavailable. Retry goal next.");
+                    throw new VerificationReadRefusedException("GitHub's public API is unavailable. Retry goal next.");
 
                 return response.IsSuccessStatusCode ? JsonDocument.Parse(response.Content.ReadAsStream(deadline.Token)) : null;
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException)
             {
-                throw new ProviderRefusedException("This runtime could not reach GitHub's public API. Check provider access and retry goal next.", exception);
+                throw new VerificationReadRefusedException("This runtime could not read the run from GitHub Actions because it could not reach its public API. Check provider access and retry goal next.", exception);
             }
             catch (JsonException)
             {
@@ -84,9 +106,15 @@ public sealed partial class GitHubReleaseProvider
         }
     }
 
-    private static RunObservation? ReadVerificationRun(Func<string, JsonDocument?> read, string repository, string runId,
-        string? requiredAttempt, IReadOnlyList<string> requiredJobs)
+    // The exception messages are adapter-owned diagnostics. Provider content is never surfaced as a wait reason.
+    private sealed class VerificationReadRefusedException(string message, Exception? inner = null) : Exception(message, inner)
     {
+    }
+
+    private static RunObservation? ReadVerificationRun(Func<string, JsonDocument?> read, string repository, string runId,
+        string? requiredAttempt, IReadOnlyList<string> requiredJobs, out string? reason)
+    {
+        reason = null;
         string origin = "https://github.com/" + repository;
         string runPath = $"repos/{repository}/actions/runs/{runId}";
         string attemptPath = requiredAttempt is null ? runPath : $"{runPath}/attempts/{requiredAttempt}";
@@ -116,16 +144,29 @@ public sealed partial class GitHubReleaseProvider
         if (attempt is not null)
             environment["runAttempt"] = attempt;
 
-        // A dispatch selects its workflow at the event commit. The reviewed workflow and its checkout
-        // tree bind what its successful check jobs will run. A pull request's head can denote another commit.
+        // A dispatch selects its workflow at the event commit. Job head metadata alone is not a checkout.
+        // Live confirmation also requires the reviewed workflow definitions that fix the checkout.
         if (status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
             && Text(run, "updated_at") is string completedAt && RecordParser.IsTimestamp(completedAt)
-            && Text(Property(run, "head_commit"), "id") == head && SameRepository(run, repository)
-            && (requiredAttempt is null || VerifyJobs(read, attemptPath, runId, requiredAttempt, head, completedAt, requiredJobs))
-            && WorkflowHash(read, run, repository, head) is string workflowHash)
+            && Text(Property(run, "head_commit"), "id") == head && SameRepository(run, repository))
         {
-            environment["runWorkflowHash"] = workflowHash;
-            environment["runCompletedAt"] = completedAt;
+            if (requiredAttempt is not null && !VerifyJobs(read, attemptPath, runId, requiredAttempt, head, completedAt, requiredJobs))
+            {
+                reason = "GitHub Actions did not confirm successful completion of the required jobs for this run attempt. Check ci-gate and retry goal next.";
+                return null;
+            }
+
+            string? workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: requiredAttempt is not null);
+            if (workflowHash is not null)
+            {
+                environment["runWorkflowHash"] = workflowHash;
+                environment["runCompletedAt"] = completedAt;
+            }
+            else if (requiredAttempt is not null)
+            {
+                reason = "GitHub Actions did not confirm the reviewed checkout contract. Use the reviewed ci.yml and its same-commit package.yml as described in the release-flow procedure.";
+                return null;
+            }
         }
 
         return new RunObservation(runId, status, conclusion, head, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
@@ -185,7 +226,8 @@ public sealed partial class GitHubReleaseProvider
             && string.Equals(Text(headRepository, "full_name"), repository, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? WorkflowHash(Func<string, JsonDocument?> read, JsonElement run, string repository, string head)
+    private static string? WorkflowHash(Func<string, JsonDocument?> read, JsonElement run, string repository, string head,
+        bool requireReviewedCheckout)
     {
         if (WorkflowPath(Text(run, "path")) is not string workflow)
             return null;
@@ -212,6 +254,9 @@ public sealed partial class GitHubReleaseProvider
             return null;
         }
 
+        if (requireReviewedCheckout && (workflow != ReviewedWorkflow || paths.Count != 2 || !paths.Contains(ReviewedReusableWorkflow)))
+            return null;
+
         using JsonDocument? commit = read($"repos/{repository}/git/commits/{head}");
         JsonElement exact = commit?.RootElement ?? default;
         if (Text(exact, "sha") != head || Text(Property(exact, "tree"), "sha") is not string tree || !Patterns.Commit.IsMatch(tree))
@@ -237,6 +282,12 @@ public sealed partial class GitHubReleaseProvider
             {
                 return null;
             }
+        }
+
+        if (requireReviewedCheckout && (pins[ReviewedWorkflow] != ReviewedWorkflowHash
+            || pins[ReviewedReusableWorkflow] != ReviewedReusableWorkflowHash))
+        {
+            return null;
         }
 
         return ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(pins)));

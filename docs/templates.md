@@ -888,9 +888,10 @@ commit from the product's declared CI. The signed result's `change.head`
 identifies the release commit for that index. The verification names the same
 commit in `body.commit`. The installed `vericairn.software/release-verification`
 binding reads the result and declaration, supplies the `{value.*}` strings
-the predicate compares, and checks the report fields. The runtime confirms
-the exact GitHub Actions dispatch, attempt, checkout pin and required successful
-jobs with the provider when it evaluates the step. An expired verification
+the predicate compares, and checks the report fields. For this gate, the recorded
+verification only names the CI run and attempt. Each time the runtime evaluates
+the step, it confirms the exact GitHub Actions dispatch, reviewed workflow bytes,
+checkout pin and successful `ci-gate` with the provider. An expired verification
 stops satisfying the predicate and supplying the `check` output.
 
 A restored clone can use a signed verification once its own runtime confirms
