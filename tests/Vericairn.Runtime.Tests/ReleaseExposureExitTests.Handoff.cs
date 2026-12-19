@@ -77,6 +77,46 @@ public sealed partial class ReleaseExposureExitTests
         Assert.Single(fixture.Provider.Builds.Dispatches);
     }
 
+    [Fact]
+    public void AProviderRefusalBeforeHandoffRequiresFreshApprovalWithoutRepeatingTheOldApproval()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope stop = fixture.Stop();
+        using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
+        RecordEnvelope approval = fixture.Approve(stop, signer);
+        const string refusal = "Verify the protected release tag under PROC-25.";
+        fixture.Service.Providers.Register(new HandoffProbeProvider(fixture.Provider,
+            () => throw new ProviderRefusedException(refusal), static () => { }));
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop));
+
+        Assert.Empty(fixture.Provider.Builds.Dispatches);
+        Assert.NotNull(refused.Recovery);
+        Assert.NotEqual(stop.Id, refused.Recovery.StopOperation);
+        Assert.Equal("verified-non-dispatch", refused.Recovery.Evidence);
+        Assert.Contains(refusal, refused.Problem?.Message ?? refused.Message, StringComparison.Ordinal);
+        RecordEnvelope replacement = fixture.Service.Session.Load().ById[refused.Recovery.StopOperation];
+        Assert.Equal(approval.Reference, fixture.Service.Session.Load().ById[approval.Id].Reference);
+
+        fixture.Service.Providers.Register(fixture.Provider);
+        Assert.False(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Ok);
+        Assert.Empty(fixture.Provider.Builds.Dispatches);
+        fixture.Approve(replacement, signer);
+        fixture.Run.Estate.WriteFile("docs/replacement-evidence.md", "# Added after approval");
+        ReleaseResponse stale = fixture.Service.ReleaseObserve(Resume(fixture.Observe, replacement));
+        ReleaseRecovery newest = Assert.IsType<ReleaseRecovery>(stale.Recovery);
+        Assert.NotEqual(replacement.Id, newest.StopOperation);
+        Assert.Equal("verified-non-dispatch", newest.Evidence);
+        Assert.Empty(fixture.Provider.Builds.Dispatches);
+
+        RecordEnvelope refreshed = fixture.Service.Session.Load().ById[newest.StopOperation];
+        fixture.Approve(refreshed, signer);
+        ReleaseResponse resumed = fixture.Service.ReleaseObserve(Resume(fixture.Observe, refreshed));
+        Assert.True(resumed.Ok, resumed.Message + " " + string.Join(" ", resumed.Problem?.Findings.Select(f => f.Code + " " + f.Message) ?? []));
+        Assert.Equal("dispatched", resumed.Status);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+    }
+
     private sealed class HandoffProbeProvider(IReleaseProvider provider, Action beforeDispatch, Action waitingForReceipt) : IReleaseProvider
     {
         public string Provider => provider.Provider;

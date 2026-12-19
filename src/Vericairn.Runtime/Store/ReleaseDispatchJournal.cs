@@ -223,6 +223,20 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         return command;
     }
 
+    internal bool RetireRefusedClaim(string identity, RecordEnvelope stop) =>
+        Commit((connection, transaction) =>
+        {
+            if (Read(connection, transaction, "held", stop.Id) != stop.ComputedHash) return false;
+            using SqliteCommand retire = EntryCommand(connection, transaction, "claimed", Key(identity));
+            retire.CommandText = """
+                UPDATE release_evidence SET kind = 'retired', evidence_key = $stop
+                WHERE kind = $kind AND evidence_key = $key AND exact_hash = $hash;
+                """;
+            retire.Parameters.AddWithValue("$stop", Key(stop.Id));
+            retire.Parameters.AddWithValue("$hash", stop.ComputedHash);
+            return retire.ExecuteNonQuery() == 1;
+        });
+
     internal bool RetireStop(string identity, RecordEnvelope stop) =>
         Commit((connection, transaction) =>
             HasUnclaimedHold(connection, transaction, Key(identity), stop)

@@ -188,7 +188,7 @@ public sealed partial class ReleaseExposureExitTests
     }
 
     [Fact]
-    public void ApprovalStillUsesTheProviderCredentialCheckAndCannotBeReplayedAfterAClaim()
+    public void ApprovalStillUsesTheProviderCredentialCheckAndCannotBeReplayedAfterARefusal()
     {
         using var fixture = new Fixture();
         RecordEnvelope stop = fixture.Stop();
@@ -201,7 +201,9 @@ public sealed partial class ReleaseExposureExitTests
         ReleaseResponse refused = fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop));
 
         Assert.False(refused.Ok);
-        Assert.Equal("known-failure", refused.Status);
+        Assert.Equal("held", refused.Status);
+        Assert.Equal("verified-non-dispatch", refused.Recovery?.Evidence);
+        Assert.NotEqual(stop.Id, refused.Recovery?.StopOperation);
         Assert.Equal(1, attempted);
         Assert.False(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Ok);
         Assert.False(fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The provider needed authentication." }).Ok);

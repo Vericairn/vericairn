@@ -416,10 +416,14 @@ internal sealed partial class ReleaseCoordinationService(
         JsonElement previousBody;
         ReleasePolicyAssessment admitted;
 
-        ReleaseResponse WriteStop(EstateModel model, JsonObject intent, RecordEnvelope original, bool neverDispatched = false, Problem? replacementReason = null)
+        ReleaseResponse WriteStop(EstateModel model, JsonObject intent, RecordEnvelope original, bool neverDispatched = false,
+            Problem? replacementReason = null, RecordEnvelope? retiredStop = null)
         {
             JsonObject stop = intent.DeepClone().AsObject();
-            stop["identity"] = ReleaseStopIdentity(identity, model, original) + (replacementReason is null ? "" : ":" + original.Id);
+            string stopIdentity = ReleaseStopIdentity(identity, model, original);
+            if (replacementReason is not null) stopIdentity += ":" + original.Id;
+            if (retiredStop is not null) stopIdentity += ":" + retiredStop.Id;
+            stop["identity"] = stopIdentity;
             stop["target"]!["priorReleaseIntent"] = model.Chain(original)[0];
             if (releaseCommit is not null) stop["target"]!["releaseCommit"] = releaseCommit;
             Problem? exposure = SetReleaseExposure(model, request.By, stop, effectSubject, null, descriptor, destination, releaseCommit);
@@ -431,12 +435,17 @@ internal sealed partial class ReleaseCoordinationService(
             }
             if (exposure is null || stop["exposure"]?["verdict"]?.GetValue<string>() != "stop")
                 return ReleaseProblem(identity, "not-started", exposure ?? new("refused", "The exposure changed before its stop was recorded. Review the original release operation before retrying.", []));
+            if (replacementReason is not null)
+            {
+                var replacementBasis = Admission(model, request, releaseCommit, descriptor, destination, stop, original.Id, probe: false);
+                Retain(replacementBasis.Assessment, replacementBasis.Compared, stop, [], basisEvidence);
+            }
 
             WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), effectSubject, At: now()), model);
             if (!written.Ok) return ReleaseProblem(identity, "not-started", written.Problem!);
             EstateModel stored = session.Load();
             RecordEnvelope operation = stored.ById[written.Written!.Id];
-            // This replacement follows an initial, freshly admitted claim that was canceled before its provider handoff.
+            // A replacement can inherit verified non-dispatch from its prior intent.
             if (neverDispatched) dispatchJournal.RecordNeverDispatched(operation);
             Problem stopped = ensureOutwardExposureRequest(operation, destination);
             stored = session.Load();
@@ -573,16 +582,23 @@ internal sealed partial class ReleaseCoordinationService(
                     ?? CheckCarriedReleaseEvidence(resume, fresh.Assessment, fresh.Compared);
                 if (exposure is { Code: "release.evidence" })
                 {
-                    if (!dispatchJournal.RetireStop(JournalIdentity(identity), resume.Stop))
-                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not retire this exact release approval. Reconcile the original identity.");
                     if (withPresence)
                         Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
                             "the approved evidence changed and requires a fresh release hold");
-                    JsonObject canceled = ReleaseFlow.Canceled(current!.Body, exposure.Message);
-                    WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), current.Subject, current.Id, now()), claimModel);
-                    if (!refusal.Ok) return ReleaseProblem(identity, "held", refusal.Problem!);
+                    // A prior pre-handoff disposition already canceled the canonical intent. Retire its replacement
+                    // stop on that stop's own chain while leaving the canonical disposition and its signed pins in place.
+                    bool alreadyCanceled = status == "canceled";
+                    RecordEnvelope abandoned = alreadyCanceled ? resume.Stop : current!;
+                    JsonObject canceled = ReleaseFlow.Canceled(abandoned.Body, exposure.Message);
+                    WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()), claimModel);
+                    if (!refusal.Ok)
+                        return ReleaseProblem(identity, "held", refusal.Problem! with { Message = exposure.Message + " " + refusal.Problem!.Message });
+                    if (!dispatchJournal.RetireStop(JournalIdentity(identity), resume.Stop))
+                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not retire this exact release approval. Reconcile the original identity.");
                     EstateModel stored = session.Load();
-                    return WriteStop(stored, ReplacementIntent(claimBody), stored.ById[refusal.Written!.Id], neverDispatched: true, replacementReason: exposure);
+                    RecordEnvelope disposition = stored.ById[refusal.Written!.Id];
+                    return WriteStop(stored, ReplacementIntent(claimBody), alreadyCanceled ? current! : disposition,
+                        neverDispatched: true, replacementReason: exposure, retiredStop: alreadyCanceled ? disposition : null);
                 }
                 if (exposure is not null) return HeldRelease(claimModel, current!, resume.Stop, identity, request.By, exposure);
             }
@@ -621,6 +637,7 @@ internal sealed partial class ReleaseCoordinationService(
             boundary("before-dispatch");
             WorkingTreeLock.Hold? handoffLock = null;
             bool fenceHeld = true;
+            bool handedOff = false;
             Monitor.Enter(gate);
             void ReleaseHandoffFence()
             {
@@ -733,13 +750,33 @@ internal sealed partial class ReleaseCoordinationService(
                 using IDisposable dispatch = ClientOperationActivity.Dispatched();
                 try
                 {
-                    DispatchReceipt receipt = provider!.Dispatch(DispatchFor(destination, settings, request.Version, releaseCommit), ReleaseHandoffFence);
+                    DispatchReceipt receipt = provider!.Dispatch(DispatchFor(destination, settings, request.Version, releaseCommit), () =>
+                    {
+                        handedOff = true;
+                        ReleaseHandoffFence();
+                    });
                     body = ReleaseFlow.AfterDispatch(previousBody, receipt);
                 }
                 catch (ProviderRefusedException exception)
                 {
-                    body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
                     providerRefusal = new("provider", $"Nothing was dispatched. {exception.Message}", []);
+                    if (resume is not null && !handedOff)
+                    {
+                        if (withPresence)
+                            Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
+                                "the provider refused before handoff and a fresh review is required");
+                        JsonObject canceled = ReleaseFlow.Canceled(previousBody, providerRefusal.Message);
+                        EstateModel beforeRefusal = session.Load();
+                        WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), effectSubject, previousId, now()), beforeRefusal);
+                        if (!refusal.Ok)
+                            return ReleaseProblem(identity, "held", refusal.Problem!);
+                        if (!dispatchJournal.RetireRefusedClaim(JournalIdentity(identity), resume.Stop))
+                            return ReleaseProblem(identity, "held", "release.claim", providerRefusal.Message + " The runtime could not retire the old approval. Reconcile the original identity.");
+                        EstateModel stored = session.Load();
+                        return WriteStop(stored, ReplacementIntent(checkedBody), stored.ById[refusal.Written!.Id], neverDispatched: true,
+                            replacementReason: providerRefusal) with { Policies = admitted.View, BasisEvidence = basisEvidence };
+                    }
+                    body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
                 }
                 catch (ProviderUncertainException exception)
                 {
@@ -1300,8 +1337,11 @@ internal sealed partial class ReleaseCoordinationService(
         string stopIdentity = ReleaseStopIdentity(identity, model, current);
         if (EstateModel.BodyString(current, "status") == "canceled")
         {
+            string replacementIdentity = stopIdentity + ":" + current.Id;
             RecordEnvelope? replacement = model.Current("operation").FirstOrDefault(record => OutwardExposure.IsStop(record)
-                && EstateModel.BodyString(record, "identity") == stopIdentity + ":" + current.Id);
+                && EstateModel.BodyString(record, "status") == "not-started"
+                && EstateModel.BodyString(record, "identity") is { } name
+                && (name == replacementIdentity || name.StartsWith(replacementIdentity + ":", StringComparison.Ordinal)));
             if (replacement is not null) return replacement;
         }
         if (ReleasePin(current.Body.GetProperty("target"), "releaseStop") is { } stopId
