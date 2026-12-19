@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -468,8 +469,18 @@ public sealed partial class ReleaseExposureExitTests
         {
             var session = Service.Session;
             string store = EstateLocations.LiveStorePath(session.Root, session.Manifest.Estate, session.Manifest.Profile, session.Home);
-            string journal = Path.Combine(Path.GetDirectoryName(store)!, "release-dispatch");
-            if (Directory.Exists(journal)) File.Delete(Path.Combine(journal, "held-" + stop.Id));
+            string journal = Path.Combine(Path.GetDirectoryName(store)!, "release-dispatch.db");
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = journal,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
+            }.ToString());
+            connection.Open();
+            using SqliteCommand remove = connection.CreateCommand();
+            remove.CommandText = "DELETE FROM release_evidence WHERE kind = 'held' AND evidence_key = $stop;";
+            remove.Parameters.AddWithValue("$stop", stop.Id);
+            Assert.Equal(1, remove.ExecuteNonQuery());
         }
 
         public RecordEnvelope RequestFor(RecordEnvelope stop) => Assert.Single(Service.Session.Load().Current("operator-request"), item => item.Subject == stop.Reference);
