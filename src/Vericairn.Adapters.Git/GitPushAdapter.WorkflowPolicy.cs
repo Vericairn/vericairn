@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -14,8 +15,8 @@ public sealed partial class GitPushAdapter
     private const int MaximumPolicyBytes = 16 * MaximumPolicyFileBytes;
     private static readonly UTF8Encoding WorkflowEncoding = new(false, true);
 
-    string? IWorkflowPushSource.CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) =>
-        CheckWorkflowPolicy(directory, plan, allowList);
+    string? IPushPolicySource.CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration) =>
+        WorkflowPolicy.AllowList(declaration) is string allowList ? CheckWorkflowPolicy(directory, plan, allowList) : null;
 
     internal string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList)
     {
@@ -72,7 +73,7 @@ public sealed partial class GitPushAdapter
             {
                 string text = WorkflowEncoding.GetString(bytes);
                 if (path == allowList) allowed = text.TrimStart('\uFEFF');
-                else documents.Add(path, text);
+                if (WorkflowPolicy.IsWorkflow(path) || WorkflowPolicy.IsAction(path)) documents.Add(path, text);
             }
             catch (DecoderFallbackException)
             {

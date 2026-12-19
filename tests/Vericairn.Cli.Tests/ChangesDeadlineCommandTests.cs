@@ -339,7 +339,7 @@ public sealed class ChangesDeadlineCommandTests
         }
     }
 
-    private sealed class StandInPushAdapter : IPushAdapter, IWorkflowPushSource
+    private sealed class StandInPushAdapter : IPushAdapter, IPushPolicySource
     {
         private static readonly string Basis = new('b', 40);
         private string? remoteHead;
@@ -355,6 +355,6 @@ public sealed class ChangesDeadlineCommandTests
 
         public string? Observe(string directory, string remote, string branch) => remoteHead;
 
-        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList) => null;
+        public string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration) => null;
     }
 }

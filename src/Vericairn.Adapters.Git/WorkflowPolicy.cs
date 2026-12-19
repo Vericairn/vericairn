@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Records.Types;
 using YamlDotNet.Core;
@@ -14,6 +15,18 @@ internal static partial class WorkflowPolicy
 {
     internal const string Workflows = ".github/workflows";
     internal const string Actions = ".github/actions";
+    private const string DefaultAllowList = Workflows + "/actions.allow";
+    private const string RegistryImage = "docker://";
+
+    // The declaration validator requires a reason and decision for the explicit opt-out.
+    internal static string? AllowList(JsonElement declaration)
+    {
+        if (declaration.ValueKind == JsonValueKind.Undefined || !declaration.TryGetProperty("settings", out JsonElement settings)
+            || !settings.TryGetProperty("workflows", out JsonElement workflows))
+            return DefaultAllowList;
+        if (workflows.ValueKind == JsonValueKind.String && workflows.ValueEquals("none")) return null;
+        return workflows.GetProperty("allowList").GetString()!;
+    }
 
     internal static bool IsWorkflow(string path) => path.StartsWith(Workflows + "/", StringComparison.Ordinal)
         && !path.AsSpan(Workflows.Length + 1).Contains('/')
@@ -47,9 +60,8 @@ internal static partial class WorkflowPolicy
                 Mapping root = new YamlDocumentReader(text).Read();
                 if (IsWorkflow(path))
                     CheckWorkflow(root, allowed, documents);
-                else if (root.Fields.GetValueOrDefault("runs") is Mapping runs
-                    && runs.Fields.GetValueOrDefault("using") is Scalar { Value: "composite" })
-                    CheckSteps(runs, allowed, documents);
+                else
+                    CheckAction(root, allowed, documents);
             }
             catch (YamlException)
             {
@@ -92,6 +104,18 @@ internal static partial class WorkflowPolicy
         }
     }
 
+    private static void CheckAction(Mapping root, HashSet<string> allowed, IReadOnlyDictionary<string, string> documents)
+    {
+        if (root.Fields.GetValueOrDefault("runs") is not Mapping runs
+            || runs.Fields.GetValueOrDefault("using") is not Scalar runtime) return;
+        if (runtime.Value.Equals("composite", StringComparison.OrdinalIgnoreCase))
+            CheckSteps(runs, allowed, documents);
+        else if (runtime.Value.Equals("docker", StringComparison.OrdinalIgnoreCase)
+            && runs.Fields.GetValueOrDefault("image") is Scalar image
+            && image.Value.StartsWith(RegistryImage, StringComparison.OrdinalIgnoreCase))
+            CheckContainer(image.Value, allowed);
+    }
+
     private static PolicyRefusal BadTrigger() => new("A committed workflow has an invalid YAML trigger declaration.");
 
     private static void CheckPermissions(Node permissions)
@@ -128,15 +152,24 @@ internal static partial class WorkflowPolicy
             throw new PolicyRefusal("A local action or reusable workflow does not resolve to one committed policy file.");
         }
 
-        if (action.StartsWith("docker://", StringComparison.Ordinal))
+        if (action.StartsWith(RegistryImage, StringComparison.OrdinalIgnoreCase))
         {
-            if (!ContainerPin().IsMatch(action)) throw new PolicyRefusal("A container action must name a full SHA-256 digest.");
+            CheckContainer(action, allowed);
+            return;
         }
-        else if (!RepositoryPin().IsMatch(action))
-        {
+        if (!RepositoryPin().IsMatch(action))
             throw new PolicyRefusal("An external action or reusable workflow must be pinned to a full commit SHA.");
-        }
+        RequireAllowed(action, allowed);
+    }
 
+    private static void CheckContainer(string image, HashSet<string> allowed)
+    {
+        if (!ContainerPin().IsMatch(image)) throw new PolicyRefusal("A container action must name a full SHA-256 digest.");
+        RequireAllowed(image, allowed);
+    }
+
+    private static void RequireAllowed(string action, HashSet<string> allowed)
+    {
         if (!allowed.Contains(action))
             throw new PolicyRefusal("An external action or container pin is absent from the workflow action allow list.");
     }

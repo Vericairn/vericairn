@@ -147,7 +147,7 @@ public sealed class GuardJudgmentTests
         int scans = 0;
         scanner.BeforeScan = () => scans++;
         using EstateService service = EstateService.OpenReadOnly(estate.Root);
-        service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
+        service.Providers = new() { PushAdapter = new ChangesFlowTests.PushWithoutWorkflowSource(adapter), SecretScanner = scanner };
         var destination = new BookGuardDestination();
         Assert.True(service.Providers.RegisterIfAbsent(destination));
 
@@ -276,7 +276,7 @@ public sealed class GuardJudgmentTests
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";
 
     // The fixture host only serves the widget and tools repositories that its checked changes configure.
-    private sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
+    internal sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
     {
         private readonly GitHubGuardDestination names = new();
 

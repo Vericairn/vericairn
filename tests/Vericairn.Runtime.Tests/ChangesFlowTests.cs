@@ -1560,7 +1560,7 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushGuardAdapter, IWorkflowPushSource
+    internal sealed class TestPushAdapter : IPushGuardAdapter, IPushPolicySource
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
@@ -1666,14 +1666,15 @@ public sealed class ChangesFlowTests
         }
         internal Func<string?>? WorkflowCheck { get; set; }
         internal List<(string Directory, PushPlan Plan, string AllowList)> WorkflowChecks { get; } = [];
-        public string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList)
+        public string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration)
         {
+            if (WorkflowPolicy.AllowList(declaration) is not string allowList) return null;
             WorkflowChecks.Add((directory, plan, allowList));
             return WorkflowCheck?.Invoke();
         }
     }
 
-    private sealed class PushWithoutWorkflowSource(TestPushAdapter adapter) : IPushAdapter
+    internal sealed class PushWithoutWorkflowSource(TestPushAdapter adapter) : IPushGuardAdapter
     {
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             adapter.Prepare(directory, remote, branch, target, head);
@@ -1683,6 +1684,14 @@ public sealed class ChangesFlowTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) =>
             adapter.Push(directory, remote, plan, scan, recorded);
         public string? Observe(string directory, string remote, string branch) => adapter.Observe(directory, remote, branch);
+        public string ObserveDefaultBranch(string directory, string remote) => adapter.ObserveDefaultBranch(directory, remote);
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+            adapter.PrepareGuard(directory, remote, update, target, recorded);
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
+            adapter.RequireWorktreeGuard(directory, registeredDirectory, registeredIdentity, estateRoot, repository);
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff) =>
+            adapter.PushWithGuardHandoff(directory, remote, plan, scan, recorded, worktree, handoff);
     }
 
     internal sealed class ControlledProvider : IPullRequestProvider

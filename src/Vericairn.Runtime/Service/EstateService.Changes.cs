@@ -158,7 +158,7 @@ public sealed partial class EstateService
             RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
             RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
             BeforeDispatch(claim, "checking the push's workflow policy");
-            if (WorkflowPushPolicy.Check(adapter, directory, plan, claim.Configuration.Declaration) is string workflowFailure)
+            if (PushPolicy.Check(adapter as IPushPolicySource, directory, plan, claim.Configuration.Declaration) is string workflowFailure)
             {
                 const string summary = "The workflow policy did not pass. Nothing was pushed.";
                 ChangeResponse refused = TryFinishChange(claim, "known-failure", summary, $"{workflowFailure} Nothing was pushed.");

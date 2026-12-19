@@ -176,6 +176,37 @@ public sealed class WorkflowPolicyCheckoutTests
         Assert.Contains("allow list", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("docker", "docker://")]
+    [InlineData("Docker", "DOCKER://")]
+    public void ALocalDockerActionRequiresAnExactAllowListedRegistryDigest(string runtime, string scheme)
+    {
+        const string registry = "registry.example.invalid/team/tool";
+        string digest = "@sha256:" + new string('a', 64);
+        string pinned = "docker://" + registry + digest;
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Build the local Dockerfile", Blob(AllowList, pinned + "\n"),
+                Blob(WorkflowFile, ActionWorkflow("./.github/actions/prepare")),
+                Blob(".github/actions/prepare/Dockerfile", "FROM scratch\n"),
+                Blob(CompositeFile, Manifest("Dockerfile")));
+            history.Commit("Use the approved registry image", Blob(CompositeFile, Manifest(pinned)));
+            history.Commit("Use a mutable registry tag", Blob(CompositeFile, Manifest(scheme + registry + ":stable")));
+            history.Commit("Use an unlisted registry image", Blob(CompositeFile, Manifest("docker://" + registry + "-other" + digest)));
+        });
+
+        Assert.Null(repo.Tree(0));
+        Assert.Null(repo.Push(0, 1));
+        string? tagged = repo.Push(1, 2);
+        Assert.Contains("digest", tagged, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(repo.Tree(2), tagged);
+        string? unlisted = repo.Push(1, 3);
+        Assert.Contains("allow list", unlisted, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(repo.Tree(3), unlisted);
+
+        string Manifest(string image) => $"name: prepare\nruns: {{using: {runtime}, image: '{image}'}}\n";
+    }
+
     [Fact]
     public void LocalReusableWorkflowsAndCompositeActionsAreCheckedTransitively()
     {
@@ -196,6 +227,26 @@ public sealed class WorkflowPolicyCheckoutTests
         Assert.Contains("forbidden trigger", repo.Push(1, 2), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("local", repo.Push(2, 3), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("local", repo.Push(3, 4), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Composite")]
+    [InlineData("COMPOSITE")]
+    public void CompositeActionRuntimeSpellingDoesNotChangeThePolicy(string runtime)
+    {
+        string approved = "example/action@" + new string('a', 40);
+        string unlisted = "example/action@" + new string('b', 40);
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Use an approved composite action step", Blob(AllowList, approved + "\n"),
+                Blob(WorkflowFile, ActionWorkflow("./.github/actions/prepare")), Blob(CompositeFile, Composite(approved, runtime)));
+            history.Commit("Use an unlisted composite action step", Blob(CompositeFile, Composite(unlisted, runtime)));
+        });
+
+        Assert.Null(repo.Tree(0));
+        string? refusal = repo.Push(0, 1);
+        Assert.Contains("allow list", refusal, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(repo.Tree(1), refusal);
     }
 
     [Theory]
@@ -273,6 +324,23 @@ public sealed class WorkflowPolicyCheckoutTests
         Assert.Contains("allow list", repo.Push(0, 1), StringComparison.OrdinalIgnoreCase);
         Assert.Null(repo.Push(0, 1, custom));
         Assert.Contains("allow list", repo.Push(1, 2, custom), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(WorkflowFile)]
+    [InlineData(CompositeFile)]
+    public void AnAllowListPathDoesNotHideAPolicyDocument(string path)
+    {
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Start without policy files", Blob("README.md", "Documentation\n"));
+            history.Commit("Add an allow list at a policy document path", Blob(path, "# no approved actions\n"));
+        });
+
+        Assert.Null(repo.Tree(0, path));
+        string? refusal = repo.Push(0, 1, path);
+        Assert.NotNull(refusal);
+        Assert.Equal(repo.Tree(1, path), refusal);
     }
 
     [Fact]
@@ -411,10 +479,10 @@ public sealed class WorkflowPolicyCheckoutTests
         jobs: { call: { 'uses': '{{action}}' } }
         """;
 
-    private static string Composite(string action) => $$"""
+    private static string Composite(string action, string runtime = "composite") => $$"""
         name: prepare
         runs:
-          using: composite
+          using: {{runtime}}
           steps:
             - uses: {{action}}
         """;

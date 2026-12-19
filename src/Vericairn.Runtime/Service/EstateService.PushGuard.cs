@@ -101,7 +101,8 @@ public sealed partial class EstateService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (WorkflowPushPolicy.Check(adapter, directory, plan, declaration?.Entry) is string workflowFailure)
+            if (adapter is IPushPolicySource policy
+                && PushPolicy.Check(policy, directory, plan, declaration?.Entry) is string workflowFailure)
                 throw new GuardRefusedException("guard.workflow", $"Commit `{plan.Head}`. {workflowFailure}");
         }
         cancellationToken.ThrowIfCancellationRequested();

@@ -417,6 +417,7 @@ public sealed partial class LocalPushTests
         fixture.Provider.Remote = remote;
         var adapter = Adapter();
         fixture.Service.Providers.PushAdapter = adapter;
+        fixture.Service.Providers.RegisterIfAbsent(new GuardJudgmentTests.MemoryGuardDestination(fixture.Provider));
         string resource = fixture.Entry("code")["repository"]!.GetValue<string>();
         using EstateService guard = EstateService.OpenReadOnly(fixture.Estate.Root);
         guard.Providers = fixture.Service.Providers;
