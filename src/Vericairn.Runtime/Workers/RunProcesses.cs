@@ -78,12 +78,18 @@ internal static partial class RunProcesses
 
     private static ProcessObservation Observe(RunObservedState state, int pid, long? utc, long? ticks, ulong? inode, DateTimeOffset launched)
     {
+        if (!OperatingSystem.IsLinux()) return ObserveUtc(pid, utc, launched);
         if (pid <= 0 || utc is <= 0 || utc > DateTime.MaxValue.Ticks || ticks is < 0) return new(ProcessJudgment.Unresolved);
-        return OperatingSystem.IsLinux() ? ObserveLinux(state, pid, ticks, inode) : ObserveUtc(pid, utc, launched);
+        return ObserveLinux(state, pid, ticks, inode);
     }
+
+    // Lost observation and custody use the launch window on macOS and Windows. Reconciliation can use a retained start.
+    internal static bool NativeProcessGone(int pid, DateTimeOffset launched) =>
+        ObserveUtc(pid, null, launched).Judgment == ProcessJudgment.Gone;
 
     private static ProcessObservation ObserveUtc(int pid, long? utc, DateTimeOffset launched)
     {
+        if (pid <= 0 || utc is <= 0) return new(ProcessJudgment.Unresolved);
         try
         {
             using Process process = Process.GetProcessById(pid);
@@ -117,7 +123,7 @@ internal static partial class RunProcesses
         if (OperatingSystem.IsLinux())
             return LinuxBoundary(harness, !harness.GroupGone && ContainedProcess.UnixGroupGone(state.ProcessId!.Value), boundaryExited);
 
-        return (harness.Reused && boundaryExited || ContainedProcess.UnixGroupGone(state.ProcessId!.Value))
+        return (ContainedProcess.UnixGroupGone(state.ProcessId!.Value) || harness.Reused && boundaryExited)
             ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
     }
 

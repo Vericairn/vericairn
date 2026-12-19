@@ -67,6 +67,52 @@ public sealed class LostSupervisorSettlementTests
     }
 
     [Theory]
+    [InlineData("settle")]
+    [InlineData("startup")]
+    [InlineData("stop")]
+    public void NativeRecoveryUsesTheLaunchWindowForALiveSupervisor(string path)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), "Pins native macOS and Windows recovery.");
+        using var run = new RunEstate(Budget);
+        Lost lost = Abandon(run, "native-start");
+        Write(lost, Environment.ProcessId, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
+        long actual = Assert.IsType<long>(lost.State.SupervisorStartedUtcTicks);
+        Assert.True(actual < lost.LaunchedAt.AddSeconds(5).UtcTicks);
+        lost.State.SupervisorStartedUtcTicks = actual - 1;
+        lost.Directory.Write(lost.State);
+
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(lost.State, lost.LaunchedAt));
+        Act(run, lost, path);
+        Assert.Equal("dispatched", run.Row(lost.Run).Status);
+        Assert.Equal(2, Revisions(run, lost.Run));
+        Assert.Null(lost.Directory.Read()!.Settled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NativeCustodyUsesTheNumericSupervisor(bool validLaunch)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), "Pins native macOS and Windows custody.");
+        using var run = new RunEstate(Budget);
+        Lost lost = Abandon(run, "native-custody");
+        Write(lost, Environment.ProcessId, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
+        lost.State.SupervisorStartedUtcTicks = Assert.IsType<long>(lost.State.SupervisorStartedUtcTicks) - 1;
+        if (!validLaunch) lost.State.LaunchedAt = null;
+
+        string home = Path.Combine(run.Scratch, "custody");
+        string runPath = Path.Combine(home, "estates", run.Service.Session.Manifest.Estate, "runs", lost.Run);
+        Directory.CreateDirectory(runPath);
+        string snapshot = Path.Combine(runPath, "state.json");
+        File.WriteAllBytes(snapshot, JsonSerializer.SerializeToUtf8Bytes(lost.State, ProtocolJson.Options));
+        Assert.True(CustodyGuard.UnsettledAgentRuns(home));
+
+        lost.State.Supervisor = lost.Supervisor;
+        File.WriteAllBytes(snapshot, JsonSerializer.SerializeToUtf8Bytes(lost.State, ProtocolJson.Options));
+        Assert.False(CustodyGuard.UnsettledAgentRuns(home));
+    }
+
+    [Theory]
     [InlineData("stop")]
     [InlineData("settle")]
     [InlineData("startup")]
@@ -288,6 +334,7 @@ public sealed class LostSupervisorSettlementTests
         List<string> command = FakeHarness.Command("ignore-stop", ready);
         var info = new ProcessStartInfo(command[0]) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in command.Skip(1)) info.ArgumentList.Add(argument);
+        RepositoryProgramProbe.Allowlist(info);
         using Process process = Process.Start(info)!;
         try
         {

@@ -262,21 +262,38 @@ internal sealed partial class RunDispatchService
             reason = $"It was last observed at {RecordParser.FormatTimestamp(last)}, within its stall limit of {stall.ToString(CultureInfo.InvariantCulture)} seconds.";
             return null;
         }
-        ProcessJudgment supervisor = RunProcesses.Supervisor(observed, launched).Judgment;
-        if (supervisor != ProcessJudgment.Gone)
+        if (OperatingSystem.IsLinux())
         {
-            reason = supervisor == ProcessJudgment.Alive
-                ? "The worker process that supervised it is still running on this machine."
-                : "The worker process that supervised it cannot be established gone.";
-            return null;
+            ProcessJudgment supervisor = RunProcesses.Supervisor(observed, launched).Judgment;
+            if (supervisor != ProcessJudgment.Gone)
+            {
+                reason = supervisor == ProcessJudgment.Alive
+                    ? "The worker process that supervised it is still running on this machine."
+                    : "The worker process that supervised it cannot be established gone.";
+                return null;
+            }
+            ProcessJudgment boundary = RunProcesses.Boundary(observed, launched);
+            if (boundary != ProcessJudgment.Gone)
+            {
+                reason = boundary == ProcessJudgment.Alive
+                    ? "Its harness is still running on this machine."
+                    : "Its harness boundary cannot be established gone.";
+                return null;
+            }
         }
-        ProcessJudgment boundary = RunProcesses.Boundary(observed, launched);
-        if (boundary != ProcessJudgment.Gone)
+        else
         {
-            reason = boundary == ProcessJudgment.Alive
-                ? "Its harness is still running on this machine."
-                : "Its harness boundary cannot be established gone.";
-            return null;
+            if (!RunProcesses.NativeProcessGone(observed.Supervisor, launched))
+            {
+                reason = "The worker process that supervised it is still running on this machine, or cannot be inspected.";
+                return null;
+            }
+            if (observed.ProcessId is not int harness || !RunProcesses.NativeProcessGone(harness, launched)
+                || (!OperatingSystem.IsWindows() && !ContainedProcess.UnixGroupGone(harness)))
+            {
+                reason = "Its harness is still running on this machine, or cannot be inspected.";
+                return null;
+            }
         }
         reason = string.Empty;
         return new UnobservedExit(launched, heartbeat, now, stall);

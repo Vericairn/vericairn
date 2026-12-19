@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -89,6 +90,35 @@ public sealed class LinuxRunProcessesTests
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false, boundaryExited: true));
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81).Judgment);
+    }
+
+    [Fact]
+    public void VerifiedDescriptorProvesReuseWhenStatIsUnreadable()
+    {
+        var actual = new LinuxProcessReading(Boot, View, Stat: null, PidInode: 81);
+
+        ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 80);
+
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true), replacement);
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, OtherBoot, View, actual, inode: 80).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, new("pid:[101]", 0), actual, inode: 80).Judgment);
+    }
+
+    [Fact]
+    public void ADescriptorIsIndependentOfAnUnreadableStatButPairingRequiresARepeat()
+    {
+        const int pid = 42;
+        var inodes = new Queue<ulong?>([81, 81, 82, 83, null, 84, 84]);
+        ulong? ReadInode(int _) => inodes.Dequeue();
+
+        Assert.Equal((null, 81UL), RunProcesses.ReadLinuxProcess(pid, _ => null, ReadInode));
+        Assert.Equal((null, 82UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
+        Assert.Equal((null, 83UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
+        Assert.Equal(((100L, false), 84UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
+        Assert.Empty(inodes);
     }
 
     [Theory]
@@ -228,51 +258,11 @@ public sealed class LinuxRunProcessesTests
     public async Task LinuxZombieSupervisorLeaderCanHaveALiveSibling()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux leader stat and process-descriptor readiness.");
-        const string compiler = "/usr/bin/cc";
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" || File.Exists(compiler),
-            "Requires the native C compiler installed on hosted Linux.");
         string scratch = Directory.CreateTempSubdirectory("vc-zombie-").FullName;
         try
         {
-            string source = Path.Combine(scratch, "supervisor.c");
-            string program = Path.Combine(scratch, "supervisor");
+            string program = await CompileZombieLeader(scratch);
             string release = Path.Combine(scratch, "release");
-            await File.WriteAllTextAsync(source, """
-                #include <pthread.h>
-                #include <stdio.h>
-                #include <unistd.h>
-
-                static void *supervise(void *release) {
-                    puts("ready");
-                    fflush(stdout);
-                    while (access(release, F_OK) != 0)
-                        usleep(10000);
-                    return NULL;
-                }
-
-                int main(int argc, char **argv) {
-                    pthread_t worker;
-                    alarm(60);
-                    if (argc != 2 || pthread_create(&worker, NULL, supervise, argv[1]) != 0)
-                        return 1;
-                    pthread_exit(NULL);
-                }
-                """, TestContext.Current.CancellationToken);
-            ProcessStartInfo compile = Child(compiler, "-pthread");
-            compile.Environment["PATH"] = "/usr/bin:/bin";
-            compile.Environment["TMPDIR"] = scratch;
-            foreach (string argument in new[] { source, "-o", program }) compile.ArgumentList.Add(argument);
-            using (Process build = Process.Start(compile)!)
-            {
-                if (!build.WaitForExit(TestTiming.HangTimeoutMilliseconds))
-                {
-                    build.Kill(entireProcessTree: true);
-                    build.WaitForExit();
-                    Assert.Fail("Compiling the supervisor fixture timed out.");
-                }
-                Assert.Equal(0, build.ExitCode);
-            }
-
             ContainedProcess supervisor = ContainedProcess.Start(Child(program, release));
             try
             {
@@ -311,6 +301,95 @@ public sealed class LinuxRunProcessesTests
             }
         }
         finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
+    public async Task LinuxActiveBoundaryWaitsForASiblingOfAZombieDescendant()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux process groups, leader stat and process-descriptor readiness.");
+        string scratch = Directory.CreateTempSubdirectory("vc-zombie-group-").FullName;
+        try
+        {
+            string program = await CompileZombieLeader(scratch);
+            string release = Path.Combine(scratch, "release");
+            ProcessStartInfo start = Child("/bin/sh", "-c");
+            foreach (string arg in new[] { "\"$1\" \"$2\" >/dev/null & echo $!", "group-root", program, release })
+                start.ArgumentList.Add(arg);
+
+            ContainedProcess root = ContainedProcess.Start(start);
+            try
+            {
+                CancellationToken cancellation = TestContext.Current.CancellationToken;
+                string? report = await root.StandardOutput.ReadLineAsync(cancellation).AsTask()
+                    .WaitAsync(TestTiming.HangTimeout, cancellation);
+                int descendant = int.Parse(Assert.IsType<string>(report), System.Globalization.CultureInfo.InvariantCulture);
+                Assert.True(root.WaitForExit(TestTiming.HangTimeout));
+                Assert.Equal(0, root.ExitCode);
+                Assert.SkipUnless(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+                    || LinuxProcessDescriptor.HasExited(root.Id), "This Linux host cannot confirm exit with a process descriptor.");
+                Assert.True(LinuxProcessDescriptor.HasExited(root.Id));
+                string stat = FormattableString.Invariant($"/proc/{descendant}/stat");
+                Assert.True(SpinWait.SpinUntil(() => RunProcesses.ReadLinuxStat(stat) is { StartTicks: not null, Exited: true },
+                    TestTiming.HangTimeout));
+                Assert.Equal(root.Id, getpgid(descendant));
+                Assert.False(LinuxProcessDescriptor.HasExited(descendant));
+                Assert.False(root.BoundaryExited());
+
+                File.WriteAllText(release, "");
+                Assert.True(SpinWait.SpinUntil(root.BoundaryExited, TestTiming.HangTimeout));
+            }
+            finally
+            {
+                try { root.Signal(force: true); }
+                finally { root.Close(); }
+            }
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    private static async Task<string> CompileZombieLeader(string scratch)
+    {
+        const string compiler = "/usr/bin/cc";
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" || File.Exists(compiler),
+            "Requires the native C compiler installed on hosted Linux.");
+        string source = Path.Combine(scratch, "supervisor.c");
+        string program = Path.Combine(scratch, "supervisor");
+        await File.WriteAllTextAsync(source, """
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            static void *supervise(void *release) {
+                puts("ready");
+                fflush(stdout);
+                while (access(release, F_OK) != 0)
+                    usleep(10000);
+                return NULL;
+            }
+
+            int main(int argc, char **argv) {
+                pthread_t worker;
+                alarm(60);
+                if (argc != 2 || pthread_create(&worker, NULL, supervise, argv[1]) != 0)
+                    return 1;
+                pthread_exit(NULL);
+            }
+            """, TestContext.Current.CancellationToken);
+        ProcessStartInfo compile = Child(compiler, "-pthread");
+        compile.Environment["PATH"] = "/usr/bin:/bin";
+        compile.Environment["TMPDIR"] = scratch;
+        foreach (string argument in new[] { source, "-o", program }) compile.ArgumentList.Add(argument);
+        using (Process build = Process.Start(compile)!)
+        {
+            if (!build.WaitForExit(TestTiming.HangTimeoutMilliseconds))
+            {
+                build.Kill(entireProcessTree: true);
+                build.WaitForExit();
+                Assert.Fail("Compiling the supervisor fixture timed out.");
+            }
+            Assert.Equal(0, build.ExitCode);
+        }
+        return program;
     }
 
     [Fact]
@@ -369,6 +448,9 @@ public sealed class LinuxRunProcessesTests
             child.Close();
         }
     }
+
+    [DllImport("libc")]
+    private static extern int getpgid(int pid);
 
     private static ProcessStartInfo Child(string file, string? argument = null)
     {

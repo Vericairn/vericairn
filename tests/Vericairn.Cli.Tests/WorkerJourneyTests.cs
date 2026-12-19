@@ -351,8 +351,11 @@ public sealed class WorkerJourneyTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused) =>
-        SettleAfterHarnessEndsOrIsReplaced(reused, groupLeader: false);
+    public Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The delayed harness requires Linux identity checks during lost-observation recovery.");
+        return SettleAfterHarnessEndsOrIsReplaced(reused, groupLeader: false);
+    }
 
     [Fact]
     public Task ASeparateCliSettlesWhenAReplacementLeadsItsOwnLinuxProcessGroup()
@@ -419,9 +422,8 @@ public sealed class WorkerJourneyTests : IDisposable
                     MinuteTicks = TimeSpan.TicksPerMinute,
                 };
                 RunProcesses.ReadStarts(retained);
-                Assert.NotNull(OperatingSystem.IsLinux() ? retained.ProcessStartedBootTicks : retained.ProcessStartedUtcTicks);
-                Assert.NotNull(OperatingSystem.IsLinux() ? retained.SupervisorStartedBootTicks : retained.SupervisorStartedUtcTicks);
-                retained.SupervisorStartedUtcTicks -= TimeSpan.TicksPerSecond;
+                Assert.NotNull(retained.ProcessStartedBootTicks);
+                Assert.NotNull(retained.SupervisorStartedBootTicks);
                 retained.SupervisorLinuxPidInode = null;
                 retained.SupervisorStartedBootTicks -= 1;
                 directory.Write(retained);
@@ -429,7 +431,7 @@ public sealed class WorkerJourneyTests : IDisposable
                 CliHarness.Outcome live = await Settle();
                 Assert.True(live.Code == 2, live.Out + live.Err);
                 Assert.Equal("in-flight", live.Json.GetProperty("problem").GetProperty("code").GetString());
-                string blocked = OperatingSystem.IsLinux() && retained.ProcessLinuxPidInode is null
+                string blocked = retained.ProcessLinuxPidInode is null
                     ? "Its harness boundary cannot be established gone" : "Its harness is still running";
                 Assert.Contains(blocked, live.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
                 Assert.Null(directory.Read()!.Settled);
@@ -437,7 +439,6 @@ public sealed class WorkerJourneyTests : IDisposable
                 if (reused)
                 {
                     // Model PID reuse by retaining the same PID with an earlier start.
-                    retained.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
                     retained.ProcessLinuxPidInode = null;
                     retained.ProcessStartedBootTicks -= 1;
                     directory.Write(retained);

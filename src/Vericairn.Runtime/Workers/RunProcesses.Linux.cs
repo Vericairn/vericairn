@@ -61,31 +61,37 @@ internal static partial class RunProcesses
         return (start, inode);
     }
 
-    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid, bool readInode = true)
+    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid, bool readInode = true) =>
+        ReadLinuxProcess(pid, ReadStat, readInode ? LinuxProcessDescriptor.ReadInode : null);
+
+    internal static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid,
+        Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?>? readInode)
     {
-        ulong? before = readInode ? LinuxProcessDescriptor.ReadInode(pid) : null;
-        var stat = ReadStat(pid);
-        if (before is null || stat is not { StartTicks: not null }) return (stat, null);
+        ulong? before = readInode?.Invoke(pid);
+        var stat = readStat(pid);
+        if (before is null || stat is not { StartTicks: not null }) return (stat, before);
 
         // A PID can be reassigned between the pidfd and procfs reads. A repeat open must still
         // identify the same process before we attach the inode to the stat observation.
-        return before == LinuxProcessDescriptor.ReadInode(pid) ? (stat, before) : (null, null);
+        // If it cannot, the descriptor still supplies identity without the stat.
+        ulong? after = readInode?.Invoke(pid);
+        return before == after ? (stat, before) : (null, after ?? before);
     }
 
     internal static ProcessObservation JudgeLinux(long? ticks, Guid? boot, LinuxProcessView? view,
         LinuxProcessReading actual, ulong? inode = null)
     {
         if (!ComparablePidView(view, actual.View)) return new(ProcessJudgment.Unresolved);
-        if (actual.Stat is not { } stat) return new(ProcessJudgment.Unresolved);
-        if (stat.StartTicks is not long start)
-            return new(actual.MissingConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
-
         bool haveBootIds = boot is Guid recordedBoot && recordedBoot != Guid.Empty
             && actual.BootId is Guid currentBoot && currentBoot != Guid.Empty;
         bool comparableInodes = haveBootIds && boot == actual.BootId && inode is > 0 && actual.PidInode is > 0;
         // A verified pidfs inode identifies the PID object independently of the reader's time view.
         if (comparableInodes && inode != actual.PidInode)
             return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
+
+        if (actual.Stat is not { } stat) return new(ProcessJudgment.Unresolved);
+        if (stat.StartTicks is not long start)
+            return new(actual.MissingConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
 
         ProcessJudgment exit = stat.Exited && actual.ExitConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
         // Field 22 comparisons require a shared time view. A UTC-only snapshot has no historical
@@ -109,19 +115,29 @@ internal static partial class RunProcesses
     private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual) =>
         actual.PidNamespace is string pid && recorded?.PidNamespace == pid;
 
-    private static LinuxProcessView ReadLinuxView()
+    internal static string? ReadLinuxPidNamespace()
     {
-        string? pid = null;
         try
         {
             // Procfs indexes PIDs in the namespace of its mount. An ancestor mount shows multiple
             // NStgid coordinates, even if the first and last happen to be numerically equal.
             string self = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
             string? ids = File.ReadLines("/proc/self/status").FirstOrDefault(line => line.StartsWith("NStgid:", StringComparison.Ordinal));
-            if (ids is null || !ids.AsSpan("NStgid:".Length).Trim().SequenceEqual(self)) return default;
-            pid = new FileInfo("/proc/self/ns/pid").LinkTarget;
-            if (pid is null) return default;
+            return ids is not null && ids.AsSpan("NStgid:".Length).Trim().SequenceEqual(self)
+                ? new FileInfo("/proc/self/ns/pid").LinkTarget : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
+    private static LinuxProcessView ReadLinuxView()
+    {
+        string? pid = ReadLinuxPidNamespace();
+        if (pid is null) return default;
+        try
+        {
             // timens_offsets is for children. It describes this reader only while the active namespace and
             // the namespace selected for future children match. Offsets are frozen once a process joins.
             string? time = new FileInfo("/proc/self/ns/time").LinkTarget;

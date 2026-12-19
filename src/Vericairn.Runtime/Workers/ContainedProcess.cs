@@ -163,8 +163,7 @@ internal sealed class ContainedProcess
         return UnixMembersExited();
     }
 
-    // A reparented descendant can remain a zombie until its new parent reaps it. Its kernel exit state is an observed exit,
-    // whereas kill(group, 0) alone still reports that group present. Require two stable exited-member inventories so a child
+    // A reparented descendant can remain present until reaped. Require two stable inventories with observed exits so a child
     // created while its parent exits cannot disappear between enumeration and exit inspection. Unreadable is never exited.
     private bool UnixMembersExited() => ExitedMembers(out HashSet<int> first) && ExitedMembers(out HashSet<int> second) && first.SetEquals(second);
 
@@ -231,14 +230,15 @@ internal sealed class ContainedProcess
             return true;
         }
 
-        if (!ProcfsInventoryVisible(File.ReadAllText("/proc/mounts")))
+        // The procfs inventory and the pidfds used to check member exit must name the same PIDs.
+        if (RunProcesses.ReadLinuxPidNamespace() is null || !ProcfsInventoryVisible(File.ReadAllText("/proc/mounts")))
         {
             return false;
         }
 
         foreach (string directory in ProcfsDirectories?.Invoke() ?? Directory.EnumerateDirectories("/proc"))
         {
-            if (!int.TryParse(Path.GetFileName(directory), out _))
+            if (!int.TryParse(Path.GetFileName(directory), out int member))
             {
                 continue;
             }
@@ -254,8 +254,10 @@ internal sealed class ContainedProcess
 
                 if (group == Id)
                 {
-                    members.Add(int.Parse(Path.GetFileName(directory), System.Globalization.CultureInfo.InvariantCulture));
-                    if (fields[0] is not ("Z" or "X"))
+                    members.Add(member);
+                    // The owned root's wait already proves exit. Other leader states need whole-process evidence.
+                    if (!(member == Id && exited)
+                        && (fields[0] is not ("Z" or "X" or "x") || !LinuxProcessDescriptor.HasExited(member)))
                     {
                         return false;
                     }
