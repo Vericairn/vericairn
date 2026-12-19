@@ -190,7 +190,8 @@ public class ReleaseProviderConformanceTests
         foreach (IReleaseProvider provider in new IReleaseProvider[] { new GitHubReleaseProvider(), new FakeReleaseProvider() })
         {
             string command = provider.ManualPublicationCommand(Repository, "v1.1.0", channel);
-            Assert.Equal($"gh release edit v1.1.0 -R {Repository} --draft=false {flags}", command);
+            string destination = provider is GitHubReleaseProvider ? "github.com/" + Repository : Repository;
+            Assert.Equal($"gh release edit v1.1.0 -R {destination} --draft=false {flags}", command);
             Assert.Equal(channel == "stable", command.Split(' ').Contains("--latest", StringComparer.Ordinal));
             Assert.Equal(channel is "prerelease" or "nightly", command.Split(' ').Contains("--prerelease", StringComparer.Ordinal));
         }
@@ -200,7 +201,7 @@ public class ReleaseProviderConformanceTests
     public void TheLegacyGitHubCommandRemainsStableAndUnknownChannelsAreRefused()
     {
         var provider = new GitHubReleaseProvider();
-        Assert.Equal($"gh release edit v1.1.0 -R {Repository} --draft=false --latest", provider.ManualPublicationCommand(Repository, "v1.1.0"));
+        Assert.Equal($"gh release edit v1.1.0 -R github.com/{Repository} --draft=false --latest", provider.ManualPublicationCommand(Repository, "v1.1.0"));
         Assert.Throws<ArgumentOutOfRangeException>(() => provider.ManualPublicationCommand(Repository, "v1.1.0", "unknown"));
     }
 

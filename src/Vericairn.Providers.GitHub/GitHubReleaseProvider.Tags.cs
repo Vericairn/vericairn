@@ -13,9 +13,6 @@ public sealed partial class GitHubReleaseProvider
 
     private void RequireProtectedTag(string repository, string reference, string expected)
     {
-        if (!RepositoryName(repository))
-            throw new ProviderRefusedException("Use the reviewed GitHub owner/name as the release destination.");
-
         try
         {
             RequireTagCommit(repository, reference, expected);

@@ -14,6 +14,7 @@ namespace Vericairn.Providers.GitHub;
 /// <summary>The GitHub provider for releases, over the GitHub CLI on the PATH, logged in by the user; Vericairn never sees or stores the token.</summary>
 public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
+    private const string Host = "github.com";
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
     /// <summary>Runs the GitHub CLI with a two-minute deadline and bounded output for each command.</summary>
@@ -40,7 +41,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         ["dispatch", "observe-run", "observe-release", "observe-dispatch"],
         ["Requires the GitHub CLI on the PATH and a login of the user's own; agents hold no token.", "Uses the run URL returned by the dispatch. Missing receipts require exact run and draft evidence to reconcile.", "Never publishes; publication is the operator's manual step."],
         [
-            new ProviderSetting("repository", "GitHub owner/name of the repository whose workflow builds the release.", true),
+            new ProviderSetting("repository", "GitHub.com owner/name of the repository whose workflow builds the release.", true),
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
             new ProviderSetting("ref", "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", false, "main"),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
@@ -52,7 +53,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     /// <inheritdoc />
     public string? ResolveCommit(string destination, IReadOnlyDictionary<string, string> settings)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        RequireRepository(destination);
         ArgumentNullException.ThrowIfNull(settings);
         string reference = settings.TryGetValue("ref", out string? named) ? named : "main";
         return Gh(out string output, "api", $"repos/{destination}/commits/{Uri.EscapeDataString(reference)}", "--jq", ".sha") == 0
@@ -63,6 +64,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     public DispatchReceipt Dispatch(DispatchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        RequireRepository(request.Destination);
         RequireProofProfile(request);
         string reference = request.Setting("ref", "");
         if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
@@ -70,7 +72,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
             throw new ProviderRefusedException("Pin the operator-approved protected release tag as refs/tags/<name> in the reviewed release flow under PROC-25.");
         if (request.ExpectedCommit is not { } expected || !Patterns.Commit.IsMatch(expected))
             throw new ProviderRefusedException("Supply the exact reviewed commit for the protected release tag before dispatch.");
-        if (Gh(out _, "auth", "status") != 0)
+        if (Gh(out _, "auth", "status", "--hostname", Host) != 0)
         {
             throw new ProviderRefusedException("The GitHub CLI is not logged in on this machine; run 'gh auth login' yourself. Vericairn stores no token.");
         }
@@ -100,9 +102,8 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         // A recent run on this workflow and ref may belong to another dispatch. Use the receipt GitHub
         // returned to this command. Older versions of gh may return no run URL.
         string prefix = $"/{request.Destination}/actions/runs/";
-        string host = Environment.GetEnvironmentVariable("GH_HOST") ?? "github.com";
         if (Uri.TryCreate(output.Trim(), UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps &&
-            url.Host.Equals(host, StringComparison.OrdinalIgnoreCase) && url.UserInfo.Length == 0 &&
+            url.Host.Equals(Host, StringComparison.OrdinalIgnoreCase) && url.UserInfo.Length == 0 &&
             url.Query.Length == 0 && url.Fragment.Length == 0 &&
             url.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
             long.TryParse(url.AbsolutePath.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long run) && run > 0)
@@ -118,7 +119,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     /// <inheritdoc />
     public RunObservation? ObserveRun(string destination, string runId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        RequireRepository(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
         if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url") != 0)
         {
@@ -134,7 +135,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     /// <inheritdoc />
     public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        RequireRepository(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         ArgumentNullException.ThrowIfNull(settings);
         string checksums = settings.TryGetValue("checksums", out string? named) && !string.IsNullOrWhiteSpace(named) ? named : "SHA256SUMS";
@@ -183,19 +184,22 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     public string ManualPublicationCommand(string destination, string tag) => ManualPublicationCommand(destination, tag, "stable");
 
     /// <inheritdoc />
-    public string ManualPublicationCommand(string destination, string tag, string channel) =>
-        $"gh release edit {tag} -R {destination} --draft=false " + (channel switch
+    public string ManualPublicationCommand(string destination, string tag, string channel)
+    {
+        RequireRepository(destination);
+        return $"gh release edit {tag} -R {Host}/{destination} --draft=false " + (channel switch
         {
             "stable" => "--latest",
             "lts" => "--latest=false",
             "prerelease" or "nightly" => "--prerelease",
             _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "Unknown release channel."),
         });
+    }
 
     /// <inheritdoc />
     public byte[]? ReadAsset(string destination, string tag, string name)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        RequireRepository(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (name.IndexOfAny(['/', '\\']) >= 0 || name is "." or "..")
@@ -219,6 +223,12 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         }
     }
 
+    private static void RequireRepository(string destination)
+    {
+        if (!RepositoryName(destination))
+            throw new ProviderRefusedException("Use the declared GitHub.com owner/name as the release destination.");
+    }
+
     private int Gh(out string output, params string[] arguments) => Gh(out output, mayHaveEffect: false, arguments);
 
     private int Gh(out string output, bool mayHaveEffect, params string[] arguments)
@@ -229,6 +239,8 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
             info.ArgumentList.Add(argument);
         }
 
+        // This provider's signed owner/name destinations always name repositories on GitHub.com.
+        info.Environment["GH_HOST"] = Host;
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         info.Environment["NO_COLOR"] = "1";
         ProcessResult result = run(info);
