@@ -140,7 +140,11 @@ public sealed partial class VericairnClient
     public Task<WriteOutcome> CommunicationDelegateAsync(CommunicationDelegateRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<WriteOutcome>(nameof(CommunicationDelegate), async token => (await PostAsync<CommunicationDelegateRequest, WriteOutcome>("/v1/communication/delegations", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(CommunicationDelegate)), cancellationToken);
 
-    /// <summary>The cancellable Status operation, with a deadline covering the complete response.</summary>
+    /// <summary>
+    /// The cancellable Status operation, with a deadline covering the complete response.
+    /// <see cref="StatusResponse.LiveWaitingWork"/> gives current rows at the runtime's live read time. Canonical
+    /// <see cref="StatusResponse.Json"/> keeps historical <c>runs[].waitingSteps</c> at the run's recorded <c>asOf</c>.
+    /// </summary>
     public Task<StatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         RunOperationAsync<StatusResponse>(nameof(Status), async token => (await GetAsync<StatusResponse>("/v1/status", cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(Status)), cancellationToken);
 
@@ -364,7 +368,13 @@ public sealed partial class VericairnClient
     public Task<OverlapResponse> WorkOverlapPreviewAsync(OverlapPreviewRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<OverlapResponse>(nameof(WorkOverlapPreview), async token => (await PostAsync<OverlapPreviewRequest, OverlapResponse>("/v1/overlaps/preview", request, cancellationToken: token).ConfigureAwait(false))!, false, OperationTimeout?.Invoke(nameof(WorkOverlapPreview)), cancellationToken);
 
-    /// <summary>The cancellable GoalNext operation, with a deadline covering the complete response.</summary>
+    /// <summary>
+    /// The cancellable <see cref="GoalNext(string)"/> operation, with a deadline covering the complete response.
+    /// In <see cref="NextResponse.Json"/>, <c>waitingWork</c> gives rows at the runtime's live read time, with the evaluated
+    /// state, clearing action, and authorized next actor when known. If a signed-history closing refuses the root
+    /// operator's proposed acceptance, the actor is unknown. The rows exclude current acceptances and can include
+    /// eligible retired placements. An unmet predicate can have an empty list.
+    /// </summary>
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>
         RunOperationAsync<NextResponse?>(nameof(GoalNext), async token => (await GetAsync<NextResponse>(GoalPath(goal, "next"), allowNotFound: true, cancellationToken: token).ConfigureAwait(false)), false, OperationTimeout?.Invoke(nameof(GoalNext)), cancellationToken);
 

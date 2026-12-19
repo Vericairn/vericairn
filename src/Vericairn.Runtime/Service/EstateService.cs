@@ -209,15 +209,21 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             string adapterText = adapters.Length == 0 ? string.Empty : "\nRecorded efficiency measurements:\n" + string.Join('\n', adapters.Select(a => "  run " + a.run + " " + AdapterPresentation.Describe(a.measurement))) + "\n";
             string developmentBuildText = developmentBuilds.Length == 0 ? string.Empty : "\nAndroid presence devices enrolled with the development signing key\n"
                 + string.Join('\n', developmentBuilds.Select(device => $"  {device.id}  {device.name}")) + "\n";
-            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(
-                EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + RunExposureStatus.Render(exposures, reading, stops)
-                + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
-                + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
-                + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
-                Element(json), model.Findings.HasErrors || checks.HasErrors)
+            StatusResponse status = MeasureStatus("status-text-and-response", () =>
             {
-                RequestedProgress = CurrentRequestedProgress(model),
-                ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+                DateTimeOffset readAt = FlowClock.GetUtcNow();
+                IReadOnlyList<FlowPosition.Position> liveRuns = FlowStops.Runs(model, readAt);
+                return new StatusResponse(
+                    EstateStatus.Render(model, checks, readAt, liveRuns) + RunExposureStatus.Render(exposures, reading, stops)
+                    + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
+                    + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
+                    + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
+                    Element(json), model.Findings.HasErrors || checks.HasErrors)
+                {
+                    RequestedProgress = CurrentRequestedProgress(model),
+                    ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+                    LiveWaitingWork = Element(FlowStops.LiveWaitingWorkJson(liveRuns, readAt)),
+                };
             }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
             return view.Complete(journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) });

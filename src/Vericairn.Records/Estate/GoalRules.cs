@@ -22,6 +22,8 @@ public static class GoalRules
     /// <summary>The statuses after which a goal never moves again.</summary>
     public static readonly ImmutableArray<string> Ended = ["impossible", "abandoned"];
 
+    internal static bool IsLiveRunStatus(string status) => status is "active" or "paused" or "budget-limited" or "blocked";
+
     /// <summary>
     /// Who accepts a goal, the one place the rule lives (decision 01M507XV4VBFYWMRN8WCXMXHX4): its sponsor when the sponsor is a
     /// person, or the principal that sponsor delegates the acceptance of an ordinary goal to, while it holds the 'accept-work' scope;

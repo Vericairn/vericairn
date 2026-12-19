@@ -25,9 +25,7 @@ internal static class WorkOrderRevisions
         while (order.Id != pinned.Id)
         {
             if (order.Supersedes is null || !model.ById.TryGetValue(order.Supersedes, out RecordEnvelope? previous) ||
-                previous.Type != "work-order" || !seen.Add(previous.Id) ||
-                Placement(order) == Placement(previous) ||
-                CanonicalJson.Serialize(order.Body, PlacementKey) != CanonicalJson.Serialize(previous.Body, PlacementKey))
+                previous.Type != "work-order" || !seen.Add(previous.Id) || !DiffersOnlyInPlacement(order, previous))
             {
                 return false;
             }
@@ -38,6 +36,35 @@ internal static class WorkOrderRevisions
 
         return true;
     }
+
+    // Find the newest counting revision whose exact acceptance would count as earlier, skipping equivalent placement moves.
+    internal static RecordReference? EarlierAcceptanceSubject(EstateModel model, RecordEnvelope order)
+    {
+        IReadOnlyList<string> chain = model.Chain(order);
+        bool equivalent = true;
+        for (int index = chain.Count - 2; index >= 0; index--)
+        {
+            RecordEnvelope previous = model.ById[chain[index]];
+            if (previous.Type != "work-order")
+            {
+                break;
+            }
+
+            equivalent = equivalent && DiffersOnlyInPlacement(order, previous);
+            if (!equivalent && model.Counts(previous))
+            {
+                return previous.Reference;
+            }
+
+            order = previous;
+        }
+
+        return null;
+    }
+
+    private static bool DiffersOnlyInPlacement(RecordEnvelope order, RecordEnvelope previous) =>
+        Placement(order) != Placement(previous) &&
+        CanonicalJson.Serialize(order.Body, PlacementKey) == CanonicalJson.Serialize(previous.Body, PlacementKey);
 
     private static string? Placement(RecordEnvelope record) => record.Body.TryGetProperty("placement", out JsonElement placement)
         ? CanonicalJson.Serialize(placement) : null;
