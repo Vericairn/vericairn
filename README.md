@@ -13,28 +13,28 @@ accept it. Software is its first domain, and the one that ships today.
 **Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.6, from
 December 13, 2026.
 
-## Quick start for 0.9.5
+## Quick start for 0.9.6
 
-1. [Install the `dotnet-vc` tool](docs/releases/0.9.5/install.md#9-nuget-command-line-and-sdk).
+1. [Install the `dotnet-vc` tool](docs/releases/0.9.6/install.md#9-nuget-command-line-and-sdk).
 
    ```sh
-   dotnet tool install --global dotnet-vc --version 0.9.5
+   dotnet tool install --global dotnet-vc --version 0.9.6
    ```
 
-2. In a new, empty Git repository, [create an estate](docs/releases/0.9.5/operator-guide.md#2-create-an-estate).
+2. In a new, empty Git repository, [create an estate](docs/releases/0.9.6/operator-guide.md#2-create-an-estate).
 
    ```sh
    dotnet vc estate init --name "My Venture" --slug my-venture --purpose "What this estate exists to do." \
      --operator-name "Your Name" --organization "Your Organization"
    ```
 
-3. From the same directory, [view its status](docs/releases/0.9.5/operator-guide.md#12-reading-the-estate).
+3. From the same directory, [view its status](docs/releases/0.9.6/operator-guide.md#12-reading-the-estate).
 
    ```sh
    dotnet vc status
    ```
 
-For the published 0.9.6 archives, supported platforms, and prerequisites, see the [0.9.6 install guide](docs/releases/0.9.6/install.md).
+For supported platforms and prerequisites, see the [0.9.6 install guide](docs/releases/0.9.6/install.md).
 
 [Latest release](https://github.com/Vericairn/vericairn/releases/latest) ·
 [NuGet](https://www.nuget.org/packages/dotnet-vc) · [Install](docs/install.md) ·
@@ -120,8 +120,9 @@ the [SDK guide](docs/api-v1.md#the-sdk).
   it together.
 - **Unsigned builds.** The archives are developer builds without code signing or notarization. Verify each
   download against the release's `SHA256SUMS`, as the [install guide](docs/install.md) shows.
-- **Published 0.9.5 platforms.** The command line is qualified on Linux x64, macOS on Apple silicon and Windows x64. The
-  other archives are provided but unqualified, and Workbench is not qualified on any platform.
+- **Published 0.9.6 platforms.** The release's tests ran on Linux x64, macOS on Apple silicon and Windows x64; the other
+  three archives are built without being run, so check the release record before choosing one. Workbench's tests are
+  headless, and its native desktop and screen-reader qualification needs separate observations on each platform.
 - **Agents.** The worker runs only exact coding-agent versions, configured on each machine: the release's
   baselines, or another version a person qualifies there. Live runs have qualified one Codex configuration,
   which the [software guide](docs/software.md#native-inventory-qualification-run-02-and-run-03) describes.
@@ -212,7 +213,8 @@ See the [operator guide](docs/operator-guide.md) and [platform limits](docs/limi
   record declares.
 - `vericairn` CLI: `records`, `estate`, `work`, `goal`, `worker`, `devices`, `connections`, `release`, `sources`,
   `check`, `runtime`, `recover`, `objects`, `docs`, `mcp`, `status`, `progress`, `ask`, `decisions`, `handoff`, `resume`,
-  `communication`, `context`, `policies`, `operator`, `changes`, `doctor`, `version`, `updates`, from 0.9.2
+  `communication`, `context`, `policies`, `operator`, `changes`, `doctor`, `version`, `updates`, `packages`, `templates`,
+  `prompt`, `guides`, `support`, from 0.9.2
   `events`, `search` and `security-reports`, from 0.9.4 `observers`, and from 0.9.5 `run`; a
   client of the daemon when one serves the estate, the embedded runtime otherwise. `vericairn progress` renders the progress
   report from the records, with repository-check findings: where the estate stands, the work orders by state, each

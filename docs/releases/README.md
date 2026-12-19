@@ -1,13 +1,13 @@
 # Release documentation sets
 
 The current published release is **0.9.6**, published on December 13, 2026 at 13:49:08 UTC,
-with tag `v0.9.6` at `a7320092a764e50f18d5da741cd27824983204ab`. The previous release, 0.9.5, was
-published on December 11, 2026 at 14:16:39 UTC, with tag `v0.9.5` at `b86e18b82d3ef0945f188fefdd9bafddf9c042d7`. It follows 0.9.4, published on
-November 24, 2026 at 01:16:39 UTC with tag `v0.9.4` at `2b45bff0855eb454710e2ae70f1e084e325691a0`.
-0.9.5 was published after the Reviewer's independent review of its candidate passed and the operator's
-acceptance was recorded: the review passed with four warnings and five informational findings, none blocking
-the release, and the acceptance followed. 0.9.5's [release notes](0.9.5/release-notes.md) have no Security
-section. 0.9.4's [Security section](0.9.4/release-notes.md#security)
+with tag `v0.9.6` at `a7320092a764e50f18d5da741cd27824983204ab`, a patch built from the `release/0.9.5` branch.
+It follows 0.9.5, published on December 11, 2026 at 14:16:39 UTC with tag `v0.9.5` at
+`b86e18b82d3ef0945f188fefdd9bafddf9c042d7`. 0.9.6 was published after the Reviewer's independent review of its
+corrected candidate passed and the operator's acceptance was recorded: the review passed with four warnings and two
+informational findings, none blocking the release, and the acceptance followed. 0.9.6's
+[release notes](0.9.6/release-notes.md) have no Security section, and neither do 0.9.5's
+[release notes](0.9.5/release-notes.md). 0.9.4's [Security section](0.9.4/release-notes.md#security)
 discloses FIX-147's, FIX-160's and FIX-161's corrections to how git runs on a repository Vericairn did not
 create, to what the secret scan of a checked push takes from the clone and to how Vericairn finds a program
 before it starts it, 0.9.3's [Security section](0.9.3/release-notes.md#security) FIX-132's correction to how public keys in forms Vericairn does not make, and local-network client
@@ -32,11 +32,11 @@ discloses the export-restore integrity defect in releases 0.1.0 through 0.7.1 an
 
 ## Readiness disclosures
 
-Read the [0.9.6 release notes](0.9.6/release-notes.md) for the current patch's findings. The disclosures here
-cover 0.9.5 and earlier. The [limitations and platforms](../limitations-and-platforms.md) guide gives the
+Read these before relying on the current published release, 0.9.6, a patch of 0.9.5. The disclosures here
+cover 0.9.6 and earlier. The [limitations and platforms](../limitations-and-platforms.md) guide gives the
 maintained limits.
 
-- **Security.** 0.9.5's release notes have no Security section, and no advisory is published for 0.9.5.
+- **Security.** 0.9.6's and 0.9.5's release notes have no Security section, and no advisory is published for either.
   0.9.4's release notes open with a [Security](0.9.4/release-notes.md#security) section:
   three corrections. FIX-147: in every published release from 0.2.0 through 0.9.3, Vericairn ran git on a
   repository it did not create with that repository's own configuration in force, so a program the configuration
@@ -129,39 +129,48 @@ maintained limits.
   [Security](0.7.2/release-notes.md#security) section discloses F-01, which affected export restoration in
   every published release from 0.1.0 through 0.7.1. Upgrade to 0.7.2 or later before restoring an export.
   The fix binds restored bytes to the verified inventory; it does not authenticate the export's producer.
-- **Candidate and review.** 0.9.5's candidate, at `b86e18b`, was submitted once, from the release line
-  `release/0.9.5`. The Reviewer's independent review passed with four warnings and five informational findings,
-  none blocking the release, and the operator's acceptance followed. Its assets are exactly the reviewed
-  candidate's. The candidate was submitted with the published 0.9.4 command line rather than its own; the review
-  found the built artifacts unaffected, and the operator confirmed the departure at acceptance.
-- **Known issues.** None blocks the release. The Reviewer's other three warnings: the frozen
-  [limitations guide](0.9.5/limitations-and-platforms.md) says in two places that an iPhone presence key enforces
-  presence and that an iPhone paired through Remote can sign a rendered cut, while the build reports every iPhone
-  and iPad key as declared and refuses its signatures, as the [Remote guide](0.9.5/remote.md) and that guide's
-  [Remote signing](0.9.5/limitations-and-platforms.md#remote-accessibility-and-signing) section say; the error
-  fails closed, and the acceptance carries the guide's correction into 0.9.6. The release notes say Vericairn requires an
-  absolute per-user state directory, but an explicit relative `VERICAIRN_HOME` is still resolved against the
-  directory a command runs in, so a command run from an estate root can create the Vericairn home, with a new
-  device's private key, inside the checkout, where git does not ignore it; set `VERICAIRN_HOME` only to an absolute
-  directory outside every repository and estate. FIX-211, placed in 0.9.7, refuses a relative home before anything
-  is written. The upgrade to 0.9.5 could not be exercised with the shipped command line before publication, since
-  it needs the published release; reads of an estate made by 0.9.4 are unchanged, so run
-  `vericairn estate upgrade --to 0.9.5 --by <principal> --check` before applying the upgrade. The release notes'
-  [known limitations](0.9.5/release-notes.md#known-limitations) include the Android TalkBack focus defect on
-  Attention cards. The release record's 160 limitations are fuller than the frozen limitations guide; the record
-  is the authority. The frozen 0.9.5 set keeps its bytes. 0.9.4's restore point without `live.db` for a
+- **Candidate and review.** 0.9.6's candidate, at `a732009`, was built from the release line `release/0.9.5`. Its
+  submission, made with the command line built from 0.9.6's own release commit, passed its gate, but its dispatch
+  stopped at 0.9.5's exposure check, so the operator dispatched the release workflow outside the checked flow by a
+  recorded decision, and the candidate was recorded by hand from that build's draft, since `release observe` refuses
+  an exposure-stopped submission. Because it was recorded by hand, the policy and duty re-check that observation
+  makes at a candidate's admission was not run for it; the built commit is the submitted one. The Reviewer's first
+  independent review failed on one limitation, which said the candidate was recorded by observing the submission; the
+  corrected candidate, written under the operator's decision, passed the Reviewer's re-review with four warnings and
+  two informational findings, none blocking the release, and the operator's acceptance followed. Its assets are
+  exactly the reviewed candidate's: the 37 files it names by hash are the files the release's `SHA256SUMS` lists.
+- **Known issues.** None blocks the release. The Reviewer's four warnings concern the estate's own publication steps
+  under 0.9.5's release flow after the candidate was recorded by hand, not the shipped build; the acceptance handles
+  them in this release's publication or carries them into 0.9.7. The release record's 168 limitations are fuller
+  than the frozen [limitations guide](0.9.6/limitations-and-platforms.md); the record is the authority. Among them,
+  from the patch's own fixes: a push refused with "Fetch first" names the target branch to fetch but not the exact
+  `git` command, which 0.9.7 gives; in a long-lived process such as Workbench or the MCP server, an operation
+  abandoned before its first record write can still sign a draft, raising a presence prompt nobody waits for, so
+  decline such a prompt; an operation that keeps reporting progress but never commits is bounded neither by the
+  stall limit nor by the two-hour ceiling; that a presence-signed write now leaves the person at least four of its
+  six minutes was not measured; and an existing estate unpacks a release on Windows without `unzip` only after it
+  upgrades to 0.9.6 and refreshes its committed `bootstrap` with `vericairn estate bootstrap --force`, whose
+  `Expand-Archive` branch is tested only with a stand-in and whose cold start on Windows is not yet shown. As in
+  0.9.5, an explicit relative `VERICAIRN_HOME` is still resolved against the directory a command runs in, so a
+  command run from an estate root can create the Vericairn home, with a new device's private key, inside the
+  checkout, where git does not ignore it; set `VERICAIRN_HOME` only to an absolute directory outside every
+  repository and estate. FIX-211, placed in 0.9.7, refuses a relative home before anything is written; where the
+  frozen release notes say the case is followed up in 0.9.6, the patch does not carry FIX-211. The frozen notes
+  also say three times that MCP-09 is in 0.9.6, where it is placed in 0.9.7. Remote is unchanged from 0.9.5, and
+  its Android TalkBack focus defect on Attention cards remains. The frozen 0.9.6 set keeps its bytes; its
+  limitations guide corrects the two passages of 0.9.5's that said an iPhone presence key enforces presence and that
+  an iPhone paired through Remote can sign a rendered cut. 0.9.4's restore point without `live.db` for a
   repository-synced estate upgraded with no daemon running
-  ([issue 440](https://github.com/Vericairn/vericairn/issues/440)) is corrected in 0.9.5: an upgrade's restore
+  ([issue 440](https://github.com/Vericairn/vericairn/issues/440)) is corrected from 0.9.5: an upgrade's restore
   point includes the on-disk live store, whichever runtime applies it.
-- **Interfaces.** [API compatibility](../api-compatibility-0.9.5.md) lists 0.9.5's interface and record
-  changes. `IEstateApi` has 179 synchronous operations, up from 170 in 0.9.4, among them a device's revocation
-  reach, the goal and step previews, run reconciliation and desktop handoffs, each with a default implementation,
-  so existing implementations stay source-compatible; the OpenAPI document has 184 operations where 0.9.4 had 175,
-  among them `GET /v1/devices/{id}/revocation-reach`, `POST /v1/goals/check`, `POST /v1/runs/reconcile` and
-  `POST /v1/runtime/mcp/authorize`. The record format stays 3 and adds the `run-stop-request` record type and
-  optional fields for holds, reads and sends, run admission and reconciliation, rendered cuts and outward-effect
-  approvals, so upgrade every reader of an estate before sharing records that use them.
-  [API compatibility for 0.9.4](../api-compatibility-0.9.4.md) lists the changes 0.9.4 made.
+- **Interfaces.** [API compatibility](../api-compatibility-0.9.6.md) lists 0.9.6's interface changes. No operation,
+  route, record type or interface member is added or removed: `IEstateApi` keeps 0.9.5's 179 synchronous
+  operations, each with its cancellable counterpart, and the OpenAPI document its 184 operations. FIX-204 adds the
+  optional `device` and `deviceName` to `PresenceNotice`, set on a prompt, and the `ClientOperation.StallLimit` and
+  `ClientOperation.WriteCeiling` properties, and a change stopped at its deadline answers with the new problem code
+  `operation.deadline`. The record format stays 3. [API compatibility for 0.9.5](../api-compatibility-0.9.5.md)
+  lists the changes 0.9.5 made, among them the `run-stop-request` record type and optional fields for holds, reads
+  and sends, so upgrade every reader of an estate before sharing records that use them.
 - **Record format 3.** Upgrading an estate to record format 3 is forward-only, and a format-2-only binary
   refuses the upgraded estate, so every writer and clone moves to 0.8.0 or later together. The upgrade
   declares no policy or duty; the operator adopts them explicitly, as the
@@ -175,25 +184,25 @@ maintained limits.
 - **Signals and attention.** Command observations remain signals, not an enforcement boundary. Required
   attention cannot infer closure from prose or missing evidence; its [rules](../required-attention.md) keep
   undecidable items visible as unknown.
-- **Platforms and downloads.** For 0.9.5, the command line is qualified on `linux-x64`, `osx-arm64` and
+- **Platforms and downloads.** For 0.9.6, the command line is qualified on `linux-x64`, `osx-arm64` and
   `win-x64`, where the release's tests ran. The `linux-arm64`, `osx-x64` and `win-arm64` archives are
   provided but unqualified. Workbench is not qualified on any platform. The archives are unsigned developer
-  builds, without code signing or notarization; verify downloads as the [install guide](0.9.5/install.md)
-  describes. From 0.9.5 the release also carries the self-contained `vericairn-relay-0.9.5-<platform>` archive
-  of the self-run relay for each of the six platforms; 0.9.5 attaches 37 files and `SHA256SUMS`, every file
-  `SHA256SUMS` names. Check the files you download with `--ignore-missing`, as the guide does. Remote, the phone
-  companion, is a developer build: the release carries no iOS or Android client and it is not distributed
-  through the App Store or Google Play. Developer builds were exercised on an Android phone and an iPhone, as the
-  [release notes](0.9.5/release-notes.md#remote-and-workbench) describe; Remote's qualification on real phones is
-  planned for 0.9.7. [Remote](0.9.5/remote.md) describes building it from source.
-- **NuGet.** All eight command-line and library packages are available at 0.9.5 on nuget.org, pushed by the
+  builds, without code signing or notarization; verify downloads as the [install guide](0.9.6/install.md)
+  describes. 0.9.6 attaches 37 files and `SHA256SUMS`, every file `SHA256SUMS` names, among them the
+  self-contained `vericairn-relay-0.9.6-<platform>` archive of the self-run relay for each of the six platforms.
+  Check the files you download with `--ignore-missing`, as the guide does. Remote, the phone companion, is a
+  developer build, unchanged from 0.9.5: the release carries no iOS or Android client and it is not distributed
+  through the App Store or Google Play. Developer builds of 0.9.5 were exercised on an Android phone and an iPhone,
+  as 0.9.5's [release notes](0.9.5/release-notes.md#remote-and-workbench) describe; Remote's qualification on real
+  phones is planned for 0.9.8. [Remote](0.9.6/remote.md) describes building it from source.
+- **NuGet.** All eight command-line and library packages are available at 0.9.6 on nuget.org, pushed by the
   release event's Trusted Publishing run
-  ([run 48800616547](https://github.com/Vericairn/vericairn/actions/runs/48800616547)) with the symbol packages
+  ([run 49117561845](https://github.com/Vericairn/vericairn/actions/runs/49117561845)) with the symbol packages
   of the seven that carry assemblies; `Vericairn`, which brings the SDK's packages, carries none. The release
-  event's `mcp-registry` run ([run 48800616597](https://github.com/Vericairn/vericairn/actions/runs/48800616597))
-  listed `io.github.Vericairn/vericairn` at 0.9.5, the latest version, in the official MCP Registry, as 0.9.2's
+  event's `mcp-registry` run ([run 49117561849](https://github.com/Vericairn/vericairn/actions/runs/49117561849))
+  listed `io.github.Vericairn/vericairn` at 0.9.6 in the official MCP Registry, as 0.9.2's
   run first listed it (FIX-101). From 0.9.4 (CI-08) each of the two runs publishes only after its approval in
-  the repository's protected `release` environment, as both 0.9.5 runs were. The `dotnet-vc`
+  the repository's protected `release` environment, as both 0.9.6 runs were. The `dotnet-vc`
   tool is framework-dependent; the self-contained archives continue to ship `vericairn` for machines without
   the SDK, and the macOS archives also carry the Secure Enclave helper. The NuGet tool does not bundle that
   helper or Workbench. The worker's agent-side MCP command still resolves `vericairn`; keep the archive
@@ -264,9 +273,9 @@ maintained limits.
 
 ## Documentation sets
 
-The [0.9.6 set](0.9.6/README.md) documents the current published release, a patch built from the `release/0.9.5` branch and published on December 13, 2026 at tag `v0.9.6`, commit `a7320092a764e50f18d5da741cd27824983204ab` (estate release record `01M9QTMJEWRBRVMEGWHQPEBRSP`). It follows published 0.9.5 and carries checked changes and operator actions that wait while they progress and stop only at safe points, with presence prompts that name their device and a push refused until a stale clone fetches its target (FIX-204); one read of each pinned commit per operation (FIX-212); and a Windows bootstrap that unpacks a release without `unzip` (FIX-213). See the [0.9.6 release notes](0.9.6/release-notes.md) for the records in its window and [API compatibility in 0.9.6](../api-compatibility-0.9.6.md) for the interface additions.
+The [0.9.6 set](0.9.6/README.md) documents the current published release, a patch built from the `release/0.9.5` branch and published on December 13, 2026 at tag `v0.9.6`, commit `a7320092a764e50f18d5da741cd27824983204ab` (estate release record `01M9QTMJEWRBRVMEGWHQPEBRSP`), after published 0.9.5. It follows published 0.9.5 and carries checked changes and operator actions that wait while they progress and stop only at safe points, with presence prompts that name their device and a push refused until a stale clone fetches its target (FIX-204); one read of each pinned commit per operation (FIX-212); and a Windows bootstrap that unpacks a release without `unzip` (FIX-213); everything else is as in 0.9.5. Its release notes have no Security section, and they also list eleven items that shipped in 0.9.5 but were accepted after 0.9.5's notes were written. An estate at format 3 upgrades to it without a format step; after upgrading, refresh the estate's committed `bootstrap` with `vericairn estate bootstrap --force` from the 0.9.6 command line. The self-contained archives are still built with .NET SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes. The source version is `0.9.6-dev`. Its references retain build commit `531c72b7fb2ef1d87b478d4388ce59a79a43531b`, with 234 commands, 184 API operations, 49 record types and 67 required documents, `api-compatibility-0.9.6.md` among them. Its notes render the estate's records after `2026-12-08T03:26:06Z` through `2026-12-12T22:33:16Z`. The set was frozen before publication, so it records no publication, tag, package availability or platform qualification, which the estate's release record and this index establish; every file's checksum is in `frozen-sha256.json`. Its release notes say that MCP-09 is in 0.9.6 and that the relative `VERICAIRN_HOME` case is followed up in 0.9.6, where both are placed in 0.9.7; the [readiness disclosures](#readiness-disclosures) note the corrections. See [API compatibility in 0.9.6](../api-compatibility-0.9.6.md) for the interface additions.
 
-The [0.9.5 set](0.9.5/README.md) documents an earlier release, published on December 11, 2026 at tag `v0.9.5`, commit `b86e18b82d3ef0945f188fefdd9bafddf9c042d7`, after published 0.9.4. It follows published 0.9.4 and carries Remote's reviewed interventions, Nodes view and desktop handoffs (REMOTE-04), private notices and persistent reminders for supervised windows (REMOTE-05 and WATCH-04), readable companions on Remote (READ-05), paired relay access and the relay's MCP gateway (REMOTE-06, REMOTE-07 and REMOTE-10), verified Android presence (REMOTE-12 and FIX-183) and Remote's accessibility and return to the originating row (REMOTE-16 and FIX-194); network MCP's opt-in OAuth listener and the stateless `2026-07-28` revision (MCP-04, MCP-06, FIX-197 and FIX-198); run admission's checks of private holds, outside reads and unattended sends, person-key custody, a committed checkout and exact instruction-file reviews, with the run's admitted brief served through bound MCP and unconfined runs reconciled by a person (CODE-85, CODE-86, CODE-88, RUN-06, RUN-07, RUN-08 and DOCS-43); the operator's exact review of a checked push, pull request opening or merge that stops, and rendered cuts on individual record revisions (GOAL-15); a device's signatures and revocation reach, an acknowledged deletion no checkpoint witnessed, and write refusals reported before signing (ID-17, ID-19, FIX-151 and FIX-158); upgrade, restore, Secure Enclave and runtime-installation corrections (FIX-169, FIX-174, FIX-175, FIX-177, FIX-178, FIX-180, FIX-181, FIX-188 and FIX-189) and an absolute per-user state directory on every platform (FIX-206); the tally and starter walkthroughs and candidate smoke checks on pinned example estates (DOCS-49, DOCS-51 and CI-13); and the other accepted work its notes list. Its release notes have no Security section. An estate at format 3 upgrades to it without a format step. The self-contained archives are built with .NET SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes (FIX-199), and the release adds the self-contained relay archives. The source version is `0.9.5-dev`. Its references retain build commit `25d2771be33462777257db81debd61469dca0ad3`, with 234 commands, 184 API operations, 49 record types and 66 required documents. Its notes render the estate's records after `2026-11-23T14:17:47Z` through `2026-12-08T03:26:06Z`. The set was frozen before publication, so it records no publication, tag, package availability or platform qualification, which the estate's release record and this index establish; every file's checksum is in `frozen-sha256.json`. Its limitations guide says that an iPhone presence key enforces presence and that an iPhone paired through Remote can sign a rendered cut, which the build refuses, as its Remote guide says; the [readiness disclosures](#readiness-disclosures) note the correction.
+The [0.9.5 set](0.9.5/README.md) documents an earlier published release, published on December 11, 2026 at tag `v0.9.5`, commit `b86e18b82d3ef0945f188fefdd9bafddf9c042d7`, after published 0.9.4. It follows published 0.9.4 and carries Remote's reviewed interventions, Nodes view and desktop handoffs (REMOTE-04), private notices and persistent reminders for supervised windows (REMOTE-05 and WATCH-04), readable companions on Remote (READ-05), paired relay access and the relay's MCP gateway (REMOTE-06, REMOTE-07 and REMOTE-10), verified Android presence (REMOTE-12 and FIX-183) and Remote's accessibility and return to the originating row (REMOTE-16 and FIX-194); network MCP's opt-in OAuth listener and the stateless `2026-07-28` revision (MCP-04, MCP-06, FIX-197 and FIX-198); run admission's checks of private holds, outside reads and unattended sends, person-key custody, a committed checkout and exact instruction-file reviews, with the run's admitted brief served through bound MCP and unconfined runs reconciled by a person (CODE-85, CODE-86, CODE-88, RUN-06, RUN-07, RUN-08 and DOCS-43); the operator's exact review of a checked push, pull request opening or merge that stops, and rendered cuts on individual record revisions (GOAL-15); a device's signatures and revocation reach, an acknowledged deletion no checkpoint witnessed, and write refusals reported before signing (ID-17, ID-19, FIX-151 and FIX-158); upgrade, restore, Secure Enclave and runtime-installation corrections (FIX-169, FIX-174, FIX-175, FIX-177, FIX-178, FIX-180, FIX-181, FIX-188 and FIX-189) and an absolute per-user state directory on every platform (FIX-206); the tally and starter walkthroughs and candidate smoke checks on pinned example estates (DOCS-49, DOCS-51 and CI-13); and the other accepted work its notes list. Its release notes have no Security section. An estate at format 3 upgrades to it without a format step. The self-contained archives are built with .NET SDK 10.0.405 and embed the .NET and ASP.NET Core 10.0.16 runtimes (FIX-199), and the release adds the self-contained relay archives. The source version is `0.9.5-dev`. Its references retain build commit `25d2771be33462777257db81debd61469dca0ad3`, with 234 commands, 184 API operations, 49 record types and 66 required documents. Its notes render the estate's records after `2026-11-23T14:17:47Z` through `2026-12-08T03:26:06Z`. The set was frozen before publication, so it records no publication, tag, package availability or platform qualification, which the estate's release record and this index establish; every file's checksum is in `frozen-sha256.json`. Its limitations guide says that an iPhone presence key enforces presence and that an iPhone paired through Remote can sign a rendered cut, which the build refuses, as its Remote guide says; the [readiness disclosures](#readiness-disclosures) note the correction.
 
 The [0.9.4 set](0.9.4/README.md) documents an earlier published release, published on November 24, 2026 at tag `v0.9.4`, commit `2b45bff0855eb454710e2ae70f1e084e325691a0` (estate release record `01M85J11PSYZGYGEE6H75BVNGA`), after published 0.9.3. It follows published 0.9.3 and carries standing agents and their outputs, with the duty carrier, researcher and bug hunter as built-in roles (GOAL-07, GOAL-08 and PROC-08, with FIX-155); step timing and decision transitions (PROC-18 and PROC-19), with a run closed with a reason for each unsettled step (FIX-143) and FIX-142, FIX-144 and FIX-146; concurrent assignments compared by their permitted paths and the concurrent-paths policy (CODE-73 and POLICY-08); presence leases, availability and quiet hours (ID-11, GOAL-11 and DOCS-25) and presence sessions (ID-15, ID-16, CODE-80 and DOCS-37); the dispatcher's scope, role closings and what a run can reach, with public retrieval for research runs (ID-07, ID-14, CODE-82 and RUN-04); the operator's answers, reviewed acts and optional requests (OPS-16, OPS-24 and OPS-22); automated observers, the stop drill and progress targets (OPS-20, OPS-21 and WATCH-06); an upgrade's restore point and way back (FIX-145); reads that judge the estate once (FIX-136, FIX-148 and FIX-152); the held guides' fragments, each set's llms files and MCP tool annotations (OPS-17, DOCS-38 and MCP-07); and CODE-81, FIX-134, FIX-135, FIX-137 to FIX-141, FIX-149, FIX-150, FIX-154, FIX-156, FIX-157, FIX-159, FIX-163, FIX-165, CI-08, CI-09, DOCS-35, DOCS-41, DOCS-45, DOCS-46 and DOCS-48. Its [Security section](0.9.4/release-notes.md#security) discloses FIX-147, FIX-160 and FIX-161: how git runs on a repository Vericairn did not create, what the secret scan of a checked push takes from the clone, and how Vericairn finds a program before it starts it. An estate at format 3 upgrades to it without a format step. Every distributable is still built with .NET SDK 10.0.404 and embeds the 10.0.15 runtimes. The source version is `0.9.4-dev`. Its references retain build commit `a7a7e5de6863997cf44394c6336ba41216e537b4`, with 227 commands, 175 API operations, 48 record types and 64 required documents. Its notes render the estate's records with `--from 0.9.3 --to 0.9.4` and open with the Security section. It corrects the 0.9.3 set's API compatibility notes, which list every other self-admission in `estate first-authority`'s `remaining`, where a forged one is not. The set was frozen before publication, so it records no publication, tag, package availability or platform qualification, which the estate's release record and this index establish; every file's checksum is in `frozen-sha256.json`. Its limitations guide says the `concurrent-paths` kind's findings, refusals and exceptions (POLICY-08) are not in the build, which installs them, and its guides do not say that on macOS the 0.9.4 command line cannot sign with an earlier release's Secure Enclave helper; the maintained guides correct both and 0.9.5's set notes the corrections.
 
@@ -343,7 +352,8 @@ The [0.6.0 set](0.6.0/README.md) stays frozen. Its candidate was withdrawn befor
 
 ## NuGet publication setup
 
-The 0.9.5 release event's Trusted Publishing run, [run 48800616547](https://github.com/Vericairn/vericairn/actions/runs/48800616547),
+The 0.9.6 release event's Trusted Publishing run, [run 49117561845](https://github.com/Vericairn/vericairn/actions/runs/49117561845),
+pushed all eight packages at 0.9.6, with the symbol packages of the seven that carry assemblies, after its approval in the protected `release` environment, and each lists that version on nuget.org. The 0.9.5 release event's Trusted Publishing run, [run 48800616547](https://github.com/Vericairn/vericairn/actions/runs/48800616547),
 pushed all eight packages at 0.9.5, with the symbol packages of the seven that carry assemblies, after its approval in the protected `release` environment, and each lists that version on nuget.org. The 0.9.4 release event's Trusted Publishing run, [run 45303829744](https://github.com/Vericairn/vericairn/actions/runs/45303829744),
 pushed all eight packages at 0.9.4, with the symbol packages of the seven that carry assemblies, after its approval in the protected `release` environment, and each lists that version on nuget.org. The 0.9.3 release event's Trusted Publishing run, [run 43604538081](https://github.com/Vericairn/vericairn/actions/runs/43604538081),
 pushed all eight packages at 0.9.3, with the symbol packages of the seven that carry assemblies. The 0.9.2 release event's Trusted Publishing run, [run 43287217463](https://github.com/Vericairn/vericairn/actions/runs/43287217463),
@@ -356,7 +366,7 @@ pushed all eight packages with their symbol packages, and each lists 0.8.2 on nu
 `dotnet-vc`, `Vericairn`, `Vericairn.Daemon`, `Vericairn.Mcp`, `Vericairn.Protocol`, `Vericairn.Records`,
 `Vericairn.Runtime` and `Vericairn.Sdk`. Installation of 0.8.2 is available. 0.8.0's own run,
 [run 39415232377](https://github.com/Vericairn/vericairn/actions/runs/39415232377), published 0.8.0 the same way.
-The recovery below belongs to 0.7.1's first publication, not to the 0.7.2, 0.7.3, 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4 or 0.9.5 events.
+The recovery below belongs to 0.7.1's first publication, not to the 0.7.2, 0.7.3, 0.8.0, 0.8.2, 0.8.3, 0.8.4, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4, 0.9.5 or 0.9.6 events.
 
 On October 17, 2026, [run 39028643979](https://github.com/Vericairn/vericairn/actions/runs/39028643979)
 of `nuget.yml` pushed `dotnet-vc` and the seven Vericairn packages at 0.7.1, with their produced symbol packages,
