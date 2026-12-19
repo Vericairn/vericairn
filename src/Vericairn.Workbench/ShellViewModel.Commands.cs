@@ -443,6 +443,11 @@ public sealed partial class ShellViewModel
         DocumentCommandAsync(page, "Resume approved release", token => page!.ResumeReleaseAsync(AvailableApi, ActingPrincipalId, token),
             cancellationToken: cancellationToken, signs: true);
 
+    /// <summary>Reconciles the original provider identity of the selected release.</summary>
+    public Task ReconcileReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Reconcile the original release", token => page!.ReconcileReleaseAsync(AvailableApi, ActingPrincipalId, token),
+            cancellationToken: cancellationToken, signs: true);
+
     /// <summary>Submits a living document's review through the runtime.</summary>
     public Task SubmitDocumentReviewAsync(LivingDocumentsWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Review document", token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);

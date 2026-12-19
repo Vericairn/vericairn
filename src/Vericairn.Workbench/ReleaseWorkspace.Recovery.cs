@@ -34,6 +34,9 @@ public sealed partial class ReleaseWorkspace
     /// <summary>Whether the checked resume route is available on this desktop.</summary>
     public bool CanResumeRelease => canDispatchHere && Selected?.ExposureStop?.Recovery is { Evidence: "verified-non-dispatch", NextAction: "resume" };
 
+    /// <summary>Whether this desktop can reconcile the selected release at its original provider and destination.</summary>
+    public bool CanReconcileRelease => canDispatchHere && Selected?.ExposureStop?.Recovery is { NextAction: "reconcile" };
+
     internal bool CanDispatchHere
     {
         set
@@ -42,6 +45,7 @@ public sealed partial class ReleaseWorkspace
             Raise(nameof(CanPreviewRecovery));
             Raise(nameof(NeedsRecoveryHandoff));
             Raise(nameof(CanResumeRelease));
+            Raise(nameof(CanReconcileRelease));
         }
     }
 
@@ -82,6 +86,19 @@ public sealed partial class ReleaseWorkspace
             return Task.CompletedTask;
         ClearRecoveryPreview();
         var request = new ReleaseObserveRequest(row.Version, row.Repository, by, Product: row.Product, Provider: row.Provider) { Resume = recovery.StopOperation };
+        return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken));
+    }
+
+    /// <summary>Reconcile the possible handoff of the selected release and record its candidate when the provider proves the draft.</summary>
+    public Task ReconcileReleaseAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
+    {
+        if (!CanReconcileRelease || Selected is not { } row || string.IsNullOrWhiteSpace(by))
+            return Task.CompletedTask;
+
+        ClearRecoveryPreview();
+        string signingState = string.IsNullOrWhiteSpace(Signing) ? "unsigned developer build" : Signing.Trim();
+        var request = new ReleaseObserveRequest(row.Version, row.Repository, by, Lines(Qualified), Lines(Limitations), signingState,
+            Product: row.Product, Provider: row.Provider) { Reconcile = true };
         return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken));
     }
 }

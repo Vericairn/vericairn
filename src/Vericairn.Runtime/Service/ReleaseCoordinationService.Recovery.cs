@@ -77,13 +77,40 @@ internal sealed partial class ReleaseCoordinationService
 
     private static RecordWritten OperationPin(RecordEnvelope record) => new(record.ExpectedPath, record.Id, record.ComputedHash);
 
+    private static ReleaseRow? RecordedRecoveredRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
+    {
+        if (EstateModel.BodyString(current, "status") != "observed-success" || !model.IsCurrent(current)
+            || !model.Counts(current) || !SignatureChecks.IsAuthentic(model, current))
+            return null;
+
+        JsonElement target = stopped.Body.GetProperty("target");
+        if (ReleasePin(target, "product") is not { } product || ReleasePin(target, "version") is not { } version
+            || ReleasePin(target, "releaseCommit") is not { } commit)
+            return null;
+
+        // The exact signed observation supplies the provider identity even when another provider serves the same product and version.
+        string observation = "operation:" + current.Id;
+        RecordEnvelope[] matching = [.. model.Current("release").Where(release =>
+            release.Subject is { Type: "product" } subject && subject.Id == product
+            && EstateModel.BodyString(release, "version") == version && EstateModel.BodyString(release, "commit") == commit
+            && model.Counts(release) && SignatureChecks.IsAuthentic(model, release)
+            && RunExposure.Items(RunExposure.Child(release.Body, "evidence")).Any(evidence =>
+                ReleasePin(evidence, "location") == observation && ReleasePin(evidence, "hash") == current.ComputedHash)).Take(2)];
+        if (matching.Length != 1) return null;
+
+        RecordEnvelope recorded = matching[0];
+        return new(version, EstateModel.BodyString(recorded, "status"), commit, recorded.Id, recorded.ComputedHash, EstateModel.BodyString(recorded, "signing"));
+    }
+
     private ReleaseRecovery Recovery(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity, string? by)
     {
         RecordEnvelope? request = by is null ? null : stopRequest(model, stopped, by);
         bool consumed = ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id;
-        string evidence = EstateModel.BodyString(current, "status") == "observed-success" ? "settled"
+        string? status = EstateModel.BodyString(current, "status");
+        string evidence = RecordedRecoveredRelease(model, current, stopped) is not null ? "settled"
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
+            : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
             : dispatchJournal.ProvesNeverDispatched(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
         string action = evidence switch
         {
@@ -107,10 +134,9 @@ internal sealed partial class ReleaseCoordinationService
         if (ReleasePin(stopped.Body.GetProperty("target"), "priorReleaseIntent") is { } prior
             && model.ById.TryGetValue(prior, out RecordEnvelope? original))
             current = model.Latest(original);
-        if (EstateModel.BodyString(current, "status") is "observed-success" or "dispatched") return null;
         string identity = EstateModel.BodyString(current, "identity")!;
         ReleaseRecovery recovery = Recovery(model, current, stopped, identity, by);
-        return recovery.Evidence == "canceled" ? null : recovery;
+        return recovery.Evidence is "canceled" or "settled" ? null : recovery;
     }
 
     private ReleaseResponse HeldRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity,

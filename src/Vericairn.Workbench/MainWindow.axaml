@@ -663,6 +663,7 @@
                       <Button Content="Open exact release recovery" MinHeight="32" IsEnabled="{Binding CanPreviewRecovery}" Click="OnPreviewReleaseRecovery" />
                       <SelectableTextBlock MinHeight="24" Text="{Binding RecoveryPreview}" TextWrapping="Wrap" AutomationProperties.Name="Exact release recovery" />
                       <Button Content="Resume the approved release" MinHeight="32" IsEnabled="{Binding CanResumeRelease}" Click="OnResumeRelease" />
+                      <Button Content="Reconcile the original release" MinHeight="32" IsVisible="{Binding CanReconcileRelease}" Click="OnReconcileRelease" />
                     </StackPanel>
                     <TextBlock Text="Observe the selected destination" FontWeight="SemiBold" />
                     <TextBlock Text="Qualified platforms, one per line (recorded on the candidate)" />

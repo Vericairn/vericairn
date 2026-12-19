@@ -844,6 +844,7 @@ internal sealed partial class ReleaseCoordinationService(
         RecordWritten? recovered = null;
         RecordEnvelope? releaseStop;
         ReleaseRecovery? recovery = null;
+        ReleaseRow? recoveredCandidate = null;
         // Every record the observation signs with presence is announced before the first prompt, once the path is known (FIX-124). From
         // 0.9.4 (ID-16) it composes its presence session's list: the release build's revisions and the release record, by kind.
         using IDisposable counted = Presence.Action("release observe " + request.Version, null, request.Withdrawal is null && request.Cancel is null ? ObserveSession(request) : null);
@@ -880,6 +881,7 @@ internal sealed partial class ReleaseCoordinationService(
                 if (!isRecoveryOperator(model, request.By, request.Cancel is not null || request.Reconcile))
                     return ReleaseProblem(identity, "held", "refused", "The release recovery is available to the addressed human operator.");
                 recovery = Recovery(model, current, releaseStop, identity, request.By);
+                recoveredCandidate = RecordedRecoveredRelease(model, current, releaseStop);
                 if (request.Reconcile && recovery.Evidence == VerifiedNonDispatch)
                 {
                     try
@@ -972,7 +974,9 @@ internal sealed partial class ReleaseCoordinationService(
         RunObservation? run;
         string? pinnedCommit = ReleasePin(effectTarget, "releaseCommit") ?? ReleasePin(effectTarget, "commit")
             ?? (ReleasePin(effectTarget, "ref") is { } exactRef && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
-        ReleaseRow? recorded = Releases().FirstOrDefault(r => r.Version == request.Version && SubjectProduct(r.Id) == product);
+        ReleaseRow? recorded = releaseStop is null
+            ? Releases().FirstOrDefault(r => r.Version == request.Version && SubjectProduct(r.Id) == product)
+            : recoveredCandidate;
         bool waitingForCandidate = status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
         bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
             || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
@@ -1000,7 +1004,7 @@ internal sealed partial class ReleaseCoordinationService(
         }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
         {
-            return ReleaseProblem(identity, status, "provider", exception.Message);
+            return ReleaseProblem(identity, status, "provider", exception.Message) with { Recovery = recovery };
         }
 
         if (needExactProof)
@@ -1130,11 +1134,18 @@ internal sealed partial class ReleaseCoordinationService(
                 evidence.Add(formatEvidence);
                 JsonObject candidateBody = ReleaseFlow.CandidateBody(request.Version, destination, commit, release, evidence, request.Qualified ?? [], request.Signing, request.Limitations ?? [], profile, checksums, formats);
                 CopyReleaseMetadata(target, candidateBody);
+                if (releaseStop is not null && revision.Written is { } observation)
+                    candidateBody["evidence"]!.AsArray().Add(new JsonObject
+                    {
+                        ["summary"] = "Exact checked release observation.",
+                        ["location"] = "operation:" + observation.Id,
+                        ["hash"] = observation.Hash,
+                    });
                 foreach (string hash in observedBasis) candidateBody["evidence"]!.AsArray().Insert(0, new JsonObject { ["summary"] = "Exact policy and duty basis at observed candidate admission.", ["hash"] = hash });
                 WriteOutcome candidate = WriteRecord(new NewRecordRequest("release", request.By, Element(candidateBody), $"product:{product}"));
                 if (!candidate.Ok)
                 {
-                    return ReleaseProblem(identity, newStatus, candidate.Problem!);
+                    return ReleaseProblem(identity, newStatus, candidate.Problem!) with { Recovery = recovery };
                 }
 
                 string? publish = PublicationCommand(provider, destination, tag, Element(candidateBody));

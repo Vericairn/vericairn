@@ -178,6 +178,55 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ReconcileUsesTheSelectedReleaseIdentityAndCandidateFields()
+    {
+        var page = new ReleaseWorkspace([], [])
+        {
+            Version = "1.2.0",
+            CancelReason = "Text in the unrelated cancellation field",
+            Signing = "signed candidate",
+            Qualified = "linux-x64",
+            Limitations = "Fixture platform limit",
+        };
+        string actor = Ulid.NewUlid().Value;
+        string stop = Ulid.NewUlid().Value;
+        string product = Ulid.NewUlid().Value;
+        const string version = "0.9.7";
+        const string provider = "fixture";
+        const string repository = "example/selected";
+        var recovery = new ReleaseRecovery(stop, Ulid.NewUlid().Value, "claimed", "reconcile");
+        DestinationRow selected = new($"{provider}:{repository}:v{version}", version, repository, stop, "observed-success", "run", null, null,
+            "intent recorded", "claimed", "observed", "no candidate recorded", provider, product)
+        {
+            ExposureStop = new("Held release", "The candidate still needs to be recorded.") { Recovery = recovery },
+        };
+        page.Selected = selected;
+        IEstateApi api = DispatchProxy.Create<IEstateApi, RecoveryApi>();
+        var transport = (RecoveryApi)api;
+        transport.Response = new(selected.Identity, "observed-success", "Reconciled.", true);
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        Assert.False(page.CanReconcileRelease);
+        await page.ReconcileReleaseAsync(api, actor, token);
+        Assert.Empty(transport.Requests);
+
+        page.CanDispatchHere = true;
+        Assert.True(page.CanReconcileRelease);
+        await page.ReconcileReleaseAsync(api, actor, token);
+
+        ReleaseObserveRequest observed = Assert.Single(transport.Requests);
+        Assert.True(observed.Reconcile);
+        Assert.Equal((actor, product, provider, repository, version), (observed.By, observed.Product, observed.Provider, observed.Repository, observed.Version));
+        Assert.False(observed.PreviewRecovery);
+        Assert.Null(observed.Cancel);
+        Assert.Null(observed.Resume);
+        Assert.Equal("signed candidate", observed.Signing);
+        Assert.Equal("linux-x64", Assert.Single(observed.Qualified!));
+        Assert.Equal("Fixture platform limit", Assert.Single(observed.Limitations!));
+        Assert.Equal("Reconciled.", page.Status);
+    }
+
+    [Fact]
     public async Task APreviewForAnotherStopDoesNotRevealItsRendering()
     {
         var page = new ReleaseWorkspace([], []);
@@ -214,7 +263,6 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
             return Task.FromResult(Response);
         }
     }
-}
 
     private sealed class ReleaseNavigationConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
     {
@@ -249,3 +297,4 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
             }
         }
     }
+}

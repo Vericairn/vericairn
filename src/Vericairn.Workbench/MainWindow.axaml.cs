@@ -889,6 +889,9 @@ public partial class MainWindow : Window
     private async void OnResumeRelease(object? sender, RoutedEventArgs e) =>
         await shell.ResumeReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
 
+    private async void OnReconcileRelease(object? sender, RoutedEventArgs e) =>
+        await shell.ReconcileReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
     private void OnAcceptCandidate(object? sender, RoutedEventArgs e)
     {
         if (DocumentOf<ReleaseWorkspace>(sender) is ReleaseWorkspace workspace)

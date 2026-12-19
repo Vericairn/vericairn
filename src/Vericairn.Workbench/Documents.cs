@@ -1074,6 +1074,7 @@ public sealed partial class ReleaseWorkspace : Document
             Raise(nameof(CanPreviewRecovery));
             Raise(nameof(NeedsRecoveryHandoff));
             Raise(nameof(CanResumeRelease));
+            Raise(nameof(CanReconcileRelease));
         }
     }
 
