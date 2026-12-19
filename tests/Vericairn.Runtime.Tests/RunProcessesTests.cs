@@ -71,7 +71,7 @@ public sealed class RunProcessesTests
     {
         string stat = $"42 ({name}) {status} {BeforeLinuxStart} 9876543210 23 24\n";
 
-        Assert.Equal((9876543210L, exited), RunProcesses.ParseLinuxStat(stat));
+        Assert.Equal(new LinuxProcessStat(9876543210L, exited), RunProcesses.ParseLinuxStat(stat));
     }
 
     [Theory]
@@ -90,7 +90,7 @@ public sealed class RunProcessesTests
         string scratch = Directory.CreateTempSubdirectory("vericairn-process-stat-").FullName;
         try
         {
-            Assert.Equal(((long?)null, true), RunProcesses.ReadLinuxStat(Path.Combine(scratch, "stat")));
+            Assert.Equal(new LinuxProcessStat(null, true), RunProcesses.ReadLinuxStat(Path.Combine(scratch, "stat")));
         }
         finally
         {

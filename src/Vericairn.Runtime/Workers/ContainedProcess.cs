@@ -22,6 +22,7 @@ internal sealed class ContainedProcess
 
     internal Func<int[], (int Count, int Error)>? ProcessInventory { get; set; }
     internal Func<IEnumerable<string>>? ProcfsDirectories { get; set; }
+    internal Func<int, int>? LinuxNamedDescriptorOpen { get; set; }
     internal Func<int, int, int>? UnixSignal { get; set; }
     internal Func<uint>? WindowsJobInventory { get; set; }
     private bool exited;
@@ -257,7 +258,8 @@ internal sealed class ContainedProcess
                     members.Add(member);
                     // The owned root's wait already proves exit. Other leader states need whole-process evidence.
                     if (!(member == Id && exited)
-                        && (fields[0] is not ("Z" or "X" or "x") || !LinuxProcessDescriptor.HasExited(member)))
+                        && (fields[0] is not ("Z" or "X" or "x") || !LinuxProcessDescriptor.HasExited(member, LinuxNamedDescriptorOpen,
+                            procfsGroupExited: RunProcesses.ParseLinuxStat(stat) is { WholeGroupExited: true })))
                     {
                         return false;
                     }

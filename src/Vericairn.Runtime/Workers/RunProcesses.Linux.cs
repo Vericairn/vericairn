@@ -7,8 +7,9 @@ using Vericairn.Runtime.Events;
 namespace Vericairn.Runtime.Workers;
 
 internal readonly record struct LinuxProcessView(string? PidNamespace, long? BootOffsetNanoseconds);
+internal readonly record struct LinuxProcessStat(long? StartTicks, bool Exited, bool WholeGroupExited = false);
 internal readonly record struct LinuxProcessReading(Guid? BootId, LinuxProcessView View,
-    (long? StartTicks, bool Exited)? Stat, bool MissingConfirmed = false,
+    LinuxProcessStat? Stat, bool MissingConfirmed = false,
     ulong? PidInode = null, bool ExitConfirmed = false);
 
 internal static partial class RunProcesses
@@ -32,13 +33,13 @@ internal static partial class RunProcesses
         }
     }
 
-    internal static long? CapturedLinuxStart((long? StartTicks, bool Exited)? stat) => stat?.StartTicks;
+    internal static long? CapturedLinuxStart(LinuxProcessStat? stat) => stat?.StartTicks;
 
-    private static (long? StartTicks, bool Exited)? ReadStat(int pid) =>
+    private static LinuxProcessStat? ReadStat(int pid) =>
         ReadLinuxStat(FormattableString.Invariant($"/proc/{pid}/stat"));
 
     internal static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode,
-        Func<int, (long? StartTicks, bool Exited)?>? readStat = null)
+        Func<int, LinuxProcessStat?>? readStat = null)
     {
         LinuxProcessView view = ReadLinuxView();
         if (!ComparablePidView(state.LinuxView, view)) return new(ProcessJudgment.Unresolved);
@@ -47,7 +48,8 @@ internal static partial class RunProcesses
             inode.HasValue ? LinuxProcessDescriptor.ReadInode : null);
         bool absent = stat is { StartTicks: null, Exited: true } && ContainedProcess.UnixProcessGone(pid);
         // Field 3 describes the leader. A process descriptor confirms exit only after all threads end.
-        bool exitConfirmed = stat is { StartTicks: not null, Exited: true } && LinuxProcessDescriptor.HasExited(pid);
+        bool exitConfirmed = stat is { StartTicks: not null, Exited: true } leader
+            && LinuxProcessDescriptor.HasExited(pid, procfsGroupExited: leader.WholeGroupExited);
         if (stat?.StartTicks is null && !absent && inode is > 0)
         {
             // With no usable stat, only a ready descriptor bearing the retained identity can prove exit.
@@ -63,7 +65,7 @@ internal static partial class RunProcesses
     }
 
     internal static (long? StartTicks, ulong? PidInode) CaptureOwnedLinuxStart(int pid,
-        Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?> readInode)
+        Func<int, LinuxProcessStat?> readStat, Func<int, ulong?> readInode)
     {
         // The launch owner pins the child's PID until reaping. Either reading can supply
         // independent evidence when the other is unavailable.
@@ -73,11 +75,11 @@ internal static partial class RunProcesses
         return (start, inode);
     }
 
-    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid) =>
+    private static (LinuxProcessStat? Stat, ulong? PidInode) ReadLinuxProcess(int pid) =>
         ReadLinuxProcess(pid, ReadStat, LinuxProcessDescriptor.ReadInode);
 
-    internal static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid,
-        Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?>? readInode)
+    internal static (LinuxProcessStat? Stat, ulong? PidInode) ReadLinuxProcess(int pid,
+        Func<int, LinuxProcessStat?> readStat, Func<int, ulong?>? readInode)
     {
         ulong? before = readInode?.Invoke(pid);
         var stat = readStat(pid);
@@ -109,18 +111,16 @@ internal static partial class RunProcesses
         ProcessJudgment exit = stat.Exited && actual.ExitConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
         // Field 22 comparisons require a shared time view. A UTC-only snapshot has no historical
         // realtime offset to verify a projection, and equal kernel ticks alone cannot prove identity.
-        if (haveBootIds && ticks is long recorded && view?.BootOffsetNanoseconds is long time
-            && time == actual.View.BootOffsetNanoseconds)
+        bool differentTicks = haveBootIds && ticks.HasValue && view?.BootOffsetNanoseconds is long time
+            && time == actual.View.BootOffsetNanoseconds && start != ticks;
+        if (comparableInodes)
         {
-            if (comparableInodes)
-            {
-                if (start != recorded) return new(ProcessJudgment.Unresolved);
-                return new(stat.Exited ? exit : ProcessJudgment.Alive);
-            }
-
-            // A conflicting boot ID alone cannot override a present process with the same tick.
-            if (start != recorded) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
+            if (differentTicks) return new(ProcessJudgment.Unresolved);
+            return new(stat.Exited ? exit : ProcessJudgment.Alive);
         }
+
+        // A conflicting boot ID alone cannot override a present process with the same tick.
+        if (differentTicks) return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
 
         return new(exit);
     }
@@ -184,15 +184,15 @@ internal static partial class RunProcesses
         return offset >= long.MinValue && offset <= long.MaxValue ? (long)offset : null;
     }
 
-    internal static (long? StartTicks, bool Exited)? ReadLinuxStat(string path)
+    internal static LinuxProcessStat? ReadLinuxStat(string path)
     {
         try
         {
-            return ParseLinuxStat(File.ReadAllText(path)) is { } stat ? (stat.StartTicks, stat.Exited) : null;
+            return ParseLinuxStat(File.ReadAllText(path));
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return (null, true);
+            return new(null, true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -200,7 +200,7 @@ internal static partial class RunProcesses
         }
     }
 
-    internal static (long StartTicks, bool Exited)? ParseLinuxStat(ReadOnlySpan<char> stat)
+    internal static LinuxProcessStat? ParseLinuxStat(ReadOnlySpan<char> stat)
     {
         int open = stat.IndexOf('(');
         int close = stat.LastIndexOf(')');
@@ -217,6 +217,11 @@ internal static partial class RunProcesses
             || !long.TryParse(tail[fields[start]], NumberStyles.None, CultureInfo.InvariantCulture, out long ticks))
             return null;
 
-        return (ticks, tail[fields[0]][0] is 'Z' or 'X' or 'x');
+        bool exited = tail[fields[0]][0] is 'Z' or 'X' or 'x';
+        // The kernel samples field 3 before reading field 20 under the same task's signal-handler lock.
+        // A sibling taking over as leader still counts alongside the old task until that lock protects
+        // the old task's removal. Its stale stat then has no count, rather than a count of one.
+        const int threadCount = 20 - 3;
+        return new(ticks, exited, exited && tail[fields[threadCount]].SequenceEqual("1"));
     }
 }

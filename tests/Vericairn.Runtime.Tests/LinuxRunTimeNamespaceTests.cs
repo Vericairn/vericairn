@@ -66,7 +66,14 @@ public sealed class LinuxRunTimeNamespaceTests
             if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true") Assert.NotNull(original.ProcessLinuxPidInode);
             Assert.Equal(original.ProcessLinuxPidInode.HasValue ? ProcessJudgment.Alive : ProcessJudgment.Unresolved,
                 RunProcesses.Harness(original, launched).Judgment);
+            Assert.Equal(original.ProcessLinuxPidInode, sample.State.ProcessLinuxPidInode);
+            ProcessJudgment expected = sample.State.ProcessLinuxPidInode.HasValue
+                ? ProcessJudgment.Alive : ProcessJudgment.Unresolved;
+            Assert.Equal(new ProcessObservation(expected), RunProcesses.Harness(sample.State, launched));
+            ulong? observedInode = sample.State.ProcessLinuxPidInode;
+            sample.State.ProcessLinuxPidInode = null;
             Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved), RunProcesses.Harness(sample.State, launched));
+            sample.State.ProcessLinuxPidInode = observedInode;
             Assert.Equal(ProcessJudgment.Gone, RunProcesses.Supervisor(sample.State, launched).Judgment);
 
             string home = Directory.CreateTempSubdirectory("vericairn-offset-run-").FullName;

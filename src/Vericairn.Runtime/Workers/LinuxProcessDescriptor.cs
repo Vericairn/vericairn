@@ -19,30 +19,37 @@ internal static class LinuxProcessDescriptor
         return Environment.Is64BitProcess ? ReadEvidence(pid, readInode: true, checkExit: false).Inode : null;
     }
 
-    internal static bool HasExited(int pid, Func<int, int>? namedOpen = null) =>
-        ReadEvidence(pid, readInode: false, checkExit: true, namedOpen).Exited;
+    internal static bool HasExited(int pid, Func<int, int>? namedOpen = null, bool procfsGroupExited = false) =>
+        ReadEvidence(pid, readInode: false, checkExit: true, namedOpen, procfsGroupExited).Exited;
 
     internal static (ulong? Inode, bool Exited) ReadEvidence(int pid, bool readInode, bool checkExit,
-        Func<int, int>? namedOpen = null)
+        Func<int, int>? namedOpen = null, bool procfsGroupExited = false)
     {
+        int fd;
         try
         {
             // Flags zero open a thread-group pidfd, including on kernels without pidfs.
-            int fd = OpenProcessDescriptor(pid, namedOpen);
-            if (fd < 0) return default;
-            try
-            {
-                ulong? inode = readInode && Environment.Is64BitProcess ? ReadDescriptorInode(fd) : null;
-                return (inode, checkExit && DescriptorHasExited(fd));
-            }
-            finally
-            {
-                _ = close(fd);
-            }
+            fd = OpenProcessDescriptor(pid, namedOpen);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            fd = -1;
+        }
+
+        // Only an unavailable open can use the procfs proof. An open descriptor owns the readiness decision.
+        if (fd < 0) return (null, checkExit && procfsGroupExited);
+        try
+        {
+            ulong? inode = readInode && Environment.Is64BitProcess ? ReadDescriptorInode(fd) : null;
+            return (inode, checkExit && DescriptorHasExited(fd));
         }
         catch (EntryPointNotFoundException)
         {
             return default;
+        }
+        finally
+        {
+            _ = close(fd);
         }
     }
 

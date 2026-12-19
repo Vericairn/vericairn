@@ -21,7 +21,7 @@ public sealed class LinuxRunProcessesTests
     {
         // A forward realtime step while the original is live and a backward step after reuse
         // both leave valid boot-relative starts. The legacy supervisor retained neither.
-        var actual = new LinuxProcessReading(Boot, View, (startTick, false));
+        var actual = new LinuxProcessReading(Boot, View, new(startTick, false));
 
         ProcessObservation supervisor = RunProcesses.JudgeLinux(null, Boot, View, actual);
 
@@ -33,7 +33,7 @@ public sealed class LinuxRunProcessesTests
     [InlineData(false)]
     public void LegacyPidNumbersCannotProveExitOrAbsenceInTheReadersView(bool missing)
     {
-        var actual = new LinuxProcessReading(Boot, View, (missing ? null : 100, true), MissingConfirmed: missing);
+        var actual = new LinuxProcessReading(Boot, View, new(missing ? null : 100, true), MissingConfirmed: missing);
 
         ProcessObservation original = RunProcesses.JudgeLinux(null, null, null, actual);
 
@@ -55,7 +55,7 @@ public sealed class LinuxRunProcessesTests
     [Fact]
     public void EqualKernelTicksWithoutADiscriminatorCannotProveLiveIdentity()
     {
-        var actual = new LinuxProcessReading(Boot, View, (100, false));
+        var actual = new LinuxProcessReading(Boot, View, new(100, false));
 
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual).Judgment);
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, OtherBoot, View, actual).Judgment);
@@ -64,7 +64,7 @@ public sealed class LinuxRunProcessesTests
     [Fact]
     public void PidInodesResolveASameTickCollisionInTheSameBootAndPidView()
     {
-        var actual = new LinuxProcessReading(Boot, View, (100, false), PidInode: 81);
+        var actual = new LinuxProcessReading(Boot, View, new(100, false), PidInode: 81);
         Assert.Equal(new ProcessObservation(ProcessJudgment.Alive),
             RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81));
         Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
@@ -82,14 +82,14 @@ public sealed class LinuxRunProcessesTests
     [InlineData(null)]
     public void VerifiedInodeReuseProvesTheOriginalGroupGoneAcrossTimeViews(long? readerOffset)
     {
-        var actual = new LinuxProcessReading(Boot, new(View.PidNamespace, readerOffset), (100, false), PidInode: 81);
+        var actual = new LinuxProcessReading(Boot, new(View.PidNamespace, readerOffset), new(100, false), PidInode: 81);
 
         ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 80);
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true), replacement);
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false, boundaryExited: true));
-        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81).Judgment);
+        Assert.Equal(ProcessJudgment.Alive, RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 81).Judgment);
     }
 
     [Fact]
@@ -115,9 +115,9 @@ public sealed class LinuxRunProcessesTests
         ulong? ReadInode(int _) => inodes.Dequeue();
 
         Assert.Equal((null, 81UL), RunProcesses.ReadLinuxProcess(pid, _ => null, ReadInode));
-        Assert.Equal((null, 82UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
-        Assert.Equal((null, 83UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
-        Assert.Equal(((100L, false), 84UL), RunProcesses.ReadLinuxProcess(pid, _ => (100, false), ReadInode));
+        Assert.Equal((null, 82UL), RunProcesses.ReadLinuxProcess(pid, _ => new(100, false), ReadInode));
+        Assert.Equal((null, 83UL), RunProcesses.ReadLinuxProcess(pid, _ => new(100, false), ReadInode));
+        Assert.Equal((new LinuxProcessStat(100, false), 84UL), RunProcesses.ReadLinuxProcess(pid, _ => new(100, false), ReadInode));
         Assert.Empty(inodes);
     }
 
@@ -126,7 +126,7 @@ public sealed class LinuxRunProcessesTests
     [InlineData(81UL)]
     public void AnExitedLeaderWithoutWholeProcessEvidenceIsUnresolved(ulong? retainedInode)
     {
-        var actual = new LinuxProcessReading(Boot, View, (100, true), PidInode: 81);
+        var actual = new LinuxProcessReading(Boot, View, new(100, true), PidInode: 81);
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
             RunProcesses.JudgeLinux(100, Boot, View, actual, retainedInode));
@@ -145,7 +145,7 @@ public sealed class LinuxRunProcessesTests
             {
                 Assert.Equal(childPid, pid);
                 Assert.Single(inodes);
-                return (100, true);
+                return new(100, true);
             },
             pid =>
             {
@@ -161,12 +161,41 @@ public sealed class LinuxRunProcessesTests
     public void StatlessOwnedChildCaptureStillProvesLaterReplacement()
     {
         var (start, inode) = RunProcesses.CaptureOwnedLinuxStart(42, _ => null, _ => 80);
-        var replacement = new LinuxProcessReading(Boot, View, (101, false), PidInode: 81);
+        var replacement = new LinuxProcessReading(Boot, View, new(101, false), PidInode: 81);
 
         Assert.Null(start);
         Assert.Equal(80UL, inode);
         Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
             RunProcesses.JudgeLinux(start, Boot, View, replacement, inode));
+    }
+
+    [Theory]
+    [InlineData(null, 0L, true)]
+    [InlineData(99L, 1L, true)]
+    [InlineData(99L, null, true)]
+    [InlineData(99L, 0L, false)]
+    public void RestoredLiveStatWithMatchingInodeUsesOnlyComparableTicks(long? retainedTick,
+        long? readerOffset, bool alive)
+    {
+        const int pid = 42;
+        var (start, inode) = RunProcesses.CaptureOwnedLinuxStart(pid,
+            _ => retainedTick.HasValue ? new(retainedTick, false) : null, _ => 80);
+        Assert.Equal(retainedTick, start);
+        Assert.Equal(80UL, inode);
+
+        var (stat, currentInode) = RunProcesses.ReadLinuxProcess(pid, _ => new(100, false), _ => 80);
+        var actual = new LinuxProcessReading(Boot, new(View.PidNamespace, readerOffset), stat, PidInode: currentInode);
+        ProcessJudgment expected = alive ? ProcessJudgment.Alive : ProcessJudgment.Unresolved;
+        Assert.Equal(new ProcessObservation(expected), RunProcesses.JudgeLinux(start, Boot, View, actual, inode));
+
+        var reads = new Queue<ulong?>([80, null]);
+        var (unpairedStat, unpairedInode) = RunProcesses.ReadLinuxProcess(pid, _ => new(100, false), _ => reads.Dequeue());
+        var unpaired = actual with { Stat = unpairedStat, PidInode = unpairedInode };
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(start, Boot, View, unpaired, inode).Judgment);
+        var sameTick = actual with { Stat = new(retainedTick ?? 100, false) };
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(start, OtherBoot, View, sameTick, inode).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(start, Boot,
+            new("pid:[101]", 0), actual, inode).Judgment);
     }
 
     [Fact]
@@ -193,8 +222,8 @@ public sealed class LinuxRunProcessesTests
     [Fact]
     public void AComparableReplacementProvesTheOriginalGroupIsGoneWithoutAnExit()
     {
-        ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (200, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (100, true), ExitConfirmed: true));
+        ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, new(200, false)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, new(100, true), ExitConfirmed: true));
 
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(replacement, groupGone: false));
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(exited, groupGone: false));
@@ -207,7 +236,7 @@ public sealed class LinuxRunProcessesTests
     [InlineData(null, 0L)]
     public void AStartFromAnotherViewDoesNotProveReuse(string? pidNamespace, long offset)
     {
-        var actual = new LinuxProcessReading(Boot, new(pidNamespace, offset), (200, false));
+        var actual = new LinuxProcessReading(Boot, new(pidNamespace, offset), new(200, false));
 
         Assert.Equal(new ProcessObservation(ProcessJudgment.Unresolved),
             RunProcesses.JudgeLinux(100, Boot, View, actual));
@@ -216,8 +245,8 @@ public sealed class LinuxRunProcessesTests
     [Fact]
     public void AConflictingBootIdCannotOverrideTheLiveProcessOrGroup()
     {
-        ProcessObservation live = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, false)));
-        ProcessObservation exited = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, (100, true), ExitConfirmed: true));
+        ProcessObservation live = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, new(100, false)));
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, OtherBoot, View, new(Boot, View, new(100, true), ExitConfirmed: true));
 
         Assert.Equal(ProcessJudgment.Unresolved, live.Judgment);
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(live, groupGone: false));
@@ -232,8 +261,8 @@ public sealed class LinuxRunProcessesTests
     {
         string stat = $"42 (run harness) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {ticks} 23";
         var parsed = RunProcesses.ParseLinuxStat(stat)!.Value;
-        Assert.Equal(ticks, RunProcesses.CapturedLinuxStart((parsed.StartTicks, parsed.Exited)));
-        Assert.Null(RunProcesses.CapturedLinuxStart((null, true)));
+        Assert.Equal(ticks, RunProcesses.CapturedLinuxStart(parsed));
+        Assert.Null(RunProcesses.CapturedLinuxStart(new(null, true)));
     }
 
     [Fact]
@@ -498,6 +527,35 @@ public sealed class LinuxRunProcessesTests
         {
             replacement.Signal(force: true);
             replacement.Close();
+        }
+    }
+
+    [Fact]
+    public void LinuxRestoredStatRecognizesAnOwnedLiveHarness()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux procfs and verified pidfs identities.");
+        ContainedProcess child = ContainedProcess.Start(Child("/usr/bin/sleep", "30"));
+        try
+        {
+            var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = child.Id };
+            RunProcesses.ReadStarts(state, child);
+            ulong? inode = state.ProcessLinuxPidInode;
+            Assert.SkipUnless(inode.HasValue || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true",
+                "The kernel does not provide verified pidfs identity.");
+            Assert.NotNull(inode);
+            Assert.NotNull(state.ProcessStartedBootTicks);
+            (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) =
+                RunProcesses.CaptureOwnedLinuxStart(child.Id, _ => null, LinuxProcessDescriptor.ReadInode);
+            Assert.Null(state.ProcessStartedBootTicks);
+            Assert.Equal(inode, state.ProcessLinuxPidInode);
+
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Alive), RunProcesses.Harness(state, Launched));
+            Assert.Equal(ProcessJudgment.Alive, RunProcesses.Boundary(state, Launched));
+        }
+        finally
+        {
+            child.Signal(force: true);
+            child.Close();
         }
     }
 

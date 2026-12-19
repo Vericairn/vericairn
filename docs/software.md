@@ -1450,23 +1450,27 @@ the reader's boot-time offset. While it owns the unreaped harness child, it keep
 inode even without a readable stat. It keeps a valid tick if a repeat process descriptor lookup fails
 and leaves the inode unset in that case. On 64-bit Linux it retains a stable pidfs inode when it can
 verify one.
-A matching live tick and inode on the same boot in compatible views establish that the recorded
-process is alive. Different verified inodes on the same boot in a verified common PID view prove
-reuse even without readable `/proc/<pid>/stat`, at equal ticks, or when the boot-time offsets differ or
-are unavailable. A repeat descriptor lookup confirms the identity before the reader associates a
-readable stat with its inode. Different ticks can establish reuse when both boot IDs are known and
-the boot-time offsets match. An unavailable discriminator or a conflicting boot ID leaves an equal
-tick unresolved. A conflicting tick for the same verified inode also leaves identity unresolved.
+A verified inode that matches the retained inode on the same boot in a verified common PID view
+establishes that the original process is alive when paired with a valid live `/proc/<pid>/stat`
+reading. Inode lookups before and after the stat must agree. Comparable start ticks must match.
+The paired inode and live stat suffice if the retained tick is missing or the boot-time offsets
+differ or are unavailable. Different verified inodes in that boot and PID view prove reuse even
+without readable stat, at equal ticks, or with incomparable offsets. Different ticks can establish
+reuse when both boot IDs are known and the boot-time offsets match. An equal tick with an
+unavailable discriminator or a conflicting boot ID leaves identity unresolved, as do conflicting
+comparable ticks for the same verified inode.
 macOS and Windows reconciliation still uses the exact retained UTC start when recorded, the
 launch-time check when unrecorded, and the native group or job rules.
 
 On Linux, proven PID reuse in the same PID view establishes that the old group is gone even if a
 replacement leads a new group with the same number. Reconciliation also accepts independently
-established reuse with a valid retained boundary exit. A present leader marked exited requires
-process descriptor readiness to prove that all its threads have exited. With no readable stat,
-the ready descriptor itself must carry the retained verified pidfs inode on the same boot and
-in the verified PID view. A whole-process exit or absence alone still requires a group check for
-the harness boundary.
+established reuse with a valid retained boundary exit. For a present leader marked exited, the
+runtime uses the whole-thread-group exit check shared with ordinary supervision. If the process
+descriptor opens, it must be ready to confirm exit. If the open fails, a readable stat for that
+process must show a terminal leader state and exactly one thread in field 20 in the same reading.
+With no usable stat, the ready descriptor itself must carry the retained verified pidfs inode on
+the same boot and in the verified PID view. A whole-process exit or absence alone still requires
+a group check for the harness boundary.
 A legacy Linux snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time
 therefore cannot establish reuse. Process or group absence or exit requires proof that the retained PID
 numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved.
@@ -1779,12 +1783,14 @@ first settlement's usage, so a revision cannot return spent allowance to the goa
 Harnesses enter a containment boundary before executing: a Windows Job Object with no breakaway, or a new POSIX process
 group on Linux and macOS. Escalation terminates that boundary. After the root exits, a successful
 inventory must show every remaining member exited. On Linux a zombie leader can still have live
-threads. The worker can confirm its owned root's exit through the child wait. Other present group
-members whose leaders show exit require process descriptor readiness to establish whole-process
-exit, just as in lost-supervisor observation. On Linux x64 and arm64 the shared check can call the
-kernel through libc's generic system call entry point when the named `pidfd_open` wrapper is
-unavailable. Failed job or process queries, unavailable or filtered
-Linux procfs, and macOS inventory errors leave the run uncontained and reserved, and are retried.
+threads. The worker can confirm its owned root's exit through the child wait. For other present
+group members whose leaders show exit, the worker uses the whole-thread-group exit check shared
+with lost-supervisor observation. On Linux x64 and arm64 the check can call the kernel through
+libc's generic system call entry point when the named `pidfd_open` wrapper is unavailable. If the
+descriptor open fails, a readable member stat must show a terminal leader state and exactly one
+thread in field 20 in the same reading. An open descriptor must be ready to confirm exit. Failed
+job or process queries without exit proof, unavailable or filtered Linux procfs, and macOS inventory
+errors leave the run uncontained and reserved, and are retried.
 A failed escalation is retained as evidence and retried without claiming a kill.
 
 After root exit, the worker allows one shutdown grace for the boundary to empty naturally, keeping its reservation and

@@ -23,6 +23,31 @@ public sealed class LinuxProcessDescriptorTests
             _ => throw new InvalidOperationException("The named operation already returned a result.")));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FailedDescriptorOpenUsesConclusiveProcfsExitOnly(bool procfsGroupExited)
+    {
+        Assert.Equal(procfsGroupExited, LinuxProcessDescriptor.HasExited(42, _ => -1, procfsGroupExited));
+    }
+
+    [Theory]
+    [InlineData("Z", "1", true)]
+    [InlineData("X", "1", true)]
+    [InlineData("x", "1", true)]
+    [InlineData("Z", "2", false)]
+    [InlineData("Z", "0", false)]
+    [InlineData("Z", "?", false)]
+    [InlineData("S", "1", false)]
+    public void ProcfsExitNeedsAnExitedLeaderAndExactlyOneThread(string state, string threads, bool exited)
+    {
+        // The count in field 20 lies between nice (19) and itrealvalue (21), before starttime (22).
+        string stat = $"42 (run (harness)) {state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 {threads} 0 100 23";
+        bool procfsGroupExited = RunProcesses.ParseLinuxStat(stat) is { WholeGroupExited: true };
+
+        Assert.Equal(exited, LinuxProcessDescriptor.HasExited(42, _ => -1, procfsGroupExited));
+    }
+
     [Fact]
     public void LinuxConfirmsWholeProcessExitWithoutTheNamedOpen()
     {
@@ -39,7 +64,7 @@ public sealed class LinuxProcessDescriptorTests
                 Assert.True(child.WaitForExit(TestTiming.HangTimeout));
                 Assert.True(RunProcesses.ReadLinuxStat(FormattableString.Invariant($"/proc/{child.Id}/stat")) is { Exited: true });
                 Assert.True(LinuxProcessDescriptor.HasExited(child.Id, AbsentNamedOpen));
-                Assert.False(LinuxProcessDescriptor.HasExited(Environment.ProcessId, AbsentNamedOpen));
+                Assert.False(LinuxProcessDescriptor.HasExited(Environment.ProcessId, AbsentNamedOpen, procfsGroupExited: true));
             }
             finally
             {
