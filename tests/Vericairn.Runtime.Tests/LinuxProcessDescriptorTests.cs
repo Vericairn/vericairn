@@ -27,20 +27,28 @@ public sealed class LinuxProcessDescriptorTests
     public void LinuxConfirmsWholeProcessExitWithoutTheNamedOpen()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux thread-group descriptors and process exit readiness.");
-        var start = new ProcessStartInfo("/usr/bin/true");
-        start.Environment.Clear();
-        start.Environment["VERICAIRN_PROCESS_TEST_CHILD"] = "1";
-        ContainedProcess child = ContainedProcess.Start(start);
+        DirectoryInfo workspace = Directory.CreateTempSubdirectory("vc-process-descriptor-");
         try
         {
-            Assert.True(child.WaitForExit(TestTiming.HangTimeout));
-            Assert.True(RunProcesses.ReadLinuxStat(FormattableString.Invariant($"/proc/{child.Id}/stat")) is { Exited: true });
-            Assert.True(LinuxProcessDescriptor.HasExited(child.Id, AbsentNamedOpen));
-            Assert.False(LinuxProcessDescriptor.HasExited(Environment.ProcessId, AbsentNamedOpen));
+            var start = new ProcessStartInfo("/usr/bin/true") { WorkingDirectory = workspace.FullName };
+            start.Environment.Clear();
+            start.Environment["VERICAIRN_PROCESS_TEST_CHILD"] = "1";
+            ContainedProcess child = ContainedProcess.Start(start);
+            try
+            {
+                Assert.True(child.WaitForExit(TestTiming.HangTimeout));
+                Assert.True(RunProcesses.ReadLinuxStat(FormattableString.Invariant($"/proc/{child.Id}/stat")) is { Exited: true });
+                Assert.True(LinuxProcessDescriptor.HasExited(child.Id, AbsentNamedOpen));
+                Assert.False(LinuxProcessDescriptor.HasExited(Environment.ProcessId, AbsentNamedOpen));
+            }
+            finally
+            {
+                child.Close();
+            }
         }
         finally
         {
-            child.Close();
+            workspace.Delete();
         }
     }
 
