@@ -27,8 +27,8 @@ public sealed class GitHubVerificationCheckoutTests
     public static class ObservedCheckout
     {
         public static (GitHubReleaseProvider Provider, string WorkflowHash) Create(bool dispatch, bool available = true,
-            Action<JsonObject>? configureLiveRun = null) =>
-            (Provider(dispatch ? "workflow_dispatch" : "pull_request", [], available: available, configureLiveRun: configureLiveRun), ContractHash);
+            Action<JsonObject>? configureLiveRun = null, bool silent = false) =>
+            (Provider(dispatch ? "workflow_dispatch" : "pull_request", [], available: available, configureLiveRun: configureLiveRun, silent: silent), ContractHash);
     }
 
     private static string RunHead => ReleaseCommitVerificationFixture.Commit;
@@ -242,10 +242,10 @@ public sealed class GitHubVerificationCheckoutTests
 
     private static GitHubReleaseProvider Provider(string eventName, List<string> requests, Action<JsonObject>? configure = null,
         string liveTree = CheckoutTree, bool available = true, Action<JsonObject>? configureLiveRun = null,
-        Action<JsonObject>? configureJob = null, string? workflow = null, string? liveReusable = null)
+        Action<JsonObject>? configureJob = null, string? workflow = null, string? liveReusable = null, bool silent = false)
     {
         var client = new HttpClient(new VerificationHandler(endpoint => available
-            ? Reply(endpoint, live: true) : new ProcessResult(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404")));
+            ? Reply(endpoint, live: true) : new ProcessResult(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404"), silent));
         return new(info =>
         {
             if (info.ArgumentList[0] == "run")
@@ -308,18 +308,19 @@ public sealed class GitHubVerificationCheckoutTests
         }
     }
 
-    private sealed class VerificationHandler(Func<string, ProcessResult> reply) : HttpMessageHandler
+    private sealed class VerificationHandler(Func<string, ProcessResult> reply, bool silent) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal("https", request.RequestUri!.Scheme);
             Assert.Equal("api.github.com", request.RequestUri.Host);
             Assert.Null(request.Headers.Authorization);
+            if (silent) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             ProcessResult result = reply(request.RequestUri.PathAndQuery[1..]);
-            return Task.FromResult(result.ExitCode == 0
+            return result.ExitCode == 0
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result.StandardOutput) }
-                : new HttpResponseMessage(HttpStatusCode.NotFound));
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
         }
     }
 

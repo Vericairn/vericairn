@@ -402,6 +402,13 @@ public static partial class FlowPosition
     /// </summary>
     internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver, bool includeTransitionInputs = false)
     {
+        using var confirmation = new EvidenceConfirmation();
+        return Derive(model, goal, at, deliver, confirmation, includeTransitionInputs);
+    }
+
+    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver,
+        EvidenceConfirmation confirmation, bool includeTransitionInputs = false)
+    {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
         RecordEnvelope current = model.Latest(goal);
@@ -414,7 +421,7 @@ public static partial class FlowPosition
 
         FlowRuns.Configuration configuration = FlowRuns.Configure(model, current, flow);
         var evidence = new Dictionary<(string Binding, string? Result, string Record), EvidenceMatch>();
-        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null, evidence);
+        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null, evidence, confirmation);
         deriving.All();
 
         // From 0.9.4 (PROC-19) a decision that took a path back returns the run to that step, but only one that counts in its round, which
@@ -424,7 +431,7 @@ public static partial class FlowPosition
         IReadOnlySet<string> discounted = deriving.Discounted;
         if (deriving.Returning)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted, evidence);
+            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted, evidence, confirmation);
             deriving.All();
         }
 
@@ -432,7 +439,7 @@ public static partial class FlowPosition
         // derivation can tell: the position is derived once more with those returns.
         if (deriving.BranchReturns() is { Count: > 0 } returns)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted, evidence);
+            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted, evidence, confirmation);
             deriving.All();
         }
 
@@ -450,7 +457,7 @@ public static partial class FlowPosition
             return position;
         }
 
-        (IReadOnlyList<FlowStops.RunStop> stops, IReadOnlyDictionary<string, int> reaching) = FlowStops.Deliver(model, position, at);
+        (IReadOnlyList<FlowStops.RunStop> stops, IReadOnlyDictionary<string, int> reaching) = FlowStops.Deliver(model, position, at, confirmation);
         return position with { Stops = stops, Reaching = reaching };
     }
 
@@ -627,9 +634,11 @@ public static partial class FlowPosition
         private readonly Dictionary<string, List<FlowDecisions.Recorded>> decisions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<(FlowDecisions.Recorded Decision, string Why)>> ignored = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence;
+        private readonly EvidenceConfirmation confirmationReads;
 
         public Deriving(EstateModel model, RecordEnvelope goal, FlowDefinition flow, FlowRuns.Configuration configuration, RecordEnvelope? work, DateTimeOffset at, IReadOnlyList<Return> branchReturns,
-            IReadOnlySet<string>? discounted, Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence)
+            IReadOnlySet<string>? discounted, Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence,
+            EvidenceConfirmation confirmationReads)
         {
             this.model = model;
             this.goal = goal;
@@ -637,6 +646,7 @@ public static partial class FlowPosition
             this.configuration = configuration;
             this.at = at;
             this.evidence = evidence;
+            this.confirmationReads = confirmationReads;
             judging = discounted is null;
             List<(FlowRuns.StepRef Ref, RecordEnvelope Assignment)> stepped = work is null ? []
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
@@ -2407,6 +2417,7 @@ public static partial class FlowPosition
                     && (values.Matches is null || values.Matches(record));
 
                 var unconfirmed = new List<(RecordEnvelope Record, string Reason)>();
+                var timedOut = new List<RecordEnvelope>();
                 bool Filter(RecordEnvelope record)
                 {
                     if (!CurrentMatch(record))
@@ -2423,7 +2434,7 @@ public static partial class FlowPosition
                     var key = (provider, result?.ComputedHash, record.ComputedHash);
                     if (!evidence.TryGetValue(key, out EvidenceMatch confirmation))
                     {
-                        confirmation = values.Confirm(record);
+                        confirmation = values.Confirm(record, confirmationReads);
                         evidence.Add(key, confirmation);
                     }
                     if (confirmation.ObservedAt is DateTimeOffset observedAt && observedAt <= at)
@@ -2431,7 +2442,11 @@ public static partial class FlowPosition
                         return true;
                     }
 
-                    if (confirmation.Reason is string detail)
+                    if (confirmation.BudgetExpired)
+                    {
+                        timedOut.Add(record);
+                    }
+                    else if (confirmation.Reason is string detail)
                     {
                         unconfirmed.Add((record, detail));
                     }
@@ -2447,6 +2462,14 @@ public static partial class FlowPosition
                         .OrderBy(entry => entry.Record.At, StringComparer.Ordinal).ThenBy(entry => entry.Record.Id, StringComparer.Ordinal)
                         .Select(entry => entry.Reason).LastOrDefault();
                     if (detail is not null) reason = detail;
+                }
+
+                if (verdict.Value != "met" && timedOut.Count != 0)
+                {
+                    string[] ids = timedOut.Where(record => admit is null || admit(record))
+                        .Select(record => record.Id).Order(StringComparer.Ordinal).ToArray();
+                    if (ids.Length != 0)
+                        reason += $" The provider did not answer in time to confirm verification records {string.Join(", ", ids)}. Check provider access and retry goal next.";
                 }
 
                 // The predicate and its output share one evidence judgment even if the source changes during this read.

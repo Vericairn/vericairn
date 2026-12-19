@@ -84,7 +84,7 @@ public sealed class ReleaseCommitVerificationExpiryTests
         RecordEnvelope verification = flow.VerifyCi();
         EstateModel model = flow.Run.Estate.Load();
         DateTimeOffset observedAt = verification.AtTime.AddTicks(1);
-        model.MatchExternalEvidence = (_, record, _) => record.Id == verification.Id ? new(observedAt) : default;
+        model.MatchExternalEvidence = (_, record, _, _) => record.Id == verification.Id ? new(observedAt) : default;
 
         Assert.NotEqual("done", Evaluate(verification.AtTime).State);
         Assert.Equal("done", Evaluate(observedAt).State);
@@ -124,7 +124,7 @@ public sealed class ReleaseCommitVerificationExpiryTests
     {
         EstateModel model = flow.Run.Estate.Load();
         // These record-layer tests exercise timing after an opaque evidence match. Runtime tests stand in the provider.
-        model.MatchExternalEvidence = (_, record, _) => new(record.AtTime);
+        model.MatchExternalEvidence = (_, record, _, _) => new(record.AtTime);
         FlowPosition.Position position = FlowPosition.Derive(model, flow.Run.Goal, flow.Run.Estate.Clock);
         return Assert.Single(position.Steps, step => step.Name == Step);
     }

@@ -16,6 +16,7 @@ internal static class SoftwareReleaseVerification
     internal const string BindingId = "vericairn.software/release-verification";
     internal const string CiEvidenceMatcher = "vericairn.software/release-ci";
     internal const string GitHubReleaseEvent = "workflow_dispatch";
+    internal const string GitHubRequiredJobProblem = "The reviewed GitHub Actions checkout contract requires ci-gate as the only declared required job. See docs/software.md#verifying-the-release-commit-in-101.";
     private const string LocalWait = "Release-commit waits for the enrolled observer (CODE-217, 0.9.8) or a declared CI.";
     private const string Field = "verification";
 
@@ -153,8 +154,15 @@ internal static class SoftwareReleaseVerification
                 return new(null, $"This runtime cannot confirm the declared CI ({method} workflow {workflow} in {origin}). Declare a GitHub Actions workflow to verify release commit {commit} in 0.9.7.");
             }
 
+            string[] jobs = TJson.Strings(ci, "requiredJobs").ToArray();
+            bool validJobs = ValidJobs(jobs);
+            if (validJobs && !SupportsGitHubRequiredJobs(jobs))
+            {
+                return new(null, $"Release commit {commit} awaits the declared CI ({method} workflow {workflow} in {origin}). {GitHubRequiredJobProblem}");
+            }
+
             if (TJson.Text(ci, "event") != GitHubReleaseEvent || TJson.Text(ci, "workflowHash") is not string workflowHash
-                || !ContentHash.IsValid(workflowHash) || !ValidJobs(TJson.Strings(ci, "requiredJobs").ToArray()))
+                || !ContentHash.IsValid(workflowHash) || !validJobs)
             {
                 return new(null, $"Waiting for a passing verification of release commit {commit} from the declared CI ({method} workflow {workflow} in {origin}). Set its reviewed {GitHubReleaseEvent} workflow hash and exact required job names.");
             }
@@ -162,10 +170,10 @@ internal static class SoftwareReleaseVerification
             string source = $"the declared CI ({method} workflow {workflow} on {GitHubReleaseEvent} in {origin})";
             return Bound(method, workflow, $"Waiting for a passing verification of release commit {commit} from {source}.",
                 record => MatchesCi(record, origin, commit, workflow) && MatchesGitHubCheckout(record, workflowHash),
-                record =>
+                (record, reads) =>
                 {
-                    EvidenceMatch match = model.MatchExternalEvidence?.Invoke(CiEvidenceMatcher, record, ci) ?? default;
-                    return match.ObservedAt is not null ? match : new(null,
+                    EvidenceMatch match = model.MatchExternalEvidence?.Invoke(CiEvidenceMatcher, record, ci, reads) ?? default;
+                    return match.ObservedAt is not null || match.BudgetExpired ? match : new(null,
                         $"Verification {record.Id} of release commit {commit} awaits confirmation from {source}. {match.Reason ?? "Open the goal through a runtime that can confirm GitHub Actions runs."}");
                 });
         }
@@ -179,13 +187,13 @@ internal static class SoftwareReleaseVerification
             return Bound("command", SoftwareVerificationSource.Command(command),
                 $"Release commit {commit} has {source}. {LocalWait}",
                 record => MatchesLocal(record, command, commandLine),
-                record => new(null, $"Verification {record.Id} of release commit {commit} matches {source}. {LocalWait}"));
+                (record, _) => new(null, $"Verification {record.Id} of release commit {commit} matches {source}. {LocalWait}"));
         }
 
         return new(null, $"Release commit {commit} needs a declared CI or local check. {LocalWait}");
 
         FlowDoneBindings.Values Bound(string method, string source, string reason, Func<RecordEnvelope, bool> matches,
-            Func<RecordEnvelope, EvidenceMatch> confirm) => new(
+            Func<RecordEnvelope, EvidenceConfirmation, EvidenceMatch> confirm) => new(
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["value.commit"] = commit,
@@ -197,6 +205,8 @@ internal static class SoftwareReleaseVerification
             },
             reason, matches, confirm);
     }
+
+    internal static bool SupportsGitHubRequiredJobs(IReadOnlyList<string> jobs) => jobs.Count == 1 && jobs[0] == "ci-gate";
 
     private static bool ValidJobs(IReadOnlyList<string> jobs) => jobs.Count is > 0 and <= 256
         && jobs.All(job => !string.IsNullOrWhiteSpace(job)) && jobs.Distinct(StringComparer.Ordinal).Count() == jobs.Count;

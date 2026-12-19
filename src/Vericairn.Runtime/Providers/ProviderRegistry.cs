@@ -28,18 +28,18 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
 
-    private readonly Dictionary<string, Func<RecordEnvelope, JsonElement, EvidenceMatch>> evidenceMatchers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>> evidenceMatchers = new(StringComparer.Ordinal);
 
-    internal void RegisterEvidenceMatcher(string name, Func<RecordEnvelope, JsonElement, EvidenceMatch> match)
+    internal void RegisterEvidenceMatcher(string name, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch> match)
     {
         lock (gate) evidenceMatchers.TryAdd(name, match);
     }
 
-    internal EvidenceMatch MatchExternalEvidence(string name, RecordEnvelope record, JsonElement criteria)
+    internal EvidenceMatch MatchExternalEvidence(string name, RecordEnvelope record, JsonElement criteria, EvidenceConfirmation reads)
     {
-        Func<RecordEnvelope, JsonElement, EvidenceMatch>? match;
+        Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? match;
         lock (gate) match = evidenceMatchers.GetValueOrDefault(name);
-        return match is null ? new(null, "This runtime has no implementation to confirm the declared source.") : match(record, criteria);
+        return match is null ? new(null, "This runtime has no implementation to confirm the declared source.") : match(record, criteria, reads);
     }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>

@@ -613,7 +613,9 @@ Set `ci.method` to `github-actions`, `ci.event` to `workflow_dispatch` and
 The runtime requires the exact reviewed bytes of `.github/workflows/ci.yml` and
 its same-commit reusable `.github/workflows/package.yml`. Jobs that check out
 repository files use the dispatch commit, and `ci-gate` requires the full checks
-and all shards in that commit's platform plan.
+and all shards in that commit's platform plan. Once the release result is recorded,
+both `goal next` and `goal next --json` flag an unsupported required-job list and
+point to this procedure, even before a verification is recorded.
 
 Set `ci.workflowHash` to the SHA-256 of a canonical JSON manifest. The manifest
 maps the entry workflow and each same-commit reusable workflow's repository-relative
@@ -731,6 +733,14 @@ commit's tree and workflow bytes and compares it with the declared pin. The
 runtime needs a fresh provider response even if an earlier evaluation passed.
 A restored clone can use the same signed verification when its runtime confirms
 the run, even if that machine has never run `check observe`.
+
+All provider confirmations in one evaluation share an eight-second budget that
+starts with the first provider read. Pointers to the same run and attempt under
+the same confirmation criteria share one live confirmation within that evaluation.
+Each record still has to meet its own eligibility checks. If the provider does
+not answer in time and no passing verification has been confirmed, the step
+stays open. Both `goal next` and `goal next --json` name the verifications still
+awaiting confirmation and ask you to check provider access and retry.
 
 The live check uses GitHub's public API. The step stays open if GitHub cannot
 be reached, rate-limits the request, requires authentication for the run, or

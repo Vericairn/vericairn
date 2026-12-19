@@ -62,7 +62,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             PreparePrompt, McpSessionWrites);
         session.VerifyRecordedCut = RecordedCutCounts;
         session.VerifyStoppedChangeCancellation = ObservedChangeCancellation;
-        session.MatchExternalEvidence = (name, record, criteria) => Providers.MatchExternalEvidence(name, record, criteria);
+        session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,

@@ -52,7 +52,7 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
-    internal Func<string, RecordEnvelope, JsonElement, EvidenceMatch>? MatchExternalEvidence { get; set; }
+    internal Func<string, RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? MatchExternalEvidence { get; set; }
 
     private EstateModel AttachRuntimeJudgments(EstateModel model)
     {

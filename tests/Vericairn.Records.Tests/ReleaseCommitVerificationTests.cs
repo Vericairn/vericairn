@@ -223,7 +223,7 @@ public sealed class ReleaseCommitVerificationTests
         EstateModel model = flow.Run.Estate.Load();
         var requests = new List<string>();
         bool canConfirm = true;
-        model.MatchExternalEvidence = (matcher, record, declaration) =>
+        model.MatchExternalEvidence = (matcher, record, declaration, _) =>
         {
             Assert.Equal(SoftwareReleaseVerification.CiEvidenceMatcher, matcher);
             Assert.Equal(ReleaseCommitVerificationFixture.CiWorkflow, declaration.GetProperty("workflow").GetString());
@@ -283,7 +283,7 @@ public sealed class ReleaseCommitVerificationTests
     {
         EstateModel model = flow.Run.Estate.Load();
         // Exercise the declaration independently of the runtime's provider adapter.
-        if (testDeclaration) model.MatchExternalEvidence = (_, record, _) => new(record.AtTime);
+        if (testDeclaration) model.MatchExternalEvidence = (_, record, _, _) => new(record.AtTime);
         FlowPosition.StepInstance step = Evaluate(flow, model);
         Assert.NotEqual("done", step.State);
         Assert.DoesNotContain(step.Outputs, o => o.Kind == "verification");

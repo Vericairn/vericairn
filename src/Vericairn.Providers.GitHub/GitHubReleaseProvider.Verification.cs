@@ -8,6 +8,7 @@ using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -19,7 +20,6 @@ public sealed partial class GitHubReleaseProvider
     private const string DispatchEvent = "workflow_dispatch";
     private const string ReviewedWorkflow = ".github/workflows/ci.yml";
     private const string ReviewedReusableWorkflow = ".github/workflows/package.yml";
-    private const string RequiredGate = "ci-gate";
     // The reviewed dispatch uses the event checkout throughout, and ci-gate requires the full shard plan.
     // Review both workflow definitions and their qualifying inputs before changing either digest.
     private const string ReviewedWorkflowHash = "sha256:24073872ec27f242bd29c6f56e4a4e044a3428d39fe21f47876a332085b69e58";
@@ -27,10 +27,8 @@ public sealed partial class GitHubReleaseProvider
     private const int JobsPerPage = 100;
     private const int MaxJobs = 500;
     private const int MaxVerificationReads = 24;
-    private static readonly TimeSpan VerificationDeadline = TimeSpan.FromSeconds(8);
     private static readonly HttpClient VerificationClient = new(Releases.GitHubReleaseSource.CreateHandler())
     {
-        Timeout = VerificationDeadline,
         MaxResponseContentBufferSize = 1024 * 1024,
     };
 
@@ -49,7 +47,7 @@ public sealed partial class GitHubReleaseProvider
     // Gate evaluation reads GitHub directly over TLS. The authenticated CLI is useful for recording, but
     // neither a local executable's response nor a previously kept receipt confirms the provider's result.
     internal (RunObservation? Run, string? Reason) ConfirmVerificationRun(string destination, string runId, string attempt,
-        IReadOnlyList<string> requiredJobs)
+        IReadOnlyList<string> requiredJobs, CancellationToken cancellationToken)
     {
         if (!Patterns.GitHubRepository.IsMatch(destination) || !SoftwareVerificationSource.IsGitHubId(runId)
             || !SoftwareVerificationSource.IsGitHubId(attempt))
@@ -57,12 +55,11 @@ public sealed partial class GitHubReleaseProvider
             return (null, null);
         }
 
-        if (requiredJobs.Count != 1 || requiredJobs[0] != RequiredGate)
+        if (!SoftwareReleaseVerification.SupportsGitHubRequiredJobs(requiredJobs))
         {
-            return (null, "The reviewed GitHub Actions checkout contract requires ci-gate as the only declared required job. See the release-flow procedure.");
+            return (null, SoftwareReleaseVerification.GitHubRequiredJobProblem);
         }
 
-        using var deadline = new CancellationTokenSource(VerificationDeadline);
         int requests = 0;
         try
         {
@@ -76,7 +73,7 @@ public sealed partial class GitHubReleaseProvider
 
         JsonDocument? ReadProvider(string endpoint)
         {
-            if (++requests > MaxVerificationReads || deadline.IsCancellationRequested)
+            if (++requests > MaxVerificationReads || cancellationToken.IsCancellationRequested)
                 throw new VerificationReadRefusedException("GitHub Actions confirmation exceeded its read budget. Retry goal next.");
 
             try
@@ -85,7 +82,7 @@ public sealed partial class GitHubReleaseProvider
                 request.Headers.UserAgent.ParseAdd("Vericairn");
                 request.Headers.Accept.ParseAdd("application/vnd.github+json");
                 request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
-                using HttpResponseMessage response = verificationClient.SendAsync(request, deadline.Token).GetAwaiter().GetResult();
+                using HttpResponseMessage response = verificationClient.SendAsync(request, cancellationToken).GetAwaiter().GetResult();
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
                 {
                     throw new VerificationReadRefusedException("GitHub's public API refused access. Confirm the run is public and retry goal next when API access is available.");
@@ -93,7 +90,7 @@ public sealed partial class GitHubReleaseProvider
                 if ((int)response.StatusCode >= 500)
                     throw new VerificationReadRefusedException("GitHub's public API is unavailable. Retry goal next.");
 
-                return response.IsSuccessStatusCode ? JsonDocument.Parse(response.Content.ReadAsStream(deadline.Token)) : null;
+                return response.IsSuccessStatusCode ? JsonDocument.Parse(response.Content.ReadAsStream(cancellationToken)) : null;
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException)
             {

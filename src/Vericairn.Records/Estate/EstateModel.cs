@@ -9,7 +9,7 @@ using Vericairn.Records.Types;
 namespace Vericairn.Records.Estate;
 
 /// <summary>A runtime's match for a record's evidence, or the reason that it could not make the match.</summary>
-internal readonly record struct EvidenceMatch(DateTimeOffset? ObservedAt, string? Reason = null);
+internal readonly record struct EvidenceMatch(DateTimeOffset? ObservedAt, string? Reason = null, bool BudgetExpired = false);
 
 /// <summary>All records of an estate, indexed, with the findings produced while loading them.</summary>
 public sealed class EstateModel
@@ -121,7 +121,7 @@ public sealed class EstateModel
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
     // The runtime supplies an opaque judgment when a pack asks it to confirm evidence outside the ledger.
-    internal Func<string, RecordEnvelope, JsonElement, EvidenceMatch>? MatchExternalEvidence { get; set; }
+    internal Func<string, RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? MatchExternalEvidence { get; set; }
 
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
         VerifyRecordedCut?.Invoke(record, subject) != false;

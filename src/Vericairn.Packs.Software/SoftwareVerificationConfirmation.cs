@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
@@ -11,15 +12,15 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Packs.Software;
 
-internal delegate (RunObservation? Run, string? Reason) WorkflowVerification(string destination, string runId, string attempt, IReadOnlyList<string> requiredJobs);
+internal delegate (RunObservation? Run, string? Reason) WorkflowVerification(string destination, string runId, string attempt, IReadOnlyList<string> requiredJobs, CancellationToken cancellationToken);
 
 /// <summary>Uses the signed record to locate a run and confirms it live with the declared CI on each evaluation.</summary>
 internal static class SoftwareVerificationConfirmation
 {
     internal static void Register(ProviderRegistry registry, Func<WorkflowVerification?> github) =>
-        registry.RegisterEvidenceMatcher(SoftwareReleaseVerification.CiEvidenceMatcher, (record, ci) => Confirm(github(), record, ci));
+        registry.RegisterEvidenceMatcher(SoftwareReleaseVerification.CiEvidenceMatcher, (record, ci, reads) => Confirm(github(), record, ci, reads));
 
-    private static EvidenceMatch Confirm(WorkflowVerification? provider, RecordEnvelope record, JsonElement ci)
+    private static EvidenceMatch Confirm(WorkflowVerification? provider, RecordEnvelope record, JsonElement ci, EvidenceConfirmation reads)
     {
         if (provider is null)
         {
@@ -33,15 +34,12 @@ internal static class SoftwareVerificationConfirmation
             return new(null, "The verification does not identify an exact GitHub Actions run and attempt.");
         }
 
-        (RunObservation? run, string? reason) confirmation;
-        try
+        // Share the live provider response. Each pointer still has to qualify against that response.
+        string? commit = TJson.Text(record.Body, "commit");
+        var key = (SoftwareReleaseVerification.CiEvidenceMatcher, origin, runId, attempt, commit, CanonicalJson.Serialize(ci));
+        if (!reads.TryRead(key, ReadRun, out (RunObservation? Run, string? Reason) confirmation))
         {
-            string destination = new Uri(origin).AbsolutePath.TrimStart('/');
-            confirmation = provider(destination, runId, attempt, TJson.Strings(ci, "requiredJobs").ToArray());
-        }
-        catch (Exception exception) when (exception is ProviderUncertainException or ProviderRefusedException)
-        {
-            return new(null, "This runtime could not read the run from GitHub Actions. Check provider access and retry goal next.");
+            return new(null, BudgetExpired: true);
         }
 
         (RunObservation? run, string? reason) = confirmation;
@@ -68,7 +66,7 @@ internal static class SoftwareVerificationConfirmation
             return new(null, "GitHub Actions did not confirm the declared repository, workflow, event, and run attempt. Check the declaration and run, then retry goal next.");
         }
 
-        if (run.HeadSha != TJson.Text(record.Body, "commit"))
+        if (run.HeadSha != commit)
         {
             return new(null, "GitHub Actions did not confirm the exact release commit checkout. Record a run of the named commit.");
         }
@@ -85,5 +83,18 @@ internal static class SoftwareVerificationConfirmation
         }
 
         return new(completed);
+
+        (RunObservation? Run, string? Reason) ReadRun(CancellationToken cancellationToken)
+        {
+            try
+            {
+                string destination = new Uri(origin).AbsolutePath.TrimStart('/');
+                return provider(destination, runId, attempt, TJson.Strings(ci, "requiredJobs").ToArray(), cancellationToken);
+            }
+            catch (Exception exception) when (exception is ProviderUncertainException or ProviderRefusedException)
+            {
+                return (null, "This runtime could not read the run from GitHub Actions. Check provider access and retry goal next.");
+            }
+        }
     }
 }

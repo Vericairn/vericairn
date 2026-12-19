@@ -25,12 +25,12 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
 
     public ReleaseCommitVerificationFixture(bool declareCi = true, bool legacy = false, bool nameCommit = true,
         string? ciWorkflowHash = CiWorkflowHash, string? releaseCommit = null, string[]? localCommand = null,
-        bool declareCiJobs = true, string ciMethod = "github-actions")
+        bool declareCiJobs = true, string ciMethod = "github-actions", string requiredJob = "ci-gate")
     {
         this.releaseCommit = releaseCommit ?? Commit;
         localArguments = localCommand ?? ["dotnet", "test"];
         Run = new ReleaseFlowFixture(flow: legacy ? SoftwareFlows.ReleaseFlow : SoftwareFlows.ReleaseFlowWithVerification,
-            productBody: records => Product(records, declareCi, ciWorkflowHash, localArguments, declareCiJobs, ciMethod));
+            productBody: records => Product(records, declareCi, ciWorkflowHash, localArguments, declareCiJobs, ciMethod, requiredJob));
         Repository = Run.Estate.Load().Current("resource").Single();
 
         Run.Accept(Run.First);
@@ -65,7 +65,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
     public void Dispose() => Run.Dispose();
 
     private static JsonObject Product(PolicyFixture records, bool declareCi, string? ciWorkflowHash, string[] localArguments,
-        bool declareCiJobs, string ciMethod)
+        bool declareCiJobs, string ciMethod, string requiredJob)
     {
         RecordEnvelope repository = records.Add("resource", new JsonObject
         {
@@ -89,7 +89,7 @@ public sealed class ReleaseCommitVerificationFixture : IDisposable
                 }
                 if (declareCiJobs)
                 {
-                    ci["requiredJobs"] = new JsonArray("ci-gate");
+                    ci["requiredJobs"] = new JsonArray(requiredJob);
                 }
             }
 
