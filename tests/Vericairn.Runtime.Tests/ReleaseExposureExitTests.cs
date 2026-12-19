@@ -14,7 +14,7 @@ using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class ReleaseExposureExitTests
+public sealed partial class ReleaseExposureExitTests
 {
     private const string Repository = "Example/widget";
     private const string Version = "1.0.0";
@@ -90,7 +90,11 @@ public sealed class ReleaseExposureExitTests
         int before = fixture.Service.Session.Load().Records.Count;
         ReleaseObserveRequest preview = fixture.Observe with { PreviewRecovery = true };
 
-        ReleaseResponse authorized = fixture.Service.ReleaseObserve(preview);
+        ReleaseResponse authorized;
+        var operatorDevice = fixture.Service.Standing(fixture.Run.OperatorDevice)!;
+        using (fixture.Service.ForLocalSocketRequest())
+        using (fixture.Service.ForDeviceRequest(operatorDevice.Identity, operatorDevice.PublicKey))
+            authorized = fixture.Service.ReleaseObserve(preview);
         ReleaseResponse withheld = fixture.Service.ReleaseObserve(preview with { By = fixture.Run.Estate.BuilderId });
 
         Assert.True(authorized.Ok, authorized.Message);

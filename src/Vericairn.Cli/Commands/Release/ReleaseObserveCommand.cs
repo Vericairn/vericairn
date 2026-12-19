@@ -3,6 +3,8 @@
 
 using System.CommandLine;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
+using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -21,7 +23,8 @@ internal sealed class ReleaseObserveCommand : Command
         var limitationOption = new Option<string[]>("--limitation") { Description = "A known limitation of the candidate; repeatable.", AllowMultipleArgumentsPerToken = true };
         var signingOption = new Option<string>("--signing") { Description = "Signing state recorded on the candidate.", DefaultValueFactory = _ => "unsigned developer build" };
         var cancelOption = new Option<string?>("--cancel") { Description = "Settle an intent that was never dispatched, or an outcome reconciled as having had no effect, with this reason." };
-        var previewOption = new Option<bool>("--check") { Description = "Show a held release's recovery status and available exact rendering without recording or dispatching." };
+        var previewOption = new Option<bool>("--check") { Description = "Show a held release's recovery status without recording or dispatching." };
+        var deviceOption = new Option<string?>("--device") { Description = "Addressed operator's admitted device id (ULID), used with --check to read the exact release approval from the local daemon." };
         var resumeOption = new Option<string?>("--resume") { Description = "Exact held operation id. Resume only after a rendered, presence-signed operator approval and verified non-dispatch." };
         var reconcileOption = new Option<bool>("--reconcile") { Description = "Fence resume and observe the original provider identity when a release may already have been dispatched." };
         var withdrawalOption = new Option<string?>("--withdrawal") { Description = "Draft-deletion intent id; observe after the operator records dispatch." };
@@ -36,6 +39,7 @@ internal sealed class ReleaseObserveCommand : Command
         Options.Add(signingOption);
         Options.Add(cancelOption);
         Options.Add(previewOption);
+        Options.Add(deviceOption);
         Options.Add(resumeOption);
         Options.Add(reconcileOption);
         Validators.Add(parse =>
@@ -49,6 +53,8 @@ internal sealed class ReleaseObserveCommand : Command
             }
             if (parse.GetValue(previewOption) && parse.GetValue(resumeOption) is not null)
                 parse.AddError("Use either --check or --resume.");
+            if (parse.GetValue(deviceOption) is { } device && (!parse.GetValue(previewOption) || !Ulid.IsValid(device)))
+                parse.AddError("Use --device <device-id> with --check and supply the admitted device's ULID.");
             if (parse.GetValue(reconcileOption) && (parse.GetValue(previewOption) || parse.GetValue(resumeOption) is not null
                 || parse.GetValue(cancelOption) is not null || parse.GetValue(withdrawalOption) is not null))
                 parse.AddError("Use --reconcile separately from --check, --resume, --cancel and --withdrawal.");
@@ -66,12 +72,13 @@ internal sealed class ReleaseObserveCommand : Command
             parseResult.GetValue(cancelOption),
             parseResult.GetValue(withdrawalOption),
             parseResult.GetValue(previewOption),
+            parseResult.GetValue(deviceOption),
             parseResult.GetValue(resumeOption),
             parseResult.GetValue(reconcileOption),
             parseResult.GetValue(context.JsonOption)));
     }
 
-    private static int Execute(CommandContext context, string root, string version, string by, string? product, string? provider, string? repository, string[] qualified, string[] limitations, string signing, string? cancel, string? withdrawal, bool preview, string? resume, bool reconcile, bool json)
+    private static int Execute(CommandContext context, string root, string version, string by, string? product, string? provider, string? repository, string[] qualified, string[] limitations, string signing, string? cancel, string? withdrawal, bool preview, string? device, string? resume, bool reconcile, bool json)
     {
         var request = new ReleaseObserveRequest(version, repository, by, qualified, limitations, signing, cancel, product, provider)
         {
@@ -80,6 +87,16 @@ internal sealed class ReleaseObserveCommand : Command
             Resume = resume,
             Reconcile = reconcile,
         };
-        return context.WithApi(root, api => ReleaseOutput.Write(context, api.ReleaseObserve(request), json, version, by, product), readOnly: preview);
+        if (device is null || context.BorrowedApi is not null) return context.WithApi(root, Read, readOnly: preview);
+        if (context.UseEmbedded) return context.Fail("Leave embedded mode to open the exact release approval through the signed local daemon connection.");
+        return context.WithDaemon(root, "the exact release approval", client =>
+        {
+            if (DeviceRequestSigner.Find(device) is not { } signer)
+                return context.Fail("This machine does not hold that device. Use the addressed operator's admitted device on the runtime's desktop.");
+            using var signed = new VericairnClient(client.Endpoint, signer);
+            return Read(signed);
+        }, localOnly: true);
+
+        int Read(IEstateApi api) => ReleaseOutput.Write(context, api.ReleaseObserve(request), json, version, by, product);
     }
 }

@@ -36,7 +36,7 @@ internal sealed partial class ReleaseCoordinationService(
     Func<EstateModel, string, bool, bool> isRecoveryOperator,
     Func<EstateModel, RecordEnvelope, string?, RecordEnvelope?> stopRequest,
     Func<EstateModel, RecordEnvelope, string?, RecordEnvelope?> stopApproval,
-    Func<EstateModel, RecordEnvelope, string, JsonElement?> renderRecovery)
+    Func<EstateModel, RecordEnvelope, string, (JsonElement? Rendering, Problem? Problem)> renderRecovery)
 {
     private readonly object gate = recordAccess.Gate;
     private const string LiveOperatorRequired = "Only the current human operator can submit or observe a live release.";

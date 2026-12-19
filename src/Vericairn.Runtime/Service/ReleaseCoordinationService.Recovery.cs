@@ -77,7 +77,7 @@ internal sealed partial class ReleaseCoordinationService
 
     private static RecordWritten OperationPin(RecordEnvelope record) => new(record.ExpectedPath, record.Id, record.ComputedHash);
 
-    private ReleaseRecovery Recovery(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity, string? by, bool render = false)
+    private ReleaseRecovery Recovery(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity, string? by)
     {
         RecordEnvelope? request = by is null ? null : stopRequest(model, stopped, by);
         bool consumed = ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id;
@@ -96,7 +96,6 @@ internal sealed partial class ReleaseCoordinationService
         return new(stopped.Id, request?.Id, evidence, action)
         {
             RequestHash = request?.ComputedHash,
-            Rendering = render && action == "review" && request is not null && by is not null ? renderRecovery(model, request, by) : null,
         };
     }
 
@@ -119,7 +118,13 @@ internal sealed partial class ReleaseCoordinationService
     {
         if (!isRecoveryOperator(model, by, false))
             return ReleaseProblem(identity, "held", "refused", "A release recovery decision is available to the addressed operator.");
-        ReleaseRecovery view = Recovery(model, current, stopped, identity, by, render: preview);
+        ReleaseRecovery view = Recovery(model, current, stopped, identity, by);
+        if (preview && view.NextAction == "review" && view.Request is { } request && model.ById.TryGetValue(request, out RecordEnvelope? exactRequest))
+        {
+            (JsonElement? rendering, Problem? refusal) = renderRecovery(model, exactRequest, by);
+            view = view with { Rendering = rendering };
+            reason = refusal;
+        }
         string message = view.NextAction switch
         {
             "review" => "The release is held before dispatch. The operator can review and approve the exact request with presence.",
@@ -129,8 +134,6 @@ internal sealed partial class ReleaseCoordinationService
             _ when view.Evidence == "settled" => "The stopped release has a reconciled provider outcome.",
             _ => "The stopped release was canceled. Its disposition supplies no dispatch authority.",
         };
-        if (preview && view.NextAction == "review" && view.Rendering is null)
-            reason = new("release.rendering", "The complete exact approval could not be rendered from its retained evidence.", []);
         string code = reason?.Code ?? RunExposure.Text(RunExposure.Child(stopped.Body, "exposure"), "code") ?? "operation.exposure";
         return new(identity, "held", reason?.Message ?? message, preview && reason is null, Operation: OperationPin(stopped),
             Problem: preview && reason is null ? null : new(code, reason?.Message ?? message, reason?.Findings ?? [])) { Recovery = view };

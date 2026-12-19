@@ -425,8 +425,18 @@ public sealed partial class ShellViewModel
 
     /// <summary>Opens the selected release recovery's exact rendering without writing or dispatching.</summary>
     public Task PreviewReleaseRecoveryAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Read exact release recovery", token => page!.PreviewRecoveryAsync(AvailableApi, ActingPrincipalId, token),
-            refresh: false, cancellationToken: cancellationToken);
+        DocumentCommandAsync(page, "Read exact release recovery", async token =>
+        {
+            string? by = ActingPrincipalId;
+            (DeviceRequestSigner? signer, string? restriction) = HeldPreviewAccess(by);
+            page!.ClearRecoveryPreview();
+            page.Status = restriction ?? string.Empty;
+            if (restriction is not null) return;
+
+            IEstateApi api = AvailableApi;
+            using VericairnClient? signed = api is VericairnClient runtime && signer is not null ? new(runtime.Endpoint, signer) : null;
+            await page.PreviewRecoveryAsync(signed ?? api, by, token).ConfigureAwait(true);
+        }, refresh: false, cancellationToken: cancellationToken);
 
     /// <summary>Submits one checked resume request to the local runtime.</summary>
     public Task ResumeReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
