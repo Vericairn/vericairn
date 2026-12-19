@@ -36,7 +36,8 @@ internal sealed partial class ReleaseCoordinationService(
     Func<EstateModel, string, bool, bool> isRecoveryOperator,
     Func<EstateModel, RecordEnvelope, string?, RecordEnvelope?> stopRequest,
     Func<EstateModel, RecordEnvelope, string?, RecordEnvelope?> stopApproval,
-    Func<EstateModel, RecordEnvelope, string, (JsonElement? Rendering, Problem? Problem)> renderRecovery)
+    Func<EstateModel, RecordEnvelope, string, (JsonElement? Rendering, Problem? Problem)> renderRecovery,
+    Func<string, ReleaseBasisResponse?> readReleaseBasis)
 {
     private readonly object gate = recordAccess.Gate;
     private const string LiveOperatorRequired = "Only the current human operator can submit or observe a live release.";
@@ -611,7 +612,8 @@ internal sealed partial class ReleaseCoordinationService(
                 ReleaseEffectInputs(claimModel, descriptor, destination, releaseCommit, request.Version));
             if (resume is not null)
             {
-                exposure = CheckReleaseApproval(claimModel, resume, request.By, claimBody, product!, descriptor, destination, releaseCommit);
+                exposure = CheckReleaseApproval(claimModel, resume, request.By, claimBody, product!, descriptor, destination, releaseCommit)
+                    ?? CheckCarriedReleaseEvidence(resume, fresh.Assessment, fresh.Compared);
                 if (exposure is not null) return HeldRelease(claimModel, current!, resume.Stop, identity, request.By, exposure);
                 if (!dispatchJournal.Claim(JournalIdentity(identity), resume.Stop))
                     return ReleaseProblem(identity, "held", "release.claim", "The runtime could not reserve this release once. Reconcile the original identity.");
@@ -692,7 +694,8 @@ internal sealed partial class ReleaseCoordinationService(
                 Problem? exposure = resume is null
                     ? setOutwardExposure(currentModel, request.By, checkedBody, effectSubject, currentModel.ById[previousId],
                         ReleaseEffectInputs(currentModel, descriptor, destination, releaseCommit, request.Version))
-                    : CheckReleaseApproval(currentModel, resume, request.By, checkedBody, product!, descriptor, destination, releaseCommit);
+                    : CheckReleaseApproval(currentModel, resume, request.By, checkedBody, product!, descriptor, destination, releaseCommit)
+                        ?? CheckCarriedReleaseEvidence(resume, fresh.Assessment, fresh.Compared);
                 bool heldForExposure = exposure?.Code is "operation.exposure" or "operation.exposure-unknown";
                 if (exposure is not null) fresh.Objections.Add(new("error", exposure.Code, identity, exposure.Message));
                 if (!admitted.HasSameInputsAndFindings(fresh.Assessment, [claimRevision]) && !fresh.Objections.Any(f => ReleaseBasisRetention.SizeCodes.Contains(f.Code)))

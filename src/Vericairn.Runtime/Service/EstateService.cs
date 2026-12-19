@@ -69,7 +69,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
             SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest,
             ReleaseRecoveryOperator, CurrentOutwardStopRequest,
-            (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery);
+            (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery, ReleaseBasis);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions,
             releaseCoordination.StatusRecovery);
     }
