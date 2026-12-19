@@ -102,6 +102,31 @@ public sealed class CheckedPushStatusTests
     }
 
     [Fact]
+    public void AScanThatStopsBeforeDispatchCannotPublishCheckedPushStatus()
+    {
+        using var fixture = new Fixture();
+        string product = Declare(fixture);
+        fixture.Scanner.BeforeScan = () => fixture.Provider.Remote = "https://example.invalid/other";
+
+        ChangeResponse stopped = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+
+        Assert.False(stopped.Ok);
+        Assert.Contains("changed before the checked push", stopped.Message, StringComparison.Ordinal);
+        RecordWritten operation = Assert.IsType<RecordWritten>(stopped.Operation);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+
+        fixture.Provider.Remote = null;
+        fixture.Adapter.RemoteHead = Head;
+        ChangeResponse observed = fixture.Service.ChangesObserve(new(operation.Id, fixture.Estate.OperatorId));
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal("observed-success", observed.Status);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+        Assert.DoesNotContain("Request success", Evidence(fixture.Current("change-push")), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ObservingAnIncompleteHistoricalPushNeverPublishesItsStatus()
     {
         using var fixture = new Fixture();

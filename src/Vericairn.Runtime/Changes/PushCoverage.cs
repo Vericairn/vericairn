@@ -59,6 +59,12 @@ internal static class PushCoverage
         return new Judge(model, Pushes(model, repository, destination, branch, target)).Complete(push);
     }
 
+    // A scan performed before a refused handoff does not authorize a host status.
+    internal static bool DispatchedRange(EstateModel model, RecordEnvelope push) => model.Chain(push)
+        .Select(id => model.ById[id]).Any(revision => EstateModel.BodyString(revision, "status") == "dispatched"
+            && Scanned(revision) && Text(revision, "head") == Text(push, "head")
+            && Text(revision, "base") == Text(push, "base") && Text(revision, "basis") == Text(push, "basis"));
+
     // The current, observed checked pushes of a branch, scanned against the target.
     private static List<RecordEnvelope> Pushes(EstateModel model, string repository, string destination, string branch, string target) =>
         [.. model.Current("operation").Where(o => Observed(o) && Text(o, "repository") == repository && Text(o, "destination") == destination

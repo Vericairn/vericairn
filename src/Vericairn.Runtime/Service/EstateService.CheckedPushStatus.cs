@@ -42,7 +42,8 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (model.ById.TryGetValue(claim.Written.Id, out var current)
                 && ChangeText(current.Body.GetProperty("target"), "branch") != claim.Configuration.Target
-                && PushCoverage.CompleteWhenObserved(model, current, claim.Configuration.Target))
+                && PushCoverage.CompleteWhenObserved(model, current, claim.Configuration.Target)
+                && PushCoverage.DispatchedRange(model, current))
                 AddCheckedPushEvidence(claim, StatusEvidence);
         }
     }
@@ -65,7 +66,7 @@ public sealed partial class EstateService
             EstateModel model = session.Load();
             if (!model.ById.TryGetValue(claim.Written.Id, out var push)
                 || ChangeText(push.Body.GetProperty("target"), "branch") == claim.Configuration.Target
-                || !PushCoverage.Complete(model, push, claim.Configuration.Target)) return null;
+                || !PushCoverage.Complete(model, push, claim.Configuration.Target) || !PushCoverage.DispatchedRange(model, push)) return null;
         }
 
         // Publish only after the exact head and the complete push are both recorded. A lost or refused
