@@ -71,24 +71,81 @@ public sealed class GitHubCheckedPushTests
         var provider = new GitHubPullRequestProvider(info => info.ArgumentList[1] switch
         {
             var route when route == Route + $"/actions/runs?head_sha={Head}&branch=main&event=push&per_page=100" =>
-                Runs(1, "push", "main", CheckedPushStatus.QueueWorkflow),
+                QueueWorkflowRun(1, Head, "push", "main", CheckedPushStatus.QueueWorkflow),
             var route when route == Route + $"/actions/runs?head_sha={Head}&event=merge_group&per_page=100" =>
-                Runs(2, "merge_group", "gh-readonly-queue/main/one", groupPath),
+                QueueWorkflowRun(2, Head, "merge_group", "gh-readonly-queue/main/one", groupPath),
             Route + "/actions/runs/1/jobs?filter=latest&per_page=100" or Route + "/actions/runs/2/jobs?filter=latest&per_page=100" =>
-                Reply(new[] { new { total_count = 1, jobs = new[] { new { name = CheckedPushStatus.QueueCheck, head_sha = Head, status = "completed", conclusion = "success" } } } }),
+                QueueJob(CheckedPushStatus.QueueCheck, Head),
+            Route + "/activity?ref=refs%2Fheads%2Fmain&activity_type=merge_queue_merge&per_page=20" =>
+                Reply(Array.Empty<object>()),
+            _ => throw new ArgumentException("Unexpected provider request."),
+        });
+
+        TargetObservation observed = provider.ObserveQueuedTarget(Repository, "main", Head, requireCheckedPushJob: true);
+
+        Assert.True(observed.Complete);
+        Assert.Equal(expectedWorkflow ? 1 : 0, observed.Checks.Count(check => check.Name == CheckedPushStatus.QueueCheck));
+    }
+
+    [Fact]
+    public void AQueueWithoutHostStatusKeepsAnOrdinaryCheckWithTheSameName()
+    {
+        var provider = new GitHubPullRequestProvider(info => info.ArgumentList[1] switch
+        {
+            var route when route == Route + $"/actions/runs?head_sha={Head}&branch=main&event=push&per_page=100" =>
+                QueueWorkflowRun(1, Head, "push", "main", ".github/workflows/ordinary.yml"),
+            var route when route == Route + $"/actions/runs?head_sha={Head}&event=merge_group&per_page=100" =>
+                QueueWorkflowRun(2, Head, "merge_group", "gh-readonly-queue/main/one", ".github/workflows/ordinary.yml"),
+            Route + "/actions/runs/1/jobs?filter=latest&per_page=100" or Route + "/actions/runs/2/jobs?filter=latest&per_page=100" =>
+                QueueJob(CheckedPushStatus.QueueCheck, Head),
             _ => throw new ArgumentException("Unexpected provider request."),
         });
 
         TargetObservation observed = provider.ObserveQueuedTarget(Repository, "main", Head);
 
         Assert.True(observed.Complete);
-        Assert.Equal(expectedWorkflow ? 1 : 0, observed.Checks.Count(check => check.Name == CheckedPushStatus.QueueCheck));
-
-        static ProcessResult Runs(long id, string @event, string branch, string path) => Reply(new[]
-        {
-            new { total_count = 1, workflow_runs = new[] { new { id, @event, head_branch = branch, head_sha = Head, path, name = "Workflow", status = "completed", conclusion = "success" } } },
-        });
+        Assert.Equal(2, observed.Checks.Count(check => check.Name == CheckedPushStatus.QueueCheck && check.Head == Head));
     }
+
+    [Fact]
+    public void PushChecksOnAnInteriorCommitDoNotHideTheRequiredQueueJobOnItsGroup()
+    {
+        string group = new('d', 40);
+        var provider = new GitHubPullRequestProvider(info => info.ArgumentList[1] switch
+        {
+            var route when route == Route + $"/actions/runs?head_sha={Head}&branch=main&event=push&per_page=100" =>
+                QueueWorkflowRun(1, Head, "push", "main", ".github/workflows/ordinary.yml"),
+            var route when route == Route + $"/actions/runs?head_sha={Head}&event=merge_group&per_page=100"
+                || route == Route + $"/actions/runs?head_sha={group}&branch=main&event=push&per_page=100" =>
+                Reply(new[] { new { total_count = 0, workflow_runs = Array.Empty<object>() } }),
+            var route when route == Route + $"/actions/runs?head_sha={group}&event=merge_group&per_page=100" =>
+                QueueWorkflowRun(2, group, "merge_group", "gh-readonly-queue/main/one", CheckedPushStatus.QueueWorkflow),
+            Route + "/actions/runs/1/jobs?filter=latest&per_page=100" => QueueJob("ordinary", Head),
+            Route + "/actions/runs/2/jobs?filter=latest&per_page=100" => QueueJob(CheckedPushStatus.QueueCheck, group),
+            Route + "/activity?ref=refs%2Fheads%2Fmain&activity_type=merge_queue_merge&per_page=20" =>
+                Reply(new[] { new { before = Older, after = group, @ref = "refs/heads/main", activity_type = "merge_queue_merge" } }),
+            var route when route == Route + $"/compare/{Head}...{Older}" => new(ProcessOutcome.Exited, true, 0, "behind", string.Empty),
+            var route when route == Route + $"/compare/{Head}...{group}" => new(ProcessOutcome.Exited, true, 0, "ahead", string.Empty),
+            _ => throw new ArgumentException("Unexpected provider request."),
+        });
+
+        TargetObservation observed = provider.ObserveQueuedTarget(Repository, "main", Head, requireCheckedPushJob: true);
+
+        Assert.True(observed.Complete);
+        Assert.Equal((Head, group), (observed.Head, observed.Group));
+        Assert.All(observed.Checks, check => Assert.Equal(group, check.Head));
+        ChangeCheck job = Assert.Single(observed.Checks, check => check.Name == CheckedPushStatus.QueueCheck);
+        Assert.Equal("success", job.Conclusion);
+    }
+
+    private static ProcessResult QueueWorkflowRun(long id, string head, string @event, string branch, string path) =>
+        Reply(new[]
+        {
+            new { total_count = 1, workflow_runs = new[] { new { id, @event, head_branch = branch, head_sha = head, path, name = "Workflow", status = "completed", conclusion = "success" } } },
+        });
+
+    private static ProcessResult QueueJob(string name, string head) =>
+        Reply(new[] { new { total_count = 1, jobs = new[] { new { name, head_sha = head, status = "completed", conclusion = "success" } } } });
 
     [Fact]
     public void ObservesClassicContextsAndAllPagesOfActiveRules()

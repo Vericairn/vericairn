@@ -154,6 +154,13 @@ public interface IPullRequestProvider
     /// </summary>
     TargetObservation ObserveQueuedTarget(string destination, string branch, string commit) => ObserveTarget(destination, branch, commit);
 
+    /// <summary>
+    /// When the checked-push queue job is required, its evidence must come from the declared queue workflow at the exact landing
+    /// or its verified group head. Providers without this observation cannot confirm that job.
+    /// </summary>
+    TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob) =>
+        requireCheckedPushJob ? new(branch, commit, [], Complete: false) : ObserveQueuedTarget(destination, branch, commit);
+
     /// <summary>Sets the fixed success status on the exact commit of an observed complete checked push.</summary>
     void SetCheckedPushStatus(string destination, string head) =>
         throw new ProviderRefusedException("This pull-request provider cannot set the checked-push status.");

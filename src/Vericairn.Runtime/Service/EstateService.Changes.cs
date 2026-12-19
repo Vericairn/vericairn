@@ -1636,7 +1636,8 @@ public sealed partial class EstateService
             observation.Body["target"]!["mergeCommit"] = commit;
             if (queued) observation.Body["target"]!["mergeQueue"] = "required";
             TargetObservation value = queued
-                ? claim.Configuration.Provider.ObserveQueuedTarget(claim.Configuration.Destination, claim.Configuration.Target, commit)
+                ? claim.Configuration.Provider.ObserveQueuedTarget(claim.Configuration.Destination, claim.Configuration.Target, commit,
+                    RequiresCheckedPushStatus(claim.Configuration))
                 : claim.Configuration.Provider.ObserveTarget(claim.Configuration.Destination, claim.Configuration.Target, commit);
             observation.Body["checks"] = JsonSerializer.SerializeToNode(value.Checks, ChangeJson);
             observation.Body["target"]!["observedHead"] = value.Head;

@@ -1678,6 +1678,9 @@ public sealed class ChangesFlowTests
         { Effect("change-merge"); EnqueuedHead = head; ChangeReceipt result = Memory.Enqueue(destination, number, head); AfterEffect?.Invoke(); return result; }
         public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
         { Read(); ObservedTarget = commit; ObservedQueuedTarget = commit; return Memory.ObserveQueuedTarget(destination, branch, commit); }
+
+        public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob) =>
+            ObserveQueuedTarget(destination, branch, commit);
         private void Effect(string action) { BeforeEffect?.Invoke(action); Calls++; if (Uncertain) throw new ProviderUncertainException("Unconfirmed request."); }
         private void Read() { BeforeRead?.Invoke(); if (ReadUnavailable) throw new ProviderRefusedException("Observation unavailable."); }
     }

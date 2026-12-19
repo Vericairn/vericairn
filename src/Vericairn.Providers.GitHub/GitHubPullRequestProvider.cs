@@ -264,23 +264,31 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     }
 
     /// <inheritdoc />
-    public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
+    public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit) =>
+        ObserveQueuedTarget(destination, branch, commit, requireCheckedPushJob: false);
+
+    /// <inheritdoc />
+    public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
-        TargetObservation exact = QueuedRuns(destination, branch, commit);
-        if (!exact.Complete || exact.Checks.Count > 0) return exact;
-        // A commit landed inside a group has no run of its own: the runs that count are those of the group that landed it, read by that
-        // group's exact head commit. When that group cannot be established, the commit's own empty inventory stands, and stays pending.
+        TargetObservation exact = QueuedRuns(destination, branch, commit, requireCheckedPushJob);
+        if (!exact.Complete) return exact;
+        bool hasRun = requireCheckedPushJob
+            ? exact.Checks.Any(check => check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
+            : exact.Checks.Count > 0;
+        if (hasRun) return exact;
+        // An interior commit can have a push run while the required queue job is still on the group's head.
+        // If the landing cannot be established, the exact commit's own observations remain the only evidence.
         if (LandingGroup(destination, branch, commit) is not string group || group == commit) return exact;
-        TargetObservation landed = QueuedRuns(destination, branch, group);
+        TargetObservation landed = QueuedRuns(destination, branch, group, requireCheckedPushJob);
         return new(branch, commit, landed.Checks, landed.Complete) { Group = group };
     }
 
     // The branch's push runs and the queue's merge_group runs of exactly one commit, with their jobs.
-    private TargetObservation QueuedRuns(string destination, string branch, string commit)
+    private TargetObservation QueuedRuns(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
         TargetObservation pushed = ObserveTarget(destination, branch, commit);
         if (!pushed.Complete) return pushed;
-        List<ChangeCheck> checks = [.. pushed.Checks.Where(check => check.Name != CheckedPushStatus.QueueCheck)];
+        List<ChangeCheck> checks = [.. pushed.Checks.Where(check => !requireCheckedPushJob || check.Name != CheckedPushStatus.QueueCheck)];
         string queuePrefix = "gh-readonly-queue/" + branch + "/";
         using JsonDocument pages = Pages($"repos/{destination}/actions/runs?head_sha={commit}&event=merge_group&per_page=100");
         try
@@ -298,7 +306,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 foreach (JsonElement job in Items(jobs, "jobs"))
                 {
                     string name = Text(job, "name");
-                    if (name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushStatus.QueueWorkflow) continue;
+                    if (requireCheckedPushJob && name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushStatus.QueueWorkflow) continue;
                     checks.Add(Check(name, Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
                 }
             }
