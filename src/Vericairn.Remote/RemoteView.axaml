@@ -797,6 +797,28 @@
                   </DataTemplate>
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
+              <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasWaitingSteps}" Text="Placed work that run steps wait on" />
+              <TextBlock Classes="muted" IsVisible="{Binding HasWaitingSteps}" Text="{Binding WaitingStepsAsOf}" TextWrapping="Wrap" />
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding WaitingSteps}" IsVisible="{Binding HasWaitingSteps}"
+                                AutomationProperties.Name="Placed work that run steps wait on" AutomationProperties.HelpText="{Binding WaitingStepsAsOf}">
+                <vm:RemoteListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:WaitingStepRow">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
+                  <DataTemplate x:DataType="p:WaitingStepRow">
+                    <Border Classes="card">
+                      <StackPanel Spacing="2">
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasReadingRuns}" Text="Open reading runs by machine" />
               <ItemsControl ItemsSource="{Binding ReadingRuns}" IsVisible="{Binding HasReadingRuns}" AutomationProperties.Name="Open reading runs by machine">
                 <ItemsControl.ItemTemplate>

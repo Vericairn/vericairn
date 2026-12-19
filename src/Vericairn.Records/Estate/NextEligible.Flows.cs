@@ -305,7 +305,7 @@ public static partial class NextEligible
             text.Append("    a new run is fenced: ").Append(fence).Append('\n');
         }
 
-        foreach (string line in FlowPosition.RenderText(model, routes.Position).TrimEnd('\n').Split('\n'))
+        foreach (string line in FlowPosition.RenderText(model, routes.Position, commands: true, waitingWork: true).TrimEnd('\n').Split('\n'))
         {
             text.Append("  ").Append(line).Append('\n');
         }
@@ -364,6 +364,8 @@ public static partial class NextEligible
         ArgumentNullException.ThrowIfNull(routes);
         AgentRuns.Ledger ledger = routes.Ledger;
         RecordEnvelope goal = routes.Goal;
+        // Each review keeps its own route. The first route for a step instance carries its waiting work.
+        var shownWaitingWork = new HashSet<FlowRuns.StepRef>();
         var json = new JsonObject
         {
             ["format"] = "vericairn.next/1",
@@ -377,7 +379,7 @@ public static partial class NextEligible
                 ["fenced"] = Strings(routes.Fenced),
             },
             ["flow"] = FlowPosition.RenderJson(model, routes.Position),
-            ["steps"] = new JsonArray(routes.Steps.Select(s => (JsonNode)FlowStepJson(model, s)).ToArray()),
+            ["steps"] = new JsonArray(routes.Steps.Select(s => (JsonNode)FlowStepJson(model, s, shownWaitingWork.Add(s.Step.Ref))).ToArray()),
             ["attention"] = new JsonArray(routes.Attention.Select(a => (JsonNode)new JsonObject
             {
                 ["kind"] = a.Attention.Kind, ["summary"] = a.Attention.Summary,
@@ -392,7 +394,7 @@ public static partial class NextEligible
         return CanonicalJson.SerializePretty(document.RootElement);
     }
 
-    private static JsonObject FlowStepJson(EstateModel model, FlowStepRoute step)
+    private static JsonObject FlowStepJson(EstateModel model, FlowStepRoute step, bool showWaitingWork)
     {
         Route? route = step.Route;
         RecordEnvelope? assignment = step.Review is null ? step.Step.Assignment : route?.Assignment;
@@ -406,6 +408,7 @@ public static partial class NextEligible
             ["status"] = step.Step.State,
             ["role"] = step.Step.Step.Role,
             ["reasons"] = Strings(step.Step.Reasons),
+            ["waitingWork"] = showWaitingWork ? new JsonArray(step.Step.WaitingWork.Select(work => (JsonNode)work.ToJson()).ToArray()) : new JsonArray(),
             ["review"] = step.Review is null ? null : new JsonObject
             {
                 ["items"] = new JsonArray(step.Review.Items.Select(i => (JsonNode)i).ToArray()),
