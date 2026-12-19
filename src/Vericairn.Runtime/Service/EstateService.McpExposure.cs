@@ -134,6 +134,7 @@ public sealed partial class EstateService
             FindingOrigins = model.FindingOrigins,
             ProposedRecords = model.ProposedRecords,
             VerifyRecordedCut = model.VerifyRecordedCut,
+            DescribeHeldOperatorRequest = model.DescribeHeldOperatorRequest,
         };
         HashSet<string> unreadable = records.Where(record => !model.Counts(record))
             .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);

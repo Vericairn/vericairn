@@ -10,6 +10,28 @@ internal static partial class RegularFileHandle
 {
     internal sealed partial class OpenedDirectory
     {
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal OpenedDirectory CreatePrivateUnixDirectory(string leaf)
+        {
+            if (!SafeName(leaf)) throw new IOException("the directory has an unsafe name.");
+            const UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            if (mkdirat(Descriptor, leaf, (int)privateMode) != 0)
+                throw NativeFailure("the private directory could not be created exclusively.");
+            return OpenDirectory(leaf);
+        }
+
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        internal void RemoveEmptyUnixDirectory(string leaf, string expectedIdentity)
+        {
+            if (!SafeName(leaf)) throw new IOException("the directory has an unsafe name.");
+            using OpenedDirectory inspected = OpenDirectory(leaf);
+            if (inspected.Identity != expectedIdentity)
+                throw new IOException("the private directory's identity has changed.");
+            int removeDirectory = OperatingSystem.IsMacOS() ? 0x80 : 0x200; // AT_REMOVEDIR
+            if (unlinkat(Descriptor, leaf, removeDirectory) != 0)
+                throw NativeFailure("the private directory could not be removed.");
+        }
+
         internal OpenedDirectory OpenOrCreateDirectory(string leaf, UnixFileMode mode = (UnixFileMode)0x1ff)
         {
             try { return OpenDirectory(leaf); }
@@ -74,11 +96,13 @@ internal static partial class RegularFileHandle
             throw OpenFailure(code, full, "the file could not be created exclusively.");
         }
 
-        internal void Move(string oldLeaf, OpenedDirectory target, string newLeaf, bool overwrite)
+        internal void Move(string oldLeaf, OpenedDirectory target, string newLeaf, bool overwrite,
+            string? sourceIdentity = null, string? targetIdentity = null, bool linkedTarget = false)
         {
             // Move replaces directory entries, never follows a target file. Refuse preexisting linked or special entries.
-            ValidateRegular(oldLeaf);
-            if (overwrite && target.HasEntry(newLeaf)) target.ValidateRegular(newLeaf);
+            ValidateRegular(oldLeaf, sourceIdentity);
+            if (overwrite && (targetIdentity is not null || target.HasEntry(newLeaf)))
+                target.ValidateRegular(newLeaf, targetIdentity, linkedTarget);
             bool moved;
             if (OperatingSystem.IsWindows())
             {
@@ -100,19 +124,73 @@ internal static partial class RegularFileHandle
             if (!moved) throw NativeFailure("the staging file could not be published atomically.");
         }
 
-        internal void Remove(string leaf)
+        internal void LinkForReplacement(string oldLeaf, string newLeaf, string identity)
         {
-            if (!HasEntry(leaf)) return;
-            ValidateRegular(leaf);
-            bool removed = OperatingSystem.IsWindows()
-                ? DeleteFileW(ExtendedWindowsPath(Path.Combine(FullPath, leaf)))
-                : unlinkat(Descriptor, leaf, 0) == 0;
+            if (!SafeName(newLeaf)) throw new IOException("the entry has an unsafe name.");
+            ValidateRegular(oldLeaf, identity);
+            bool linked = OperatingSystem.IsWindows()
+                ? CreateHardLinkW(ExtendedWindowsPath(Path.Combine(FullPath, newLeaf)),
+                    ExtendedWindowsPath(Path.Combine(FullPath, oldLeaf)), 0)
+                : linkat(Descriptor, oldLeaf, Descriptor, newLeaf, 0) == 0;
+            if (!linked) throw NativeFailure("the original file could not be preserved before replacement.");
+            ValidateRegular(newLeaf, identity, allowPair: true);
+        }
+
+        internal void Remove(string leaf, string? expectedIdentity = null, bool allowPair = false)
+        {
+            if (expectedIdentity is null && !HasEntry(leaf)) return;
+            if (OperatingSystem.IsWindows() && WindowsRelativeEntries && expectedIdentity is not null)
+            {
+                RemoveWindowsInspected(leaf, expectedIdentity, allowPair);
+                return;
+            }
+            bool removed;
+            if (OperatingSystem.IsWindows())
+            {
+                ValidateRegular(leaf, expectedIdentity, allowPair);
+                removed = DeleteFileW(ExtendedWindowsPath(Path.Combine(FullPath, leaf)));
+            }
+            else
+            {
+                using SafeFileHandle file = OpenInspected(leaf, expectedIdentity, allowPair);
+                removed = unlinkat(Descriptor, leaf, 0) == 0;
+            }
             if (!removed && Marshal.GetLastPInvokeError() != 2) throw NativeFailure("the staging file could not be removed.");
         }
 
-        private void ValidateRegular(string leaf)
+        private void RemoveWindowsInspected(string leaf, string expectedIdentity, bool allowPair)
         {
-            using SafeFileHandle file = OpenFile(leaf, Classify(leaf), out _);
+            const uint delete = 0x10000;
+            const int fileDispositionInfo = 4;
+            string full = Path.Combine(FullPath, leaf);
+            using SafeFileHandle file = OpenWindowsRelative(DirectoryHandle, leaf, full, delete | WindowsReadAttributes,
+                share: (uint)FileShare.Read, out WindowsFileInfo info);
+            RefuseWindowsReparsePoint(info, full);
+            if ((info.Attributes & FileAttributes.Directory) != 0) throw new NonRegularFileException();
+            if (info.Links != 1 && !(allowPair && info.Links == 2)) throw new HardLinkedFileException();
+            if (RegularFileHandle.Identity(file) != expectedIdentity)
+                throw new IOException("the inspected entry's identity has changed.");
+            if (!SetFileInformationByHandle(file, fileDispositionInfo, [1], 1))
+                throw NativeFailure("the inspected file could not be removed.");
+        }
+
+        private void ValidateRegular(string leaf, string? expectedIdentity = null, bool allowPair = false)
+        {
+            using SafeFileHandle file = OpenInspected(leaf, expectedIdentity, allowPair);
+        }
+
+        private SafeFileHandle OpenInspected(string leaf, string? expectedIdentity, bool allowPair)
+        {
+            Entry entry = Classify(leaf);
+            if (allowPair && (expectedIdentity is null || entry.Links is not (1 or 2))) throw new HardLinkedFileException();
+            SafeFileHandle file = OpenFile(leaf, entry, out _, singleLink: !allowPair);
+            try
+            {
+                if (expectedIdentity is not null && RegularFileHandle.Identity(file) != expectedIdentity)
+                    throw new IOException("the inspected entry's identity has changed.");
+                return file;
+            }
+            catch { file.Dispose(); throw; }
         }
     }
 
@@ -128,6 +206,8 @@ internal static partial class RegularFileHandle
     private static extern int fchmod(SafeFileHandle file, int mode);
 
     [DllImport("libc", SetLastError = true)] private static extern int unlinkat(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int linkat(int source, [MarshalAs(UnmanagedType.LPUTF8Str)] string from,
+        int destination, [MarshalAs(UnmanagedType.LPUTF8Str)] string to, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int renameat(int source, [MarshalAs(UnmanagedType.LPUTF8Str)] string from,
         int destination, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
     [DllImport("libc", SetLastError = true)] private static extern int renameat2(int source, [MarshalAs(UnmanagedType.LPUTF8Str)] string from,
@@ -138,6 +218,12 @@ internal static partial class RegularFileHandle
     private static extern bool MoveFileExW(string source, string destination, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteFileW(string path);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string newFile, string existingFile, nint security);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, byte[] buffer, int size);
 #pragma warning restore CA2101
 #pragma warning restore SYSLIB1054
 }

@@ -22,6 +22,17 @@ namespace Vericairn.Adapters.Git;
 /// <summary>A scope observation, not a sandbox or an attribution of who made a concurrent edit.</summary>
 internal static class WorkspaceScopeAudit
 {
+    // Keep the existing wire field so an already captured observation remains readable.
+    private const string GuardFingerprintField = "GuardHash";
+
+    internal static string? GuardFingerprint(WorkspaceSnapshot snapshot)
+    {
+        if (snapshot.ProviderMetadata is not { } metadata) return null;
+        if (!metadata.TryGetValue(GuardFingerprintField, out JsonElement fingerprint)
+            && !metadata.TryGetValue("guardHash", out fingerprint)) return null;
+        return fingerprint.ValueKind == JsonValueKind.String ? fingerprint.GetString() : null;
+    }
+
     internal static TimeSpan Deadline { get; } = TimeSpan.FromSeconds(30);
 
     public static WorkspaceSnapshot Capture(string workspace) => WorkspaceScopeProbe.Capture(workspace, Deadline);
@@ -33,6 +44,7 @@ internal static class WorkspaceScopeAudit
         var runFiles = new Dictionary<string, string>(StringComparer.Ordinal);
         string? problem = null;
         string? instructionProblem = null;
+        string? guardFingerprint = null;
         string? boundary = null;
         string? identity = null;
         string? head = null;
@@ -49,6 +61,7 @@ internal static class WorkspaceScopeAudit
 
             identity = DirectoryIdentity(workspace);
             if (checkInstructionBoundaries) boundary = WorkspacePaths.Canonical(workspace);
+            if (branch is not null) guardFingerprint = GitWorktreeWorkspaces.WorkspaceGuardFingerprint(workspace, deadline - watch.Elapsed);
             try
             {
                 if (branch is null) gitDirectory = WorkspaceGitScope.DirectoryOf(workspace);
@@ -110,6 +123,7 @@ internal static class WorkspaceScopeAudit
         {
             InstructionProblem = instructionProblem, Head = head, RunFiles = runFiles, ExcludeHash = branch is null ? exclusions?.ExcludeHash : null,
             IgnoreChanges = branch is null ? null : exclusions?.Changed,
+            ProviderMetadata = guardFingerprint is null ? null : new() { [GuardFingerprintField] = JsonSerializer.SerializeToElement(guardFingerprint) },
         };
 
         // A names-only search of excluded output, bounded like the inventory; links are not followed.
@@ -346,7 +360,7 @@ internal static class WorkspaceScopeAudit
             + "Rename or remove the conflicting file and commit the fix. Correct any setup command that creates the conflicting name.";
     }
 
-    private static string DirectoryIdentity(string path)
+    internal static string DirectoryIdentity(string path)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -362,8 +376,11 @@ internal static class WorkspaceScopeAudit
             return Hash(identity);
         }
 
+        // On x64 macOS the plain lstat symbol is the legacy 32-bit-inode call, whose layout differs; take the 64-bit-inode one there,
+        // as RegularFileHandle does for its stat calls, so the offsets below hold on every supported platform.
         byte[] stat = new byte[256];
-        if (lstat(path, stat) != 0 || (BitConverter.ToUInt16(stat, ModeOffset()) & 0xf000) != 0x4000)
+        int status = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64 ? LstatMac(path, stat) : lstat(path, stat);
+        if (status != 0 || (BitConverter.ToUInt16(stat, ModeOffset()) & 0xf000) != 0x4000)
         {
             throw new IOException("The physical workspace is not an ordinary directory.");
         }
@@ -392,6 +409,7 @@ internal static class WorkspaceScopeAudit
 #pragma warning disable SYSLIB1054
 #pragma warning disable CA2101
     [DllImport("libc", SetLastError = true)] private static extern int lstat([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] stat);
+    [DllImport("libc", EntryPoint = "lstat$INODE64", SetLastError = true)] private static extern int LstatMac([MarshalAs(UnmanagedType.LPUTF8Str)] string path, [Out] byte[] stat);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint creation, uint flags, nint template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, out FileTag info, int size);
     [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileIdentity(SafeFileHandle handle, int kind, [Out] byte[] info, int size);

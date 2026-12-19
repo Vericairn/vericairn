@@ -13,10 +13,10 @@ namespace Vericairn.Cli;
 /// dismissing a request with a reason. From 0.9.7 (FIX-202) a work-order key names the one item about that work order, the listing shows
 /// apart each item that is not offered with what holds it, and every refusal prints the exact command that would work.
 /// </summary>
-internal sealed class OperatorActCommand : Command
+internal sealed partial class OperatorActCommand : Command
 {
     public OperatorActCommand(CommandContext context)
-        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and every refusal prints the command that would work. Not exposed through MCP.")
+        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Use --review-request and --device to read a complete held rendering over the signed local connection. Not exposed through MCP.")
     {
         var ready = new Option<bool>("--ready") { Description = "List, or act on, every operator item whose command is ready. Required." };
         var all = new Option<bool>("--all") { Description = "Sign every listed item except those skipped or dismissed; refuses if the list changes." };
@@ -27,174 +27,174 @@ internal sealed class OperatorActCommand : Command
         var stake = new Option<string>("--stake") { Description = "Each answer's decision stake: low, medium, high or critical.", DefaultValueFactory = _ => "low" };
         stake.AcceptOnlyFromAmong("low", "medium", "high", "critical");
         var from = new Option<string?>("--from") { Description = "The saved operator act --ready --json listing you read, or '-' for standard input; the act signs only its exact pins. Required to act unless you confirm in a terminal." };
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from }) Options.Add(option);
+        var output = OperatorShellCommand.OutputOption();
+        var replayItems = new Option<string?>(OperatorCommandLines.ReplayItemsOption) { Hidden = true };
+        var reviewRequest = new Option<string?>("--review-request") { Description = "Read the complete canonical rendering of this current held request on the runtime's desktop." };
+        var device = new Option<string?>("--device") { Description = "The addressed operator's admitted local device for --review-request." };
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, reviewRequest, device, output, replayItems }) Options.Add(option);
+        var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss);
         SetAction(parse =>
         {
+            if (parse.GetValue(reviewRequest) is { } heldRequest)
+            {
+                if (parse.GetValue(device) is not { Length: > 0 } signer)
+                    return context.Fail("A complete held rendering requires --device <id>.");
+                if (parse.GetValue(ready) || parse.GetValue(all) || parse.GetResult(select) is { Implicit: false }
+                    || parse.GetResult(skip) is { Implicit: false } || parse.GetResult(dismiss) is { Implicit: false }
+                    || parse.GetResult(stake) is { Implicit: false } || parse.GetValue(from) is not null)
+                    return context.Fail("Read a held rendering with --review-request and --device before choosing or signing any item.");
+                return ReadHeldRendering(context, parse.GetValue(context.EstateOption)!, parse.GetValue(by), heldRequest, signer,
+                    parse.GetValue(context.JsonOption));
+            }
+            if (parse.GetValue(device) is not null)
+                return context.Fail("Use --device with --review-request to read a held rendering.");
+
+            bool encoded = parse.GetValue(encoding);
+            string? Decode(string? value) => OperatorShellCommand.Decode(value, encoded);
             bool every = parse.GetValue(all);
             // From 0.9.7 (FIX-202): names are kept as typed and taken against the listing: an item's id, in any case; a work-order key, for
             // the one item about that work order; close:<key>, for its close item.
-            string[] selected = parse.GetValue(select) ?? [];
-            string[] skipped = parse.GetValue(skip) ?? [];
-            string?[] dismissedRaw = parse.GetValue(dismiss) ?? [];
+            string[] selected = [.. (parse.GetValue(select) ?? []).Select(value => Decode(value)!)];
+            string[] skipped = [.. (parse.GetValue(skip) ?? []).Select(value => Decode(value)!)];
+            string?[] dismissedRaw = [.. (parse.GetValue(dismiss) ?? []).Select(Decode)];
             var dismissed = new Dictionary<string, string>(StringComparer.Ordinal);
             var dismissals = new List<KeyValuePair<string, string>>();
-            bool malformed = false, twice = false;
+            var missingDismissalInput = new List<string>();
+            bool twice = false;
             foreach (string? raw in dismissedRaw)
             {
                 int equals = raw?.IndexOf('=', StringComparison.Ordinal) ?? -1;
-                bool complete = raw is not null && equals > 0 && !string.IsNullOrWhiteSpace(raw[(equals + 1)..]);
-                malformed |= !complete;
-                // A dismissal that names no item has none to carry into a printed command; one without a reason keeps its placeholder.
-                string? item = equals > 0 ? raw![..equals] : equals < 0 && !string.IsNullOrWhiteSpace(raw) ? raw : null;
-                if (item is null) continue;
-                string reason = complete ? raw![(equals + 1)..] : "<your reason>";
-                if (complete && !dismissed.TryAdd(item, reason)) twice = true;
-                dismissals.Add(new(item, reason));
+                string? item = equals < 0 ? raw : raw![..equals];
+                string? reason = equals < 0 ? null : raw![(equals + 1)..];
+                if (string.IsNullOrWhiteSpace(item) || item == "<item id>")
+                    missingDismissalInput.Add("Supply the request item id for each --dismiss entry that has none.");
+                else if (string.IsNullOrWhiteSpace(reason) || reason == "<your reason>")
+                    missingDismissalInput.Add($"Supply a dismissal reason for {OperatorCommandLines.Plain(item)}.");
+                else
+                {
+                    if (!dismissed.TryAdd(item, reason)) twice = true;
+                    dismissals.Add(new(item, reason));
+                }
             }
 
             bool acting = every || selected.Length > 0 || dismissedRaw.Length > 0;
-            string? actor = string.IsNullOrWhiteSpace(parse.GetValue(by)) ? null : parse.GetValue(by);
-            string? saved = parse.GetValue(from);
-            bool terminal = !Console.IsInputRedirected;
-            bool json = parse.GetValue(context.JsonOption);
-            string estate = parse.GetValue(context.EstateOption)!;
-            // The command as asked, which each refusal corrects into the commands that would work (FIX-202).
-            var asked = new OperatorActLine(OperatorCommandLines.Prefix(parse, context), actor, every, selected, skipped, dismissals,
-                parse.GetResult(stake) is { Implicit: false } ? parse.GetValue(stake) : null, saved, json);
+            string? actor = Decode(parse.GetValue(by));
+            if (string.IsNullOrWhiteSpace(actor)) actor = null;
+            string? saved = Decode(parse.GetValue(from));
+            string? destination = Decode(parse.GetValue(output));
+            string? expectedItems = parse.GetValue(replayItems);
+            bool terminal = context.OperatorStandardInput is null && !Console.IsInputRedirected;
+            bool json = parse.GetValue(context.JsonOption) || destination is not null;
+            string estate = Decode(parse.GetValue(context.EstateOption))!;
+            // Preserve the operator’s choice independently of the IDs used to validate it.
+            var asked = new OperatorActLine(parse.GetResult(context.EstateOption) is { Implicit: false } ? estate : null,
+                actor, every, selected, skipped, dismissals,
+                parse.GetResult(stake) is { Implicit: false } ? parse.GetValue(stake) : null, saved, json, context.UseEmbedded,
+                parse.GetResult(all)?.Tokens is [var allArgument] ? allArgument.Value : null,
+                parse.GetResult(context.EmbeddedOption)?.Tokens is [var embeddedArgument] ? embeddedArgument.Value : null, expectedItems);
             string[] named = [.. selected, .. skipped, .. dismissed.Keys];
             // From the review of OPS-24: an act binds to a listing the operator read, a saved one (--from) or the one shown here and confirmed
             // in a terminal; never to a listing this command fetches and signs at once.
             bool confirm = acting && saved is null;
-            string? refusal = !parse.GetValue(ready) ? "operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them."
-                : malformed ? "Dismiss a request as --dismiss <item id>=<your reason>."
+            string dismissalInput = OperatorCommandLines.DismissalInput(dismissals);
+            bool usable = new[] { estate, actor, saved, destination }.OfType<string>().Concat(named).All(OperatorShellCommand.IsRepresentable);
+            string? request = missingDismissalInput.Count > 0 ? string.Join(" ", missingDismissalInput.Distinct(StringComparer.Ordinal))
+                    + " Provide each dismissal as its item id followed by an equals sign and the reason."
+                : dismissalInput.Length > 0 ? dismissalInput
+                : !usable ? "Supply the operator, item names and paths using valid Unicode text." : null;
+            string? refusal = request ?? (destination is not null && acting ? "Use --out to save a listing before choosing items."
                 : twice ? "Dismiss each item once."
                 : every && selected.Length > 0 ? "Use either --select or --all."
-                : skipped.Length > 0 && !every ? "--skip leaves items waiting from --all; without --all, an unselected item waits."
+                : skipped.Length > 0 && !every ? "--skip leaves items waiting from --all; without --all, an unselected item waits. Choose with --select or explicitly use --all."
                 : named.Distinct(StringComparer.OrdinalIgnoreCase).Count() != named.Length ? "Name each item once, in one of --select, --skip or --dismiss."
-                : !acting && saved is not null ? "Use --from with a choice."
+                : !acting && saved is not null ? "Use --from with a choice. Choose with --select, --all or --dismiss."
                 : acting && actor is null ? "An act requires --by <operator>, the operator acting on their own admitted device; without it the listing is the root operator's."
-                : confirm && !terminal ? "An act signs the listing you read: save it, read it, and pass it with --from; or run the act in a terminal and confirm the listing it shows."
-                : null;
-            if (refusal is not null)
+                : null);
+            if (request is not null && !usable) return context.Fail(request);
+            if (request is null && !parse.GetValue(ready))
+                return AdviseEarly("operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.",
+                    canReplay: refusal is null && acting, addReady: true);
+            if (refusal is not null) return AdviseEarly(refusal, canReplay: false);
+            if (confirm && !terminal)
+                return AdviseEarly("An act signs the listing you read: save it, read it, and pass it with --from; or run the act in a terminal and confirm the listing it shows.", canReplay: true);
+
+            if (!acting && OperatorShellCommand.OutputRequest(destination) is string outputRequest)
+                return context.Fail("Could not save the listing. " + outputRequest);
+
+            return saved is null ? Execute(null)
+                : OperatorCommandLines.WithListing<OperatorActListResponse>(context, estate, saved,
+                    api => Guidance(api, unreadable: true), Execute);
+
+            int AdviseEarly(string message, bool canReplay, bool addReady = false)
             {
-                // From 0.9.7 (FIX-202): the refusal with the commands that would work, read from the estate's own listing so that they name the
-                // real operator and the ids the names mean; where the estate cannot be read, the refusal alone.
-                // Outside an estate, the refusal is the one error printed (FIX-202, round 2).
-                if (!CommandContext.IsEstate(estate)) return context.Fail(refusal);
-                bool shown = false;
-                int code = context.WithApi(estate, api => { shown = true; return context.Fail(refusal + Commands(api, asked)); }, readOnly: true);
-                return shown ? code : context.Fail(refusal);
+                string? hint = null;
+                if (CommandContext.IsEstate(estate))
+                    context.WithApi(estate, api =>
+                    {
+                        hint = Guidance(api, allowReplay: canReplay, output: destination, addReady: addReady);
+                        return CommandContext.Clean;
+                    }, readOnly: true);
+                hint ??= OperatorCommandLines.InputRequestWhenUnavailable<OperatorActListResponse>(saved, destination) is string input ? "\n" + input : null;
+                return context.Fail(message + hint);
             }
 
-            return context.WithApi(estate, api =>
+            int Execute(OperatorActListResponse? input) => context.WithApi(estate, api =>
             {
-                if (saved is not null)
-                    return context.WithBody(saved, body => Run(body.Deserialize<OperatorActListResponse>(ProtocolJson.Options)
-                        ?? throw new JsonException("Supply a saved operator act --ready listing.")));
-                return Run(api.OperatorActItems(actor));
+                return Run(input ?? api.OperatorActItems(actor, heldCommands: true));
 
                 int Run(OperatorActListResponse listing)
                 {
                     if (!acting)
                     {
+                        if (destination is not null && listing.Ok) return OperatorShellCommand.SaveListing(context, destination, listing);
                         if (json) WriteJson(listing);
                         else
                         {
                             Show(context.Output, listing, null);
-                            // From 0.9.7 (FIX-202): the items not offered, each with what holds it, and the exact commands that act on the listing.
                             OperatorCommandLines.ShowHeld(context.Output, listing.Held, "Held for " + listing.By);
-                            if (listing.Ok && listing.Items is { Count: > 0 } && listing.By is not null)
-                            {
-                                OperatorActLine example = asked with { By = listing.By, Select = [listing.Items[0].Id], From = null, Json = false };
-                                context.Output.WriteLine("Sign from this listing: " + example.Listing + " > listing.json");
-                                context.Output.WriteLine("  then: " + (example with { From = "listing.json" }));
-                                context.Output.WriteLine("  or, confirming in a terminal: " + example);
-                            }
+                            if (listing.Ok)
+                                context.Output.WriteLine(Guidance(api, live: listing).TrimStart('\n'));
                         }
 
-                        if (listing.Problem is { } problem)
+                        if (listing.Problem is { } listingProblem)
                         {
-                            if (json) CommandContext.WriteRuntime(context.Error, problem.Message);
-                            else context.ReportRuntimeProblem(problem);
+                            if (json) CommandContext.WriteRuntime(context.Error, listingProblem.Message);
+                            else context.ReportRuntimeProblem(listingProblem);
                         }
-                        // From 0.9.7 (FIX-202): a listing refused for a principal who is no operator names the root operator's command.
-                        if (listing.Problem?.Code == "denied" && Commands(api, asked) is { Length: > 0 } hint) context.Error.WriteLine(hint.TrimStart('\n'));
+                        if (!listing.Ok) WriteGuidance(Guidance(api, live: listing));
                         return listing.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
 
+                    // Read the current listing and its held commands before interpreting the saved listing or names.
+                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor, heldCommands: true);
+                    if (!live.Ok) return Refused(live.Problem!, true, Guidance(api, live: live));
                     if (!listing.Ok)
+                        return Refused(listing.Problem ?? new("refused", "Supply an intact operator act listing.", []), true,
+                            Guidance(api, live: live, request: OperatorCommandLines.EligibleSigner()));
+                    if (!Intact(listing, actor))
+                        return context.Fail("Supply an intact operator act --ready --json listing of --by's items."
+                            + Guidance(api, live: live, unreadable: true));
+                    IReadOnlyList<OperatorHeldItem> held = live.Held ?? [];
+                    OperatorSelection original = Select(listing.Items, saved is null ? held : []);
+                    OperatorSelection current = saved is null ? original : Select(live.Items, held);
+                    string[] changes = OperatorCommandLines.SelectionChanges(every, original, current,
+                        listing.Items, live.Items, held, i => i.Id, h => h.Id);
+                    if (original.Problems.Count > 0 || current.Problems.Count > 0 || changes.Length > 0)
                     {
-                        int refused = Refused(listing.Problem!, true);
-                        if (saved is null && listing.Problem?.Code == "denied" && Commands(api, asked) is { Length: > 0 } hint) context.Error.WriteLine(hint.TrimStart('\n'));
-                        return refused;
+                        string readyItems = live.Items.Count == 0 ? "No item is ready."
+                            : "Ready items: " + string.Join(", ", live.Items.Select(i => OperatorCommandLines.Plain(i.Id))) + ".";
+                        return Refused(new("refused", readyItems + " Nothing was written.", []),
+                            guidance: Guidance(api, listing, live));
                     }
 
-                    // From 0.9.7 (FIX-220): an act from a saved listing reads the runtime's current listing before it takes anything saved. A
-                    // refused current listing is the answer, with every finding it carries, ahead of any refusal of the saved file or its names.
-                    OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor);
-                    if (!live.Ok) return Refused(live.Problem!, true);
-
-                    if (listing.Items is null || listing.Items.Any(i => i?.Subject is null || i.Basis is null || i.Basis.Any(b => b is null))
-                        || listing.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() != listing.Items.Count || listing.By != actor)
-                        return context.Fail("Supply an intact operator act --ready --json listing of --by's items." + Commands(api, asked, bind: true));
-
-                    // From 0.9.7 (FIX-202): each name is taken against the listing read, and only when it accepts exactly one item, ready or held.
-                    // What a refusal says of held items, and every command it prints, comes from the runtime's own listing, never a saved file.
-                    IReadOnlyList<OperatorHeldItem> holding = live.Held ?? [];
-                    (string Id, string? Key)[] offered = [.. listing.Items.Select(i => (i.Id, i.Key))];
-                    var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
-                    var unknown = new List<string>();
-                    var ambiguous = new List<(string Name, string[] Ids)>();
-                    foreach (string name in named)
-                    {
-                        string[] ids = OperatorCommandLines.Accepts(name, offered), held = OperatorCommandLines.Accepts(name, holding.Select(h => (h.Id, h.Key)));
-                        if (ids.Length == 1 && held.Length == 0) resolved[name] = ids[0];
-                        else if (ids.Length + held.Length > 1) ambiguous.Add((name, [.. ids, .. held]));
-                        else unknown.Add(name);
-                    }
-
-                    if (ambiguous.Count > 0)
-                        return Refused(new("refused", string.Join('\n', ambiguous.Select(a => $"{OperatorCommandLines.Plain(a.Name)} names more than one item: "
-                            + string.Join(", ", a.Ids.Select(Describe)) + ". Name the one you mean.")) + " Nothing was written." + Commands(api, asked), []));
-                    if (unknown.Count > 0)
-                    {
-                        (string Id, string? Key)[] readyIds = [.. live.Items.Select(i => (i.Id, i.Key))];
-                        var text = new System.Text.StringBuilder();
-                        foreach (string name in unknown)
-                        {
-                            OperatorHeldItem? held = holding.FirstOrDefault(h => OperatorCommandLines.Accepts(name, [(h.Id, h.Key)]).Length > 0);
-                            string[] means = OperatorCommandLines.Means(name, readyIds);
-                            text.Append(held is not null ? OperatorCommandLines.Holding(name, held)
-                                : means.Length == 1 ? $"{OperatorCommandLines.Plain(name)} is not an item id here; {OperatorCommandLines.Plain(means[0])} is."
-                                : $"{OperatorCommandLines.Plain(name)} is not in this listing of ready items, nor held in it.").Append('\n');
-                        }
-
-                        text.Append(readyIds.Length == 0 ? "No item is ready." : "Ready items: " + string.Join(", ", readyIds.Select(r => OperatorCommandLines.Plain(r.Id))) + ".");
-                        return Refused(new("refused", text + " Nothing was written." + Commands(api, asked), []));
-                    }
-
-                    string[] chosen = [.. named.Select(n => resolved[n])];
-                    if (chosen.Distinct(StringComparer.Ordinal).Count() != chosen.Length)
-                        return context.Fail("Name each item once, in one of --select, --skip or --dismiss." + Commands(api, asked));
-                    string[] selectedIds = [.. selected.Select(n => resolved[n])], skippedIds = [.. skipped.Select(n => resolved[n])];
-                    Dictionary<string, string> dismissedIds = dismissed.ToDictionary(d => resolved[d.Key], d => d.Value, StringComparer.Ordinal);
-                    if (dismissedIds.Keys.FirstOrDefault(id => !listing.Items.Single(i => i.Id == id).Dismissable) is string notRequest)
-                        return Refused(new("refused", $"Item {OperatorCommandLines.Plain(notRequest)} is not a request; only a request is dismissed, and any other item is left waiting. Nothing was written."
-                            + Commands(api, asked), []));
+                    string[] selectedIds = [.. selected.Select(n => original.Names[n])], skippedIds = [.. skipped.Select(n => original.Names[n])];
+                    Dictionary<string, string> dismissedIds = dismissed.ToDictionary(d => original.Names[d.Key], d => d.Value, StringComparer.Ordinal);
                     OperatorActChoice[] choices = [.. listing.Items.Select(i => dismissedIds.TryGetValue(i.Id, out string? reason) ? i.Choose("dismiss", reason)
                         : (every ? !skippedIds.Contains(i.Id, StringComparer.Ordinal) : selectedIds.Contains(i.Id, StringComparer.Ordinal)) ? i.Choose() : i.Choose("wait"))
                         .Where(c => every || c.Choice != "wait")];
-                    if (saved is not null)
-                    {
-                        // A saved file supplies pins, not trusted prose: what each signature records must be the current words too.
-                        foreach (OperatorActItem item in listing.Items.Where(i => choices.Any(c => c.Item == i.Id)))
-                        {
-                            OperatorActItem? actual = live.Items.SingleOrDefault(i => i.Id == item.Id);
-                            if (actual is null || JsonSerializer.Serialize(item, ProtocolJson.Options) != JsonSerializer.Serialize(actual, ProtocolJson.Options))
-                                return Refused(new("conflict", "The saved listing differs from the current ready items. Read operator act --ready again; nothing was written."
-                                    + Commands(api, asked, bind: true), []));
-                        }
-                    }
+                    if (OperatorCommandLines.PinsChanged(every, original.Names.Values, listing.Items, live.Items, i => i.Id))
+                        return Refused(new("conflict", "The saved listing differs from the current ready items. Read operator act --ready again; nothing was written.", []),
+                            guidance: Guidance(api, listing, live, allowReplay: true));
 
                     // Keep machine output one JSON response; the reviewed act is still shown before signing on standard error.
                     TextWriter display = json ? context.Error : context.Output;
@@ -205,8 +205,7 @@ internal sealed class OperatorActCommand : Command
                         display.Write("Type yes to sign this act exactly as listed: ");
                         display.Flush();
                         if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.Ordinal))
-                            return Refused(new("refused", "The act was not confirmed; nothing was signed. Run it again and type yes, or save the listing and act from it."
-                                + Commands(api, asked, bind: true), []));
+                            return Refused(new("refused", "The act was not confirmed; nothing was signed. Run it again and type yes, or save the listing and act from it.", []), guidance: Guidance(api, listing, allowReplay: true));
                     }
                     OperatorActResponse response = api.OperatorAct(new(actor!, choices, every, parse.GetValue(stake)!));
                     if (json) WriteJson(response);
@@ -215,47 +214,71 @@ internal sealed class OperatorActCommand : Command
                         if (response.Act is not null) context.Output.WriteLine($"Act {response.Act}: {response.Written.Count} {(response.Written.Count == 1 ? "record" : "records")}");
                         foreach (OperatorActReceipt receipt in response.Written)
                             context.Output.WriteLine($"{(receipt.Choice == "dismiss" ? "Dismissed" : "Signed")}: {receipt.Item} as {receipt.Record.Id} at {receipt.Record.Hash}");
-                        if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
+                        if (response.Problem is { } writeProblem) context.ReportRuntimeProblem(writeProblem);
                     }
 
                     // From 0.9.7 (FIX-202): an item that changed since the listing was read is read again; the refusal says exactly how.
-                    if (response.Problem?.Code == "conflict" && response.Written.Count == 0 && Commands(api, asked, bind: true) is { Length: > 0 } again)
-                        context.Error.WriteLine(again.TrimStart('\n'));
+                    if (response.Problem is { } problem && response.Written.Count == 0)
+                        WriteGuidance(Guidance(api, listing, allowReplay: problem.Code == "conflict",
+                            request: problem.Code == "denied" || problem.Message.StartsWith("The operator needs their own admitted signing device", StringComparison.Ordinal)
+                                ? OperatorCommandLines.EligibleSigner() : "Review the refusal before retrying."));
                     return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;
-
-                    // An item a name could mean, with its title and whether it is ready or held, escaped.
-                    string Describe(string id) =>
-                        live.Items?.FirstOrDefault(i => i.Id == id) is OperatorActItem item ? $"{OperatorCommandLines.Plain(id)} ({OperatorCommandLines.Plain(item.Title)}, ready)"
-                        : holding.FirstOrDefault(h => h.Id == id) is OperatorHeldItem held ? $"{OperatorCommandLines.Plain(id)} ({OperatorCommandLines.Plain(held.Title)}, held: {OperatorCommandLines.Plain(held.Hold)})"
-                        : OperatorCommandLines.Plain(id);
                 }
 
-                int Refused(Problem problem, bool fromRuntime = false)
+                int Refused(Problem problem, bool fromRuntime = false, string guidance = "")
                 {
                     if (json) WriteJson(new OperatorActResponse(null, [], problem));
                     else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
+                    WriteGuidance(guidance);
                     return CommandContext.HasErrors;
                 }
 
                 void WriteJson<T>(T response) => context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
             }, readOnly: !acting);
 
-            // From 0.9.7 (FIX-202): the commands that would carry out the request, built only from the runtime's own listing of the operator
-            // named, or of the root operator when none is named or the one named is no operator, so that each names a real operator and ready ids.
-            string Commands(IEstateApi api, OperatorActLine line, bool bind = false)
+            void WriteGuidance(string guidance)
             {
-                OperatorActListResponse live = api.OperatorActItems(actor);
-                if (!live.Ok && actor is not null) live = api.OperatorActItems();
-                if (!live.Ok || live.By is null) return string.Empty;
-                // From the reviews of rounds 3 and 4: a name that means no ready item, or a skip or dismissal that means more than one, leaves
-                // only the listing, and the refusal says which and why.
-                (string[] none, string[] several) = line.UnresolvedNames(live.Items ?? []);
-                string Names(string[] names) => string.Join(", ", names.Select(OperatorCommandLines.Plain));
-                string[] why = [.. none.Length == 0 ? [] : new[] { "No ready item is named by " + Names(none) },
-                    .. several.Length == 0 ? [] : new[] { $"{Names(several)} {(several.Length == 1 ? "names" : "each name")} more than one ready item, and a skip or a dismissal must name exactly one" }];
-                return (why.Length == 0 ? string.Empty : "\n" + string.Join("; ", why) + ", so only the listing is printed and nothing is signed.")
-                    + OperatorActLine.Run(line.Corrections(live.By, live.Items ?? []), terminal, bind);
+                if (guidance.Length > 0) context.Error.WriteLine(guidance.TrimStart('\n'));
+            }
+
+            static bool Intact(OperatorActListResponse listing, string? by) =>
+                listing.Ok && listing.By == by && listing.Items is not null
+                && listing.Items.All(i => i?.Subject is not null && !string.IsNullOrWhiteSpace(i.Id) && i.Basis is not null && i.Basis.All(b => b is not null))
+                && listing.Items.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() == listing.Items.Count;
+
+            OperatorSelection Select(IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorHeldItem> held)
+            {
+                OperatorSelection choice = OperatorCommandLines.SelectAct(named, dismissals, items, held);
+                // A bare work-order key can refer to a different item by the time the printed save runs.
+                if (expectedItems is not null && choice.Problems.Count == 0 && expectedItems != OperatorCommandLines.ReplayItems(choice))
+                    return choice with { Problems = ["A work-order key now names a different item than it did when the replay was printed. Choose an exact item ID."] };
+                return choice;
+            }
+
+            string Guidance(IEstateApi api, OperatorActListResponse? source = null, OperatorActListResponse? live = null,
+                bool allowReplay = false, string? request = null, string? output = null, bool unreadable = false, bool addReady = false)
+            {
+                live ??= api.OperatorActItems(actor, heldCommands: true);
+                OperatorActLine line = asked;
+                if (!live.Ok && actor is not null)
+                {
+                    live = api.OperatorActItems(principal: null, heldCommands: true);
+                    request ??= OperatorCommandLines.EligibleSigner(live.Ok ? live.By : null);
+                    allowReplay = false;
+                    line = line with { By = live.By };
+                }
+
+                IReadOnlyList<OperatorActItem>? Read()
+                {
+                    if (source is null && saved == "-" && terminal) return null;
+                    OperatorActListResponse original = source ?? OperatorCommandLines.ReadListing<OperatorActListResponse>(saved!, context.OperatorStandardInput);
+                    return Intact(original, actor ?? live.By) ? original.Items : null;
+                }
+
+                return OperatorCommandLines.Replay(line, live.Ok ? live.Items : null, live.Held ?? [], "listing.json",
+                    saved is not null || source is not null ? Read : null, Select, i => i.Id, h => h.Id,
+                    request, allowReplay, output, unreadable, addReady).ToString();
             }
         });
     }

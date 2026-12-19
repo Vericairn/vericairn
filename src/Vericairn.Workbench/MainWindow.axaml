@@ -57,11 +57,9 @@
 
     <!-- From 0.9.7 (FIX-205) the record box stays at the right of the target bar, 300 units wide or 200 in a narrow window
          (MainWindow.OnTargetBarSized), so Cmd+G (Ctrl+G) always lands in a box in view; the context beside it takes two short rows: the
-         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. At the default width the usual
-         context shows in full; where a part does not fit it shortens with an ellipsis, the last in its row first, and its tooltip gives it
-         whole. The acting line leads with what happens to writes, and it is a Tab stop that shows its whole text in the inspector. The
-         freshness uses tabular figures, so "current as of <time>" takes the same width at every time of day, and the acting line stops at
-         380 units, so at the default width the freshness shows in full beside the longest acting line whatever the clock says. -->
+         estate, its runtime and its pin; then the acting principal's chooser, who acts and the freshness. Shortened text with a
+         pointer target has a full-text tooltip. The acting line has a 380-unit cap and a Tab stop that shows its full text in the
+         inspector. The freshness uses tabular figures so "current as of <time>" takes the same width at every time of day. -->
     <Border DockPanel.Dock="Top" Name="TargetBar" Padding="12,6" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,0,0,1" AutomationProperties.Name="Target context">
       <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
         <DockPanel Grid.Row="0" Grid.Column="0" Name="TargetContext" LastChildFill="False" VerticalAlignment="Center">
@@ -125,41 +123,11 @@
       </Border>
       <GridSplitter Name="LeftSplitter" Grid.Column="1" Grid.Row="0" Grid.RowSpan="3" Width="4" IsVisible="{Binding LeftVisible}" />
 
-      <Grid Grid.Column="2" Grid.Row="0" RowDefinitions="Auto,*">
-        <StackPanel Name="FirstRun" Grid.Row="0" Margin="16" Spacing="8" IsVisible="{Binding ShowEstatePicker}" AutomationProperties.Name="Open an estate">
-          <!-- The identity: the cairn mark drawn as geometry (brand/cairn-mark.svg at half scale) and the wordmark in the title face. -->
-          <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
-            <Canvas Width="32" Height="32" AutomationProperties.Name="Vericairn mark">
-              <Border Canvas.Left="4.5" Canvas.Top="23" Width="23" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="8.5" Canvas.Top="16.5" Width="17" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="6.5" Canvas.Top="10" Width="15" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-              <Border Canvas.Left="12" Canvas.Top="4" Width="9" Height="4.5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
-            </Canvas>
-            <TextBlock Text="Vericairn" FontFamily="{DynamicResource BrandTitleFont}" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center" />
-          </StackPanel>
-          <TextBlock Text="Open an estate" FontSize="20" FontWeight="SemiBold" FontFamily="{DynamicResource BrandHeadingFont}" />
-          <TextBlock TextWrapping="Wrap" Text="Open an estate by its root directory or choose a connection already paired on this machine." />
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBox Name="EstatePathBox" Width="520" MinHeight="32" PlaceholderText="Path of the estate root (the directory with estate/manifest.json)" Text="{Binding EstatePath}" AutomationProperties.Name="Estate root" />
-            <Button Name="OpenButton" Content="Open" MinHeight="32" MinWidth="80" Click="OnOpenEstate" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <ComboBox x:Name="PairedEstatesBox" ItemsSource="{Binding PairedEstates}" PlaceholderText="Paired connection" MinWidth="300" AutomationProperties.Name="Paired connections">
-              <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="local:PairedEstateTarget">
-                  <TextBlock Text="{Binding Name}" />
-                </DataTemplate>
-              </ComboBox.ItemTemplate>
-            </ComboBox>
-            <Button Content="Connect" Click="OnOpenPairedEstate" AutomationProperties.Name="Open paired connection" />
-          </StackPanel>
-          <TextBlock Text="Recent" FontWeight="SemiBold" Margin="0,8,0,0" />
-          <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
-        </StackPanel>
+      <Grid Name="EstateColumn" Grid.Column="2" Grid.Row="0" RowDefinitions="0,*">
 
         <!-- From 0.9.7 (FIX-205) Home's summary scrolls, and while a tab is open beside it, it takes the top third and the documents the
              rest (MainWindow.ApplyCenter), so a document opened from Home is never drawn below the window's edge. -->
-        <Grid Grid.Row="1" Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
+        <Grid Name="Center" RowDefinitions="*,0" IsVisible="{Binding HasEstate}">
           <Border Grid.Row="0" Name="HomePanel" IsVisible="{Binding HomeSelected}" Padding="8" AutomationProperties.Name="Home">
             <ScrollViewer Name="HomeScroll">
               <StackPanel Spacing="4">
@@ -254,11 +222,46 @@
               </StackPanel>
             </ScrollViewer>
           </Border>
-          <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" AutomationProperties.Name="Documents">
+          <TabControl Grid.Row="1" Name="DocumentTabs" Focusable="True" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}"
+                      AutoScrollToSelectedItem="True" AutomationProperties.Name="Documents">
+            <TabControl.Template>
+              <ControlTemplate TargetType="TabControl">
+                <Grid RowDefinitions="Auto,*">
+                  <!-- The row holds the 36-unit headers and Fluent's two-unit bottom margin. -->
+                  <Grid Name="DocumentTabStrip" ColumnDefinitions="24,*,24" Height="38">
+                    <Button Name="PreviousDocumentTab" Content="‹" Click="OnScrollToPreviousTab" IsEnabled="False"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="24" Padding="0"
+                            ToolTip.Tip="Scroll toward the first tab" AutomationProperties.Name="Scroll toward the first tab" />
+                    <ScrollViewer Grid.Column="1" Name="DocumentTabScroll" Focusable="False"
+                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                                  ClipToBounds="True" AutomationProperties.Name="Document tab strip">
+                      <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+                    </ScrollViewer>
+                    <Button Grid.Column="2" Name="NextDocumentTab" Content="›" Click="OnScrollToNextTab" IsEnabled="False"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="24" Padding="0"
+                            ToolTip.Tip="Scroll toward the last tab" AutomationProperties.Name="Scroll toward the last tab" />
+                  </Grid>
+                  <Grid Grid.Row="1" ClipToBounds="True">
+                    <ContentPresenter Name="PART_SelectedContentHost" Margin="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                  </Grid>
+                </Grid>
+              </ControlTemplate>
+            </TabControl.Template>
+            <TabControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Orientation="Horizontal" />
+              </ItemsPanelTemplate>
+            </TabControl.ItemsPanel>
             <!-- From 0.9.7 (FIX-205) each tab is named for its title, as its header's text named it before the header held a close control. -->
             <TabControl.ItemContainerTheme>
               <ControlTheme TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}" x:DataType="local:Document">
                 <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+                <Setter Property="ToolTip.Tip" Value="{Binding Title}" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="6,0" />
+                <Setter Property="MaxWidth" Value="{ReflectionBinding Bounds.Width, RelativeSource={RelativeSource FindAncestor, AncestorType=ScrollViewer, Tree=Visual}}" />
               </ControlTheme>
             </TabControl.ItemContainerTheme>
             <TabControl.ItemTemplate>
@@ -270,7 +273,7 @@
                           HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0"
                           ToolTip.Tip="Close this tab (Cmd+W on macOS, Ctrl+W on Windows and Linux)"
                           AutomationProperties.Name="{Binding Title, StringFormat='Close {0}'}" />
-                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MinHeight="24" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="180" MinHeight="24" VerticalAlignment="Center" />
                 </DockPanel>
               </DataTemplate>
             </TabControl.ItemTemplate>
@@ -895,6 +898,16 @@
                     <Button Content="Refresh the ready items" Click="OnRefreshOperatorAct" HorizontalAlignment="Left" AutomationProperties.Name="Read the ready operator items again; reading signs nothing" />
                     <SelectableTextBlock AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite" Focusable="True" TextWrapping="Wrap"
                                          Text="{Binding UnfinishedActionStatus}" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    <ItemsControl ItemsSource="{Binding EffectStops}" AutomationProperties.Name="Held effects">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="local:OperatorEffectStopRow">
+                          <StackPanel Spacing="4" Margin="0,0,0,8">
+                            <SelectableTextBlock Text="{Binding Label}" TextWrapping="Wrap" Focusable="True" />
+                            <Button Content="Open exact effect review" Click="OnOpenHeldEffect" IsVisible="{Binding CanOpen}" HorizontalAlignment="Left" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <ItemsControl ItemsSource="{Binding Rows}" AutomationProperties.Name="Ready operator items and your choices">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:OperatorActRow">
@@ -926,6 +939,40 @@
             </TabControl.DataTemplates>
           </TabControl>
         </Grid>
+        <!-- A retained document keeps its strip above the picker. The picker scrolls within its own row. -->
+        <ScrollViewer Grid.Row="1" Name="FirstRun" IsVisible="{Binding ShowEstatePicker}"
+                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Open an estate">
+          <StackPanel Margin="16" Spacing="8">
+            <!-- The identity: the cairn mark drawn as geometry (brand/cairn-mark.svg at half scale) and the wordmark in the title face. -->
+            <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,8">
+              <Canvas Width="32" Height="32" AutomationProperties.Name="Vericairn mark">
+                <Border Canvas.Left="4.5" Canvas.Top="23" Width="23" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="8.5" Canvas.Top="16.5" Width="17" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="6.5" Canvas.Top="10" Width="15" Height="5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+                <Border Canvas.Left="12" Canvas.Top="4" Width="9" Height="4.5" CornerRadius="1.75" Background="{DynamicResource BrandAccent}" />
+              </Canvas>
+              <TextBlock Text="Vericairn" FontFamily="{DynamicResource BrandTitleFont}" FontWeight="SemiBold" FontSize="26" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Text="Open an estate" FontSize="20" FontWeight="SemiBold" FontFamily="{DynamicResource BrandHeadingFont}" />
+            <TextBlock TextWrapping="Wrap" Text="Open an estate by its root directory or choose a connection already paired on this machine." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBox Name="EstatePathBox" Width="520" MinHeight="32" PlaceholderText="Path of the estate root (the directory with estate/manifest.json)" Text="{Binding EstatePath}" AutomationProperties.Name="Estate root" />
+              <Button Name="OpenButton" Content="Open" MinHeight="32" MinWidth="80" Click="OnOpenEstate" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <ComboBox x:Name="PairedEstatesBox" ItemsSource="{Binding PairedEstates}" PlaceholderText="Paired connection" MinWidth="300" AutomationProperties.Name="Paired connections">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:PairedEstateTarget">
+                    <TextBlock Text="{Binding Name}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Content="Connect" Click="OnOpenPairedEstate" AutomationProperties.Name="Open paired connection" />
+            </StackPanel>
+            <TextBlock Text="Recent" FontWeight="SemiBold" Margin="0,8,0,0" />
+            <ListBox Name="RecentList" Focusable="True" ItemsSource="{Binding Recent}" MaxHeight="200" AutomationProperties.Name="Recent estates" DoubleTapped="OnRecentOpen" />
+          </StackPanel>
+        </ScrollViewer>
       </Grid>
 
       <GridSplitter Name="RightSplitter" Grid.Column="3" Grid.Row="0" Grid.RowSpan="3" Width="4" IsVisible="{Binding RightVisible}" />

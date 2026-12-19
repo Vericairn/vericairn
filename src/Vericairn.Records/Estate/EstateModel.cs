@@ -134,6 +134,11 @@ public sealed class EstateModel
 
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
+    // A runtime can project a locally verified hold without giving portable records provider authority.
+    internal Func<EstateModel, RecordEnvelope, OperatorRequests.Disposition?>? DescribeHeldOperatorRequest { get; set; }
+
+    internal Func<EstateModel, string?, IReadOnlyList<OperatorRequests.PendingEffect>>? DescribePendingEffects { get; set; }
+
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
         VerifyRecordedCut?.Invoke(record, subject) != false;
 

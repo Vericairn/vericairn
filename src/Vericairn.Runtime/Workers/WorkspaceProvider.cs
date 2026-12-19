@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Providers;
 
@@ -48,8 +50,12 @@ public sealed record WorkspaceCommits(string Base, string Head);
 /// <param name="CommittedPaths">Paths changed in the run branch's head or any commit since its baseline.</param>
 public sealed record WorkspaceSnapshot(IReadOnlyDictionary<string, string> Files, string? Problem = null, string? Identity = null, string? GitDirectory = null, IReadOnlyList<string>? CommittedPaths = null)
 {
-    [System.Text.Json.Serialization.JsonInclude]
+    [JsonInclude]
     internal string? InstructionProblem { get; init; }
+
+    /// <summary>Opaque provider fields retained in the local snapshot under their original wire names.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ProviderMetadata { get; init; }
 
     /// <summary>The exact run-branch head inspected by the committed scope audit, local only.</summary>
     public string? Head { get; init; }
@@ -159,6 +165,9 @@ public interface IWorkspaceProvider
         RunScope scope = CheckScope(workspace, baseline, permitted);
         return excluded.Count == 0 ? scope : scope with { Problem = scope.Problem ?? "This workspace provider cannot apply the brief's exclusions; assignment scope is unverified." };
     }
+
+    /// <summary>Reports provider-specific workspace audit findings after the final scope check.</summary>
+    IReadOnlyList<RunSignal> SettlementSignals(PreparedWorkspace workspace, DateTimeOffset observedAt) => [];
 
     /// <summary>After settlement, retains the audited branch in the registered clone for review. Returns a path-free refusal, or null.</summary>
     string? RetainForReview(PreparedWorkspace workspace) => null;

@@ -356,24 +356,24 @@ internal sealed class AttentionDerivation(
             List<JsonElement> queued = RequiredArray(queue, "queued");
             foreach (JsonElement item in delivered)
             {
-                string id = Str(item, "revision") ?? throw new InvalidOperationException("A delivered request has no revision.");
+                if (AddHeldRequest(item)) continue;
                 JsonElement body = item.TryGetProperty("body", out JsonElement b) ? b : default;
                 string words = $"Recommendation: {Str(body, "recommendation")}\n  Action: {Str(body, "action")}\n  Why: {Str(body, "why")}\n  Destination: {Str(body, "destination")}\n  If unanswered: {Str(body, "consequence")}\n";
                 // A run's step request is delivered only while it carries the records' own command; its prose is the requester's, unchecked.
                 string text = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("flowStep", out _)
                     ? $"A run's reserved step; its command, checked against the records: {StepCommand(body) ?? "unknown"}\n  The requester's words, not checked:\n  {words}"
                     : words;
-                JsonElement subject = item.TryGetProperty("subject", out JsonElement s) ? s : default;
-                items.Add(new CommunicationAttention("operator-request", text, id, "operator-request")
-                {
-                    Hash = Str(item, "hash"), Subject = subject.ValueKind == JsonValueKind.Object ? new AttentionReference(Str(subject, "type") ?? "?", Str(subject, "id") ?? "?", Str(subject, "hash")) : null,
-                    State = "open", AsOf = Str(item, "at"), Command = "vericairn operator list", Target = new AttentionReference("operator-request", id, Str(item, "hash")),
-                });
+                AddRequest(item, text, "open", "vericairn operator list");
             }
 
-            if (queued.Count > 0)
-                items.Add(new CommunicationAttention("operator-request", "Requests waiting in order: " + string.Join(", ", queued.Select(q => Str(q, "revision"))), RecordType: "operator-request")
+            var ordinaryQueue = new List<string?>();
+            foreach (JsonElement item in queued)
+                if (!AddHeldRequest(item)) ordinaryQueue.Add(Str(item, "revision"));
+            if (ordinaryQueue.Count > 0)
+                items.Add(new CommunicationAttention("operator-request", "Requests waiting in order: " + string.Join(", ", ordinaryQueue), RecordType: "operator-request")
                 { State = "queued", Command = "vericairn operator list" });
+            foreach (JsonElement pending in Array(queue, "pendingEffects"))
+                AddHeldRequest(pending, "operation");
             return;
         }
 
@@ -387,6 +387,36 @@ internal sealed class AttentionDerivation(
         if (requests.Count > 3)
             items.Add(new CommunicationAttention("unknown-check", unknown + " Additional requests: " + string.Join(", ", requests.Skip(3).Select(r => r.Id)), RecordType: "operator-request")
             { State = "unknown", Command = "vericairn operator list" });
+
+        bool AddHeldRequest(JsonElement item, string type = "operator-request")
+        {
+            string? state = Str(item, "state");
+            if (state is not ("held" or "interrupted" or "request-pending")) return false;
+            string? next = Str(item, "nextStep");
+            bool command = Str(item, "nextStepKind") == "command";
+            AddRequest(item, Str(item, "reason") ?? "The request is held. Refresh the operator request queue for its current disposition.",
+                state, command ? next : null, command ? null : next, type);
+            return true;
+        }
+
+        void AddRequest(JsonElement item, string text, string state, string? command, string? guidance = null, string type = "operator-request")
+        {
+            string id = Str(item, "revision") ?? throw new InvalidOperationException("An operator request has no revision.");
+            string? hash = Str(item, "hash");
+            JsonElement subject = item.TryGetProperty("subject", out JsonElement s) ? s : default;
+            items.Add(new CommunicationAttention("operator-request", text, id, type)
+            {
+                Hash = hash,
+                Subject = subject.ValueKind == JsonValueKind.Object
+                    ? new AttentionReference(Str(subject, "type") ?? "?", Str(subject, "id") ?? "?", Str(subject, "hash")) : null,
+                State = state,
+                AsOf = Str(item, "at"),
+                Command = command,
+                Guidance = guidance,
+                Availability = Str(item, "availability"),
+                Target = new AttentionReference(type, id, hash),
+            });
+        }
     }
 
     // A step request's one command item, the only content it carries.

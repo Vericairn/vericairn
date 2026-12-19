@@ -196,8 +196,14 @@ public sealed partial class EstateService
                     Queued = item.QueuedAsks,
                     Subject = delivered.Subject is { } subject ? SubjectKey(model, subject) : null,
                 };
-            Add(item.Kind, item.Record ?? "Required attention", item.Text, item.State ?? "unknown", item.Command ?? "vericairn status",
-                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis, ask);
+            bool effectHold = item.State is "held" or "interrupted" or "request-pending";
+            string next = item.Command ?? item.Guidance ?? (effectHold ? "" : "vericairn status");
+            notices.Add(Notice(item.Kind, item.Record ?? "Required attention", item.Text, item.State ?? "unknown", next,
+                item.RecordType ?? "attention", item.Record ?? item.Command ?? item.Kind, item.Hash, item.AsOf, item.Target, basis, ask) with
+            {
+                NextActionKind = !effectHold || next.Length == 0 ? null : item.Command is not null ? "command" : "guidance",
+                Availability = item.Availability,
+            });
         }
 
         // Machine-local observations only: reading GitHub never happens under the gate, so attention never waits on the network.

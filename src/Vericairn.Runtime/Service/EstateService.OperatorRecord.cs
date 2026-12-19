@@ -312,7 +312,7 @@ public sealed partial class EstateService
 
             stage = "push";
             Guard();
-            change = Step("change-push", checkpoint.Branch, (reconciliation, stopped) => ChangesPush(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
+            change = Step("change-push", checkpoint.Branch, (reconciliation, stopped) => ChangesPushChecked(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
             if (!change.Ok) return Stopped(change);
             stage = "open";
             Guard();

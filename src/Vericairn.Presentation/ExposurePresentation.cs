@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Protocol;
 
 namespace Vericairn.Presentation;
 
@@ -76,16 +77,52 @@ public sealed record RunCardRow(string Heading, string Detail)
 /// <summary>An outward effect waiting for a person to review its exposure.</summary>
 public sealed record ExposureStopView(string Heading, string Detail)
 {
-    internal static IReadOnlyList<ExposureStopView> From(JsonElement status) => ExposurePresentation.Items(status, "exposureStops")
+    /// <summary>The current disposition and applicable next step supplied by the runtime.</summary>
+    public string? State { get; init; }
+
+    /// <summary>The runtime's reason for the current disposition.</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>The runtime's applicable next step.</summary>
+    public string? NextStep { get; init; }
+
+    /// <summary>Whether the next step is a command or guidance.</summary>
+    public string? NextStepKind { get; init; }
+
+    /// <summary>The addressed operator's exact recovery command, on a surface that keeps held-change commands.</summary>
+    public string? RecoveryCommand { get; init; }
+
+    /// <summary>The command that reads the complete exact rendering, on a surface that keeps held-change commands.</summary>
+    public string? CompleteReviewCommand { get; init; }
+
+    internal static IReadOnlyList<ExposureStopView> From(JsonElement status, bool heldCommands) => ExposurePresentation.Items(status, "exposureStops")
         .Select(stop =>
         {
             string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
             string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
-            if (operation is null || request is null)
+            string? state = ExposurePresentation.Text(stop, "state");
+            if (operation is null || ExposurePresentation.Text(ExposurePresentation.Property(stop, "operation"), "hash") is null)
                 return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
             string heading = $"{ExposurePresentation.Text(stop, "action") ?? "Outward effect"} · {ExposurePresentation.Text(stop, "code") ?? "exposure stop"}";
-            string detail = $"{operation}\n{request}\n{ExposurePresentation.Text(stop, "reason")}\n"
-                + ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure"));
-            return new ExposureStopView(heading, detail);
+            string? reason = ExposurePresentation.Text(stop, "reason");
+            string? next = ExposurePresentation.Text(stop, "nextStep");
+            string? nextKind = ExposurePresentation.Text(stop, "nextStepKind");
+            // A surface whose held commands are deferred keeps the reason and guidance and shows no command.
+            string? recover = heldCommands ? ExposurePresentation.Text(stop, "recoveryCommand") : null;
+            string? review = heldCommands ? ExposurePresentation.Text(stop, "completeReviewCommand") : null;
+            if (!heldCommands)
+            {
+                next = OperatorHeldItem.DisplayGuidance(next, nextKind);
+                nextKind = "guidance";
+            }
+            string detail = string.Join('\n', new[] { operation, request ?? (state == "request-pending" ? "Operator request pending" : null), reason, next,
+                recover is null ? null : "Recover: " + recover,
+                review is null ? null : "Read the complete rendering on the runtime's desktop: " + review,
+                ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure")) }.Where(line => !string.IsNullOrEmpty(line)));
+            return new ExposureStopView(heading, detail)
+            {
+                State = state, Reason = reason, NextStep = next, NextStepKind = nextKind,
+                RecoveryCommand = recover, CompleteReviewCommand = review,
+            };
         }).ToArray();
 }

@@ -64,7 +64,7 @@ public class ClientCommandTests(HeadlessFixture fixture)
                     window.Focus();
                     window.KeyPress(Key.L, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.L, null);
                     Assert.False(shell.LeftVisible);
-                    if (!timeout) shell.CancelCurrentRequest();
+                    if (!timeout) window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
                     else connection.Control.Clock.Elapse(connection.Control.Timeout);
                 });
                 await request.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
@@ -89,6 +89,23 @@ public class ClientCommandTests(HeadlessFixture fixture)
             connection.Control.Release.TrySetResult();
             await fixture.Ui(window.Close);
         }
+    }
+
+    [Fact]
+    public async Task TheActingLineReportsRefusalWhenTheSignaturePolicyReadFails()
+    {
+        string root = Seed.Temp("command-acting-policy");
+        string principal = Seed.Init(root);
+        using var connection = new ControlledConnection(root);
+        connection.Control.FailEstatePolicy = true;
+        using var shell = new ShellViewModel(_ => connection, new FakeRuntimeManager(), new Preferences(Seed.Temp("command-preferences")))
+        {
+            ActingOverride = principal,
+        };
+        await fixture.UiAsync(() => shell.OpenEstateAsync(root, TestContext.Current.CancellationToken));
+
+        Assert.EndsWith(": writes will be refused (named with --as; no admitted device of this principal is held here)", shell.ActingPrincipal, StringComparison.Ordinal);
+        Assert.Contains(shell.Activity, line => line.Contains("estate policy lookup failed: fixture policy unavailable", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -307,6 +324,7 @@ public class ClientCommandTests(HeadlessFixture fixture)
     {
         public IEstateApi Target { get; set; } = null!;
         public bool StallStatus { get; set; }
+        public bool FailEstatePolicy { get; set; }
         public bool StallAssign { get; set; }
         public bool Unavailable { get; set; }
         public bool InvalidStatus { get; set; }
@@ -335,6 +353,8 @@ public class ClientCommandTests(HeadlessFixture fixture)
                     return response;
                 }, () => false, Timeout, Clock, (CancellationToken)args![^1]!);
             }
+            if (FailEstatePolicy && targetMethod.Name == nameof(IEstateApi.RecordsAsync) && args?[0] is "estate")
+                throw new IOException("fixture policy unavailable");
             if (targetMethod.Name == nameof(IEstateApi.AssignAsync) && StallAssign)
             {
                 AssignCalls++;

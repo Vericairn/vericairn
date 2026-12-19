@@ -53,6 +53,18 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
+    internal Func<EstateModel, RecordEnvelope, OperatorRequests.Disposition?>? DescribeHeldOperatorRequest { get; set; }
+
+    internal Func<EstateModel, string?, IReadOnlyList<OperatorRequests.PendingEffect>>? DescribePendingEffects { get; set; }
+
+    private EstateModel AttachLocalVerification(EstateModel model)
+    {
+        if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
+        model.DescribeHeldOperatorRequest = DescribeHeldOperatorRequest;
+        model.DescribePendingEffects = DescribePendingEffects;
+        return model;
+    }
+
     /// <summary>The Vericairn home this session keeps its machine-local state under.</summary>
     internal string Home => home;
 
@@ -346,8 +358,7 @@ public sealed class EstateSession : IDisposable
         EstateModel model = EstateLoader.Load(Root, files, cache, manifestBytes, ObjectReader, authorityAtRecordTime: authorityAtRecordTime, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency,
             verifyRecordedCut: verify, proposedRecords: proposals?.Keys.ToHashSet());
-        if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
-        return model;
+        return AttachLocalVerification(model);
     }
 
     /// <summary>Judges proposed records against current files, reusing the original bytes and their parsed envelopes.</summary>

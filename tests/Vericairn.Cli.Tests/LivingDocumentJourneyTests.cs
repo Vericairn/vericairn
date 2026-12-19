@@ -8,6 +8,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
 
@@ -226,6 +227,7 @@ public class LivingDocumentJourneyTests
         try
         {
             Git(repo, "init", "-q", "-b", "main");
+            RepositoryProgramProbe.MakePrivateCheckout(repo);
             Directory.CreateDirectory(Path.Combine(repo, "src"));
             File.WriteAllText(Path.Combine(repo, "README.md"), "# Widget\n\nSee [the source](src/a.txt) and the releases page.\n");
             File.WriteAllText(Path.Combine(repo, "src", "a.txt"), "a\n");
@@ -319,6 +321,7 @@ public class LivingDocumentJourneyTests
         try
         {
             Git(repo, "init", "-q", "-b", "main");
+            RepositoryProgramProbe.MakePrivateCheckout(repo);
             Directory.CreateDirectory(Path.Combine(repo, "docs", "releases"));
             File.WriteAllText(Path.Combine(repo, "README.md"), "# Widget\n\nThe releases page lists every release.\n");
             File.WriteAllText(Path.Combine(repo, "docs", "releases", "README.md"), "# Documentation sets\n\n- 0.1.0\n");
@@ -399,6 +402,7 @@ public class LivingDocumentJourneyTests
         try
         {
             Git(repo, "init", "-q", "-b", "main");
+            RepositoryProgramProbe.MakePrivateCheckout(repo);
             Directory.CreateDirectory(Path.Combine(repo, "docs"));
             File.WriteAllText(Path.Combine(repo, "README.md"), "# Widget\n\nThe releases page lists every release.\n");
             File.WriteAllText(Path.Combine(repo, "docs", "guide.md"), "# Guide\n");
@@ -482,6 +486,7 @@ public class LivingDocumentJourneyTests
         try
         {
             Git(repo, "init", "-q", "-b", "main");
+            RepositoryProgramProbe.MakePrivateCheckout(repo);
             string readme = Path.Combine(repo, "README.md");
             File.WriteAllText(readme, "# Widget\n\nThe releases page lists every release.\n");
             Git(repo, "add", ".");

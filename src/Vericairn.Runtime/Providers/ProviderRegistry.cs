@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Providers;
@@ -24,6 +28,159 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IEffectReviewProvider> historicalEffectReviews = new(StringComparer.Ordinal);
+    private readonly HashSet<string> conflictingHistoricalEffectReviews = new(StringComparer.Ordinal);
+    private readonly HashSet<string> effectReviewHolds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> conflictingEffectReviews = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Action, string Provider), Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>> effectAttemptEvidence = [];
+    private readonly HashSet<(string Action, string Provider)> conflictingEffectAttemptEvidence = [];
+
+    internal CheckedChangeFacade? CheckedChanges { get; set; }
+
+    /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
+    public bool RegisterIfAbsent(IEffectReviewProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider.Action);
+        lock (gate)
+        {
+            if (effectReviews.TryAdd(provider.Action, provider)) return true;
+            if (!ReferenceEquals(effectReviews[provider.Action], provider))
+                conflictingEffectReviews.Add(provider.Action);
+            return false;
+        }
+    }
+
+    /// <summary>Installs the mandatory initial hold policy for this pack action.</summary>
+    public void RegisterEffectHold(IEffectReviewProvider provider)
+    {
+        lock (gate)
+        {
+            RegisterIfAbsent(provider);
+            effectReviewHolds.Add(provider.Action);
+        }
+    }
+
+    internal IEffectReviewProvider? EffectHold(string action)
+    {
+        lock (gate)
+            return effectReviewHolds.Contains(action) && !conflictingEffectReviews.Contains(action)
+                ? effectReviews.GetValueOrDefault(action) : null;
+    }
+
+    /// <summary>Registers the authoritative evidence reader for the exact action and recorded provider, including its receiver.</summary>
+    /// <remarks>Use this when the exit owns its own journal or verified provider reconciliation. Authority routes by the exact action
+    /// and provider: another provider of the same action keeps the runtime's fenced journal. With multiple distinct registrations for
+    /// one action and provider, its evidence is unavailable. A registered reader takes precedence over the runtime's fenced journal for
+    /// its own route, and a hold admitted under it pins that authority.</remarks>
+    public void RegisterEffectAttemptEvidence(string action, string provider, Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?> read)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        ArgumentNullException.ThrowIfNull(read);
+        lock (gate)
+        {
+            var key = (action, provider);
+            if (!effectAttemptEvidence.TryAdd(key, read) && !effectAttemptEvidence[key].Equals(read))
+                conflictingEffectAttemptEvidence.Add(key);
+        }
+    }
+
+    // Whether the exact action and provider has registered authority, and its reader unless registrations conflict.
+    internal bool TryEffectAttemptEvidence(string action, string? provider,
+        out Func<EffectAttemptEvidenceContext, EffectAttemptEvidence?>? read)
+    {
+        lock (gate)
+        {
+            read = null;
+            if (provider is null || !effectAttemptEvidence.TryGetValue((action, provider), out var registered)) return false;
+            if (!conflictingEffectAttemptEvidence.Contains((action, provider))) read = registered;
+            return true;
+        }
+    }
+
+    /// <summary>Registers a pack's historical review declaration for its exact action, without enabling preparation.</summary>
+    /// <remarks>Two distinct declarations for an action make historical review unavailable.</remarks>
+    public void RegisterHistoricalEffectReview(IEffectReviewProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider.Action);
+        lock (gate)
+        {
+            if (!historicalEffectReviews.TryAdd(provider.Action, provider)
+                && !ReferenceEquals(historicalEffectReviews[provider.Action], provider))
+                conflictingHistoricalEffectReviews.Add(provider.Action);
+        }
+    }
+
+    internal bool HasEffectReviewConflict(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return false;
+        lock (gate) return conflictingEffectReviews.Contains(action) || conflictingHistoricalEffectReviews.Contains(action);
+    }
+
+    internal bool RequiresEffectHold(RecordEnvelope operation)
+    {
+        if (!OutwardExposure.IsStop(operation) || EstateModel.BodyString(operation, "action") is not { } action) return false;
+        IEffectReviewProvider? provider;
+        lock (gate)
+        {
+            if (conflictingHistoricalEffectReviews.Contains(action)) return true;
+            provider = conflictingEffectReviews.Contains(action) ? null : effectReviews.GetValueOrDefault(action);
+        }
+        return provider?.RequiresHold(operation.Body) == true || HistoricalEffectReview(operation)?.RequiresHold(operation.Body) == true;
+    }
+
+    internal bool DeclaresRenderOnlyEffect(RecordEnvelope operation) =>
+        (EstateModel.BodyString(operation, "action") is { } action && EffectReview(action)?.IsRenderOnly(operation.Body) == true)
+        || HistoricalEffectReview(operation)?.IsRenderOnly(operation.Body) == true;
+
+    // A signed hold or review requirement carries its declaration dependency across hosts.
+    internal bool UnclassifiedEffectStop(RecordEnvelope operation) =>
+        OutwardExposure.IsStop(operation) && (EffectReviewPolicy.IsRequired(operation) || EffectReviewPolicy.IsRenderOnly(operation))
+        && !HasEffectReviewConflict(operation) && DeclaredEffectReview(operation) is null;
+
+    /// <summary>Returns the review provider for exactly the action named by the operation.</summary>
+    public IEffectReviewProvider? EffectReview(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
+        lock (gate)
+        {
+            if (conflictingEffectReviews.Contains(action)) return null;
+            if (OutwardExposure.IsStop(operation) && HistoricalEffectReview(action)?.RequiresHold(operation.Body) == true)
+                return EffectHold(action);
+            return effectReviews.GetValueOrDefault(action)
+                ?? (EffectReviewPolicy.IsRequired(operation) ? null : HistoricalEffectReview(action));
+        }
+    }
+
+    // Disposition can interpret historical evidence even when the exact rendering provider is unavailable.
+    internal IEffectReviewProvider? DeclaredEffectReview(RecordEnvelope operation) =>
+        EffectReview(operation) ?? HistoricalEffectReview(operation);
+
+    internal EffectReviewRequest? DescribeEffectRequest(RecordEnvelope operation) =>
+        EffectReview(operation)?.DescribeRequest(operation) ?? HistoricalEffectReview(operation)?.DescribeRequest(operation);
+
+    internal RecordEnvelope? HistoricalEffectPredecessor(EstateModel model, RecordEnvelope operation) =>
+        EffectReview(operation)?.FindHistoricalPredecessor(model, operation)
+        ?? HistoricalEffectReview(operation)?.FindHistoricalPredecessor(model, operation);
+
+    private IEffectReviewProvider? HistoricalEffectReview(RecordEnvelope operation)
+    {
+        if (operation.Type != "operation" || EstateModel.BodyString(operation, "action") is not { } action) return null;
+        lock (gate) return HistoricalEffectReview(action);
+    }
+
+    // Caller holds the registry gate.
+    private IEffectReviewProvider? HistoricalEffectReview(string action) =>
+        conflictingHistoricalEffectReviews.Contains(action) ? null : historicalEffectReviews.GetValueOrDefault(action);
+
+    internal IEffectReviewProvider? EffectReview(string action)
+    {
+        lock (gate) return conflictingEffectReviews.Contains(action) ? null : effectReviews.GetValueOrDefault(action);
+    }
 
     /// <summary>From 0.9.4 (WATCH-06): registers a progress-target adapter and returns its predecessor.</summary>
     public IProgressTargetAdapter? Register(IProgressTargetAdapter adapter)
@@ -153,6 +310,27 @@ public sealed class ProviderRegistry
     public IPullRequestProvider? PullRequests(string provider)
     {
         lock (gate) return pullRequests.GetValueOrDefault(provider);
+    }
+
+    private readonly Dictionary<string, IGuardDestinationProvider> guardDestinations = new(StringComparer.Ordinal);
+
+    /// <summary>Installs a Domain Pack's destination capability unless the host already serves that provider id.</summary>
+    public bool RegisterIfAbsent(IGuardDestinationProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        lock (gate) return guardDestinations.TryAdd(provider.Provider, provider);
+    }
+
+    /// <summary>The destination capability serving exactly this provider id, or null.</summary>
+    public IGuardDestinationProvider? GuardDestination(string provider)
+    {
+        lock (gate) return guardDestinations.GetValueOrDefault(provider);
+    }
+
+    /// <summary>The registered destination capabilities, ordered by provider id.</summary>
+    public IReadOnlyList<IGuardDestinationProvider> GuardDestinationProviders
+    {
+        get { lock (gate) return guardDestinations.Values.OrderBy(provider => provider.Provider, StringComparer.Ordinal).ToArray(); }
     }
 
     /// <summary>The registry of this process, which the host fills before any operation runs.</summary>
