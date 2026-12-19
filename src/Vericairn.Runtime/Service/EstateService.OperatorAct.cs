@@ -251,7 +251,9 @@ public sealed partial class EstateService
                         return new("refused", $"Item {choice.Item} is not a request; only a request is dismissed, and any other item is left waiting.", []);
                 }
 
-                return null;
+                return current.UnreadableLines.Count == 0 ? null : ActingRefusal.BeforeClosingRequests(current, "signing the operator act",
+                    acting.Where(choice => ready[choice.Item].Kind == "request")
+                        .Select(choice => new RecordReference("operator-request", choice.Subject.Id, choice.Subject.Hash)));
             }
         }
     }

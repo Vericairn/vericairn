@@ -461,6 +461,21 @@ public static class EstateLoader
         }
     }
 
+    // An outcome-only unread line can reserve only the close of the exact revision it names. Use the loader's own duplicate
+    // findings, including the actual file locations, even when another member of that line carries the duplicate identifier.
+    internal static IEnumerable<Finding> UnreadCloseDuplicates(EstateModel model, IEnumerable<RecordReference> targets)
+    {
+        if (model.UnreadableLines.Count == 0) return [];
+        var pinned = targets.ToHashSet();
+        if (pinned.Count == 0) return [];
+
+        var matching = new HashSet<RecordEnvelope>(model.UnreadableLines
+            .Where(line => line.Any(record => OperatorRequests.IsClosure(record) && record.Subject is { } pin && pinned.Contains(pin)))
+            .SelectMany(line => line), ReferenceEqualityComparer.Instance);
+        return model.Findings.Where(finding => finding.Code == "record.duplicate-id" && model.ExcludedClosureFindings.Contains(finding)
+            && model.FindingOrigins.TryGetValue(finding, out RecordEnvelope[]? about) && Array.Exists(about, matching.Contains));
+    }
+
     // A diagnostic whose producer names a record only by its location, such as history and trust judgment, is about the record read from
     // that file. One the loader already attributed keeps its producer's record.
     private static void AttributeByLocation(FindingList findings, List<(RecordEnvelope Record, string Location)> read,

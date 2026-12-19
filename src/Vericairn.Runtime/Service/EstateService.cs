@@ -4110,6 +4110,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             relevant.Add(finding);
         }
 
+        if (closingRequest)
+            foreach (Finding duplicate in EstateLoader.UnreadCloseDuplicates(model, records.Select(r => r.Envelope.Subject).OfType<RecordReference>()))
+                relevant.Add(duplicate);
+
         foreach (Finding finding in records.SelectMany(r => EstateChecks.Content(r.RelativePath, r.Bytes)))
         {
             relevant.Add(finding);
