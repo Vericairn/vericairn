@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -10,6 +11,8 @@ namespace Vericairn.Records.Types;
 
 internal static class ChangeOperationRules
 {
+    private static readonly string[] AuditMergePins = ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head"];
+
     internal static bool IsChange(RecordEnvelope record) => IsChangeAction(EstateModel.BodyString(record, "action"));
 
     internal static bool IsChangeAction(string? action) => action is
@@ -81,6 +84,7 @@ internal static class ChangeOperationRules
 
         string? action = EstateModel.BodyString(context.Record, "action");
         string? status = EstateModel.BodyString(context.Record, "status");
+        if (Text(target, "observation") == "target-history") TargetAudit(context, target, action, status);
         if (target.ValueKind == JsonValueKind.Object && target.TryGetProperty("basis", out _))
             Basis(context, action, target);
         if (status == "canceled" && (!context.HasRole(context.Record.By, Roles.Operator)
@@ -139,6 +143,39 @@ internal static class ChangeOperationRules
     private static bool RestoresDispatchChecks(EstateModel model, RecordEnvelope previous, JsonElement restored) =>
         LastMergeDispatch(model, previous) is { } dispatch && dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
         && CanonicalJson.Serialize(dispatched) == CanonicalJson.Serialize(restored);
+
+    private static void TargetAudit(ValidationContext context, JsonElement target, string? action, string? status)
+    {
+        const string code = "operation.target-history";
+        string? operation = Text(target, "operation");
+        string? baseline = Text(target, "baseline");
+        if (action != "change-observe" || (baseline is not null && !Patterns.Commit.IsMatch(baseline)))
+            context.BodyError(code, "A target-history observation uses an exact starting commit.");
+        if (operation is null)
+        {
+            const string prefix = "change-target-audit:";
+            string? identity = EstateModel.BodyString(context.Record, "identity");
+            if (context.Record.Subject is not { Type: "product" } product || product.Id != Text(target, "product")
+                || baseline is null || baseline != Text(target, "head") || identity is null
+                || !identity.StartsWith(prefix, StringComparison.Ordinal) || !Identity.Ulid.IsValid(identity[prefix.Length..]))
+                context.BodyError(code, "An on-demand target audit pins the declared product and its exact baseline.");
+        }
+        else if (context.Record.Subject is not { Type: "operation" } subject || subject.Id != operation
+            || context.Find(operation) is not { Type: "operation" } merge || EstateModel.BodyString(merge, "action") != "change-merge"
+            || EstateModel.BodyString(merge, "status") != "observed-success" || !merge.Body.TryGetProperty("target", out JsonElement landed)
+            || !AuditMergePins.All(fact => Text(landed, fact) == Text(target, fact)))
+            context.BodyError(code, "An automatic target audit names its confirmed checked merge and keeps its pins.");
+
+        string? observed = Text(target, "observedHead");
+        string? through = Text(target, "through");
+        if (status == "observed-success" && (baseline is null || observed is null || !Patterns.Commit.IsMatch(observed)
+            || Text(target, "complete") != "true" || (operation is not null && through != observed)
+            || !Count("commits", out int total) || !Count("matched", out int matched) || !Count("unmatched", out int unmatched)
+            || !Count("queueWorkflowChanges", out int workflows) || total - matched != unmatched || workflows > total))
+            context.BodyError(code, "A complete target audit records the exact observed range and consistent counts.");
+
+        bool Count(string name, out int value) => int.TryParse(Text(target, name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
 
     private static ProductChangeDeclaration? Declaration(RecordEnvelope product, JsonElement target)
     {

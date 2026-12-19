@@ -364,6 +364,10 @@ public partial interface IEstateApi
     /// <summary>Record an observation of an original change, including the target run.</summary>
     ChangeResponse ChangesObserve(ChangesObserveRequest request);
 
+    /// <summary>Record an audit of target history in the selected checked repository.</summary>
+    ChangeResponse ChangesAudit(ChangesAuditRequest request) => new("", "not-started", "This API implementation does not support target audits.", false,
+        Problem: new("unsupported", "Target audit is unavailable.", []));
+
 
     /// <summary>Plan or apply an upgrade; a problem when the plan cannot be made.</summary>
     (UpgradeResponse? Plan, Problem? Problem) Upgrade(UpgradeRequest request);

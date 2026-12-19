@@ -817,8 +817,30 @@ job required, as in CI-11.
 
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.
-For a repository that requires the checked-push status, the checked merge
-records when the pinned pull request changes that workflow.
+Vericairn records when the pinned pull request changes that workflow, and the
+target audit raises landed changes to it.
+
+### Audit a declared target (0.9.7)
+
+```sh
+vericairn changes audit --product <product-id> --repository code --by <principal-id>
+vericairn changes audit --product <product-id> --repository code --by <operator-id> --from <commit>
+```
+
+The audit reads first-parent history from the first recorded checked merge's
+target basis, or from an exact starting commit the operator supplies. The
+starting commit itself is excluded. Each checked merge audits the target since
+the previous checked audit, including a single-form repository whose provider
+supports target history. For a queued merge, the audit accounts for the commit
+that landed and the recorded queue group.
+
+The signed `change-observe` operation of kind `target-history` records the
+range, its counts and its findings. When it finds discrepancies, one
+operator ask pins that observation by ID and hash. The observation names
+every unmatched target commit and landed queue workflow change, along
+with observed visibility or relevant host-rule drift. An incomplete read
+is recorded and can be run again. The audit reports target changes after
+they land.
 
 ### Required merge queues (0.9.3)
 
@@ -954,12 +976,13 @@ those heads scan from the merge base with the target.
 The host registers implementations explicitly. An unavailable declared provider
 is refused; the runtime never chooses a replacement destination.
 
-The four API routes are `POST /v1/changes/push`, `/open`, `/merge` and `/observe`.
-Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge` and
-`ChangesObserve`, with matching request types and a shared `ChangeResponse`.
-Each has a cancellable `Async` counterpart. The push, open and merge requests
-accept the optional `repository` key. Push also accepts `worktree`, an absolute
-path to the checkout on the runtime machine. Use `Repository` and `Worktree`
-on the SDK request objects. An interrupted observation does not
-undo an effect; reconcile the original operation before considering a retry.
+The API routes are `POST /v1/changes/push`, `/open`, `/merge`, `/observe` and
+`/audit`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
+`ChangesObserve` and `ChangesAudit`, with matching request types and a shared
+`ChangeResponse`. Each has a cancellable `Async` counterpart. The push, open,
+merge and audit requests accept the optional `repository` key. Push also accepts
+`worktree`, an absolute path to the checkout on the runtime machine, and audit
+accepts `from`, an exact starting commit chosen by the operator. Use
+`Repository`, `Worktree` and `From` on the SDK request objects. An interrupted
+observation leaves the original effect to reconcile before a retry.
 The generated API description and CLI reference include this additive surface.

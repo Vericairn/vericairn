@@ -523,7 +523,7 @@ public sealed partial class EstateService
             claim.Body["target"]!["pullRequest"] = pull.Number;
             claim.Body["target"]!["branch"] = pull.Branch;
             claim.Body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Checks observed before merge.", ["hash"] = observed.Hash, ["location"] = observed.Path });
-            if ((queue.Required || pinnedToQueue) && RequiresCheckedPushStatus(claim.Configuration)) RecordQueueWorkflowChange(claim, pull.Number);
+            if ((queue.Required || pinnedToQueue) && AuditsCheckedMerges(claim.Configuration)) RecordQueueWorkflowChange(claim, pull.Number);
             if (queue.Required || pinnedToQueue)
             {
                 if (!queue.Required)
@@ -1631,7 +1631,16 @@ public sealed partial class EstateService
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
         bool queued = QueuedMerge(claim.Body);
-        TargetObservation target = ObserveChange(claim, "target-run", observation =>
+        RecordWritten recorded;
+        TargetObservation target;
+        try { target = ObserveChange(claim, "target-run", ReadTargetRun, out recorded); }
+        catch (ProviderUncertainException) when (AuditsCheckedMerges(claim.Configuration))
+        {
+            return WithTargetAudit(claim, commit, null, ChangeAnswer(claim, false,
+                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" });
+        }
+
+        TargetObservation ReadTargetRun(ChangeClaim observation)
         {
             observation.Body["target"]!["mergeCommit"] = commit;
             if (queued) observation.Body["target"]!["mergeQueue"] = "required";
@@ -1645,13 +1654,18 @@ public sealed partial class EstateService
             if (queued && value.Group is not null) observation.Body["target"]!["queueGroup"] = value.Group;
             observation.Body["target"]!["complete"] = value.Complete && (value.Group is null || queued && Patterns.Commit.IsMatch(value.Group)) ? "true" : "false";
             return value;
-        }, out RecordWritten recorded);
+        }
         string gate = queued && target.Group is string group && Patterns.Commit.IsMatch(group) ? group : commit;
         bool exact = target.Head == commit && target.Branch == claim.Configuration.Target && target.Complete && (target.Group is null || gate == target.Group);
         bool passed = exact && TargetRunRefusals(claim.Configuration.Declaration, queued, gate, target.Checks).Count == 0;
         bool failed = exact && target.Checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure");
         bool unknown = !exact || target.Checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown");
+        ChangeResponse response = WithTargetAudit(claim, commit, target, ChangeAnswer(claim, passed,
+            passed ? "The pinned merge and its target checks are recorded as successful."
+            : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
+            : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
+            with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" });
         RecordWritten? ask = null;
         if (failed)
         {
@@ -1672,10 +1686,7 @@ public sealed partial class EstateService
                 }
             }
         }
-        return ChangeAnswer(claim, passed, passed ? "The pinned merge and its target checks are recorded as successful."
-            : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
-            : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
-            with { Observation = recorded, Ask = ask, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" };
+        return response with { Ask = ask };
     }
 
     private static void StorePullObservation(ChangeClaim claim, PullRequestObservation pull)
@@ -1692,7 +1703,8 @@ public sealed partial class EstateService
     {
         JsonObject next = claim.Body.DeepClone().AsObject();
         next["status"] = status;
-        string subject = claim.Action == "change-observe" ? $"operation:{claim.Body["target"]!["operation"]!.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
+        string subject = claim.Action == "change-observe" && claim.Body["target"]!["operation"] is JsonNode observed
+            ? $"operation:{observed.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
         WriteOutcome saved = NewRecord(new("operation", claim.By, EstateServiceValues.Element(next), subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;

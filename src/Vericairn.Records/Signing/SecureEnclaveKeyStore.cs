@@ -38,7 +38,7 @@ public static class SecureEnclaveCustody
     /// source's <c>helperVersion</c> both name the release in preparation, bumped together if they still name a released helper, and
     /// this hash is updated.
     /// </summary>
-    internal const string HelperSourceSha256 = "be740da706e1dcdd30a7a70b77a8dd96b41820cc8be991073d94cd45c5e3c8cf";
+    internal const string HelperSourceSha256 = "07c77ad8d348bb1c9d8deb84be95b41216fc818c43e237ca12dc82594c25af20";
 
     /// <summary>From 0.9.5 (FIX-169): the helper commands this command line calls, each of which a helper it signs through must serve.</summary>
     internal static readonly ImmutableArray<string> HelperCommands = ["available", "create", "public", "sign", "sign-record", "session"];

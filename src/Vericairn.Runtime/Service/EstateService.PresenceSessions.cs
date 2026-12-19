@@ -367,6 +367,13 @@ public sealed partial class EstateService
 
         if (action == "change-observe")
         {
+            if (record.Target("observation") == "target-history" && record.Target("operation") is null)
+            {
+                PresenceListEntry? audit = planned.FirstOrDefault(p => p.Action == action && p.Observation == "target-history"
+                    && p.Observes is null && p.ObservesReference is null
+                    && p.Fixed.All(f => (f.Key == "provider" ? record.Field(f.Key) : record.Target(f.Key)) == f.Value));
+                return audit is null ? null : (audit with { Count = remaining, AtMost = false }, "records what remains of the target history audit", references);
+            }
             // An observation of one of the action's own operations, of an observation the action planned.
             if (record.Target("operation") is not string observed || !actionRecords.Contains(observed)
                 || !planned.Any(p => p.Action == "change-observe" && p.Observation == record.Target("observation"))) return null;

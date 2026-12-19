@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
+using static Vericairn.Runtime.Tests.ChangesFlowTests;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class TargetAuditTests
+{
+    private static readonly string DirectPush = new('d', 40);
+    private static readonly string OutsideMerge = new('e', 40);
+    private static readonly string LaterMerge = new('f', 40);
+
+    [Fact]
+    public void OnDemandAuditNamesUncheckedCommitsAndWorkflowAndVisibilityFindingsInOneAsk()
+    {
+        using var fixture = new Fixture();
+        fixture.SeedPull();
+        Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
+        fixture.Provider.TargetAuditVisibility = "public";
+        fixture.Provider.TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(Basis, baseline);
+            Assert.Null(through);
+            return new(OutsideMerge, [new(Merged, false), new(DirectPush, false), new(OutsideMerge, true)]);
+        };
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Null(result.Operation);
+        JsonElement target = AuditTarget(fixture, result.Observation!);
+        Assert.Equal(Basis, Value(target, "baseline"));
+        Assert.Equal(OutsideMerge, Value(target, "observedHead"));
+        Assert.Equal("3", Value(target, "commits"));
+        Assert.Equal("1", Value(target, "matched"));
+        Assert.Equal("2", Value(target, "unmatched"));
+        Assert.Equal("1", Value(target, "queueWorkflowChanges"));
+        Assert.Equal("public", Value(target, "hostVisibility"));
+        Assert.Equal("private", Value(target, "recordedVisibility"));
+        RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(ask.Id, result.Ask?.Id);
+        Assert.Equal(result.Observation?.Id, ask.Subject?.Id);
+        Assert.Equal(result.Observation?.Hash, ask.Subject?.Hash);
+        Assert.Equal(fixture.Estate.OperatorId, EstateModel.BodyString(ask, "to"));
+        string question = EstateModel.BodyString(ask, "question")!;
+        Assert.Contains(DirectPush, question, StringComparison.Ordinal);
+        Assert.Contains(OutsideMerge, question, StringComparison.Ordinal);
+        Assert.Contains("queue workflow", question, StringComparison.Ordinal);
+        Assert.Contains("public visibility", question, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AProviderWithTargetHistoryAuditsSingleFormDeclarationsAtMerge()
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.SupportsTargetAudit = true;
+        fixture.Provider.TargetHistory = (_, through) =>
+        {
+            Assert.Equal(Merged, through);
+            return new(Merged, [new(DirectPush, false), new(Merged, false)]);
+        };
+        fixture.SeedPull();
+
+        ChangeResponse merge = fixture.Service.ChangesMerge(fixture.Merge);
+
+        Assert.True(merge.Ok, merge.Message);
+        Assert.NotNull(merge.Audit);
+        Assert.NotNull(merge.AuditAsk);
+        Assert.Equal("1", Value(AuditTarget(fixture, merge.Audit), "unmatched"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AnObservedOperationWithoutACheckedMergeDispatchCannotCoverAnOutsideLanding()
+    {
+        using var fixture = new Fixture();
+        fixture.SeedPull();
+        ChangeResponse confirmed = fixture.Service.ChangesMerge(fixture.Merge);
+        Assert.True(confirmed.Ok, confirmed.Message);
+        RecordEnvelope original = fixture.Service.Session.Load().ById[confirmed.Operation!.Id];
+        JsonObject body = JsonNode.Parse(original.Body.GetRawText())!.AsObject();
+        body["identity"] = "reported-without-a-dispatch";
+        body["target"]!["pullRequest"] = "2";
+        body["target"]!.AsObject().Remove("mergeCommit");
+        body["evidence"] = new JsonArray();
+        body.Remove("dispatchedAt");
+        body.Remove("observed");
+        body["status"] = "not-started";
+        fixture.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(-10));
+        RecordEnvelope intent = fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: original.Subject);
+        body["status"] = "uncertain";
+        string at = RecordParser.FormatTimestamp(fixture.Estate.Clock);
+        body["dispatchedAt"] = at;
+        RecordEnvelope uncertain = fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: original.Subject, supersedes: intent.Id);
+        body["status"] = "observed-success";
+        body["target"]!["mergeCommit"] = DirectPush;
+        body["observed"] = new JsonObject { ["at"] = at, ["summary"] = "An outside landing was reported under this intent." };
+        fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: original.Subject, supersedes: uncertain.Id);
+        fixture.Provider.TargetHistory = (_, _) => new(DirectPush, [new(Merged, false), new(DirectPush, false)]);
+
+        ChangeResponse audited = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(audited.Ok, audited.Message);
+        Assert.Equal("1", Value(AuditTarget(fixture, audited.Observation!), "unmatched"));
+        Assert.NotNull(audited.Ask);
+        Assert.Contains(DirectPush, EstateModel.BodyString(fixture.Service.Session.Load().ById[audited.Ask.Id], "question")!, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AuditNeedsARecordedMergeOrAnOperatorSelectedExactStartingCommit()
+    {
+        using var fixture = new Fixture();
+        fixture.Grant();
+        fixture.Provider.TargetHistory = (_, _) => throw new InvalidOperationException("Refused audit must not read the host.");
+        ChangeResponse missing = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
+        ChangeResponse unauthenticated = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.BuilderId) { From = Basis });
+        ChangeResponse ambiguous = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = "main" });
+
+        Assert.All(new[] { missing, unauthenticated, ambiguous }, result =>
+        {
+            Assert.False(result.Ok);
+            Assert.Equal("change.audit-baseline", result.Problem?.Code);
+        });
+        Assert.Empty(fixture.Service.Session.Load().OfType("operation"));
+    }
+
+    [Fact]
+    public void AuditDefaultsToTheFirstCheckedMergeAndAnUnprovenRangeStaysUncertain()
+    {
+        using var fixture = new Fixture();
+        fixture.SeedPull();
+        Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
+        fixture.Provider.TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(Head, baseline);
+            Assert.Null(through);
+            return new(OutsideMerge, [new(DirectPush, false)], Complete: true);
+        };
+        ChangeResponse failed = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
+        Assert.False(failed.Ok);
+        Assert.Equal("uncertain", failed.Status);
+        Assert.Null(failed.Ask);
+        Assert.Equal("false", Value(AuditTarget(fixture, failed.Observation!), "complete"));
+
+        fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
+        ChangeResponse recovered = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
+        Assert.True(recovered.Ok, recovered.Message);
+        Assert.Equal("true", Value(AuditTarget(fixture, recovered.Observation!), "complete"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void EachCheckedMergeAuditsFromTheLastCompletedAuditAndRaisesAnOutsideLanding(bool firstComplete, bool onDemandBetweenMerges)
+    {
+        using var fixture = new Fixture();
+        string product = DeclareAudit(fixture);
+        Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
+        fixture.SeedPull(pushed: false);
+        fixture.Provider.TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(Head, baseline);
+            Assert.Equal(Merged, through);
+            return new(Merged, [new(Merged, false)], Complete: firstComplete);
+        };
+        ChangeResponse first = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.NotNull(first.Audit);
+        Assert.Equal(firstComplete ? "true" : "false", Value(AuditTarget(fixture, first.Audit), "complete"));
+        Assert.Null(first.AuditAsk);
+
+        if (onDemandBetweenMerges)
+        {
+            fixture.Provider.TargetHistory = (baseline, through) =>
+            {
+                Assert.Equal(DirectPush, baseline);
+                Assert.Null(through);
+                return new(DirectPush, []);
+            };
+            ChangeResponse audit = fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = DirectPush });
+            Assert.True(audit.Ok, audit.Message);
+            Assert.Equal("0", Value(AuditTarget(fixture, audit.Observation!), "commits"));
+            Assert.Null(audit.Ask);
+        }
+
+        fixture.Provider.Memory.MergeCommit = LaterMerge;
+        fixture.Provider.Memory.SetTarget("Example/widget", new("main", LaterMerge, Checks(LaterMerge)));
+        fixture.Provider.Memory.Set("Example/widget", new("2", "work/change", "main", Head, "open", null, Checks(Head)));
+        fixture.Provider.TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(firstComplete ? Merged : Head, baseline);
+            Assert.Equal(LaterMerge, through);
+            return new(LaterMerge, firstComplete
+                ? [new(DirectPush, false), new(LaterMerge, false)]
+                : [new(Merged, false), new(DirectPush, false), new(LaterMerge, false)]);
+        };
+        ChangeResponse later = fixture.Service.ChangesMerge(fixture.Merge with { Product = product, PullRequest = "2" });
+        Assert.True(later.Ok, later.Message);
+        Assert.NotNull(later.Audit);
+        Assert.Equal("1", Value(AuditTarget(fixture, later.Audit), "unmatched"));
+        Assert.NotNull(later.AuditAsk);
+        Assert.Contains(DirectPush, EstateModel.BodyString(fixture.Service.Session.Load().ById[later.AuditAsk.Id], "question")!, StringComparison.Ordinal);
+
+        ChangeResponse observedAgain = fixture.Service.ChangesObserve(new(later.Operation!.Id, fixture.Estate.OperatorId));
+        Assert.Equal(later.Audit.Id, observedAgain.Audit?.Id);
+        Assert.Equal(later.AuditAsk.Id, observedAgain.AuditAsk?.Id);
+        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AuditRaisesHostRulesDriftWithAnOtherwiseCleanTarget()
+    {
+        using var fixture = new Fixture();
+        JsonObject declaration = fixture.Entry("code");
+        declaration["mergeQueue"] = "required";
+        declaration["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
+        declaration["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
+        string product = fixture.Declare(fixture.Product, declaration);
+        fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
+        fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.Context], MergeQueueRequired: false);
+
+        ChangeResponse audit = fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(audit.Ok, audit.Message);
+        Assert.NotNull(audit.Ask);
+        Assert.Contains("host target rules differ", EstateModel.BodyString(fixture.Service.Session.Load().ById[audit.Ask.Id], "question")!, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AConfirmedMergeAuditsEvenWhenItsTargetChecksAreUnavailable(bool legacy)
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.SupportsTargetAudit = legacy;
+        string product = legacy ? fixture.Product : DeclareAudit(fixture);
+        Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
+        fixture.SeedPull(pushed: false);
+        fixture.Provider.AfterEffect = () => fixture.Provider.ReadUnavailable = true;
+        fixture.Provider.TargetHistory = (_, through) =>
+        {
+            Assert.Equal(Merged, through);
+            return new(Merged, [new(DirectPush, false), new(Merged, false)]);
+        };
+
+        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+
+        Assert.Equal("observed-success", merged.Status);
+        Assert.Equal("uncertain", merged.CheckStatus);
+        Assert.NotNull(merged.Audit);
+        Assert.NotNull(merged.AuditAsk);
+        Assert.Equal("1", Value(AuditTarget(fixture, merged.Audit), "unmatched"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueueAuditMatchesTheRecordedGroupLandingAndRaisesItsWorkflowChange(bool legacy)
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.SupportsTargetAudit = legacy;
+        string product = legacy ? fixture.Product : DeclareAudit(fixture);
+        Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
+        fixture.SeedPull(pushed: false);
+        fixture.Provider.Memory.QueueRequired = true;
+        fixture.Provider.QueueWorkflowChanged = true;
+        fixture.Provider.Memory.SetQueuedTarget("Example/widget", new("main", Merged, Checks(LaterMerge)) { Group = LaterMerge });
+        fixture.Provider.TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(Head, baseline);
+            Assert.Equal(LaterMerge, through);
+            return new(LaterMerge, [new(Merged, false), new(LaterMerge, true)]);
+        };
+        ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.NotNull(enqueued.Operation);
+        fixture.Provider.Memory.SettleQueue("Example/widget", "1", "merged");
+        ChangeResponse merged = fixture.Service.ChangesObserve(new(enqueued.Operation.Id, fixture.Estate.OperatorId));
+
+        Assert.True(merged.Ok, merged.Message);
+        Assert.NotNull(merged.Audit);
+        JsonElement audit = AuditTarget(fixture, merged.Audit);
+        Assert.Equal("2", Value(audit, "matched"));
+        Assert.Equal("0", Value(audit, "unmatched"));
+        Assert.Equal("1", Value(audit, "queueWorkflowChanges"));
+        Assert.NotNull(merged.AuditAsk);
+        string question = EstateModel.BodyString(fixture.Service.Session.Load().ById[merged.AuditAsk.Id], "question")!;
+        Assert.Contains(LaterMerge, question, StringComparison.Ordinal);
+        Assert.Contains("queue workflow", question, StringComparison.Ordinal);
+        Assert.Contains(fixture.Service.Session.Load().ById[merged.Operation!.Id].Body.GetProperty("evidence").EnumerateArray(),
+            entry => Value(entry, "summary").Contains($"Pull request 1 at `{Head}` changes", StringComparison.Ordinal));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    private static string DeclareAudit(Fixture fixture)
+    {
+        string decision = Value(fixture.Grant().Body, "basis");
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        entry["relaxations"] = new JsonArray(new JsonObject { ["setting"] = "hostStatus", ["reason"] = "Use the recorded merge audit.", ["decision"] = decision });
+        return fixture.Declare(fixture.Product, entry);
+    }
+
+    private static JsonElement AuditTarget(Fixture fixture, RecordWritten audit) => fixture.Service.Session.Load().ById[audit.Id].Body.GetProperty("target");
+    private static string Value(JsonElement value, string name) => value.GetProperty(name).GetString()!;
+}

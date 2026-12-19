@@ -13,8 +13,8 @@ public sealed class GitHubCheckedPushTests
     private const string Route = "repos/" + Repository;
     private static readonly string[] ClassicContexts = ["classic"];
     private static readonly string[] ClassicAndQueueContexts = ["classic", CheckedPushStatus.QueueCheck];
-    private static readonly string Head = new('a', 40), Older = new('b', 40), Baseline = new('c', 40);
-    private static readonly string OldRoot = new('1', 40), NewRoot = new('2', 40);
+    private static readonly string Head = new('a', 40), Older = new('b', 40), Baseline = new('c', 40), Side = new('d', 40);
+    private static readonly string OldRoot = new('1', 40), NewRoot = new('2', 40), EmptyRoot = new('3', 40);
     private static readonly string OldGitHub = new('4', 40), NewGitHub = new('5', 40);
     private static readonly string OldWorkflows = new('6', 40), NewWorkflows = new('7', 40);
     private static readonly string OldWorkflow = new('8', 40), NewWorkflow = new('9', 40);
@@ -198,6 +198,85 @@ public sealed class GitHubCheckedPushTests
     }
 
     [Theory]
+    [InlineData("example/WIDGET", "public", "public")]
+    [InlineData("Example/widget", "private", "private")]
+    [InlineData("Example/widget", "internal", "internal")]
+    [InlineData("Example/widget", "unreadable", null)]
+    [InlineData("Example/other", "public", null)]
+    public void VisibilityBelongsToTheDeclaredRepository(string observedRepository, string visibility, string? expected)
+    {
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            Assert.Equal(new[] { "api", Route }, info.ArgumentList);
+            return Reply(new { full_name = observedRepository, visibility });
+        });
+
+        Assert.Equal(expected, provider.ObserveVisibility(Repository));
+    }
+
+    [Fact]
+    public void ReadsOnlyThePinnedFirstParentsAndDetectsLandedWorkflowChanges()
+    {
+        List<string> requests = [];
+        GitHubPullRequestProvider provider = HistoryHost(requests);
+
+        TargetHistoryObservation history = provider.ObserveTargetHistory(Repository, "main", Baseline, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(history.Complete);
+        Assert.Equal(Head, history.Head);
+        Assert.Collection(history.Commits,
+            commit => Assert.Equal(new TargetHistoryCommit(Older, false), commit),
+            commit => Assert.Equal(new TargetHistoryCommit(Head, true), commit));
+        Assert.DoesNotContain(Route + "/git/commits/" + Side, requests);
+        Assert.Single(requests, route => route == Route + "/git/trees/" + OldRoot);
+    }
+
+    [Fact]
+    public void AuditsOnlyThroughAVerifiedLandingOnTheTargetsFirstParents()
+    {
+        GitHubPullRequestProvider provider = HistoryHost([]);
+
+        TargetHistoryObservation history = provider.ObserveTargetHistory(Repository, "main", Baseline, Older, TestContext.Current.CancellationToken);
+
+        Assert.True(history.Complete);
+        Assert.Equal(Older, history.Head);
+        Assert.Equal(new TargetHistoryCommit(Older, false), Assert.Single(history.Commits));
+        Assert.False(provider.ObserveTargetHistory(Repository, "main", Baseline, Side, TestContext.Current.CancellationToken).Complete);
+        Assert.False(provider.ObserveTargetHistory(Repository, "main", Side, cancellationToken: TestContext.Current.CancellationToken).Complete);
+    }
+
+    [Fact]
+    public void ATruncatedWorkflowTreeMakesTheAuditIncomplete()
+    {
+        GitHubPullRequestProvider provider = HistoryHost([], truncated: true);
+
+        TargetHistoryObservation history = provider.ObserveTargetHistory(Repository, "main", Baseline, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(history.Complete);
+        Assert.Empty(history.Commits);
+    }
+
+    [Fact]
+    public void AStopDuringTheWalkEndsTheReadWithoutCompletingTheAudit()
+    {
+        using var stop = new CancellationTokenSource();
+        List<string> requests = [];
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            string route = info.ArgumentList[1];
+            requests.Add(route);
+            if (route == Route + "/git/commits/" + Head) stop.Cancel();
+            return HistoryReply(route);
+        });
+
+        TargetHistoryObservation history = provider.ObserveTargetHistory(Repository, "main", Baseline, cancellationToken: stop.Token);
+
+        Assert.False(history.Complete);
+        Assert.Empty(history.Commits);
+        Assert.Equal(new[] { Route + "/branches/main", Route + "/git/commits/" + Head }, requests);
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]
     public void ComparesTheQueueWorkflowFromThePullRequestsPinnedMergeBase(bool changed, bool expected)
@@ -212,8 +291,8 @@ public sealed class GitHubCheckedPushTests
                 "view" => PullRequest(Head),
                 var compare when compare == Route + $"/compare/{Older}...{Head}?per_page=1"
                     => Reply(new { base_commit = new { sha = Older }, merge_base_commit = new { sha = Baseline } }),
-                var read when read == Route + "/git/commits/" + Head => GitCommit(Head, changed ? NewRoot : OldRoot),
-                _ => WorkflowReply(route),
+                var read when read == Route + "/git/commits/" + Head => GitCommit(Head, changed ? NewRoot : OldRoot, Baseline),
+                _ => HistoryReply(route),
             };
         });
 
@@ -234,24 +313,36 @@ public sealed class GitHubCheckedPushTests
         Assert.Null(provider.ObserveQueueWorkflowChange(Repository, "1", Head));
     }
 
-    private static ProcessResult WorkflowReply(string route) => route switch
+    private static GitHubPullRequestProvider HistoryHost(List<string> requests, bool truncated = false) => new(info =>
     {
+        string route = info.ArgumentList[1];
+        requests.Add(route);
+        return HistoryReply(route, truncated);
+    });
+
+    private static ProcessResult HistoryReply(string route, bool truncated = false) => route switch
+    {
+        Route + "/branches/main" => Branch(),
+        var commit when commit == Route + "/git/commits/" + Head => GitCommit(Head, NewRoot, Older, Side),
+        var commit when commit == Route + "/git/commits/" + Older => GitCommit(Older, OldRoot, Baseline),
         var commit when commit == Route + "/git/commits/" + Baseline => GitCommit(Baseline, OldRoot),
+        var commit when commit == Route + "/git/commits/" + Side => GitCommit(Side, EmptyRoot),
         var tree when tree == Route + "/git/trees/" + OldRoot => Tree(OldRoot, ".github", "tree", OldGitHub),
         var tree when tree == Route + "/git/trees/" + NewRoot => Tree(NewRoot, ".github", "tree", NewGitHub),
         var tree when tree == Route + "/git/trees/" + OldGitHub => Tree(OldGitHub, "workflows", "tree", OldWorkflows),
         var tree when tree == Route + "/git/trees/" + NewGitHub => Tree(NewGitHub, "workflows", "tree", NewWorkflows),
         var tree when tree == Route + "/git/trees/" + OldWorkflows => Tree(OldWorkflows, "vericairn-checked-push.yml", "blob", OldWorkflow),
-        var tree when tree == Route + "/git/trees/" + NewWorkflows => Tree(NewWorkflows, "vericairn-checked-push.yml", "blob", NewWorkflow),
+        var tree when tree == Route + "/git/trees/" + NewWorkflows => Tree(NewWorkflows, "vericairn-checked-push.yml", "blob", NewWorkflow, truncated),
         _ => throw new ArgumentException("Unexpected provider request."),
     };
 
     private static ProcessResult Branch() => Reply(new { name = "main", commit = new { sha = Head } });
 
-    private static ProcessResult GitCommit(string sha, string tree) => Reply(new { sha, tree = new { sha = tree } });
+    private static ProcessResult GitCommit(string sha, string tree, params string[] parents) =>
+        Reply(new { sha, tree = new { sha = tree }, parents = parents.Select(parent => new { sha = parent }) });
 
-    private static ProcessResult Tree(string sha, string path, string type, string entrySha) =>
-        Reply(new { sha, truncated = false, tree = new[] { new { path, type, sha = entrySha, mode = type == "tree" ? "040000" : "100644" } } });
+    private static ProcessResult Tree(string sha, string path, string type, string entrySha, bool truncated = false) =>
+        Reply(new { sha, truncated, tree = new[] { new { path, type, sha = entrySha, mode = type == "tree" ? "040000" : "100644" } } });
 
     private static ProcessResult PullRequest(string head) => Reply(new
     {

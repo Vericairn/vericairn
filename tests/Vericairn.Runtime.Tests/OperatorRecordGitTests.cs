@@ -502,7 +502,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(next.Ok, next.Message + " " + next.NextStep);
         Assert.Equal(before + 1, commits);
         Assert.Empty(Git("branch", "--list", first.Branch!));
-        // From 0.9.3 the commit also carries what finishing the first action wrote: the observation of its merge's target run (FIX-126).
+        // The commit also carries the recovered merge's target-run and target-history observations.
         string[] committed = Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n');
         Assert.Contains(next.Record!.Path, committed);
         string[] carried = [.. committed.Where(p => p != next.Record.Path)];
@@ -510,13 +510,15 @@ public sealed class OperatorRecordGitTests : IDisposable
         EstateModel model = service.Session.Load();
         HashSet<string> merge = [.. model.Chain(model.Current("operation").Single(o => EstateModel.BodyString(o, "action") == "change-merge"
             && o.Body.GetProperty("target").GetProperty("head").GetString() == first.Head))];
-        Assert.All(carried, path =>
+        IEnumerable<string> observationKinds = carried.Select(path =>
         {
             RecordEnvelope record = Assert.Single(model.Records, r => r.ExpectedPath == path);
             JsonElement target = record.Body.GetProperty("target");
-            Assert.Equal(("change-observe", "target-run"), (EstateModel.BodyString(record, "action"), target.GetProperty("observation").GetString()));
+            Assert.Equal("change-observe", EstateModel.BodyString(record, "action"));
             Assert.Contains(target.GetProperty("operation").GetString()!, merge);
+            return target.GetProperty("observation").GetString()!;
         });
+        Assert.Equal(["target-history", "target-run"], observationKinds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
         Assert.Equal(next.Head + " " + main, Git("rev-list", "--parents", "-n", "1", next.Head!));
         Assert.All(Git("status", "--porcelain=v1", "--untracked-files=all").Split('\n'), line => Assert.StartsWith("?? records/operation/", line, StringComparison.Ordinal));
         Assert.Null(service.OperatorUnfinished().Action);

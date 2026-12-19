@@ -277,6 +277,7 @@ public sealed partial class EstateService
         "push-status" => "the checked-push status on the exact head",
         "pull-request" => "the pull request and its checks",
         "target-run" => "the target branch's run at the merge commit",
+        "target-history" => "the target branch's first-parent history",
         _ => "the original effect",
     };
 
@@ -287,6 +288,7 @@ public sealed partial class EstateService
         if (BodyText(target, "pullRequest") is string pull) return "pull request " + pull;
         if (BodyText(target, "branch") is string branch) return "branch " + branch;
         if (BodyText(target, "operation") is string operation) return "operation " + operation;
+        if (BodyText(target, "observation") == "target-history" && BodyText(target, "product") is string product) return "product " + product;
         return BodyText(body, "action") ?? "operation";
     }
 

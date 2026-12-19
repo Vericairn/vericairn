@@ -1582,7 +1582,14 @@ public sealed class ChangesFlowTests
 
     internal sealed class ControlledProvider : IPullRequestProvider
     {
+        internal Func<string, string?, TargetHistoryObservation>? TargetHistory { get; set; }
+        internal bool SupportsTargetAudit { get; set; }
+        internal string? TargetAuditVisibility { get; set; } = "private";
         internal bool? QueueWorkflowChanged { get; set; }
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+            CancellationToken cancellationToken = default) =>
+            TargetHistory?.Invoke(baseline, through) ?? new(through ?? baseline, [], false);
+        public string? ObserveVisibility(string destination) => TargetAuditVisibility;
         public bool? ObserveQueueWorkflowChange(string destination, string number, string head) => QueueWorkflowChanged;
 
         internal MemoryPullRequestProvider Memory { get; } = new();
@@ -1608,7 +1615,11 @@ public sealed class ChangesFlowTests
             get
             {
                 BeforeDescriptor?.Invoke();
-                return Memory.Descriptor;
+                return Memory.Descriptor with
+                {
+                    Operations = SupportsTargetAudit ? [.. Memory.Descriptor.Operations.Union(["observe-target-history"], StringComparer.Ordinal)]
+                        : [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
+                };
             }
         }
         // A remote, when set, takes the place of the memory provider's address, such as a bare repository on this machine.

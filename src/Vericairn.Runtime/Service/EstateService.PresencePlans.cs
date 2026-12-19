@@ -84,6 +84,7 @@ public sealed partial class EstateService
             }
 
             List<(string, int, bool)> observations = [.. step.Observations];
+            if (step.Action == "change-merge" && AuditsCheckedMerges(pinned)) observations.Add(("target-history", 3, true));
             if (RequiresCheckedPushStatus(pinned) && step.Action == "change-push" && step.Observations.Any(item => item.Item1 == "push-head"))
                 observations.Add(("push-status", 3, true));
             foreach ((string observation, int count, bool atMost) in observations)
@@ -93,6 +94,7 @@ public sealed partial class EstateService
                     "push-head" => "the pushed branch at the remote",
                     "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request and its checks",
+                    "target-history" => "the target branch's first-parent history",
                     _ => "the target branch's run at the merge commit",
                 };
                 PresenceListEntry entry = new()
@@ -124,6 +126,45 @@ public sealed partial class EstateService
                     : ChangeConfigurationForOperation(model, stopped);
                 (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, head, [step], model, stopped);
                 return new PresenceSessionPlan { Action = action, Identity = $"{action}:{product}:{configuration.Declaration.Key}:{step.Branch ?? step.PullRequest}:{head}", Kinds = kinds, References = references };
+            }
+            catch (ProviderRefusedException)
+            {
+                return null;
+            }
+        }
+    });
+
+    private static PresenceSignature[] ChangesAuditSigningPlan(ChangesAuditRequest request) =>
+        ObservationPresence("product " + request.Product, "target-history");
+
+    private PresenceSessionAction TargetAuditSession(ChangesAuditRequest request) => new(_ =>
+    {
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            try
+            {
+                ChangeConfiguration configuration = ChangeConfigurationFor(model, request.Product, request.Repository, currentDeclaration: true);
+                string? baseline = request.From ?? TargetAuditBaseline(model, configuration);
+                if (!PresenceText.IsCommit(baseline)) return null;
+                var entry = new PresenceListEntry
+                {
+                    Type = "operation", Action = "change-observe", Count = 3, AtMost = true, Statuses = AllStatuses,
+                    Observation = "target-history",
+                    Fixed = new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["provider"] = configuration.Provider.Provider, ["repository"] = configuration.Repository.Id,
+                        ["product"] = configuration.Product.Id, ["productHash"] = configuration.Product.ComputedHash,
+                        ["declaration"] = configuration.Declaration.Key, ["declarationHash"] = configuration.Declaration.Hash,
+                        ["head"] = baseline!,
+                    },
+                };
+                return new PresenceSessionPlan
+                {
+                    Action = "changes audit",
+                    Identity = $"changes audit:{configuration.Product.Id}:{configuration.Declaration.Key}:{baseline}",
+                    Kinds = [new(entry, "records a target history audit", "audits the target branch from " + baseline![..12])],
+                };
             }
             catch (ProviderRefusedException)
             {
@@ -212,6 +253,8 @@ public sealed partial class EstateService
                     Type = "operation", Action = "change-observe", Count = 3 * (1 + repetitions), AtMost = true, Statuses = AllStatuses,
                     Fixed = new Dictionary<string, string>(StringComparer.Ordinal), Observation = "target-run", ObservesReference = merge.Id,
                 }, "records what is observed of the earlier action's target run", "adds observations of the earlier action's merge " + merge.Id));
+                if (PlansTargetHistory(merge))
+                    kinds.Add(TargetHistoryOf(merge.Id));
             }
 
             return new PresenceSessionPlan { Action = "operator record", Identity = identity, Exact = exact, Kinds = kinds, References = references };
@@ -219,7 +262,7 @@ public sealed partial class EstateService
     });
 
     /// <summary>The session of operator unfinished --finish: the observations of the recorded merge's target run.</summary>
-    private static PresenceSessionAction FinishSession(string identity, RecordEnvelope merge, int waitSeconds) => new(_ =>
+    private PresenceSessionAction FinishSession(string identity, RecordEnvelope merge, int waitSeconds) => new(_ =>
     {
         int repetitions = Math.Min(waitSeconds / ObservationPauseSeconds, 40);
         return new PresenceSessionPlan
@@ -232,10 +275,26 @@ public sealed partial class EstateService
                     Type = "operation", Action = "change-observe", Count = 3 * (1 + repetitions), AtMost = true, Statuses = AllStatuses,
                     Fixed = new Dictionary<string, string>(StringComparer.Ordinal), Observation = "target-run", ObservesReference = merge.Id,
                 }, "records what is observed of the target branch's run at the merge commit", "adds observations of recorded merge " + merge.Id),
+                .. (PlansTargetHistory(merge) ? new[] { TargetHistoryOf(merge.Id) } : []),
             ],
             References = [merge.Id],
         };
     });
+
+    private bool PlansTargetHistory(RecordEnvelope merge)
+    {
+        lock (gate)
+        {
+            try { return AuditsCheckedMerges(ChangeConfigurationForOperation(session.Load(), merge)); }
+            catch (ProviderRefusedException) { return false; }
+        }
+    }
+
+    private static PresencePlannedKind TargetHistoryOf(string merge) => new(new PresenceListEntry
+    {
+        Type = "operation", Action = "change-observe", Count = 3, AtMost = true, Statuses = AllStatuses,
+        Observation = "target-history", ObservesReference = merge,
+    }, "records the target branch's first-parent history", "audits the target history at merge " + merge);
 
     /// <summary>
     /// The release build's kind entry (§ 5): its provider, its destination (the release's repository), its version, its product, the

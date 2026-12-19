@@ -498,6 +498,10 @@ public sealed partial class VericairnClient
     public Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<ChangeResponse>(nameof(ChangesObserve), async token => (await PostAsync<ChangesObserveRequest, ChangeResponse>("/v1/changes/observe", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesObserve)), cancellationToken);
 
+    /// <inheritdoc />
+    public Task<ChangeResponse> ChangesAuditAsync(ChangesAuditRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<ChangeResponse>(nameof(ChangesAudit), async token => (await PostAsync<ChangesAuditRequest, ChangeResponse>("/v1/changes/audit", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesAudit)), cancellationToken);
+
     /// <summary>The cancellable Upgrade operation, with a deadline covering the complete response.</summary>
     public Task<(UpgradeResponse? Plan, Problem? Problem)> UpgradeAsync(UpgradeRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<(UpgradeResponse? Plan, Problem? Problem)>(nameof(Upgrade), async token => (await PostOrProblemAsync<UpgradeRequest, UpgradeResponse>("/v1/estate/upgrade", request, cancellationToken: token).ConfigureAwait(false)), true, OperationTimeout?.Invoke(nameof(Upgrade)), cancellationToken);

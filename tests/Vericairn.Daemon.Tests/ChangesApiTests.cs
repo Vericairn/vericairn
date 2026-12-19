@@ -197,12 +197,16 @@ public sealed class ChangesApiTests
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
         provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = head });
+        provider.Visibility = "private";
+        provider.SetTargetHistory("Example/widget", "main", head, new(Merged, [new(Merged, false)]), through: Merged);
         ChangeResponse merged = api.ChangesMerge(new(product.Id, opened.PullRequest!, head, estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);
         Assert.False(merged.Ok);
         Assert.Equal("pending", merged.CheckStatus);
         Assert.Equal(Merged, merged.MergeCommit);
+        Assert.NotNull(merged.Audit);
+        Assert.Null(merged.AuditAsk);
         provider.SetTarget("Example/widget", new("main", Merged, [new("tests", Merged, "completed", "success")]));
         ChangeResponse observed = api.ChangesObserve(new(merged.Operation!.Id, estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the target observation.");
@@ -213,6 +217,14 @@ public sealed class ChangesApiTests
         Assert.Equal(2, provider.Effects);
         Assert.Equal(worktree is null ? 0 : 1, push.Pushes);
 
+        provider.SetTargetHistory("Example/widget", "main", Basis, new(Merged, [new(head, false), new(Merged, false)]));
+        var auditRequest = new ChangesAuditRequest(product.Id, estate.OperatorId) { Repository = selection, From = Basis };
+        ChangeResponse audited = await api.ChangesAuditAsync(auditRequest, TestContext.Current.CancellationToken);
+        Assert.True(audited.Ok, audited.Message);
+        Assert.NotNull(audited.Observation);
+        Assert.NotNull(audited.Ask);
+        Assert.Equal("observed-success", audited.Status);
+        Assert.Contains("1 without a recorded checked merge", audited.Message, StringComparison.Ordinal);
         Assert.Equal(0, service.Validate().Errors);
     }
 

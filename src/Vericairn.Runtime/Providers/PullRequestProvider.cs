@@ -26,6 +26,12 @@ public static class CheckedPushStatus
 /// <summary>The active target rules relevant to the ordinary checked-push status.</summary>
 public sealed record CheckedPushRulesObservation(bool Complete, IReadOnlyList<string> RequiredChecks, bool MergeQueueRequired);
 
+/// <summary>One first-parent commit on the target, with the queue workflow compared to its first parent.</summary>
+public sealed record TargetHistoryCommit(string Commit, bool QueueWorkflowChanged);
+
+/// <summary>A pinned first-parent interval, oldest first, with the baseline excluded and <see cref="Head"/> included.</summary>
+public sealed record TargetHistoryObservation(string Head, IReadOnlyList<TargetHistoryCommit> Commits, bool Complete = true);
+
 /// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>
 public sealed record PullRequestObservation(string Number, string Branch, string Target, string Head, string State,
     string? MergeCommit, IReadOnlyList<ChangeCheck> Checks, bool Complete = true)
@@ -165,8 +171,19 @@ public interface IPullRequestProvider
     /// <summary>Observes the host's relevant required checks and queue rule on the exact target branch.</summary>
     CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(false, [], false);
 
+    /// <summary>Observes the repository's own public, private or internal visibility, or null if unavailable.</summary>
+    string? ObserveVisibility(string destination) => null;
+
     /// <summary>Observes whether the given pull request at its exact head changes the queue workflow. Null means unavailable.</summary>
     bool? ObserveQueueWorkflowChange(string destination, string number, string head) => null;
+
+    /// <summary>
+    /// Reads the target's first-parent history from the exclusive baseline to the target's observed tip or the named commit on that
+    /// history. An incomplete read establishes no audited interval.
+    /// </summary>
+    TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+        CancellationToken cancellationToken = default) =>
+        new(through ?? baseline, [], false);
 }
 
 /// <summary>An independent in-memory implementation for conformance tests; qualifies no external service.</summary>
@@ -176,6 +193,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     private readonly Dictionary<string, PullRequestObservation> pulls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TargetObservation> targets = new(StringComparer.Ordinal);
     private readonly HashSet<(string Destination, string Head)> publishedStatuses = [];
+    private readonly Dictionary<(string Destination, string Branch, string Baseline, string? Through), TargetHistoryObservation> histories = [];
     private int nextNumber;
 
     /// <inheritdoc />
@@ -183,7 +201,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("memory-pull-requests", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status"],
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history"],
         ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
 
     private readonly Dictionary<string, MergeQueueObservation> queue = new(StringComparer.Ordinal);
@@ -209,6 +227,9 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <summary>The target rules supplied by the fixture, or null when they are unavailable.</summary>
     public CheckedPushRulesObservation? CheckedPushRules { get; set; }
+
+    /// <summary>The visibility supplied by the fixture, or null when it is unavailable.</summary>
+    public string? Visibility { get; set; }
 
     /// <summary>Whether the fixture reports a queue workflow change at the observed pull request's exact head.</summary>
     public bool? QueueWorkflowChanged { get; set; }
@@ -393,6 +414,28 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
         CheckedPushRules ?? new(false, [], false);
 
     /// <inheritdoc />
+    public string? ObserveVisibility(string destination) => Visibility;
+
+    /// <inheritdoc />
     public bool? ObserveQueueWorkflowChange(string destination, string number, string head) =>
         Observe(destination, number) is { Complete: true } pull && pull.Number == number && pull.Head == head ? QueueWorkflowChanged : null;
+
+    /// <summary>Supplies a first-parent observation for the exact destination, branch and range.</summary>
+    public void SetTargetHistory(string destination, string branch, string baseline, TargetHistoryObservation observation, string? through = null)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        lock (gate) histories[(destination, branch, baseline, through)] = observation;
+    }
+
+    /// <inheritdoc />
+    public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+        CancellationToken cancellationToken = default)
+    {
+        lock (gate)
+        {
+            if (!cancellationToken.IsCancellationRequested && histories.TryGetValue((destination, branch, baseline, through), out TargetHistoryObservation? history))
+                return history;
+            return new(through ?? baseline, [], false);
+        }
+    }
 }

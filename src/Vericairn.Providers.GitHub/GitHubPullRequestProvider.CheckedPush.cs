@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
@@ -21,6 +22,24 @@ public sealed partial class GitHubPullRequestProvider
         Effect("api", $"repos/{destination}/statuses/{head}", "--method", "POST",
             "--raw-field", "state=success", "--raw-field", "context=" + CheckedPushStatus.Context,
             "--raw-field", "description=" + CheckedPushDescription);
+    }
+
+    /// <inheritdoc />
+    public string? ObserveVisibility(string destination)
+    {
+        Destination(destination);
+        try
+        {
+            using JsonDocument document = Read("api", $"repos/{destination}");
+            JsonElement repository = document.RootElement;
+            string visibility = Text(repository, "visibility");
+            return string.Equals(Text(repository, "full_name"), destination, StringComparison.OrdinalIgnoreCase)
+                && visibility is "public" or "private" or "internal" ? visibility : null;
+        }
+        catch (Exception exception) when (IncompleteCheckedPushRead(exception))
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -89,12 +108,53 @@ public sealed partial class GitHubPullRequestProvider
             string basis = Text(comparison.RootElement.GetProperty("merge_base_commit"), "sha");
             Commit(basis);
             var entries = new Dictionary<(string Tree, string Path), TreeEntry?>();
-            return WorkflowRevision(destination, ReadPinnedTree(destination, basis), entries)
-                != WorkflowRevision(destination, ReadPinnedTree(destination, head), entries);
+            return WorkflowRevision(destination, ReadPinnedCommit(destination, basis).Tree, entries)
+                != WorkflowRevision(destination, ReadPinnedCommit(destination, head).Tree, entries);
         }
         catch (Exception exception) when (IncompleteCheckedPushRead(exception))
         {
             return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+        CancellationToken cancellationToken = default)
+    {
+        Destination(destination);
+        Commit(baseline);
+        if (through is not null) Commit(through);
+        string head = through ?? baseline;
+        try
+        {
+            using JsonDocument document = ReadBranch(destination, branch, cancellationToken);
+            string tip = Text(document.RootElement.GetProperty("commit"), "sha");
+            Commit(tip);
+            head = through ?? tip;
+            List<PinnedCommit> newestFirst = [];
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            string cursor = tip;
+            bool inRange = through is null;
+            while (seen.Add(cursor))
+            {
+                inRange |= cursor == head;
+                if (cursor == baseline)
+                {
+                    if (!inRange) return new(head, [], false);
+                    if (newestFirst.Count == 0) return new(head, []);
+                    return new(head, WorkflowChanges(destination, baseline, newestFirst, cancellationToken));
+                }
+
+                PinnedCommit commit = ReadPinnedCommit(destination, cursor, cancellationToken);
+                if (inRange) newestFirst.Add(commit);
+                if (commit.Parent is not string parent) break;
+                cursor = parent;
+            }
+            return new(head, [], false);
+        }
+        catch (Exception exception) when (IncompleteCheckedPushRead(exception) || exception is OperationCanceledException)
+        {
+            return new(head, [], false);
         }
     }
 
@@ -105,42 +165,65 @@ public sealed partial class GitHubPullRequestProvider
         required.Add(context);
     }
 
-    private JsonDocument ReadBranch(string destination, string branch)
+    private JsonDocument ReadBranch(string destination, string branch, CancellationToken cancellationToken = default)
     {
-        JsonDocument document = Read("api", $"repos/{destination}/branches/{Uri.EscapeDataString(branch)}");
+        JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/branches/{Uri.EscapeDataString(branch)}");
         if (document.RootElement.ValueKind == JsonValueKind.Object && Text(document.RootElement, "name") == branch)
             return document;
         document.Dispose();
         throw new ProviderRefusedException("The host returned a different branch.");
     }
 
+    private sealed record PinnedCommit(string Sha, string Tree, string? Parent);
     private sealed record TreeEntry(string Sha, string Mode, string Type);
 
-    private string ReadPinnedTree(string destination, string sha)
+    private PinnedCommit ReadPinnedCommit(string destination, string sha, CancellationToken cancellationToken = default)
     {
-        using JsonDocument document = Read("api", $"repos/{destination}/git/commits/{sha}");
+        using JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/git/commits/{sha}");
         JsonElement root = document.RootElement;
         if (Text(root, "sha") != sha) throw new ProviderRefusedException("The host returned a different commit.");
         string tree = Text(root.GetProperty("tree"), "sha");
         Commit(tree);
-        return tree;
+        JsonElement parents = root.GetProperty("parents");
+        string? parent = parents.GetArrayLength() > 0 ? Text(parents[0], "sha") : null;
+        if (parent is not null) Commit(parent);
+        return new(sha, tree, parent);
     }
 
-    private TreeEntry? WorkflowRevision(string destination, string tree, Dictionary<(string Tree, string Path), TreeEntry?> entries)
+    private List<TargetHistoryCommit> WorkflowChanges(string destination, string baseline, List<PinnedCommit> newestFirst,
+        CancellationToken cancellationToken)
     {
-        TreeEntry? entry = LookupTreeEntry(destination, tree, QueueWorkflowPath[0], entries);
+        var entries = new Dictionary<(string Tree, string Path), TreeEntry?>();
+        TreeEntry? previous = WorkflowRevision(destination, ReadPinnedCommit(destination, baseline, cancellationToken).Tree, entries, cancellationToken);
+        var commits = new List<TargetHistoryCommit>(newestFirst.Count);
+        for (int index = newestFirst.Count - 1; index >= 0; index--)
+        {
+            PinnedCommit commit = newestFirst[index];
+            cancellationToken.ThrowIfCancellationRequested();
+            TreeEntry? workflow = WorkflowRevision(destination, commit.Tree, entries, cancellationToken);
+            commits.Add(new(commit.Sha, workflow != previous));
+            previous = workflow;
+        }
+        return commits;
+    }
+
+    private TreeEntry? WorkflowRevision(string destination, string tree, Dictionary<(string Tree, string Path), TreeEntry?> entries,
+        CancellationToken cancellationToken = default)
+    {
+        TreeEntry? entry = LookupTreeEntry(destination, tree, QueueWorkflowPath[0], entries, cancellationToken);
         foreach (string path in QueueWorkflowPath.Skip(1))
         {
             if (entry is not { Type: "tree" }) return null;
-            entry = LookupTreeEntry(destination, entry.Sha, path, entries);
+            entry = LookupTreeEntry(destination, entry.Sha, path, entries, cancellationToken);
         }
         return entry;
     }
 
-    private TreeEntry? LookupTreeEntry(string destination, string tree, string path, Dictionary<(string Tree, string Path), TreeEntry?> entries)
+    private TreeEntry? LookupTreeEntry(string destination, string tree, string path, Dictionary<(string Tree, string Path), TreeEntry?> entries,
+        CancellationToken cancellationToken)
     {
         if (entries.TryGetValue((tree, path), out TreeEntry? entry)) return entry;
-        using JsonDocument document = Read("api", $"repos/{destination}/git/trees/{tree}");
+        using JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/git/trees/{tree}");
         JsonElement root = document.RootElement;
         if (Text(root, "sha") != tree || root.GetProperty("truncated").GetBoolean())
             throw new ProviderRefusedException("The host did not return the complete pinned tree.");

@@ -161,10 +161,13 @@ internal sealed class PresenceSessionView
                     "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request",
                     "target-run" => "the target branch's run",
+                    "target-history" => "the target branch's first-parent history",
                     _ => entry.Observation,
                 });
                 if (entry.Observes is int observed) text.Append(CultureInfo.InvariantCulture, $", observing entry {observed + 1}'s operations");
                 if (entry.ObservesReference is string reference) text.Append(", observing recorded operation ").Append(reference);
+                if (entry.Observation == "target-history" && entry.Observes is null && entry.ObservesReference is null)
+                    text.Append(", repository ").Append(Value("repository")).Append(", starting commit ").Append(Commit(Value("head")));
                 break;
             default:
                 if (Value("branch") is string branch) text.Append(", branch ").Append(branch);

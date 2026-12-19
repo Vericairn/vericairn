@@ -620,6 +620,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     /// <inheritdoc />
     public ChangeResponse ChangesObserve(ChangesObserveRequest request) => Post<ChangesObserveRequest, ChangeResponse>("/v1/changes/observe", request)!;
 
+    /// <inheritdoc />
+    public ChangeResponse ChangesAudit(ChangesAuditRequest request) => Post<ChangesAuditRequest, ChangeResponse>("/v1/changes/audit", request)!;
+
 
     /// <inheritdoc />
     public (UpgradeResponse? Plan, Problem? Problem) Upgrade(UpgradeRequest request) => PostOrProblem<UpgradeRequest, UpgradeResponse>("/v1/estate/upgrade", request);

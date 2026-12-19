@@ -33,7 +33,7 @@ internal static class PresenceSessionProtocol
     /// <summary>The action vocabulary: only these name a session.</summary>
     internal static readonly FrozenSet<string> Actions = FrozenSet.ToFrozenSet(
     [
-        "operator close", "operator record", "operator unfinished", "changes push", "changes open", "changes merge", "changes observe",
+        "operator close", "operator record", "operator unfinished", "changes push", "changes open", "changes merge", "changes observe", "changes audit",
         "release submit", "release observe", "release withdraw", "decision from ask", "docs pass assign", "work move-plan", "goal step",
         // From 0.9.4 (OPS-24, decision 01M8001M0T9XRGF7SKHW3B45KF): the one reviewed act that signs every ready operator item selected.
         "operator act",
@@ -61,7 +61,10 @@ internal static class PresenceSessionProtocol
     internal static readonly FrozenSet<string> ReleaseStatuses = FrozenSet.ToFrozenSet(["candidate", "published"], StringComparer.Ordinal);
 
     /// <summary>The observations of the closed set.</summary>
-    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(["push-head", "push-status", "pull-request", "target-run"], StringComparer.Ordinal);
+    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(["push-head", "push-status", "pull-request", "target-run", "target-history"], StringComparer.Ordinal);
+
+    /// <summary>The fixed values that bind a standalone audit to one declared target and a starting commit.</summary>
+    internal static readonly string[] TargetAuditPins = ["provider", "repository", "product", "productHash", "declaration", "declarationHash", "head"];
 
     /// <summary>The change actions, whose records state a head.</summary>
     internal static readonly FrozenSet<string> ChangeActions = FrozenSet.ToFrozenSet(["change-push", "change-open", "change-merge", "change-observe"], StringComparer.Ordinal);
@@ -72,7 +75,7 @@ internal static class PresenceSessionProtocol
         ["change-push"] = (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
         ["change-open"] = (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
         ["change-merge"] = (["provider", "repository", "product", "productHash"], ["pullRequest", "head", "declaration", "declarationHash"]),
-        ["change-observe"] = ([], ["provider", "repository", "product", "productHash", "head"]),
+        ["change-observe"] = ([], TargetAuditPins),
         ["dispatch-release-workflow"] = (["provider", "destination", "version", "product", "commit", "workflow"], []),
         ["release"] = (["product", "version", "destination", "commit"], []),
     }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -663,7 +666,7 @@ internal sealed class PresenceSessionRules
                 if (!PresenceText.IsUlid(reference)) throw Refuse("terms.invalid", $"{at} observes no reference of the terms.");
                 observesReference = reference;
             }
-            else
+            else if (hasIndex || hasReference || observation != "target-history" || !PresenceSessionProtocol.TargetAuditPins.All(fixedValues.ContainsKey))
             {
                 throw Refuse("terms.invalid", $"{at} observes one entry or one reference.");
             }
@@ -873,13 +876,24 @@ internal sealed class PresenceSessionRules
         }
 
         if (entry.Action is not string action || record.Field("identity") is not string identity) return "The record states no identity.";
-        if (action == "change-observe")
+        if (action == "change-observe" && entry.Observation == "target-history" && entry.Observes is null && entry.ObservesReference is null)
+        {
+            const string prefix = "change-target-audit:";
+            if (record.TargetValue("operation") is not null || record.Subject is not { Type: "product" } subject
+                || subject.Id != entry.Fixed["product"] || (subject.Hash is not null && subject.Hash != entry.Fixed["productHash"]))
+                return "A standalone target audit names the entry's product.";
+            if (!identity.StartsWith(prefix, StringComparison.Ordinal) || !PresenceText.IsUlid(identity[prefix.Length..])
+                || record.Target("baseline") != entry.Fixed["head"])
+                return "A standalone target audit keeps its audit identity and starting commit.";
+        }
+        else if (action == "change-observe")
         {
             string? observedId = record.Target("operation");
             if (!PresenceText.IsUlid(observedId)) return "An observation names no operation.";
             bool named = entry.Observes is int observedEntry ? signedUnder.GetValueOrDefault(observedEntry, []).Contains(observedId!, StringComparer.Ordinal) : entry.ObservesReference == observedId;
             if (!named || RecordNamed(observedId) is not PresenceRecord operation) return "An observation names an operation neither signed under the entry it observes nor referenced.";
-            if (entry.Observation == "push-status" && operation.Field("action") != "change-push")
+            if ((entry.Observation == "push-status" && operation.Field("action") != "change-push")
+                || (entry.Observation == "target-history" && operation.Field("action") != "change-merge"))
                 return "The operation is outside this observation kind.";
             if (record.Subject is not { } subject || subject.Type != "operation" || subject.Id != observedId || subject.Hash is not null && subject.Hash != operation.Hash)
                 return "An observation's subject names the operation it observes.";

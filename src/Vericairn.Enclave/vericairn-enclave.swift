@@ -765,7 +765,7 @@ struct Record {
 let termsFormat = "vericairn.presence-session/1"
 
 let actionVocabulary: Set<String> = [
-    "operator close", "operator record", "operator unfinished", "changes push", "changes open", "changes merge", "changes observe",
+    "operator close", "operator record", "operator unfinished", "changes push", "changes open", "changes merge", "changes observe", "changes audit",
     "release submit", "release observe", "release withdraw", "decision from ask", "docs pass assign", "work move-plan", "goal step",
     // From 0.9.4 (OPS-24, decision 01M8001M0T9XRGF7SKHW3B45KF): the one reviewed act that signs every ready operator item selected.
     "operator act",
@@ -781,7 +781,8 @@ let kindActions: Set<String> = ["change-push", "change-open", "change-merge", "c
 let exactActions: Set<String> = kindActions.union(["agent-run", "delete-release-draft"])
 let operationStatuses: Set<String> = ["not-started", "dispatched", "observed-success", "known-failure", "canceled", "uncertain"]
 let releaseStatuses: Set<String> = ["candidate", "published"]
-let observations: Set<String> = ["push-head", "push-status", "pull-request", "target-run"]
+let observations: Set<String> = ["push-head", "push-status", "pull-request", "target-run", "target-history"]
+let targetAuditPins = ["provider", "repository", "product", "productHash", "declaration", "declarationHash", "head"]
 let changeActions: Set<String> = ["change-push", "change-open", "change-merge", "change-observe"]
 
 /// The names each kind entry's fixed values may carry: those it must and those it may.
@@ -789,7 +790,7 @@ let fixedNames: [String: (required: [String], optional: [String])] = [
     "change-push": (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
     "change-open": (["provider", "repository", "product", "productHash", "branch"], ["head", "declaration", "declarationHash"]),
     "change-merge": (["provider", "repository", "product", "productHash"], ["pullRequest", "head", "declaration", "declarationHash"]),
-    "change-observe": ([], ["provider", "repository", "product", "productHash", "head"]),
+    "change-observe": ([], targetAuditPins),
     "dispatch-release-workflow": (["provider", "destination", "version", "product", "commit", "workflow"], []),
     "release": (["product", "version", "destination", "commit"], []),
 ]
@@ -980,6 +981,8 @@ func readTerms(_ bytes: [UInt8]) throws -> Terms {
             case (nil, let reference?):
                 guard isUlid(reference.bytes) else { throw refuse("terms.invalid", "\(at) observes no reference of the terms.") }
                 observesReference = reference.bytes
+            case (nil, nil) where named == "target-history" && targetAuditPins.allSatisfy({ fixed[$0] != nil }):
+                break
             default:
                 throw refuse("terms.invalid", "\(at) observes one entry or one reference.")
             }
@@ -1698,12 +1701,22 @@ final class PresenceSession {
                 return "A repository declaration needs a valid key and hash together."
             }
         }
-        if action == "change-observe" {
+        if action == "change-observe", entry.observation == Array("target-history".utf8), entry.observes == nil, entry.observesReference == nil {
+            let prefix = Array("change-target-audit:".utf8)
+            guard record.target("operation") == nil, let subject = record.subject, subject.type == Array("product".utf8),
+                  subject.id == entry.fixed["product"], subject.hash == nil || subject.hash == entry.fixed["productHash"] else {
+                return "A standalone target audit names the entry's product."
+            }
+            guard identity.starts(with: prefix), isUlid(Array(identity.dropFirst(prefix.count))), record.target("baseline")?.bytes == entry.fixed["head"] else {
+                return "A standalone target audit keeps its audit identity and starting commit."
+            }
+        } else if action == "change-observe" {
             guard let observed = record.target("operation")?.bytes, isUlid(observed) else { return "An observation names no operation." }
             let named: Bool
             if let index = entry.observes { named = (signedUnder[index] ?? []).contains(observed) } else { named = entry.observesReference == observed }
             guard named, let operation = recordNamed(observed, terms) else { return "An observation names an operation neither signed under the entry it observes nor referenced." }
-            if entry.observation == Array("push-status".utf8) && operation.field("action")?.text != "change-push" {
+            if (entry.observation == Array("push-status".utf8) && operation.field("action")?.text != "change-push")
+                || (entry.observation == Array("target-history".utf8) && operation.field("action")?.text != "change-merge") {
                 return "The operation is outside this observation kind."
             }
             guard let subject = record.subject, subject.type == Array("operation".utf8), subject.id == observed, subject.hash == nil || subject.hash == operation.hashBytes else {

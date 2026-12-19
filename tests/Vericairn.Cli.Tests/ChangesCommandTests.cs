@@ -17,7 +17,7 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["guard", "merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push"];
 
     [Fact]
     public void TheWorkspaceGuardRefusesWithoutOpeningAnEstate()
@@ -120,6 +120,39 @@ public sealed class ChangesCommandTests
         Assert.Empty(parsed.Errors);
         Assert.True(parsed.GetValue(resume));
         Assert.DoesNotContain(observe.Options, o => o.Name is "--product" or "--head" or "--provider");
+    }
+
+    [Fact]
+    public void AuditPassesTheDeclarationAndOperatorBaselineAndPrintsItsReceipts()
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(3);
+        string repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string product = estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"repositories":[{"provider":"memory-pull-requests","key":"code","role":"code","repository":"{{repository}}","target":"main","requiredChecks":["vericairn/checked-push"]}]} }
+            """).Id;
+        string baseline = new('a', 40);
+        string target = new('b', 40);
+        var provider = new MemoryPullRequestProvider
+        {
+            Visibility = "private",
+            CheckedPushRules = new(true, [CheckedPushStatus.Context], false),
+        };
+        provider.SetTargetHistory("Example/widget", "main", baseline, new(target, [new(target, false)]));
+        using EstateService service = EstateService.Open(estate.Root);
+        service.HostsEmbedded = true;
+        service.Providers.Register(provider);
+
+        CliHarness.Outcome result = CliHarness.RunWithApi(service, null, "--estate", estate.Root, "--json", "changes", "audit",
+            "--product", product, "--repository", "code", "--by", estate.OperatorId, "--from", baseline);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal("observed-success", result.Json.GetProperty("status").GetString());
+        Assert.Equal("operation", result.Json.GetProperty("observation").GetProperty("path").GetString()!.Split('/')[1]);
+        Assert.Equal("ask", result.Json.GetProperty("ask").GetProperty("path").GetString()!.Split('/')[1]);
+        Assert.Contains("1 without a recorded checked merge", result.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
