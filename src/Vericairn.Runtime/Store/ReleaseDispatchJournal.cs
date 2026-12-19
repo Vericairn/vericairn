@@ -12,8 +12,17 @@ namespace Vericairn.Runtime.Store;
 /// <summary>Protected, clone-scoped evidence independent of the records and the disposable live-store cache.</summary>
 internal sealed class ReleaseDispatchJournal(EstateSession session)
 {
-    private string DirectoryPath => Path.Combine(Path.GetDirectoryName(
-        EstateLocations.LiveStorePath(session.Root, session.Manifest.Estate, session.Manifest.Profile, session.Home))!, "release-dispatch");
+    private string DirectoryPath
+    {
+        get
+        {
+            string root = Path.TrimEndingDirectorySeparator(session.Root);
+            string state = Path.GetDirectoryName(EstateLocations.LiveStorePath(root, session.Manifest.Estate, session.Manifest.Profile, session.Home))!;
+            string journal = Path.Combine(state, "release-dispatch");
+            // The canonical local store survives relocation. Dispatch proof belongs to the originating root.
+            return session.Manifest.Profile == "local-only" ? Path.Combine(journal, Key(root)) : journal;
+        }
+    }
 
     // The working tree write lock serializes changes to the journal and its corresponding release records.
     internal bool RecordNeverDispatched(RecordEnvelope stop) => Create("held", stop.Id, stop.ComputedHash);
