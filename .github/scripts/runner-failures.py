@@ -32,7 +32,6 @@ SETUP_STEPS = frozenset({
     "Set up job",
     "Require the runner's .NET 11 runtime",
     "Restore (locked)",
-    "Restore the workflow policy tests (locked)",
     "Install a secret service",
     "Install gitleaks for the scanner's tests",
     "Install the pinned workflow linter",
@@ -48,9 +47,10 @@ RUNNER_ENDED = re.compile(r"exit code 137\b|lost communication with the server|r
 GATE = "ci-gate"
 SETTLED = ("success", "skipped")
 NOT_RETRYABLE = 3
-DISCOVERY_LIMIT = 20
-DISCOVERY_WINDOW = timedelta(minutes=30)
-RETRY_EVENTS = ("pull_request", "push", "workflow_dispatch")
+DISCOVERY_PAGE_SIZE = 100
+DISCOVERY_SEARCH_LIMIT = 1000
+DISCOVERY_WINDOW = timedelta(hours=2)
+MAX_WORKFLOW_RUN_TIME = timedelta(days=35)
 
 
 def is_setup(step):
@@ -133,20 +133,43 @@ def read_jobs(repository, run, attempt):
         page += 1
 
 
+def discovery_pages(repository, earliest):
+    # GitHub cancels a workflow after 35 days, including time waiting. A first attempt
+    # that completed in the window can have been created well before it started.
+    created = (earliest - MAX_WORKFLOW_RUN_TIME).isoformat(timespec="seconds")
+    search = f"status=failure&created={quote('>=' + created, safe='')}&"
+    route = f"repos/{repository}/actions/workflows/ci.yml/runs"
+    page = 1
+    while True:
+        runs = gh(f"{route}?{search}per_page={DISCOVERY_PAGE_SIZE}&page={page}")["workflow_runs"]
+        yield runs
+        if len(runs) < DISCOVERY_PAGE_SIZE:
+            return
+        if search and page * DISCOVERY_PAGE_SIZE >= DISCOVERY_SEARCH_LIMIT:
+            # A filtered search stops at 1,000 results. The unfiltered list has no
+            # such cap, and recent_failures deduplicates the results of both scans.
+            search = ""
+            page = 1
+        else:
+            page += 1
+
+
 def recent_failures(repository, now):
-    """Read one page of failures and take each eligible run ID at most once."""
-    runs = gh(f"repos/{repository}/actions/workflows/ci.yml/runs?status=failure&per_page={DISCOVERY_LIMIT}")
+    """Take each failed first attempt updated in the discovery window at most once."""
     earliest = now - DISCOVERY_WINDOW
     selected = {}
-    for run in runs["workflow_runs"][:DISCOVERY_LIMIT]:
-        identifier = run.get("id")
-        if type(identifier) is not int or identifier <= 0 or run.get("event") not in RETRY_EVENTS:
-            continue
-        if run.get("status") != "completed" or run.get("conclusion") != "failure" or run.get("run_attempt") != 1:
-            continue
-        updated = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
-        if earliest <= updated <= now:
-            selected[identifier] = None
+    for runs in discovery_pages(repository, earliest):
+        # The list does not promise completion order. Read every page, even when
+        # the current one contains only runs that completed before the window.
+        for run in runs:
+            identifier = run.get("id")
+            if type(identifier) is not int or identifier <= 0 or run.get("event") == "merge_group":
+                continue
+            if run.get("status") != "completed" or run.get("conclusion") != "failure" or run.get("run_attempt") != 1:
+                continue
+            updated = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
+            if earliest <= updated <= now:
+                selected[identifier] = None
     return selected.keys()
 
 

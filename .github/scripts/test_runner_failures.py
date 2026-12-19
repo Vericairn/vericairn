@@ -125,11 +125,16 @@ class VerdictTests(unittest.TestCase):
 FAKE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, sys
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
     args = sys.argv[1:]
     state = os.environ["FAKE_STATE"]
     scenario = json.load(open(os.path.join(state, "scenario.json")))
     route = next(arg for arg in args if arg.startswith("repos/"))
+    accepted = Path(state) / "accepted"
     if "--method" in args:
+        with accepted.open("a") as retries:
+            retries.write(route + "\\n")
         open(os.path.join(state, "reruns"), "a").write(route + "\\n"); sys.exit(0)
     if scenario.get("broken"):
         sys.stderr.write("HTTP 502"); sys.exit(1)
@@ -141,10 +146,20 @@ FAKE = textwrap.dedent('''\
         print(json.dumps([{"message": message} for message in scenario["annotations"].get(identifier, [])])); sys.exit(0)
     if "/actions/workflows/" in route:
         open(os.path.join(state, "listed"), "a").write(route + "\\n")
-        runs = scenario["discover"] if "/workflows/ci.yml/" in route else [{"id": scenario.get("newest", 42)}]
-        print(json.dumps({"workflow_runs": runs})); sys.exit(0)
+        if "/workflows/ci.yml/" in route:
+            query = parse_qs(urlsplit(route).query)
+            per_page = int(query.get("per_page", [30])[0])
+            page = int(query.get("page", [1])[0])
+            offset = per_page * (page - 1)
+            runs = scenario["discover"]
+            if "status" in query:
+                runs = runs[:1000]
+            print(json.dumps({"total_count": len(runs), "workflow_runs": runs[offset:offset + per_page]})); sys.exit(0)
+        print(json.dumps({"workflow_runs": [{"id": scenario.get("newest", 42)}]})); sys.exit(0)
     run = {"id": 42, "status": "completed", "run_attempt": 1, "event": "push", "head_branch": "main", "workflow_id": 7}
     run.update(scenario.get("run", {}))
+    if accepted.exists() and route + "/rerun-failed-jobs" in accepted.read_text().splitlines():
+        run["run_attempt"] = 2
     print(json.dumps(run))
     ''')
 
@@ -161,14 +176,19 @@ class ScriptTests(unittest.TestCase):
 
     def run_script(self, scenario, *arguments):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
-        reruns = self.root / "reruns"
         for name in ("reruns", "judged", "listed"):
             (self.root / name).unlink(missing_ok=True)
         selection = [] if "--discover" in arguments else ["--run", "42"]
-        env = dict(os.environ, FAKE_STATE=str(self.root), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"])
+        env = {name: os.environ[name] for name in ("HOME", "VERICAIRN_HOME", "TMPDIR", "VERICAIRN_TEST_MARKER")
+               if name in os.environ}
+        env.update(FAKE_STATE=str(self.root), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"])
         result = subprocess.run([sys.executable, str(SCRIPT), "--repository", "example/repo", *selection, *arguments],
                                 env=env, capture_output=True, text=True)
-        return result.returncode, result.stdout, reruns.read_text().splitlines() if reruns.exists() else []
+        return result.returncode, result.stdout, self.trace("reruns")
+
+    def trace(self, name):
+        path = self.root / name
+        return path.read_text().splitlines() if path.exists() else []
 
     def test_a_first_attempt_ended_only_by_runners_is_rerun_once(self):
         scenario = {"jobs": [job(7, "build-test (windows-latest, 3)", build_test("Restore (locked)"))], "annotations": {"7": [KILLED]}}
@@ -220,7 +240,7 @@ class ScriptTests(unittest.TestCase):
     def test_discovery_judges_only_recent_failed_first_attempts_of_ci(self):
         stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
         recent = {"status": "completed", "conclusion": "failure", "run_attempt": 1, "event": "push", "updated_at": stamp}
-        old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
         scenario = {"jobs": [job(7, "remote-ios", build_test("Restore (locked)"))], "annotations": {"7": [LOST]},
                     "discover": [
                         dict(recent, id=42), dict(recent, id=42), dict(recent, id=43, event="workflow_dispatch"),
@@ -233,16 +253,60 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual([f"repos/example/repo/actions/runs/{run}/rerun-failed-jobs" for run in (42, 43)], reruns)
         self.assertEqual([f"repos/example/repo/actions/runs/{run}/attempts/1/jobs?per_page=100&page=1" for run in (42, 43)],
                          (self.root / "judged").read_text().splitlines())
-        self.assertEqual(["repos/example/repo/actions/workflows/ci.yml/runs?status=failure&per_page=20"],
-                         (self.root / "listed").read_text().splitlines())
+        self.assertEqual(1, len(self.trace("listed")))
 
-    def test_discovery_is_bounded(self):
-        stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-        next_run = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1, "event": "push", "updated_at": stamp}
-        scenario = {"discover": [dict(next_run, event="merge_group")] * 20 + [next_run]}
+    @staticmethod
+    def failed_run(identifier, *, age_minutes=1, **values):
+        finished = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
+        return {"id": identifier, "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                "event": "push", "created_at": (finished - timedelta(minutes=5)).isoformat(),
+                "updated_at": finished.isoformat(), **values}
+
+    def discover_retriable_runs(self, runs):
+        scenario = {"discover": runs, "jobs": [job(7, "build-test", build_test("Restore (locked)"))],
+                    "annotations": {"7": [LOST]}}
+        return self.run_script(scenario, "--discover", "--rerun")
+
+    def assert_discovery_retries_once(self, runs):
+        code, out, reruns = self.discover_retriable_runs(runs)
+        self.assertEqual((0, ["repos/example/repo/actions/runs/42/attempts/1/jobs?per_page=100&page=1"],
+                          ["repos/example/repo/actions/runs/42/rerun-failed-jobs"]),
+                         (code, self.trace("judged"), reruns), out)
+
+    def test_discovery_retries_a_failure_behind_twenty_newer_failures(self):
+        newer = [self.failed_run(identifier, event="merge_group") for identifier in range(100, 120)]
+        self.assert_discovery_retries_once(newer + [self.failed_run(42, age_minutes=2)])
+
+    def test_discovery_retries_a_failure_behind_a_full_page(self):
+        older = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+        # Creation order is not completion order: none of this first page's failures is recent.
+        first_page = [self.failed_run(identifier, age_minutes=180) for identifier in range(100, 200)]
+        self.assert_discovery_retries_once(first_page + [self.failed_run(42, created_at=older)])
+        self.assertEqual(2, len(self.trace("listed")))
+
+    def test_discovery_retries_a_failure_when_the_poll_is_thirty_one_minutes_late(self):
+        self.assert_discovery_retries_once([self.failed_run(42, age_minutes=31)])
+
+    def test_discovery_retries_a_failure_past_the_filtered_search_limit(self):
+        first_thousand = [self.failed_run(identifier, event="merge_group") for identifier in range(100, 1100)]
+        self.assert_discovery_retries_once(first_thousand + [self.failed_run(42, age_minutes=2)])
+        self.assertEqual(21, len(self.trace("listed")))
+
+    def test_discovery_does_not_retry_again_when_the_list_still_reports_attempt_one(self):
+        runs = [self.failed_run(42)]
+        self.assert_discovery_retries_once(runs)
+        code, out, reruns = self.discover_retriable_runs(runs)
+        self.assertEqual((0, []), (code, reruns), out)
+        self.assertIn("not the judged attempt 1", out)
+        self.assertEqual(["repos/example/repo/actions/runs/42/rerun-failed-jobs"], self.trace("accepted"))
+
+    def test_discovery_does_not_retry_a_failure_outside_setup(self):
+        scenario = {"discover": [self.failed_run(42)], "jobs": [job(7, "build-test", build_test("Build"))],
+                    "annotations": {"7": [LOST]}}
         code, out, reruns = self.run_script(scenario, "--discover", "--rerun")
         self.assertEqual((0, []), (code, reruns), out)
-        self.assertFalse((self.root / "judged").exists())
+        self.assertEqual(["repos/example/repo/actions/runs/42/attempts/1/jobs?per_page=100&page=1"], self.trace("judged"))
+        self.assertIn("not a runner failure", out)
 
     def test_discovery_keeps_the_verdict_and_newer_pull_request_check(self):
         stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()

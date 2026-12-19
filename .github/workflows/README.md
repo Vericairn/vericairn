@@ -366,9 +366,11 @@ change. The queue still runs the full gate.
 ## Runner failures
 
 GitHub has no job-level retry. `retry.yml` polls every five minutes from the
-default branch's own files, with one poll running at a time. Each poll reads up
-to 20 failed `ci.yml` runs and checks completed first attempts updated in the
-past 30 minutes. It re-runs a candidate's failed jobs once (with the jobs that
+default branch's own files at minutes 2, 7, and so on, away from the top of the
+hour. Only one poll runs at a time. `runner-failures.py` pages through failed
+`ci.yml` runs and checks completed first attempts updated in the past two hours.
+That covers 24 scheduled intervals, so a poll can catch failures after a delay
+or missed polls. It re-runs a candidate's failed jobs once (with the jobs that
 need them, `ci-gate` among them) when every job that neither passed nor was
 skipped, `ci-gate` apart, is a runner failure: GitHub's annotations
 say the process was killed (exit code 137) or the runner was lost, shut down or never

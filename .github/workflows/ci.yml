@@ -98,7 +98,7 @@ jobs:
         timeout-minutes: 10
         with:
           global-json-file: global.json
-      - name: Restore the workflow policy tests (locked)
+      - name: Restore (locked)
         timeout-minutes: 10
         run: dotnet restore tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --locked-mode
       - name: Check workflows with the checked-push policy

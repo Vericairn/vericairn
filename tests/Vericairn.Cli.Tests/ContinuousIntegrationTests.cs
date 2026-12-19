@@ -110,7 +110,7 @@ public class ContinuousIntegrationTests
         Assert.Contains("dotnet test --project tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --configuration Release --no-restore", check, StringComparison.Ordinal);
         Assert.Contains("-- --filter-class Vericairn.Runtime.Tests.WorkflowPolicyCheckoutTests\n", check, StringComparison.Ordinal);
         Assert.DoesNotContain("if:", check, StringComparison.Ordinal);
-        string restore = Block(policy, "- name: Restore the workflow policy tests (locked)", 6);
+        string restore = Block(policy, "- name: Restore (locked)", 6);
         Assert.Contains("dotnet restore tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --locked-mode", restore, StringComparison.Ordinal);
         Assert.Contains("global-json-file: global.json", Assert.Single(Steps(policy), step => step.Contains("uses: actions/setup-dotnet@", StringComparison.Ordinal)), StringComparison.Ordinal);
         Assert.Contains("workflow-policy", Block(ci, "ci-gate:", 2), StringComparison.Ordinal);
