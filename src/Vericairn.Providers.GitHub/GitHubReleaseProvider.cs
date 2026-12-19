@@ -15,14 +15,24 @@ namespace Vericairn.Providers.GitHub;
 public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private const string Host = "github.com";
-    private readonly Func<ProcessStartInfo, ProcessResult> run;
+    private readonly Func<ProcessStartInfo, Action?, ProcessResult> run;
 
     /// <summary>Runs the GitHub CLI with a two-minute deadline and bounded output for each command.</summary>
-    public GitHubReleaseProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)))
+    public GitHubReleaseProvider() : this((info, started) => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), launched: started))
     {
     }
 
     internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run)
+    {
+        this.run = (info, started) =>
+        {
+            ProcessResult result = run(info);
+            if (result.Started) started?.Invoke();
+            return result;
+        };
+    }
+
+    private GitHubReleaseProvider(Func<ProcessStartInfo, Action?, ProcessResult> run)
     {
         this.run = run;
     }
@@ -61,7 +71,10 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     }
 
     /// <inheritdoc />
-    public DispatchReceipt Dispatch(DispatchRequest request)
+    public DispatchReceipt Dispatch(DispatchRequest request) => Dispatch(request, static () => { });
+
+    /// <inheritdoc />
+    public DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
     {
         ArgumentNullException.ThrowIfNull(request);
         RequireRepository(request.Destination);
@@ -87,7 +100,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
 
         RequireProtectedTag(request.Destination, reference, expected);
         DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
-        int code = Gh(out string output, mayHaveEffect: true, [.. arguments]);
+        int code = Gh(out string output, mayHaveEffect: true, [.. arguments], handedOff);
         if (code != 0)
         {
             string text = output.Trim();
@@ -231,7 +244,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
 
     private int Gh(out string output, params string[] arguments) => Gh(out output, mayHaveEffect: false, arguments);
 
-    private int Gh(out string output, bool mayHaveEffect, params string[] arguments)
+    private int Gh(out string output, bool mayHaveEffect, string[] arguments, Action? handedOff = null)
     {
         var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in arguments)
@@ -243,7 +256,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         info.Environment["GH_HOST"] = Host;
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         info.Environment["NO_COLOR"] = "1";
-        ProcessResult result = run(info);
+        ProcessResult result = run(info, handedOff);
         if (result.Outcome != ProcessOutcome.Exited)
         {
             string message = result.Outcome == ProcessOutcome.NotStarted

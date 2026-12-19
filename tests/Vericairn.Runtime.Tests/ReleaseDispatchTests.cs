@@ -412,9 +412,12 @@ public sealed class ReleaseDispatchTests
         public string Provider => "github-releases";
         public ProviderDescriptor Descriptor { get; } = new FakeReleaseProvider().Descriptor;
 
-        public DispatchReceipt Dispatch(DispatchRequest request)
+        public DispatchReceipt Dispatch(DispatchRequest request) => Dispatch(request, static () => { });
+
+        public DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
         {
             int count = Interlocked.Increment(ref calls);
+            handedOff();
             OnDispatch?.Invoke(count);
             return new DispatchReceipt("1000", "https://example.invalid/runs/1000", "The workflow was dispatched.", InvalidReceipt ? "invalid" : RecordParser.FormatTimestamp(DateTimeOffset.UtcNow));
         }

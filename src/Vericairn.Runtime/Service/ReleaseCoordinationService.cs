@@ -649,9 +649,22 @@ internal sealed partial class ReleaseCoordinationService(
         try
         {
             boundary("before-dispatch");
-            lock (gate)
+            WorkingTreeLock.Hold? handoffLock = null;
+            bool fenceHeld = true;
+            Monitor.Enter(gate);
+            void ReleaseHandoffFence()
             {
-                using WorkingTreeLock.Hold? handoffLock = session.WriteLock is null ? null : session.HoldWriteLock();
+                if (!fenceHeld) return;
+                fenceHeld = false;
+                handoffLock?.Dispose();
+                Monitor.Exit(gate);
+            }
+
+            JsonObject body;
+            Problem? providerRefusal = null;
+            try
+            {
+                handoffLock = session.WriteLock is null ? null : session.HoldWriteLock();
                 EstateModel currentModel = session.Load();
                 HashSet<string> ownPaths = excluded.Select(e => currentModel.ById[e.Id].ExpectedPath).ToHashSet(StringComparer.Ordinal);
                 EstateModel basisModel = session.LoadFiles(session.Files().Where(f => !ownPaths.Contains(f.Path)).ToArray());
@@ -733,24 +746,27 @@ internal sealed partial class ReleaseCoordinationService(
                     if (!dispatchJournal.ClaimOrdinary(JournalIdentity(identity), prior, handoff))
                         return ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release. Reconcile the original identity.");
                 }
+
+                // Provider ownership ends the authority fence. Its receipt can arrive later.
+                using IDisposable dispatch = ClientOperationActivity.Dispatched();
+                try
+                {
+                    DispatchReceipt receipt = provider!.Dispatch(DispatchFor(destination, settings, request.Version, releaseCommit), ReleaseHandoffFence);
+                    body = ReleaseFlow.AfterDispatch(previousBody, receipt);
+                }
+                catch (ProviderRefusedException exception)
+                {
+                    body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
+                    providerRefusal = new("provider", $"Nothing was dispatched. {exception.Message}", []);
+                }
+                catch (ProviderUncertainException exception)
+                {
+                    body = ReleaseFlow.AfterUncertainty(previousBody, exception.Message);
+                }
             }
-            // The provider is called outside the gate: a dispatch may wait for the host, and every other operation must keep answering.
-            JsonObject body;
-            Problem? providerRefusal = null;
-            using IDisposable dispatch = ClientOperationActivity.Dispatched();
-            try
+            finally
             {
-                DispatchReceipt receipt = provider!.Dispatch(DispatchFor(destination, settings, request.Version, releaseCommit));
-                body = ReleaseFlow.AfterDispatch(previousBody, receipt);
-            }
-            catch (ProviderRefusedException exception)
-            {
-                body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
-                providerRefusal = new("provider", $"Nothing was dispatched. {exception.Message}", []);
-            }
-            catch (ProviderUncertainException exception)
-            {
-                body = ReleaseFlow.AfterUncertainty(previousBody, exception.Message);
+                ReleaseHandoffFence();
             }
 
             WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(body), $"product:{request.Product}", previousId));

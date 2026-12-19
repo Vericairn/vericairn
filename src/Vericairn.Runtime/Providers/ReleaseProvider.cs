@@ -86,6 +86,21 @@ public interface IReleaseProvider
     /// <summary>Dispatches the build; throws <see cref="ProviderRefusedException"/> before any effect, or <see cref="ProviderUncertainException"/> when an effect may have happened.</summary>
     DispatchReceipt Dispatch(DispatchRequest request);
 
+    /// <summary>
+    /// Dispatches under its authority fence until the provider takes ownership of the effect.
+    /// Call the callback on the calling thread once the effect can proceed independently.
+    /// A synchronous provider can retain the fence until it returns.
+    /// </summary>
+    DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
+    {
+        DispatchReceipt receipt = Dispatch(request);
+        handedOff();
+        return receipt;
+    }
+
+    /// <summary>Reads the pack's current carried provenance for the exact release request, without dispatching or writing.</summary>
+    EffectReviewExposure? ReleaseExposure(DispatchRequest request) => null;
+
     /// <summary>Canonical destination for comparing aliases at the provider's uniqueness boundary.</summary>
     string CanonicalDestination(string destination) => destination;
 
