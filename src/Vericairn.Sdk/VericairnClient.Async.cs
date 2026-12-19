@@ -371,7 +371,8 @@ public sealed partial class VericairnClient
     /// <summary>
     /// The cancellable <see cref="GoalNext(string)"/> operation, with a deadline covering the complete response.
     /// In <see cref="NextResponse.Json"/>, <c>waitingWork</c> gives rows at the runtime's live read time, with the evaluated
-    /// state, clearing action, and authorized next actor when known. The rows exclude current acceptances and can include
+    /// state, clearing action, and authorized next actor when known. If a signed-history closing refuses the root
+    /// operator's proposed acceptance, the actor is unknown. The rows exclude current acceptances and can include
     /// eligible retired placements. An unmet predicate can have an empty list.
     /// </summary>
     public Task<NextResponse?> GoalNextAsync(string goal, CancellationToken cancellationToken = default) =>

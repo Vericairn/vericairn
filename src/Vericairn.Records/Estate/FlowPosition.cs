@@ -1515,7 +1515,10 @@ public static partial class FlowPosition
                 work.State == "retired" && work.Change == GoalPredicates.PlacedWorkChange.Accept)
             {
                 string? root = Routing.RootOperator(model);
-                return HoldsReservedAct(model, root) ? root : null;
+                return root is not null && GoalRules.IsPerson(model, root) &&
+                    Routing.AllowsProposedAct(model, root, "acceptance", work.EarlierRevision ?? work.Order.Reference, at,
+                        act => model.HasRoleAt(root, Roles.Operator, act))
+                    ? root : null;
             }
 
             if (holder is not null)

@@ -456,7 +456,8 @@ public sealed record GoalResponse(string Text, JsonElement Json)
 /// Canonical <c>vericairn.next/1</c> document. From 0.9.7, <c>waitingWork</c> lists the placed work orders that contribute
 /// to a step's unmet done predicates, once per step instance. Each entry gives <c>key</c>, <c>title</c>, the <c>state</c> as
 /// evaluated by the predicate, an <c>action</c> that can clear the contribution, and nullable <c>waitsOn</c> and
-/// <c>waitsOnName</c> for the next actor authorized at the live read time. Entries are ordered by work order key.
+/// <c>waitsOnName</c> for the next actor authorized at the live read time. Both actor fields are null when a
+/// signed-history closing refuses the root operator's proposed acceptance. Entries are ordered by work order key.
 /// Current acceptances count toward verdicts and stay out of the list. Retired orders can appear for a state maximum
 /// or when they can enter the needed state for a minimum. Only a live run's unsettled steps can have rows.
 /// An unmet predicate can have an empty list. Older runtimes may omit the action or list, and steps outside a flow may omit the list.

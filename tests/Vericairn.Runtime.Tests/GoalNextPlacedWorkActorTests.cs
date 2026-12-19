@@ -157,6 +157,50 @@ public class GoalNextPlacedWorkActorTests
     }
 
     [Fact]
+    public void ClosingTheRootOperatorsUnexpiredSpendingGrantClearsTheAcceptanceActor()
+    {
+        using var run = new ReleaseFlowFixture();
+        (RecordEnvelope work, RecordEnvelope spending, DateTimeOffset expires) = SubmittedWorkWithSpendingGrant(run);
+        string root = run.Estate.OperatorId;
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", root, "Test Operator"), ("WORK-2", root, "Test Operator"),
+            ("WORK-4", root, "Test Operator"));
+
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("grant", spending.Id));
+        DateTimeOffset observation = run.Estate.Clock.AddMinutes(1);
+        run.AssertValid();
+        Assert.True(observation < expires);
+        AssertActRefused(run, closing, run.Records.OperatorSigner, "acceptance", root, new JsonObject
+        {
+            ["statement"] = "Accept the exact record.", ["basis"] = new JsonArray(), ["self"] = true,
+        }, work.Reference);
+
+        service.FlowClock = new WorkerClock(observation);
+        CheckActors(service, run.Goal, ("WORK-1", null, null), ("WORK-2", null, null), ("WORK-4", null, null));
+    }
+
+    [Fact]
+    public void TheRootOperatorsAnchoredAcceptanceStillClearsTheWaitingRow()
+    {
+        using var run = new ReleaseFlowFixture();
+        (RecordEnvelope work, RecordEnvelope spending, _) = SubmittedWorkWithSpendingGrant(run);
+        RecordEnvelope closing = Checkpoint(run, "closing", closes: ("grant", spending.Id));
+        RecordEnvelope acceptance = run.Accept(work);
+
+        EstateModel refused = run.Estate.Load();
+        Assert.False(refused.Counts(refused.ById[acceptance.Id]));
+        Assert.Contains(refused.Findings, finding => finding.Code == "history.after-closing" &&
+            finding.Location.StartsWith(acceptance.ExpectedPath, StringComparison.Ordinal) && finding.Message.Contains(closing.Id, StringComparison.Ordinal));
+
+        Checkpoint(run, "manual", anchored: [acceptance]);
+        run.AssertValid();
+        EstateModel anchored = run.Estate.Load();
+        Assert.True(anchored.Counts(anchored.ById[acceptance.Id]));
+        using EstateService service = Open(run);
+        CheckActors(service, run.Goal, ("WORK-1", null, null), ("WORK-2", null, null));
+    }
+
+    [Fact]
     public void ClosingTheSponsorsOperatorRoleClearsTheActor()
     {
         using var run = new ReleaseFlowFixture();
@@ -317,6 +361,23 @@ public class GoalNextPlacedWorkActorTests
         CheckActors(service, run.Goal, ("WORK-1", assignee.Id, "Assigned Contributor"));
     }
 
+    private static (RecordEnvelope Work, RecordEnvelope Spending, DateTimeOffset Expires) SubmittedWorkWithSpendingGrant(ReleaseFlowFixture run)
+    {
+        RecordEnvelope work = run.Add("work-order", run.Order("WORK-4", placed: true));
+        run.Add("work-status", new JsonObject { ["status"] = "submitted", ["note"] = "Waiting for acceptance." }, subject: work.Reference);
+        DateTimeOffset expires = run.Estate.Clock.AddHours(1);
+        RecordEnvelope spending = run.Add("authority", new JsonObject
+        {
+            ["grantee"] = run.Estate.OperatorId, ["scope"] = new JsonArray(Scopes.Spending), ["reserved"] = new JsonArray(),
+            ["conditions"] = new JsonArray(), ["basis"] = run.Records.Decision.Id,
+            ["expires"] = RecordParser.FormatTimestamp(expires),
+        });
+        Checkpoint(run, "adoption");
+        run.AssertValid();
+        Assert.True(SignedHistory.Adopted(run.Estate.Load()));
+        return (work, spending, expires);
+    }
+
     private static RecordEnvelope Person(ReleaseFlowFixture run, string name, string role) =>
         run.Add("principal", new JsonObject { ["kind"] = "human", ["name"] = name, ["roles"] = new JsonArray(role) });
 
@@ -385,11 +446,12 @@ public class GoalNextPlacedWorkActorTests
                 (row.GetProperty("key").GetString(), row.GetProperty("waitsOn").GetString(), row.GetProperty("waitsOnName").GetString()))));
     }
 
-    private static RecordEnvelope Checkpoint(ReleaseFlowFixture run, string trigger, (string Kind, string Id)? closes = null)
+    private static RecordEnvelope Checkpoint(ReleaseFlowFixture run, string trigger, (string Kind, string Id)? closes = null,
+        IEnumerable<RecordEnvelope>? anchored = null)
     {
         EstateModel model = run.Estate.Load();
         CheckpointDraft draft = SignedHistory.Prepare(model, trigger,
-            trigger == "adoption" ? model.Records.Where(r => r.Signatures.Count == 0) : null, closes: closes);
+            trigger == "adoption" ? model.Records.Where(r => r.Signatures.Count == 0) : anchored, closes: closes);
         foreach (byte[] bytes in draft.Objects)
         {
             string path = Path.Combine(run.Estate.Root, EstateLayout.ObjectsDirectory, ContentHash.Sha256(bytes)[ContentHash.Prefix.Length..]);

@@ -623,8 +623,9 @@ per command. `--subject`, `--flow-option` and `--until` without `--flow` are ref
 
 From 0.9.7 (FIX-222), `goal next` lists waiting placed work under each unmet step in a live run. Each row gives
 the order's key, title, evaluated state, an action that can help meet the predicate, and the next actor when
-authorized at the time of the read. Current acceptances still count toward the predicate and always stay out of
-the waiting list. An acceptance of an earlier revision can appear as `accepted (earlier revision)`. A row for a
+authorized at the time of the read. If a signed-history closing refuses the root operator's proposed acceptance,
+the actor is unknown. Current acceptances still count toward the predicate and always stay out of the waiting
+list. An acceptance of an earlier revision can appear as `accepted (earlier revision)`. A row for a
 minimum in that state names the earlier work-order revision or superseded result to accept. A retired order can
 appear when it exceeds a maximum or can enter the state needed by a minimum. In `--json`, the first entry for
 a step instance carries any waiting rows. Every review route remains visible, and later entries for the same step
