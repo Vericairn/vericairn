@@ -304,6 +304,69 @@ public sealed class TargetAuditTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACompletedAutomaticAuditMustEndAtItsMergeOrObservedQueueGroup(bool queued)
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.SupportsTargetAudit = true;
+        fixture.SeedPull();
+        string landing = queued ? LaterMerge : Merged;
+        if (queued)
+        {
+            fixture.Provider.Memory.QueueRequired = true;
+            fixture.Provider.Memory.SetQueuedTarget("Example/widget", new("main", Merged, Checks(landing)) { Group = landing });
+        }
+        fixture.Provider.TargetHistory = (_, _) => new(landing, queued ? [new(Merged, false), new(landing, false)] : [new(landing, false)]);
+        RecordEnvelope? settlement = null;
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            foreach (RecordEnvelope proposed in records.Select(record => record.Envelope))
+            {
+                string? status = EstateModel.BodyString(proposed, "status");
+                if (status is not ("observed-success" or "uncertain")
+                    || !proposed.Body.TryGetProperty("target", out JsonElement target)
+                    || !target.TryGetProperty("observation", out JsonElement kind) || !kind.ValueEquals("target-history")) continue;
+                if (status == "observed-success") settlement = proposed;
+                throw new IOException("The audit settlement write was interrupted.");
+            }
+        };
+        ChangeResponse result = fixture.Service.ChangesMerge(fixture.Merge);
+        if (queued)
+        {
+            fixture.Provider.Memory.SettleQueue("Example/widget", "1", "merged");
+            result = fixture.Service.ChangesObserve(new(result.Operation!.Id, fixture.Estate.OperatorId));
+        }
+        fixture.Service.BeforeValidatingRecords = null;
+        Assert.Equal("observed-success", result.Status);
+        RecordEnvelope expected = Assert.IsType<RecordEnvelope>(settlement);
+        Assert.Equal(landing, Value(expected.Body.GetProperty("target"), "through"));
+        JsonObject changed = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
+        changed["target"]!["through"] = OutsideMerge;
+        changed["target"]!["observedHead"] = OutsideMerge;
+
+        WriteOutcome refused = RecordSettlement(JsonSerializer.SerializeToElement(changed));
+
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operation.target-history");
+        if (queued)
+        {
+            JsonObject unpinned = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
+            unpinned["target"]!.AsObject().Remove("targetRun");
+            unpinned["target"]!.AsObject().Remove("targetRunHash");
+            WriteOutcome unproven = RecordSettlement(JsonSerializer.SerializeToElement(unpinned));
+            Assert.False(unproven.Ok);
+            Assert.Contains(unproven.Problem!.Findings, finding => finding.Code == "operation.target-history");
+        }
+        WriteOutcome recorded = RecordSettlement(expected.Body);
+        Assert.True(recorded.Ok, recorded.Problem?.Message);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+
+        WriteOutcome RecordSettlement(JsonElement body) => fixture.Service.NewRecord(new("operation",
+            fixture.Estate.OperatorId, body, $"operation:{expected.Subject!.Id}", expected.Supersedes));
+    }
+
     private static string DeclareAudit(Fixture fixture)
     {
         string decision = Value(fixture.Grant().Body, "basis");

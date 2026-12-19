@@ -79,8 +79,15 @@ public sealed partial class EstateService
     private ChangeResponse WithTargetAudit(ChangeClaim merge, string commit, TargetObservation? targetRun, ChangeResponse response)
     {
         if (!AuditsCheckedMerges(merge.Configuration)) return response;
-        string through = QueuedMerge(merge.Body) && targetRun is { Complete: true, Group: { } group } && targetRun.Head == commit
-            && targetRun.Branch == merge.Configuration.Target && Patterns.Commit.IsMatch(group) ? group : commit;
+        string through = commit;
+        RecordWritten? groupRun = null;
+        if (QueuedMerge(merge.Body) && targetRun is { Complete: true, Group: { } group } && group != commit
+            && targetRun.Head == commit && targetRun.Branch == merge.Configuration.Target && Patterns.Commit.IsMatch(group)
+            && response.Observation is { } receipt)
+        {
+            through = group;
+            groupRun = receipt;
+        }
         try
         {
             string baseline;
@@ -103,8 +110,15 @@ public sealed partial class EstateService
 
             ExpectPresence(merge.By, ObservationPresence(OperationKey(EstateServiceValues.Element(merge.Body)), TargetHistory),
                 "the target branch's first-parent history is audited at the checked merge");
-            TargetAuditResult result = ObserveChange(merge, TargetHistory,
-                observation => ReadTargetAudit(observation, baseline, through), out RecordWritten audit);
+            TargetAuditResult result = ObserveChange(merge, TargetHistory, observation =>
+            {
+                if (groupRun is not null)
+                {
+                    observation.Body["target"]!["targetRun"] = groupRun.Id;
+                    observation.Body["target"]!["targetRunHash"] = groupRun.Hash;
+                }
+                return ReadTargetAudit(observation, baseline, through);
+            }, out RecordWritten audit);
             RecordWritten? ask = result.NeedsAsk ? RaiseTargetAuditAsk(merge.By, audit) : null;
             return response with { Audit = audit, AuditAsk = ask, Message = response.Message + " " + AuditMessage(result) };
         }
@@ -150,14 +164,8 @@ public sealed partial class EstateService
         {
             if (EstateModel.BodyString(record, "action") != "change-observe" || !WithinAuditTarget(model, configuration, record)) continue;
             JsonElement target = record.Body.GetProperty("target");
-            if (ChangeText(target, "observation") == "target-run" && ChangeText(target, "mergeQueue") == "required"
-                && ChangeText(target, "complete") == "true" && ChangeText(target, "operation") is { } observed
-                && record.Subject is { Type: "operation" } subject && subject.Id == observed
-                && merges.TryGetValue(observed, out RecordEnvelope? merge) && QueuedMerge(merge)
-                && ChangeText(merge.Body.GetProperty("target"), "mergeCommit") is { } landed && ChangeText(target, "mergeCommit") == landed
-                && ChangeText(target, "observedHead") == landed && ChangeText(target, "observedTarget") == configuration.Target
-                && ChangeText(target, "queueGroup") is { } group && Patterns.Commit.IsMatch(group)
-                && model.Chain(record).Any(id => EstateModel.BodyString(model.ById[id], "status") == "dispatched"))
+            if (ChangeText(target, "operation") is { } observed && merges.TryGetValue(observed, out RecordEnvelope? merge)
+                && ChangeOperationRules.ObservedQueueGroup(model, merge, record) is { } group)
                 landings.Add(group);
         }
         return landings;

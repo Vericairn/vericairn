@@ -144,6 +144,27 @@ internal static class ChangeOperationRules
         LastMergeDispatch(model, previous) is { } dispatch && dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
         && CanonicalJson.Serialize(dispatched) == CanonicalJson.Serialize(restored);
 
+    // A group head may differ from the merge commit. Only a complete, separately dispatched
+    // target-run observation of this exact merge can establish the group that landed it.
+    internal static string? ObservedQueueGroup(EstateModel model, RecordEnvelope merge, RecordEnvelope run)
+    {
+        if (run.Type != "operation" || EstateModel.BodyString(run, "action") != "change-observe"
+            || EstateModel.BodyString(run, "status") != "observed-success"
+            || EstateModel.BodyString(run, "provider") != EstateModel.BodyString(merge, "provider")
+            || run.Subject is not { Type: "operation" } subject || subject.Id != merge.Id
+            || (subject.Hash is not null && subject.Hash != merge.ComputedHash)
+            || !merge.Body.TryGetProperty("target", out JsonElement landed) || Text(landed, "mergeQueue") != "required"
+            || Text(landed, "mergeCommit") is not { } commit || !Patterns.Commit.IsMatch(commit)
+            || !run.Body.TryGetProperty("target", out JsonElement target) || Text(target, "operation") != merge.Id
+            || Text(target, "observation") != "target-run" || Text(target, "mergeQueue") != "required"
+            || Text(target, "complete") != "true" || Text(target, "mergeCommit") != commit
+            || Text(target, "observedHead") != commit || Text(target, "observedTarget") != Text(landed, "target")
+            || !AuditMergePins.All(fact => Text(target, fact) == Text(landed, fact))
+            || Text(target, "queueGroup") is not { } group || !Patterns.Commit.IsMatch(group)
+            || !model.Chain(run).Any(id => EstateModel.BodyString(model.ById[id], "status") == "dispatched")) return null;
+        return group;
+    }
+
     private static void TargetAudit(ValidationContext context, JsonElement target, string? action, string? status)
     {
         const string code = "operation.target-history";
@@ -165,6 +186,8 @@ internal static class ChangeOperationRules
             || EstateModel.BodyString(merge, "status") != "observed-success" || !merge.Body.TryGetProperty("target", out JsonElement landed)
             || !AuditMergePins.All(fact => Text(landed, fact) == Text(target, fact)))
             context.BodyError(code, "An automatic target audit names its confirmed checked merge and keeps its pins.");
+        else if (status == "observed-success" && !AuditEndsAtLanding(context, target, merge, landed))
+            context.BodyError(code, "A completed automatic target audit ends at its merge commit or pins the exact target-run observation of its queue group.");
 
         string? observed = Text(target, "observedHead");
         string? through = Text(target, "through");
@@ -175,6 +198,17 @@ internal static class ChangeOperationRules
             context.BodyError(code, "A complete target audit records the exact observed range and consistent counts.");
 
         bool Count(string name, out int value) => int.TryParse(Text(target, name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool AuditEndsAtLanding(ValidationContext context, JsonElement target, RecordEnvelope merge, JsonElement landed)
+    {
+        string? through = Text(target, "through");
+        if (through is null || Text(landed, "mergeCommit") is not { } commit || !Patterns.Commit.IsMatch(commit)) return false;
+        string? runId = Text(target, "targetRun");
+        string? runHash = Text(target, "targetRunHash");
+        if (through == commit) return runId is null && runHash is null;
+        return context.Find(runId) is { } run && run.ComputedHash == runHash && GoalRules.Before(run, context.Record)
+            && context.Model.Counts(run) && ObservedQueueGroup(context.Model, merge, run) == through;
     }
 
     private static ProductChangeDeclaration? Declaration(RecordEnvelope product, JsonElement target)
