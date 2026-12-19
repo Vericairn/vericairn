@@ -778,9 +778,11 @@ public sealed class PresencePromptTests
         custody.DeclineAt = 3;
         ReleaseResponse submitted = Submit(f, product, provider);
         Assert.False(submitted.Ok);
-        Assert.Single(provider.Dispatches);
+        DispatchRequest dispatchedBuild = Assert.Single(provider.Dispatches);
         Assert.Equal("not-started", EstateModel.BodyString(Assert.Single(f.Api.Session.Load().Current("operation")), "status"));
-        provider.CompleteRun("Example/widget", "1000", success: true, "1.1.0");
+        const string runId = "1000";
+        provider.CompleteRun(dispatchedBuild.Destination, runId, success: true, dispatchedBuild.Inputs["version"]);
+        f.Api.Providers.Register(new ReconciledPresenceRelease(provider, dispatchedBuild, runId));
         List<PresenceNotice> asked = NewestAtEachSignature(custody, f.Api);
         HashSet<string> before = [.. f.Api.Session.Load().Records.Select(r => r.Id)];
         long start = f.Api.PresencePrompts(new()).Cursor;
@@ -789,6 +791,7 @@ public sealed class PresencePromptTests
         ReleaseResponse candidate = f.Api.ReleaseObserve(new("1.1.0", "Example/widget", f.Records.Estate.OperatorId, [], [], "unsigned developer build", Product: product.Id));
 
         Assert.True(candidate.Candidate is not null, candidate.Message);
+        Assert.Single(provider.Dispatches);
         IReadOnlyList<PresenceNotice> notices = Since(f.Api, start);
         AssertAnnouncedBeforeAsked(notices, asked);
         Assert.Equal(["announced", "prompt", "prompt", "prompt", "finished"], notices.Select(n => n.Kind));
@@ -826,6 +829,40 @@ public sealed class PresencePromptTests
         Assert.Equal(["announced", "prompt", "finished"], observed.Select(n => n.Kind));
         Assert.Equal("Signed 1 of 1.", observed[^1].Text);
         Assert.Equal(1, SignedSince(f, before, device));
+    }
+
+    private sealed class ReconciledPresenceRelease(FakeReleaseProvider provider, DispatchRequest dispatched, string runId) : IReleaseProvider
+    {
+        public string Provider => provider.Provider;
+        public ProviderDescriptor Descriptor => provider.Descriptor;
+
+        public DispatchReceipt Dispatch(DispatchRequest request) => provider.Dispatch(request);
+
+        public RunObservation? ObserveRun(string destination, string id) => provider.ObserveRun(destination, id);
+
+        public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings) =>
+            provider.ObserveRelease(destination, tag, settings);
+
+        public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request)
+        {
+            if (request.Destination != dispatched.Destination || request.ExpectedCommit != dispatched.ExpectedCommit
+                || !SameValues(request.Settings, dispatched.Settings) || !SameValues(request.Inputs, dispatched.Inputs))
+                return null;
+
+            return provider.ObserveRun(dispatched.Destination, runId) is { } run
+                && provider.ObserveRelease(dispatched.Destination, "v" + dispatched.Inputs["version"], dispatched.Settings) is { } draft
+                ? new(run, draft) : null;
+        }
+
+        public string ManualPublicationCommand(string destination, string tag, string channel) =>
+            provider.ManualPublicationCommand(destination, tag, channel);
+
+        public string ManualPublicationCommand(string destination, string tag) => provider.ManualPublicationCommand(destination, tag);
+
+        public byte[]? ReadAsset(string destination, string tag, string name) => provider.ReadAsset(destination, tag, name);
+
+        private static bool SameValues(IReadOnlyDictionary<string, string> left, IReadOnlyDictionary<string, string> right) =>
+            left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out string? value) && pair.Value == value);
     }
 
     private static ReleaseResponse Submit(HistoryTriggerTests.Fixture f, RecordEnvelope product, FakeReleaseProvider provider) =>
