@@ -37,15 +37,27 @@ internal static partial class RunProcesses
     private static (long? StartTicks, bool Exited)? ReadStat(int pid) =>
         ReadLinuxStat(FormattableString.Invariant($"/proc/{pid}/stat"));
 
-    private static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode)
+    internal static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode,
+        Func<int, (long? StartTicks, bool Exited)?>? readStat = null)
     {
         LinuxProcessView view = ReadLinuxView();
         if (!ComparablePidView(state.LinuxView, view)) return new(ProcessJudgment.Unresolved);
 
-        var (stat, currentInode) = ReadLinuxProcess(pid, readInode: inode.HasValue);
+        var (stat, currentInode) = ReadLinuxProcess(pid, readStat ?? ReadStat,
+            inode.HasValue ? LinuxProcessDescriptor.ReadInode : null);
         bool absent = stat is { StartTicks: null, Exited: true } && ContainedProcess.UnixProcessGone(pid);
         // Field 3 describes the leader. A process descriptor confirms exit only after all threads end.
         bool exitConfirmed = stat is { StartTicks: not null, Exited: true } && LinuxProcessDescriptor.HasExited(pid);
+        if (stat?.StartTicks is null && !absent && inode is > 0)
+        {
+            // With no usable stat, only a ready descriptor bearing the retained identity can prove exit.
+            var (exitInode, ready) = LinuxProcessDescriptor.ReadEvidence(pid, readInode: true, checkExit: true);
+            if (exitInode.HasValue)
+            {
+                currentInode = exitInode;
+                exitConfirmed = ready;
+            }
+        }
         return JudgeLinux(ticks, state.LinuxBootId, state.LinuxView,
             new(SleepCountingClock.CurrentBootId, view, stat, absent, currentInode, exitConfirmed), inode);
     }
@@ -53,16 +65,16 @@ internal static partial class RunProcesses
     internal static (long? StartTicks, ulong? PidInode) CaptureOwnedLinuxStart(int pid,
         Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?> readInode)
     {
-        // The launch owner pins the child's PID until reaping, so losing the corroborating
-        // descriptor cannot invalidate a successfully read start tick.
+        // The launch owner pins the child's PID until reaping. Either reading can supply
+        // independent evidence when the other is unavailable.
         ulong? before = readInode(pid);
         long? start = CapturedLinuxStart(readStat(pid));
-        ulong? inode = start.HasValue && before.HasValue && before == readInode(pid) ? before : null;
+        ulong? inode = before.HasValue && (!start.HasValue || before == readInode(pid)) ? before : null;
         return (start, inode);
     }
 
-    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid, bool readInode = true) =>
-        ReadLinuxProcess(pid, ReadStat, readInode ? LinuxProcessDescriptor.ReadInode : null);
+    private static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid) =>
+        ReadLinuxProcess(pid, ReadStat, LinuxProcessDescriptor.ReadInode);
 
     internal static ((long? StartTicks, bool Exited)? Stat, ulong? PidInode) ReadLinuxProcess(int pid,
         Func<int, (long? StartTicks, bool Exited)?> readStat, Func<int, ulong?>? readInode)
@@ -89,10 +101,11 @@ internal static partial class RunProcesses
         if (comparableInodes && inode != actual.PidInode)
             return new(ProcessJudgment.Gone, Reused: true, GroupGone: true);
 
-        if (actual.Stat is not { } stat) return new(ProcessJudgment.Unresolved);
-        if (stat.StartTicks is not long start)
-            return new(actual.MissingConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
+        if (actual.Stat?.StartTicks is not long start)
+            return new((actual.Stat.HasValue && actual.MissingConfirmed) || (comparableInodes && actual.ExitConfirmed)
+                ? ProcessJudgment.Gone : ProcessJudgment.Unresolved);
 
+        var stat = actual.Stat.Value;
         ProcessJudgment exit = stat.Exited && actual.ExitConfirmed ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
         // Field 22 comparisons require a shared time view. A UTC-only snapshot has no historical
         // realtime offset to verify a projection, and equal kernel ticks alone cannot prove identity.

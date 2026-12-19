@@ -688,10 +688,11 @@ For an unconfined reading interval, an admitted person's verified-presence devic
 every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the
 worker-recorded process boundaries are gone on this machine. From 0.9.7 the worker's local Linux
 state keeps the kernel tick, boot ID, PID namespace, and reader's boot-time offset. The launch owner
-keeps a valid field 22 tick for its unreaped harness child and leaves the inode unset if a repeat
-descriptor lookup fails. On 64-bit Linux it can keep a verified pidfs inode when the kernel and C
-library provide one. A matching tick and inode on the same boot in compatible views identify a live
-process. Different verified inodes on the same boot in a verified common PID view prove reuse even
+keeps a verified pidfs inode for its unreaped harness child even without a readable stat. It keeps
+a valid field 22 tick and leaves the inode unset if a repeat descriptor lookup fails. On 64-bit
+Linux it can keep a stable pidfs inode when it can verify one. A matching tick and inode on the same
+boot in compatible views identify a live process. Different verified inodes on the same boot in a
+verified common PID view prove reuse even
 without readable `/proc/<pid>/stat`, at equal ticks, or when the boot-time offset differs or is
 unavailable. A repeat descriptor lookup confirms the identity before a readable stat is associated
 with its inode. Different ticks can establish reuse when both boot IDs are known and the boot-time
@@ -702,10 +703,13 @@ the native group or job rules.
 
 Proven Linux PID reuse in the same PID view establishes that the original group is gone.
 Reconciliation also uses a valid retained boundary exit together with independently established
-reuse. Lost-supervisor observation uses process descriptor readiness to prove whole-process exit
-for a present leader. Ordinary supervision can use its owned root's child wait and requires the
-same process descriptor evidence for other present group members whose leaders show exit. A
-whole-process exit or absence alone still requires a group check. A legacy Linux snapshot
+reuse. Lost-supervisor observation uses process descriptor readiness to prove whole-process exit.
+With no readable stat, the ready descriptor itself must carry the retained verified pidfs inode
+on the same boot and in the verified PID view. Ordinary supervision can use its owned root's child
+wait and requires the same readiness check for other present group members whose leaders show exit.
+On Linux x64 and arm64 the check can call the kernel through libc's generic system call entry
+point when the named `pidfd_open` wrapper is unavailable. A whole-process exit or absence alone
+still requires a group check. A legacy Linux snapshot
 cannot prove that its wall clock ran continuously. A UTC start or the launch time therefore cannot
 establish reuse. Process or group absence or exit requires proof that the retained PID numbers belong
 to the reader's PID view. Legacy state without that proof leaves the check unresolved. Live or

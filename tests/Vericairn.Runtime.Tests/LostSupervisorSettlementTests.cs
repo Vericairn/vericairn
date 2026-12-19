@@ -75,17 +75,43 @@ public sealed class LostSupervisorSettlementTests
         Assert.SkipUnless(OperatingSystem.IsMacOS() || OperatingSystem.IsWindows(), "Pins native macOS and Windows recovery.");
         using var run = new RunEstate(Budget);
         Lost lost = Abandon(run, "native-start");
-        Write(lost, Environment.ProcessId, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
-        long actual = Assert.IsType<long>(lost.State.SupervisorStartedUtcTicks);
+        // Keep the Windows process handle through recovery so its PID cannot be reused after exit.
+        using Process? harness = OperatingSystem.IsWindows() ? StartWindowsHarness() : null;
+        if (harness is not null)
+        {
+            try
+            {
+                lost.State.ProcessId = harness.Id;
+                lost.State.ProcessStartedUtcTicks = harness.StartTime.ToUniversalTime().Ticks;
+                Assert.True(harness.WaitForExit(TestTiming.ParallelHangTimeout), "The Windows stand-in did not exit.");
+                Assert.Equal(0, harness.ExitCode);
+            }
+            finally
+            {
+                if (!harness.HasExited)
+                {
+                    harness.Kill();
+                    Assert.True(harness.WaitForExit(TestTiming.ParallelHangTimeout), "The Windows stand-in did not exit after termination.");
+                }
+            }
+        }
+
+        using Process supervisor = Process.GetCurrentProcess();
+        long actual = supervisor.StartTime.ToUniversalTime().Ticks;
         Assert.True(actual < lost.LaunchedAt.AddSeconds(5).UtcTicks);
+        lost.State.Supervisor = supervisor.Id;
         lost.State.SupervisorStartedUtcTicks = actual - 1;
-        lost.Directory.Write(lost.State);
+        WriteObservation(lost, TimeSpan.FromMinutes(3), tokens: 1200);
 
         Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(lost.State, lost.LaunchedAt));
-        Act(run, lost, path);
+        string? message = Act(run, lost, path);
+        if (message is not null) Assert.Contains("The worker process that supervised it is still running", message, StringComparison.Ordinal);
         Assert.Equal("dispatched", run.Row(lost.Run).Status);
         Assert.Equal(2, Revisions(run, lost.Run));
-        Assert.Null(lost.Directory.Read()!.Settled);
+        RunObservedState retained = lost.Directory.Read()!;
+        Assert.Null(retained.Settled);
+        Assert.Equal(lost.State.ProcessId, retained.ProcessId);
+        Assert.Equal(lost.State.ProcessStartedUtcTicks, retained.ProcessStartedUtcTicks);
     }
 
     [Theory]
@@ -288,6 +314,14 @@ public sealed class LostSupervisorSettlementTests
 
     internal static void Write(Lost lost, int supervisor, int harness, TimeSpan heartbeat, long? tokens)
     {
+        lost.State.Supervisor = supervisor;
+        lost.State.ProcessId = harness;
+        RunProcesses.ReadStarts(lost.State);
+        WriteObservation(lost, heartbeat, tokens);
+    }
+
+    private static void WriteObservation(Lost lost, TimeSpan heartbeat, long? tokens)
+    {
         RunObservedState state = lost.State;
         state.ExitCode = null;
         state.ExitedAt = null;
@@ -297,9 +331,6 @@ public sealed class LostSupervisorSettlementTests
         state.Settled = null;
         state.Problem = null;
         state.Stop = null;
-        state.Supervisor = supervisor;
-        state.ProcessId = harness;
-        RunProcesses.ReadStarts(state);
         state.Heartbeat = RecordParser.FormatTimestamp(lost.LaunchedAt + heartbeat);
         state.Heartbeats = 90;
         state.Tokens = tokens;
@@ -326,6 +357,17 @@ public sealed class LostSupervisorSettlementTests
 
         run.Restart(lost.Options);
         return null;
+    }
+
+    private static Process StartWindowsHarness()
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        return Process.Start(start)!;
     }
 
     // A real supervisor stand-in: started, observed running, then killed and reaped.

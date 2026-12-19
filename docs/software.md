@@ -1446,9 +1446,10 @@ recorded exit observation and the result of the runtime's process-liveness check
 enters the batch when the runtime can establish that the recorded boundary is gone on the worker's machine.
 
 From 0.9.7 on Linux, the worker records each kernel start tick, the boot ID, the PID namespace, and
-the reader's boot-time offset. While it owns the unreaped harness child, it keeps a valid tick even
-if a repeat process descriptor lookup fails. In that case it leaves the inode unset. On 64-bit Linux
-it retains a process descriptor's inode when the kernel and C library expose verified pidfs identity.
+the reader's boot-time offset. While it owns the unreaped harness child, it keeps a verified pidfs
+inode even without a readable stat. It keeps a valid tick if a repeat process descriptor lookup fails
+and leaves the inode unset in that case. On 64-bit Linux it retains a stable pidfs inode when it can
+verify one.
 A matching live tick and inode on the same boot in compatible views establish that the recorded
 process is alive. Different verified inodes on the same boot in a verified common PID view prove
 reuse even without readable `/proc/<pid>/stat`, at equal ticks, or when the boot-time offsets differ or
@@ -1462,8 +1463,10 @@ launch-time check when unrecorded, and the native group or job rules.
 On Linux, proven PID reuse in the same PID view establishes that the old group is gone even if a
 replacement leads a new group with the same number. Reconciliation also accepts independently
 established reuse with a valid retained boundary exit. A present leader marked exited requires
-process descriptor readiness to prove that all its threads have exited. A whole-process exit or
-absence alone still requires a group check for the harness boundary.
+process descriptor readiness to prove that all its threads have exited. With no readable stat,
+the ready descriptor itself must carry the retained verified pidfs inode on the same boot and
+in the verified PID view. A whole-process exit or absence alone still requires a group check for
+the harness boundary.
 A legacy Linux snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time
 therefore cannot establish reuse. Process or group absence or exit requires proof that the retained PID
 numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved.
@@ -1778,7 +1781,9 @@ group on Linux and macOS. Escalation terminates that boundary. After the root ex
 inventory must show every remaining member exited. On Linux a zombie leader can still have live
 threads. The worker can confirm its owned root's exit through the child wait. Other present group
 members whose leaders show exit require process descriptor readiness to establish whole-process
-exit, just as in lost-supervisor observation. Failed job or process queries, unavailable or filtered
+exit, just as in lost-supervisor observation. On Linux x64 and arm64 the shared check can call the
+kernel through libc's generic system call entry point when the named `pidfd_open` wrapper is
+unavailable. Failed job or process queries, unavailable or filtered
 Linux procfs, and macOS inventory errors leave the run uncontained and reserved, and are retried.
 A failed escalation is retained as evidence and retried without claiming a kill.
 

@@ -158,6 +158,39 @@ public sealed class LinuxRunProcessesTests
     }
 
     [Fact]
+    public void StatlessOwnedChildCaptureStillProvesLaterReplacement()
+    {
+        var (start, inode) = RunProcesses.CaptureOwnedLinuxStart(42, _ => null, _ => 80);
+        var replacement = new LinuxProcessReading(Boot, View, (101, false), PidInode: 81);
+
+        Assert.Null(start);
+        Assert.Equal(80UL, inode);
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
+            RunProcesses.JudgeLinux(start, Boot, View, replacement, inode));
+    }
+
+    [Fact]
+    public void AReadyMatchingDescriptorProvesExitWithoutStat()
+    {
+        var actual = new LinuxProcessReading(Boot, new(View.PidNamespace, null), Stat: null,
+            PidInode: 80, ExitConfirmed: true);
+
+        ProcessObservation exited = RunProcesses.JudgeLinux(100, Boot, View, actual, inode: 80);
+
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), exited);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(exited, groupGone: false));
+        Assert.Equal(ProcessJudgment.Gone, RunProcesses.LinuxBoundary(exited, groupGone: true));
+        Assert.Equal(ProcessJudgment.Unresolved,
+            RunProcesses.JudgeLinux(100, Boot, View, actual with { ExitConfirmed = false }, inode: 80).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved,
+            RunProcesses.JudgeLinux(100, Boot, View, actual with { PidInode = null }, inode: 80).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, View, actual).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, OtherBoot, View, actual, inode: 80).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved,
+            RunProcesses.JudgeLinux(100, Boot, new("pid:[101]", 0), actual, inode: 80).Judgment);
+    }
+
+    [Fact]
     public void AComparableReplacementProvesTheOriginalGroupIsGoneWithoutAnExit()
     {
         ProcessObservation replacement = RunProcesses.JudgeLinux(100, Boot, View, new(Boot, View, (200, false)));
@@ -422,6 +455,79 @@ public sealed class LinuxRunProcessesTests
         finally
         {
             child.Close();
+        }
+    }
+
+    [Fact]
+    public void LinuxStatlessOwnedCaptureKeepsIdentityForReplacement()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux owned children and verified pidfs identities.");
+        var state = new RunObservedState { Supervisor = Environment.ProcessId };
+        ContainedProcess original = ContainedProcess.Start(Child("/usr/bin/true"));
+        try
+        {
+            Assert.True(original.WaitForExit(TestTiming.HangTimeout));
+            state.ProcessId = original.Id;
+            RunProcesses.ReadStarts(state, original);
+            ulong? inode = state.ProcessLinuxPidInode;
+            Assert.SkipUnless(inode.HasValue || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true",
+                "The kernel does not provide verified pidfs identity.");
+            Assert.NotNull(inode);
+
+            (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) =
+                RunProcesses.CaptureOwnedLinuxStart(original.Id, _ => null, LinuxProcessDescriptor.ReadInode);
+            Assert.Null(state.ProcessStartedBootTicks);
+            Assert.Equal(inode, state.ProcessLinuxPidInode);
+        }
+        finally
+        {
+            original.Close();
+        }
+
+        ContainedProcess replacement = ContainedProcess.Start(Child("/usr/bin/sleep", "30"));
+        try
+        {
+            Assert.False(ContainedProcess.UnixGroupGone(replacement.Id));
+            // Model reuse of the retained number with an actual live replacement group and pidfs inode.
+            state.ProcessId = replacement.Id;
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
+                RunProcesses.Harness(state, Launched));
+            Assert.Equal(ProcessJudgment.Gone, RunProcesses.Boundary(state, Launched));
+        }
+        finally
+        {
+            replacement.Signal(force: true);
+            replacement.Close();
+        }
+    }
+
+    [Fact]
+    public void LinuxObservesAReadyMatchingDescriptorWithoutStatBeforeReaping()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux pidfs identity and thread-group readiness.");
+        ContainedProcess supervisor = ContainedProcess.Start(Child("/usr/bin/true"));
+        try
+        {
+            Assert.True(supervisor.WaitForExit(TestTiming.HangTimeout));
+            var state = new RunObservedState { Supervisor = supervisor.Id };
+            RunProcesses.ReadStarts(state);
+            ulong? inode = state.SupervisorLinuxPidInode;
+            Assert.SkipUnless(inode.HasValue || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true",
+                "The kernel does not provide verified pidfs identity.");
+            Assert.NotNull(inode);
+            Assert.NotNull(state.SupervisorStartedBootTicks);
+            Assert.True(LinuxProcessDescriptor.HasExited(supervisor.Id));
+
+            ProcessObservation exited = RunProcesses.ObserveLinux(state, supervisor.Id,
+                state.SupervisorStartedBootTicks, inode, readStat: _ => null);
+
+            Assert.Equal(new ProcessObservation(ProcessJudgment.Gone), exited);
+            Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.ObserveLinux(state, supervisor.Id,
+                state.SupervisorStartedBootTicks, inode: null, readStat: _ => null).Judgment);
+        }
+        finally
+        {
+            supervisor.Close();
         }
     }
 
