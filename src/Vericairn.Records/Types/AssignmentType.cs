@@ -268,8 +268,7 @@ public sealed class AssignmentType : IRecordType
             if (DispatchAuthority.Refusal(context.Model, context.Record, order) is { } outside)
                 context.Error("assignment.dispatch", $"This assignment is by dispatcher {by} and outside its dispatch grant: {outside}.");
         }
-        else if (!context.HasRole(by, Roles.Operator) && !context.HasScope(by, Scopes.LocalEngineering)
-            && !(context.Format >= 2 && order is not null && Routing.DecidesForStep(context.Model, by, order, context.Record)))
+        else if (!Routing.MayAssignOrdinaryWork(context.Model, by, order, context.Record.AtTime, context.Record))
         {
             context.Error("assignment.author", "Work is assigned by the operator, by a principal granted the 'local-engineering' scope, for a step of a goal by the goal's sponsor when the sponsor is a person, or from 0.9.4 by a dispatcher within its dispatch grant.");
         }

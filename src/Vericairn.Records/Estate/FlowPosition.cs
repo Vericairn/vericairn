@@ -107,6 +107,14 @@ public static partial class FlowPosition
     /// <param name="Verdict">Its verdict now.</param>
     public sealed record Check(JsonElement Predicate, GoalPredicates.Verdict Verdict);
 
+    internal sealed record WaitingWorkOrder(string Key, string Title, string State, string? WaitsOn, string? WaitsOnName, string Action)
+    {
+        internal JsonObject ToJson() => new()
+        {
+            ["key"] = Key, ["title"] = Title, ["state"] = State, ["waitsOn"] = WaitsOn, ["waitsOnName"] = WaitsOnName, ["action"] = Action,
+        };
+    }
+
     /// <summary>One attempt at a step instance's work, as recorded: a later attempt never removes it (design/flow.md § 7).</summary>
     /// <param name="Assignment">The assignment it was made under.</param>
     /// <param name="Attempt">The attempt.</param>
@@ -237,6 +245,9 @@ public static partial class FlowPosition
     public sealed record StepInstance(FlowStep Step, string? Instance, string State, IReadOnlyList<string> Reasons, string? Principal, RecordEnvelope? Assignment, RecordEnvelope? Result,
         RecordEnvelope? Review, IReadOnlyList<Output> Outputs, IReadOnlyList<ItemState> Items, IReadOnlyList<Input> Inputs, IReadOnlyList<Check> Done, DateTimeOffset? DoneAt, bool Waiting = false)
     {
+        /// <summary>The open placed work that keeps the step's done predicates from holding.</summary>
+        internal IReadOnlyList<WaitingWorkOrder> WaitingWork { get; init; } = [];
+
         /// <summary>The step instance an assignment names.</summary>
         public FlowRuns.StepRef Ref => new(Step.Key, Instance);
 
@@ -436,6 +447,12 @@ public static partial class FlowPosition
         // From 0.9.4 (PROC-19) a decision that ended the run turns off every step not done, whatever their order.
         List<StepInstance> derivedSteps = deriving.Ended();
         IReadOnlyList<StepInstance> steps = closing is null ? derivedSteps : Unsettle(derivedSteps, closing);
+        // An ended run keeps its derived step history, while only a live run can wait on placed work.
+        if (steps.Any(step => step.WaitingWork.Count > 0) && !GoalRules.IsLiveRunStatus(GoalRules.Status(model, current)))
+        {
+            steps = steps.Select(step => step.WaitingWork.Count == 0 ? step : step with { WaitingWork = [] }).ToList();
+        }
+
         var position = new Position(current, flow, null, configuration, work, steps) { RunAttention = closing is null ? deriving.RunAttention() : [], At = at, Closing = closing };
         if (includeTransitionInputs) position = position with { TransitionInputs = deriving.TransitionInputs(steps) };
         position = position with { Stops = FlowStops.Of(model, position, at) };
@@ -450,7 +467,7 @@ public static partial class FlowPosition
 
     /// <summary>
     /// A closed run's steps: each that is neither done nor off becomes unsettled, its first reason the closing's own reason for it, its
-    /// stop, command, attention and reviews gone, since nothing of a closed run waits on anyone; its other reasons stay as derived.
+    /// stop, command, attention, reviews and waiting work gone. Its other reasons stay as derived.
     /// </summary>
     private static List<StepInstance> Unsettle(IReadOnlyList<StepInstance> instances, RecordEnvelope closing)
     {
@@ -465,7 +482,7 @@ public static partial class FlowPosition
             string reason = named.FirstOrDefault(n => n.Key == instance.Step.Key && n.Instance == instance.Instance) is RunClosings.Unsettled own
                 ? $"unsettled: its run was closed by goal-status {closing.Id} at {Time(closing.AtTime)} before this step was done: {own.Reason}"
                 : $"unsettled: its run was closed by goal-status {closing.Id} at {Time(closing.AtTime)}, which names no reason for this step, done or off when the run was closed";
-            return instance with { State = "unsettled", Reasons = [reason, .. instance.Reasons], Stop = null, Command = null, Attention = null, Reviews = [], Rerun = false };
+            return instance with { State = "unsettled", Reasons = [reason, .. instance.Reasons], Stop = null, Command = null, Attention = null, Reviews = [], WaitingWork = [], Rerun = false };
         }).ToList();
     }
 
@@ -618,6 +635,7 @@ public static partial class FlowPosition
         private readonly List<AgentRuns.Run> runs;
         private IReadOnlyList<LivingDocuments.State>? documents;
         private IReadOnlyDictionary<string, RecordEnvelope>? required;
+        private HashSet<string>? answerablePlacedWorkAsks;
         private readonly Dictionary<string, List<FlowDecisions.Recorded>> decisions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<(FlowDecisions.Recorded Decision, string Why)>> ignored = new(StringComparer.Ordinal);
 
@@ -1000,7 +1018,14 @@ public static partial class FlowPosition
             RecordEnvelope? result = holder is null ? null : LatestResult(holder);
             // A reserved act's done predicates count only the records of a principal who holds it, the operator (design/flow.md § 8).
             Func<RecordEnvelope, bool>? admit = Admit(step);
-            List<Check> done = step.Done.Select(p => FlowRuns.Bind(p, bindings)).Select(p => new Check(p, GoalPredicates.EvaluatePredicate(model, p, admit))).ToList();
+            var done = new List<Check>();
+            var waitingWork = new List<GoalPredicates.PlacedWorkBlocker>();
+            foreach (JsonElement predicate in step.Done.Select(p => FlowRuns.Bind(p, bindings)))
+            {
+                (GoalPredicates.Verdict verdict, IReadOnlyList<GoalPredicates.PlacedWorkBlocker> waiting) = GoalPredicates.EvaluateDone(model, predicate, admit);
+                done.Add(new Check(predicate, verdict));
+                waitingWork.AddRange(waiting);
+            }
             string? outcome = result is null ? null : EstateModel.BodyString(result, "outcome");
             Closing completion = Completion(step, item, assignments, reviews, result, done);
             (bool complete, List<Output> outputs, List<ItemState> items, RecordEnvelope? review, RecordEnvelope? findings, string? pending) =
@@ -1029,6 +1054,7 @@ public static partial class FlowPosition
             StepInstance Shaped(StepInstance instance) => instance with
             {
                 Attempts = attempts, AttemptsUsed = used, AttemptsAllowed = ledger.AttemptsPerStep, AskedSince = asked,
+                WaitingWork = instance.State is "done" or "off" ? [] : PlacedWorkRows(waitingWork),
                 Due = instance.State is "done" or "off" ? null : due,
                 ReminderDue = due?.ReminderEnd is not null ? due : null,
                 Reasons = !decides && instance.State is not ("done" or "off") && due is { Missed: not null, Deadline: DateTimeOffset missedAt } && (due.Missed is "late" or "skip" || due.Answered || step.Reserved is not null)
@@ -1443,6 +1469,81 @@ public static partial class FlowPosition
             }
         }
 
+        private List<WaitingWorkOrder> PlacedWorkRows(IEnumerable<GoalPredicates.PlacedWorkBlocker> waiting) =>
+            waiting.GroupBy(work => work.Order.Id, StringComparer.Ordinal)
+                .OrderBy(group => EstateModel.BodyString(group.First().Order, "key"), StringComparer.Ordinal)
+                .ThenBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group =>
+                {
+                    GoalPredicates.PlacedWorkBlocker work = group.First();
+                    string key = EstateModel.BodyString(work.Order, "key") ?? work.Order.Id;
+                    string? principal = PlacedWorkPrincipal(work);
+                    // Acceptance or a specific new state also clears a maximum over the present open state.
+                    bool hasSpecificStateChange = group.Any(item => item.Change == GoalPredicates.PlacedWorkChange.Accept || item.TargetState is not null);
+                    string action = string.Join(". ", group
+                        .Where(item => !hasSpecificStateChange || item.Change != GoalPredicates.PlacedWorkChange.ChangeState || item.TargetState is not null)
+                        .Select(item => item.Action).Distinct(StringComparer.Ordinal));
+                    return new WaitingWorkOrder(key, EstateModel.BodyString(work.Order, "title") ?? key, work.State,
+                        principal, principal is null ? null : Routing.NameOf(model, principal), action);
+                }).ToList();
+
+        private string? PlacedWorkPrincipal(GoalPredicates.PlacedWorkBlocker work)
+        {
+            NextEligible.Relation[] blockers = NextEligible.Relations(model, work.Order).Where(relation => relation.Holds).ToArray();
+            if (blockers.Length > 0)
+            {
+                // Name an actor only when every holding relation points to an answerable ask for the same operator.
+                string?[] addressees = blockers.Select(relation => relation.Holder is { Type: "ask" } blockingAsk
+                    ? PlacedWorkAnswerer(blockingAsk) : null).Distinct(StringComparer.Ordinal).ToArray();
+                return addressees.Length == 1 ? addressees[0] : null;
+            }
+
+            IReadOnlyList<RecordEnvelope> holding = Routing.Holding(model, work.Order);
+            RecordEnvelope? holder = holding.Count == 0 ? null : holding[^1];
+            if (NextEligible.OrdinaryWaitingAsk(model, goal, work.Order, holding, holder, runs) is RecordEnvelope ask)
+            {
+                return PlacedWorkAnswerer(ask);
+            }
+
+            // A placement move names no next actor in the work-order routing rules.
+            if (work.Change == GoalPredicates.PlacedWorkChange.MovePlacement)
+            {
+                return null;
+            }
+
+            if (work.EarlierRevision is not null || work.State is "submitted" or "accepted (earlier revision)" ||
+                work.State == "retired" && work.Change == GoalPredicates.PlacedWorkChange.Accept)
+            {
+                string? root = Routing.RootOperator(model);
+                return root is not null && GoalRules.IsPerson(model, root) &&
+                    Routing.AllowsProposedAct(model, root, "acceptance", work.EarlierRevision ?? work.Order.Reference, at,
+                        act => model.HasRoleAt(root, Roles.Operator, act))
+                    ? root : null;
+            }
+
+            if (holder is not null)
+            {
+                return Routing.EligibleHolder(model, holder, at);
+            }
+
+            string? decider = Routing.Decider(model, goal);
+            return decider is not null && GoalRules.IsPerson(model, decider) &&
+                Routing.AllowsProposedAct(model, decider, "assignment", work.Order.Reference, at,
+                    act => Routing.MayAssignOrdinaryWork(model, decider, work.Order, at, act))
+                ? decider : null;
+        }
+
+        private string? PlacedWorkAnswerer(RecordEnvelope ask)
+        {
+            string? addressee = EstateModel.BodyString(ask, "to");
+            // An unanswered ask belongs to its addressee. A different operator cannot answer it in their place.
+            return addressee is not null && GoalRules.IsPerson(model, addressee) &&
+                (answerablePlacedWorkAsks ??= OperatorAnswers.Answerable(model).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)).Contains(ask.Id) &&
+                Routing.AllowsProposedAct(model, addressee, "decision", null, at,
+                    act => model.HasRoleAt(addressee, Roles.Operator, act))
+                ? addressee : null;
+        }
+
         /// <summary>
         /// A ready decision step's state from its transition (from 0.9.4, PROC-19; design/flow.md § 5), read from the decisions on record,
         /// a rule's evaluated again only over the records it names. Its round begins when what it waits on is done, or when it is due, and again once a step its decision
@@ -1694,7 +1795,7 @@ public static partial class FlowPosition
             }
 
             DateTimeOffset doneAt = new[] { current.At, passed?.AtTime }.Max() ?? current.At;
-            return basis with { State = "done", Reasons = [said, .. notes], DoneAt = doneAt, Due = null, Decision = shown };
+            return basis with { State = "done", Reasons = [said, .. notes], DoneAt = doneAt, Due = null, Decision = shown, WaitingWork = [] };
 
             // What a rule, or under a rule then the role the round's kind, would record as the records stood when the round began, read once
             // a round: shown until it is on record, never deciding the round itself.
@@ -3403,9 +3504,11 @@ public static partial class FlowPosition
 
     /// <summary>
     /// The run's position as text: the flow, its configuration and every step with its state and why; a record-derived document passes
-    /// <paramref name="commands"/> false, and its reserved step's command is left out.
+    /// <paramref name="commands"/> false, and its reserved step's command is left out. Goal next includes the placed work each step waits on.
     /// </summary>
-    public static string RenderText(EstateModel model, Position position, bool commands = true)
+    public static string RenderText(EstateModel model, Position position, bool commands = true) => RenderText(model, position, commands, waitingWork: false);
+
+    internal static string RenderText(EstateModel model, Position position, bool commands, bool waitingWork)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(position);
@@ -3455,6 +3558,16 @@ public static partial class FlowPosition
             foreach (string reason in step.Reasons)
             {
                 text.Append("       ").Append(reason).Append('\n');
+            }
+
+            if (waitingWork)
+            {
+                foreach (WaitingWorkOrder order in step.WaitingWork)
+                {
+                    string principal = order.WaitsOnName ?? order.WaitsOn ?? "a principal the records do not name";
+                    text.Append("       ").Append(order.Key).Append("  ").Append(order.Title.ReplaceLineEndings(" ")).Append(" [").Append(order.State)
+                        .Append("]; waits on ").Append(principal.ReplaceLineEndings(" ")).Append("; ").Append(order.Action).Append('\n');
+                }
             }
 
             if (step.Due is StepDue due)
