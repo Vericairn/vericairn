@@ -139,8 +139,14 @@ def main():
     parser.add_argument("--platform", help="Take the share count and reserve for this runner label from the shard plan.")
     parser.add_argument("--check-shares", action="store_true", help="Check discovery and every share's filter without running tests.")
     parser.add_argument("--docs", action="store_true", help="Run only the test classes that read the repository's documentation.")
+    parser.add_argument("--linux-noexec", action="store_true", help="Run the three Linux kept-hook noexec cases.")
+    parser.add_argument("--git-pre-push-events", action="store_true", help="Require the seven persisted pre-push event cases to pass.")
     parser.add_argument("--reports", help="Write each assembly's xUnit XML report into this directory.")
     args = parser.parse_args()
+    if args.git_pre_push_events and (args.linux_noexec or args.docs or args.share is not None or args.check_shares or args.platform is not None):
+        parser.error("--git-pre-push-events runs its own selection.")
+    if args.linux_noexec and (args.docs or args.share is not None or args.check_shares or args.platform is not None):
+        parser.error("--linux-noexec runs its own selection.")
     if args.docs and (args.share is not None or args.check_shares):
         parser.error("--docs runs its own selection, not a share.")
     if args.platform is not None and args.share is None and not args.check_shares:
@@ -161,6 +167,25 @@ def main():
     if args.reports:
         options = ["--report-xunit-xml", "--results-directory", str(Path(args.reports).resolve())]
     command = ["dotnet", "test", "--no-build", "--configuration", "Release"]
+    if args.linux_noexec:
+        if not sys.platform.startswith("linux") or not os.environ.get("VERICAIRN_TEST_NOEXEC_EXECUTABLE_ROOT"):
+            parser.error("--linux-noexec needs the hosted Linux mount fixture.")
+        method = "Vericairn.Runtime.Tests.GitPushGuardHookTests.LinuxKeptHooksRunWithANoExecTemporaryRoot"
+        return run_and_retry(command + ["--project", str(Path("tests") / "Vericairn.Runtime.Tests"), "--",
+                                        "--filter-method", method, *options])
+    if args.git_pre_push_events:
+        guard = "Vericairn.Runtime.Tests.GitPushGuardHookTests"
+        workspace = "Vericairn.Runtime.Tests.WorkspaceGuardTests"
+        methods = [
+            f"{guard}.PersistedPrePushDisablementPreventsEnrollingAClone",
+            f"{guard}.DoctorHonorsPrePushEventIncludesAndLaterEnablement",
+            f"{guard}.CheckedHandoffUsesTheLinkedWorktreesPrePushEventSetting",
+            f"{workspace}.DisabledPrePushEventInvalidatesWorkspaceCoverage",
+        ]
+        # An unsupported Git must fail the qualification. The ordinary retry drops these strict flags.
+        code, _ = run(command + ["--project", str(Path("tests") / "Vericairn.Runtime.Tests"), "--",
+                                 "--filter-method", *methods, "--minimum-expected-tests", "7", "--fail-skips", "on", *options])
+        return code
     if args.docs:
         try:
             selected = documentation_selection(root)

@@ -675,11 +675,13 @@ internal sealed partial class RunDispatchService(
         }
 
         RunScope scope;
+        IReadOnlyList<RunSignal> workspaceSignals = [];
         WorkspaceCommits? commits = null;
         string? observedCommit = null;
         try
         {
             scope = excluded is { Count: > 0 } ? workspaces.CheckScope(workspace, baseline, permitted, excluded) : workspaces.CheckScope(workspace, baseline, permitted);
+            workspaceSignals = workspaces.SettlementSignals(workspace, outcome.ExitedAt);
             if (scope.Problem is null && scope.OutsideCount == 0 && scope.Changed > 0 && outcome is { ExitCode: 0, Stop: null })
             {
                 bool eligible;
@@ -704,6 +706,8 @@ internal sealed partial class RunDispatchService(
                 $"The worker's final scope audit found {scope.OutsideCount.ToString(CultureInfo.InvariantCulture)} paths outside the brief{(scope.Problem is null ? "." : "; the audit is incomplete.")} The run's boundary has already exited; review its changes.");
             outcome = outcome with { Signals = [.. outcome.Signals ?? [], signal] };
         }
+        if (workspaceSignals.Count > 0)
+            outcome = outcome with { Signals = [.. outcome.Signals ?? [], .. workspaceSignals] };
         supervisor.RetainSettlement(outcome, scope, commits);
         if (directory.RemoveHarnessConfiguration(launcher) is string cleanup)
         {

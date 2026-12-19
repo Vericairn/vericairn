@@ -36,7 +36,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     {
     }
 
-    /// <summary>Connects over the published local socket, optionally signing explicit Workbench handoff requests with the named device.</summary>
+    /// <summary>Connects over the published local socket, optionally signing explicit Workbench requests with the named device.</summary>
     public VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer) : this(endpoint, signer, launch: null)
     {
     }

@@ -13,6 +13,7 @@ using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 using static Vericairn.Cli.Tests.ExampleJourneyRunner;
 
 namespace Vericairn.Cli.Tests;
@@ -60,6 +61,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         Directory.CreateDirectory(releases);
         if (create)
         {
+            RepositoryProgramProbe.MakePrivateCheckout(root);
             Git(root, "init", "-q", "-b", "main");
             Git(root, "config", "core.autocrlf", "false");
             Git(root, "remote", "add", "origin", "https://github.com/Example/tally.git");

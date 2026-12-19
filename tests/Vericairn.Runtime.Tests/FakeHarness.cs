@@ -72,6 +72,12 @@ internal static partial class FakeHarness
     internal static void Intercept()
     {
         string[] arguments = Environment.GetCommandLineArgs();
+        if (arguments.Skip(1).Take(4).SequenceEqual(["changes", "guard", "--workspace", "--"]))
+        {
+            Console.Error.WriteLine("stand-in workspace guard refused " + string.Join(' ', arguments.Skip(5)));
+            Environment.Exit(1);
+        }
+
         using var ownership = WatchOwner(ref arguments);
         // The worker's reach probe (CODE-82) is the vericairn executable with a private argument; the test executable stands in for it
         // wherever a test names it as the vericairn command, and runs the product's own probe.
@@ -818,12 +824,34 @@ internal static partial class FakeHarness
             case "codex-broken" when listing:
                 Console.Error.WriteLine("error: unrecognized subcommand 'features'");
                 return 2;
-            case "workspace-commit" or "workspace-commit-ignored":
+            case "workspace-guard-unchanged":
+                if (!File.Exists(Path.Combine(".git", "hooks", "pre-push"))) return 2;
+                goto case "workspace-commit";
+            case "workspace-guard-missing":
+                File.Delete(Path.Combine(".git", "hooks", "pre-push"));
+                goto case "workspace-commit";
+            case "workspace-guard-edited":
+                File.AppendAllText(Path.Combine(".git", "hooks", "pre-push"), "# changed during the run\n");
+                goto case "workspace-commit";
+            case "workspace-guard-shadowed":
+                Git("config", "--local", "core.hooksPath", ".git/other-hooks");
+                goto case "workspace-commit";
+            case "workspace-guard-worktree":
+                Git("config", "--local", "extensions.worktreeConfig", "true");
+                Git("config", "--worktree", "core.hooksPath", ".git/other-hooks");
+                goto case "workspace-commit";
+            case "workspace-guard-layout":
+            case "workspace-guard-common":
+            case "workspace-commit":
+            case "workspace-commit-ignored":
                 if (!Directory.Exists(".git")) return 2;
                 Directory.CreateDirectory("widget");
                 File.WriteAllText("widget/permitted.txt", "permitted work\n");
                 Git("add", "widget/permitted.txt");
                 Git("commit", "-q", "-m", "Commit inside the workspace");
+                if (scenario == "workspace-guard-layout") Git("config", "--local", "core.bare", "true");
+                if (scenario == "workspace-guard-common")
+                    File.WriteAllText(Path.Combine(".git", "commondir"), "unavailable-administration\n");
                 if (scenario == "workspace-commit-ignored") WriteLargeIgnoredOutput(Environment.CurrentDirectory);
                 return 0;
             case "write-compatibility-fragment":

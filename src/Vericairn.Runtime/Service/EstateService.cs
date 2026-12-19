@@ -61,7 +61,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
             PreparePrompt, McpSessionWrites);
         session.VerifyRecordedCut = RecordedCutCounts;
-        session.VerifyStoppedChangeCancellation = ObservedChangeCancellation;
+        session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
+        session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
+        session.DescribePendingEffects = PendingEffectDispositions;
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -3015,16 +3017,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
     }
 
-    private WriteOutcome Write(RecordDraft draft)
+    private WriteOutcome Write(RecordDraft draft, bool fenceHeldIntent = false)
     {
         lock (gate)
         {
-            return WriteLocked(draft, session.Load());
+            return WriteLocked(draft, session.Load(), fenceHeldIntent: fenceHeldIntent);
         }
     }
 
     /// <summary>Signs and judges the proposed state before publishing; no rejected record needs rollback. Caller holds the gate.</summary>
-    private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null)
+    private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null,
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3048,11 +3051,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
-        return WriteAuthoredLocked(draft, current, signers);
+        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent);
     }
 
     /// <summary>Authors with the signers given, or this machine's for the author, then judges and stores. Caller holds the gate.</summary>
-    private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers)
+    private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers,
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3098,7 +3102,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreWithCheckpointLocked(record, current, trigger, draft.By)), WriteOutcome.Fail);
         }
 
-        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current)), WriteOutcome.Fail);
+        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current, fenceHeldIntent)), WriteOutcome.Fail);
     }
 
     /// <summary>
@@ -3172,11 +3176,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
-    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current)
+    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current, bool fenceHeldIntent = false)
     {
-        if (renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
+        if (renderedCuts.TryGetValue(record.Envelope, out _) || GuardedEffectRevision(current, record.Envelope) is not null)
+            current = session.Load();
         if (requestDevice.Value is { Closed: false } && RequestDeviceRefusal(session.Load()) is Problem denied)
             return WriteOutcome.Fail(denied);
+        if (GuardedEffectRevision(current, record.Envelope) is { } stop && HeldEffectRevisionChanged(current, stop, record.Envelope))
+            return WriteOutcome.Fail(new Problem("refused", StaleEffectRevision(record.Envelope), []));
 
         if (record.Envelope is { Type: "goal", Signatures.Count: > 0 } goal && HasFlowInstanceNames(goal))
         {
@@ -3206,7 +3213,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 GeneratedOutputStore.Validate(session.Root, generated.Changes);
                 outputJournal = BatchJournal.Begin(session, "Store the record and its generated companions.", null, [record], generated.Changes, generated.RetiredDirectories);
             }
-            StoreWithExposure(record, current);
+            StoreWithExposure(record, current, fenceHeldIntent);
             stored = true;
             if (outputJournal is not null)
             {
@@ -3233,7 +3240,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         bool permitCheckedChangeInventory = false) => AuthorCheckedLocked(draft, current, signers, scanContent, permitCheckedChangeInventory: permitCheckedChangeInventory);
 
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
-        bool batchReconciliation = false, bool permitCheckedChangeInventory = false)
+        bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null)
     {
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
@@ -3313,8 +3320,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 && CanRenderOn(current, held.DeviceId, draft.By, remote: false)) cutSigner = held.DeviceId;
         }
 
+        if (deviceRenderedCut.Value is { } acknowledged && signers is { Count: 1 } && signers[0] is PresignedSigner
+            && signers[0].DeviceId == acknowledged.Device && RecordedCutHash(draft) == acknowledged.Hash)
+            verifiedRemoteCutSigner = acknowledged.Device;
+        bool remoteCut = verifiedRemoteCutSigner is not null;
+        bool cutEligible = remoteCut ? CanRenderOn(current, verifiedRemoteCutSigner!, draft.By, remote: true) : cutSigner is not null;
         (RecordDraft renderedDraft, CutRendering? cut, Problem? cutProblem) = RenderCutDraft(current, draft,
-            eligible: cutSigner is not null, remote: false);
+            eligible: cutEligible, remote: remoteCut);
         if (cutProblem is not null) return (null, cutProblem);
         draft = renderedDraft;
 
@@ -3543,8 +3555,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in records)
             {
                 if (renderedCuts.TryGetValue(record.Envelope, out RenderedCut? rendered)
-                    && RenderCut(renderingModel, CutRendering.DraftOf(record.Envelope))?.Hash != rendered.Hash)
-                    return ([], CutChanged());
+                    && CurrentCutProblem(renderingModel, CutRendering.DraftOf(record.Envelope), rendered) is { } stale)
+                    return ([], stale);
                 renderingModel = ProjectRevision(renderingModel, record.Envelope);
             }
         }
@@ -3565,7 +3577,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             try
             {
-                if (written.Count > 0 && renderedCuts.TryGetValue(record.Envelope, out _)) current = session.Load();
+                if (written.Count > 0 && (renderedCuts.TryGetValue(record.Envelope, out _) || record.Envelope is { Type: "operation", Supersedes: not null }))
+                    current = session.Load();
                 BeforeStoringTogether?.Invoke(record);
                 StoreWithExposure(record, current);
             }

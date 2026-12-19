@@ -27,6 +27,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     private ClientBoundary? boundary;
     private readonly HashSet<string> daemonWarnings = new(StringComparer.Ordinal);
     internal IEstateApi? BorrowedApi { get; init; }
+    internal Func<byte[]>? OperatorStandardInput { get; init; }
     internal JsonElement? ReleaseNoticePin { get; set; }
 
     public bool UsingDaemon { get; private set; }
@@ -173,7 +174,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             }
 
             served = null;
-            DaemonEndpoint? endpoint = UseEmbedded ? null : DaemonHost.Discover(root);
+            DaemonEndpoint? endpoint = UseEmbedded ? null : DiscoverLocalDaemon(root);
             if (endpoint is not null)
             {
                 using var client = new VericairnClient(endpoint);
@@ -228,7 +229,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
         return operation(api);
     }
 
-    private bool ShowRenderedCut(string device, string rendering)
+    internal bool ShowRenderedCut(string device, string rendering)
     {
         using JsonDocument document = JsonDocument.Parse(rendering);
         Error.WriteLine("Review the exact material for signing device " + device + ".");
@@ -239,7 +240,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     }
 
     /// <summary>Runs an operation that only a running daemon serves, such as pairing; refused, with the way on, when none answers.</summary>
-    public int WithDaemon(string root, string purpose, Func<VericairnClient, int> operation)
+    public int WithDaemon(string root, string purpose, Func<VericairnClient, int> operation, bool localOnly = false)
     {
         try
         {
@@ -248,11 +249,12 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
                 return Fail(NotAnEstate(root));
             }
 
-            DaemonEndpoint? endpoint = DaemonHost.Discover(root);
+            DaemonEndpoint? endpoint = localOnly ? DiscoverLocalDaemon(root) : DaemonHost.Discover(root);
             using var client = endpoint is null ? null : new VericairnClient(endpoint);
             if (client is null || !IsAlive(client))
             {
-                return Fail($"No daemon is serving this estate, and {purpose} needs one: configure the local-network profile with 'vericairn runtime configure --local-network <address:port>' and start the runtime with 'vericairn runtime start'.");
+                return Fail(localOnly ? $"No local daemon is serving this estate. Start it with 'vericairn runtime start' for {purpose}."
+                    : $"No daemon is serving this estate, and {purpose} needs one: configure the local-network profile with 'vericairn runtime configure --local-network <address:port>' and start the runtime with 'vericairn runtime start'.");
             }
 
             return operation(client);
@@ -262,6 +264,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return Fail(exception.Message);
         }
     }
+
+    private static DaemonEndpoint? DiscoverLocalDaemon(string root) =>
+        DaemonHost.Discover(root) is { Kind: "unix" or "pipe" } endpoint ? endpoint : null;
 
     /// <summary>A bare records directory without a manifest is still validated from its files; no live state is involved.</summary>
     // Pin across startup, the operation and its reads of the response for check, status and export.
@@ -294,7 +299,7 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
     {
         try
         {
-            using JsonDocument body = CanonicalJson.Parse(bodyPath == "-" ? ReadStandardInput() : File.ReadAllBytes(bodyPath));
+            using JsonDocument body = ReadBody(bodyPath);
             return operation(body.RootElement.Clone());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CanonicalJsonException)
@@ -302,6 +307,9 @@ internal sealed class CommandContext(TextWriter? output = null, TextWriter? erro
             return Fail(exception.Message);
         }
     }
+
+    internal static JsonDocument ReadBody(string path, Func<byte[]>? standardInput = null) =>
+        CanonicalJson.Parse(path == "-" ? (standardInput ?? ReadStandardInput)() : File.ReadAllBytes(path));
 
     public int ReportOutcome(WriteOutcome outcome, bool json) => ReportOutcome(outcome, json, runtimeProblem: false);
 

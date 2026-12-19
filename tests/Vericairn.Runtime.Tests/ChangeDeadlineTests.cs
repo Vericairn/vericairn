@@ -33,7 +33,7 @@ public sealed class ChangeDeadlineTests
         // after its dispatch, where no safe point remains.
         f.Service.Session.Judged = _ => clock.Elapse(TimeSpan.FromSeconds(45));
 
-        ChangeResponse pushed = await ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token).WaitAsync(TestTiming.HangTimeout, Token);
+        ChangeResponse pushed = await f.Service.ExerciseCheckedPushAsync(f.Push, Token).WaitAsync(TestTiming.HangTimeout, Token);
 
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal("observed-success", pushed.Status);
@@ -58,7 +58,7 @@ public sealed class ChangeDeadlineTests
             Assert.True(SpinWait.SpinUntil(() => ClientOperationActivity.StopRequested, TestTiming.HangTimeout), "The client asks the change to stop at its next safe point.");
         };
 
-        ChangeResponse stopped = await ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token).WaitAsync(TestTiming.HangTimeout, Token);
+        ChangeResponse stopped = await f.Service.ExerciseCheckedPushAsync(f.Push, Token).WaitAsync(TestTiming.HangTimeout, Token);
 
         // A normal answer, never a timeout: the intent is settled as a known failure that requested no effect, named by its operation.
         Assert.False(stopped.Ok);
@@ -76,7 +76,7 @@ public sealed class ChangeDeadlineTests
 
         // The rerun, as its answer names it, is admitted and pushes.
         f.Service.Session.Judged = null;
-        ChangeResponse rerun = await ((IEstateApi)f.Service).ChangesPushAsync(f.Push with { Reconciliation = EstateService.DeadlineReconciliation }, Token)
+        ChangeResponse rerun = await f.Service.ExerciseCheckedPushAsync(f.Push with { Reconciliation = EstateService.DeadlineReconciliation }, Token)
             .WaitAsync(TestTiming.HangTimeout, Token);
         Assert.True(rerun.Ok, rerun.Message);
         Assert.Equal("observed-success", rerun.Status);
@@ -97,7 +97,7 @@ public sealed class ChangeDeadlineTests
             Assert.True(release.Wait(TestTiming.HangTimeout));
         };
 
-        Task<ChangeResponse> pushing = ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token);
+        Task<ChangeResponse> pushing = f.Service.ExerciseCheckedPushAsync(f.Push, Token);
         await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
         // Far past the deadline and the stretch without progress after which a step that dispatched nothing is given up.
         for (int i = 0; i < 4; i++)
@@ -129,7 +129,7 @@ public sealed class ChangeDeadlineTests
             released = true;
         };
 
-        Task<ChangeResponse> pushing = ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token);
+        Task<ChangeResponse> pushing = f.Service.ExerciseCheckedPushAsync(f.Push, Token);
         await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
         // Far past the deadline and the stretch without progress: the intent is written, so the client keeps waiting.
         for (int i = 0; i < 3; i++)
@@ -162,7 +162,7 @@ public sealed class ChangeDeadlineTests
         long writes = f.Service.Session.Writes;
         using var stall = new FirstJudgmentStall(f.Service);
 
-        Task<ChangeResponse> pushing = ((IEstateApi)f.Service).ChangesPushAsync(f.Push, Token);
+        Task<ChangeResponse> pushing = f.Service.ExerciseCheckedPushAsync(f.Push, Token);
         StoppedWrite write = await stall.StopWaitingAsync(pushing, clock, ClientOperation.Deadline(nameof(IEstateApi.ChangesPush), mayHaveEffect: true));
 
         Assert.True(write.InProcess);
@@ -248,7 +248,7 @@ public sealed class ChangeDeadlineTests
         using var f = new ChangesFlowTests.Fixture();
         // An intent left not-started, as an abandoned command leaves it.
         f.Adapter.BeforePrepare = () => throw new NotSupportedException("The command's process ended here.");
-        Assert.Throws<NotSupportedException>(() => f.Service.ChangesPush(f.Push));
+        Assert.Throws<NotSupportedException>(() => f.Service.ExerciseCheckedPush(f.Push));
         RecordEnvelope intent = f.Current("change-push");
         Assert.Equal("not-started", EstateModel.BodyString(intent, "status"));
         var clock = new ClientClock();
@@ -283,7 +283,7 @@ public sealed class ChangeDeadlineTests
     {
         using var f = new ChangesFlowTests.Fixture();
         f.Adapter.Uncertain = true;
-        ChangeResponse uncertain = f.Service.ChangesPush(f.Push);
+        ChangeResponse uncertain = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal("uncertain", uncertain.Status);
         int records = f.Service.Session.Load().OfType("operation").Count();
         var clock = new ClientClock();

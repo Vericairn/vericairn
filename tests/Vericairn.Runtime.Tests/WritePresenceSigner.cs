@@ -24,7 +24,8 @@ public sealed class WritePresenceSigner : IDisposable
     private readonly MemoryKey store;
     private readonly SyntheticAndroidAttestation? attestation;
 
-    public WritePresenceSigner(TestEstate estate, EstateService service, string presence, string? charterPresence = "per-signature", bool holdKey = true, bool standInAndroidTrust = false)
+    public WritePresenceSigner(TestEstate estate, EstateService service, string presence, string? charterPresence = "per-signature",
+        bool holdKey = true, bool standInAndroidTrust = false, string? desktopPrincipal = null)
     {
         if (presence == "required" && !standInAndroidTrust) SyntheticAndroidAttestation.RequireNativeTrust();
         this.service = service;
@@ -49,11 +50,12 @@ public sealed class WritePresenceSigner : IDisposable
         }
         if (presence == "desktop")
         {
+            string principal = desktopPrincipal ?? estate.OperatorId;
             store = new MemoryKey(Ulid.NewUlid().Value, "macos-secure-enclave");
             PublicKey = EncodeKey(store);
-            var desktop = DeviceRecords.Body(estate.OperatorId, "Test desktop", "macos", store.Kind,
+            var desktop = DeviceRecords.Body(principal, "Test desktop", "macos", store.Kind,
                 PublicKey, Profiles, estate.RecordFormat, "required");
-            estate.Add("device", estate.OperatorId, desktop.ToJsonString(), id: Device, signer: new StoreSigner(store, Device));
+            estate.Add("device", principal, desktop.ToJsonString(), id: Device, signer: new StoreSigner(store, Device));
             WriteOutcome admission = service.DeviceAdmit(new(Device, estate.OperatorId, "Enrolled at the desk by the test operator."));
             Assert.True(admission.Ok, admission.Problem?.Message);
             Select("required", holdKey);

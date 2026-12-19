@@ -20,6 +20,7 @@ internal sealed class AcquisitionConfiguration
     };
     private readonly SortedSet<string> findings = new(StringComparer.Ordinal);
     private readonly List<string> comparison = [];
+    private readonly List<string> hooksPaths = [];
 
     internal AcquisitionConfiguration(AcquisitionGitView view, Func<string, string> parse)
     {
@@ -42,6 +43,8 @@ internal sealed class AcquisitionConfiguration
                 int delimiter = entry.IndexOf('\n', StringComparison.Ordinal);
                 string name = delimiter < 0 ? entry : entry[..delimiter];
                 string value = delimiter < 0 ? "true" : entry[(delimiter + 1)..];
+                if (!worktree && name == "core.hookspath") hooksPaths.Add(value);
+                if (!worktree && name == "core.bare") NonWorkingLayout |= !PlainWorkingLayout(value);
                 if (name == "extensions.refstorage" && value != "files")
                     throw new Vericairn.Runtime.Providers.ProviderRefusedException("The repository uses an unsupported Git reference storage format.");
                 if (worktree)
@@ -95,6 +98,13 @@ internal sealed class AcquisitionConfiguration
     internal string? WorktreeConfigurationHash { get; }
 
     internal IReadOnlyList<string> Findings => [.. findings];
+
+    internal IReadOnlyList<string> HooksPaths => hooksPaths;
+
+    internal bool NonWorkingLayout { get; private set; }
+
+    internal static bool PlainWorkingLayout(string value) => value.Equals("false", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("off", StringComparison.OrdinalIgnoreCase) || value.Equals("no", StringComparison.OrdinalIgnoreCase) || value == "0";
 
     internal IReadOnlyList<string> Comparison => comparison;
 }

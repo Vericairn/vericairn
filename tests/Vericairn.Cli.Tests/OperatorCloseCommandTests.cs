@@ -24,7 +24,7 @@ public sealed class OperatorCloseCommandTests
         Assert.Contains(family.Subcommands, c => c is OperatorListCommand);
         Assert.Contains(family.Subcommands, c => c is OperatorRecordCommand);
         Assert.Empty(root.Parse(["operator", "close"]).Errors);
-        Assert.Equal(["--select", "--all", "--by", "--from"], close.Options.Select(o => o.Name));
+        Assert.Equal(["--select", "--all", "--by", "--from", "--out", "--encoded-args"], close.Options.Select(o => o.Name));
         Assert.Empty(root.Parse(["operator", "close", "--select", "STEP-1", "--select", "STEP-2", "--by", "operator"]).Errors);
     }
 

@@ -177,7 +177,7 @@ public sealed partial class RemoteViewModel : Observable
             SetAnswerChoices([], false);
             AnswerMessage = string.Empty;
             ReadAnswersMessage = string.Empty;
-            SetActChoices([], false);
+            SetActListing(null);
             ActMessage = string.Empty;
             ReadActMessage = string.Empty;
             UnfinishedActionStatus = string.Empty;
@@ -632,7 +632,7 @@ public sealed partial class RemoteViewModel : Observable
         RemoteObservation? observation = estate?.Observation;
         Raise(nameof(ObservationUnavailable));
         Raise(nameof(CacheMessage));
-        EstateView? view = observation is null ? null : EstateView.From(observation.Status, observation.AsOf);
+        EstateView? view = observation is null ? null : EstateView.From(observation.Status, observation.AsOf, heldCommands: false);
         string? attentionKey = SelectedAttention?.Notice?.Key;
         string? orderId = SelectedWork?.Id;
         string? assignmentId = SelectedAssignment?.Id;
@@ -644,6 +644,9 @@ public sealed partial class RemoteViewModel : Observable
         {
             Subject = AttentionSubject(item),
             Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
+            NextAction = (item.State is "held" or "interrupted" or "request-pending")
+                && (item.SubjectType is "operation" or "operator-request")
+                ? OperatorHeldItem.DisplayGuidance(item.NextAction, item.NextActionKind) : item.NextAction,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
         Raise(nameof(HomeAttention));

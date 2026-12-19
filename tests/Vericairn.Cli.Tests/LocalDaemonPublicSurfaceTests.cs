@@ -16,11 +16,11 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class LocalDaemonPublicSurfaceTests
 {
-    // Public metadata from a Release build of the Protocol and SDK sources at 633cefd5.
+    // Public metadata from a Release build of the Protocol and SDK sources at 5f95d1ac.
     // An approved package API change can refresh the relevant baseline.
     [Theory]
-    [InlineData("Vericairn.Protocol", "755fb7dee8e6b7c3a4e40e12bf46dae513a0dee00cd76dbf04edd730849dd616")]
-    [InlineData("Vericairn.Sdk", "5da092d947ca289cc87ef9b48ad026f47fbc026bf476b42e8976583cea91c2ac")]
+    [InlineData("Vericairn.Protocol", "e25690e171e2e0702cdb26fc7807481b6ad1eef4dfceaf0910bbc1fbb4d7d6aa")]
+    [InlineData("Vericairn.Sdk", "a446d66f6514a90bb28f9943dbfd506ea630b87767a202f4018ebb9578fdb18b")]
     public void PackablePublicMembersMatchMain(string package, string baseline)
     {
         Assembly assembly = package == "Vericairn.Protocol" ? typeof(DaemonEndpoint).Assembly : typeof(VericairnClient).Assembly;

@@ -52,9 +52,16 @@ public sealed partial class ShellViewModel
     }
 
     private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, CancellationToken cancellationToken = default) =>
-        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, cancellationToken);
+        RunCommandAsync(label, action, null, cancellationToken);
 
-    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default)
+    /// <summary>A command whose own handler also sees a failure the command caught, after the status names it.</summary>
+    private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken) =>
+        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, stopped, cancellationToken);
+
+    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default) =>
+        RunCommandAsync<T>(label, action, null, cancellationToken);
+
+    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken)
     {
         if (IsBusy) return Task.FromResult<T?>(default);
         var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -86,6 +93,7 @@ public sealed partial class ShellViewModel
                 }
                 RequestState = failure.Code;
                 Status = failure.Message;
+                stopped?.Invoke(failure);
                 Freshness = "cached";
                 foreach (HandoffDocument page in Documents.OfType<HandoffDocument>()) page.Unavailable();
                 InvalidateCompanions();
@@ -104,7 +112,9 @@ public sealed partial class ShellViewModel
                 source.Dispose();
                 if (RequestState == "busy") RequestState = "idle";
                 IsBusy = false;
+                // From 0.9.7 (FIX-205) the picker's visibility is announced with the estate, so the window never shows one without the other.
                 Raise(nameof(HasEstate));
+                Raise(nameof(ShowEstatePicker));
             }
         }
     }
@@ -122,7 +132,8 @@ public sealed partial class ShellViewModel
     private Task<bool> RefreshCommunicationCommandAsync() => RunCommandAsync("Read communication settings", token => RefreshCommunicationAsync(token));
 
     /// <summary>Open Estate through a cancellable application command.</summary>
-    public Task OpenEstateAsync(string root, CancellationToken cancellationToken = default) => RunCommandAsync("Open Estate", token => OpenEstateCoreAsync(root, token), cancellationToken);
+    public Task OpenEstateAsync(string root, CancellationToken cancellationToken = default) =>
+        RunCommandAsync("Open Estate", token => OpenEstateCoreAsync(root, token), failure => EstateOpenStopped(root, failure), cancellationToken);
 
     /// <summary>Open a connection already paired on this machine.</summary>
     public Task OpenPairedEstateAsync(string id, CancellationToken cancellationToken = default) =>

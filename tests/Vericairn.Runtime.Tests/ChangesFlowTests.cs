@@ -3,6 +3,8 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Canonical;
@@ -40,7 +42,7 @@ public sealed class ChangesFlowTests
         f.Provider.BeforeEffect = action => Assert.Equal("dispatched", EstateModel.BodyString(f.Current(action), "status"));
         f.Provider.BeforeRead = () => Assert.Equal("dispatched", EstateModel.BodyString(f.Current("change-observe"), "status"));
 
-        ChangeResponse pushed = f.Service.ChangesPush(f.Push);
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(pushed.Ok, pushed.Message);
         ChangeResponse opened = f.Service.ChangesOpen(f.Open);
         Assert.True(opened.Ok, opened.Message);
@@ -82,7 +84,7 @@ public sealed class ChangesFlowTests
         f.Scanner.BeforeScan = () => revised = f.Declare(product, first, f.OtherEntry());
         string digest = ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(first)));
 
-        ChangeResponse pushed = f.Service.ChangesPush(f.Push with { Product = product });
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
 
         Assert.True(pushed.Ok, pushed.Message);
         Assert.NotNull(revised);
@@ -94,7 +96,7 @@ public sealed class ChangesFlowTests
             Assert.Equal("code", target.GetProperty("declaration").GetString());
             Assert.Equal(digest, target.GetProperty("declarationHash").GetString());
         }
-        ChangeResponse duplicate = f.Service.ChangesPush(f.Push with { Product = revised, Repository = "code" });
+        ChangeResponse duplicate = f.Service.ExerciseCheckedPush(f.Push with { Product = revised, Repository = "code" });
         Assert.False(duplicate.Ok);
         Assert.Equal(pushed.Identity, duplicate.Identity);
         Assert.Equal(1, f.Adapter.Pushes);
@@ -114,7 +116,7 @@ public sealed class ChangesFlowTests
             f.Declare(product, selected, other);
         };
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { Product = product, Repository = "code" });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "code" });
 
         Assert.Equal("known-failure", result.Status);
         Assert.Contains("repository declaration changed", result.Message, StringComparison.Ordinal);
@@ -128,7 +130,7 @@ public sealed class ChangesFlowTests
         using var f = new Fixture();
         string product = f.Declare(f.Product, f.Entry("code"), f.OtherEntry());
         ChangeResponse[] refusals = [
-            f.Service.ChangesPush(f.Push with { Product = product }),
+            f.Service.ExerciseCheckedPush(f.Push with { Product = product }),
             f.Service.ChangesOpen(f.Open with { Product = product }),
             f.Service.ChangesMerge(f.Merge with { Product = product }),
         ];
@@ -137,12 +139,12 @@ public sealed class ChangesFlowTests
             Assert.False(result.Ok);
             Assert.Contains("--repository", result.Message, StringComparison.Ordinal);
         });
-        Assert.False(f.Service.ChangesPush(f.Push with { Product = product, Repository = "unknown" }).Ok);
+        Assert.False(f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "unknown" }).Ok);
         Assert.Empty(f.Service.Session.Load().OfType("operation"));
-        Assert.True(f.Service.ChangesPush(f.Push with { Product = product, Repository = "code" }).Ok);
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "code" }).Ok);
         Assert.False(f.Service.ChangesOpen(f.Open with { Product = product, Repository = "tools" }).Ok);
         Assert.Equal(0, f.Provider.Memory.Effects);
-        ChangeResponse second = f.Service.ChangesPush(f.Push with { Product = product, Repository = "tools" });
+        ChangeResponse second = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "tools" });
         Assert.True(second.Ok, second.Message);
         Assert.Equal("tools", f.Current("change-push").Body.GetProperty("target").GetProperty("declaration").GetString());
         Assert.Equal(2, f.Adapter.Pushes);
@@ -154,7 +156,7 @@ public sealed class ChangesFlowTests
     [InlineData("change-merge")]
     public void OutwardChangesStopForAGrantedAgentWithoutAnAdmittedRun(string action)
     {
-        using var f = new Fixture();
+        using var f = new Fixture(renderAndHold: action == "change-push");
         string by = f.Estate.BuilderId;
         f.Grant();
         foreach (string principal in new[] { f.Estate.OperatorId, by })
@@ -164,7 +166,7 @@ public sealed class ChangesFlowTests
             WriteOutcome admitted = f.Service.DeviceAdmit(new(device.Written!.Id, f.Estate.OperatorId, "Admit the test signing device."));
             Assert.True(admitted.Ok, admitted.Problem?.Message);
         }
-        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        if (action == "change-open") Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         else if (action == "change-merge") f.SeedPull();
         int preparations = f.Adapter.Preparations, pushes = f.Adapter.Pushes;
         int reads = 0;
@@ -210,6 +212,7 @@ public sealed class ChangesFlowTests
         Assert.Equal(operation.Id, after.Latest(operation).Id);
         Assert.Equal(request.Id, Assert.Single(after.Current("operator-request")).Id);
         Assert.Equal(preparations, f.Adapter.Preparations);
+        Assert.Equal(action == "change-push" ? 1 : 0, f.Adapter.Inspections);
         Assert.Equal(pushes, f.Adapter.Pushes);
         Assert.Equal(0, reads);
         Assert.Equal(0, f.Provider.Calls);
@@ -222,12 +225,12 @@ public sealed class ChangesFlowTests
         using var f = new Fixture();
         f.Grant();
         f.Scanner.Result = new("scanner", "1.2.3", Basis + ".." + Head, "findings", 1);
-        ChangeResponse failed = f.Service.ChangesPush(f.Push);
+        ChangeResponse failed = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal("known-failure", failed.Status);
         f.Scanner.Result = null;
         const string reconciliation = "The scan failed before dispatch.";
 
-        ChangeResponse stopped = f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId, Reconciliation = reconciliation });
+        ChangeResponse stopped = f.Service.ExerciseCheckedPush(f.Push with { By = f.Estate.BuilderId, Reconciliation = reconciliation });
 
         Assert.False(stopped.Ok);
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
@@ -238,7 +241,7 @@ public sealed class ChangesFlowTests
         Assert.Null(operation.Supersedes);
         Assert.Equal("stop", operation.Body.GetProperty("exposure").GetProperty("verdict").GetString());
         Assert.Equal(operation.Reference, Assert.Single(model.Current("operator-request")).Subject);
-        ChangeResponse retry = f.Service.ChangesPush(f.Push with { Reconciliation = reconciliation });
+        ChangeResponse retry = f.Service.ExerciseCheckedPush(f.Push with { Reconciliation = reconciliation });
         Assert.Equal(stopped.Operation, retry.Operation);
         Assert.Equal(0, f.Adapter.Pushes);
         Assert.Equal(0, f.Service.Validate().Errors);
@@ -269,7 +272,7 @@ public sealed class ChangesFlowTests
             Assert.True(opened.Ok, opened.Problem?.Message);
         };
 
-        ChangeResponse stopped = f.Service.ChangesPush(f.Push);
+        ChangeResponse stopped = f.Service.ExerciseCheckedPush(f.Push);
 
         Assert.False(stopped.Ok);
         Assert.Equal("operation.exposure-unknown", stopped.Problem?.Code);
@@ -294,14 +297,14 @@ public sealed class ChangesFlowTests
     public void AChangeChargesTheUncoveredCommitItCarries(string action)
     {
         using var f = new Fixture(rangeEvidence: false);
-        if (action == "change-open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        if (action == "change-open") Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         if (action == "change-merge") f.SeedPull();
         int pushed = f.Adapter.Pushes;
         f.Service.Providers.Register(new ChangeHistory());
 
         ChangeResponse result = action switch
         {
-            "change-push" => f.Service.ChangesPush(f.Push),
+            "change-push" => f.Service.ExerciseCheckedPush(f.Push),
             "change-open" => f.Service.ChangesOpen(f.Open),
             _ => f.Service.ChangesMerge(f.Merge),
         };
@@ -338,7 +341,7 @@ public sealed class ChangesFlowTests
         f.Service.Providers.Register(new ReleaseGateSource(Head, file => file == path ? carried : null));
         f.Adapter.Paths = new Dictionary<string, IReadOnlyList<string>> { [Head] = [path] };
 
-        ChangeResponse result = f.Service.ChangesPush(f.Push);
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push);
 
         Assert.False(result.Ok);
         Assert.StartsWith("operation.exposure", result.Problem?.Code, StringComparison.Ordinal);
@@ -383,7 +386,7 @@ public sealed class ChangesFlowTests
         f.Service.HostsEmbedded = true;
         f.Service.PresenceHost = StandInSessions.Host(helpers);
 
-        ChangeResponse pushed = f.Service.ChangesPush(f.Push);
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
         ChangeResponse opened = f.Service.ChangesOpen(f.Open);
         ChangeResponse merged = f.Service.ChangesMerge(f.Merge with { PullRequest = opened.PullRequest! });
 
@@ -457,7 +460,7 @@ public sealed class ChangesFlowTests
     {
         using var f = new Fixture();
         f.Scanner.Result = new("scanner", "1.2.3", otherRange ? Basis + ".." + Merged : Basis + ".." + Head, verdict, count);
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.False(response.Ok);
         Assert.Equal("known-failure", response.Status);
         Assert.Equal(0, f.Adapter.Pushes);
@@ -471,7 +474,7 @@ public sealed class ChangesFlowTests
     {
         using var f = new Fixture();
         f.Service.Providers.SecretScanner = null;
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.False(response.Ok);
         Assert.Equal(0, f.Adapter.Preparations);
         Assert.Equal(0, f.Adapter.Pushes);
@@ -484,11 +487,11 @@ public sealed class ChangesFlowTests
     public void UnknownEffectsStayUnknownAcrossRestartAndCannotBeRetried(string action)
     {
         using var f = new Fixture();
-        if (action == "open") Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        if (action == "open") Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         f.SeedPull(pushed: action != "push");
         if (action == "push") f.Adapter.Uncertain = true;
         else f.Provider.Uncertain = true;
-        ChangeResponse Run() => action switch { "push" => f.Service.ChangesPush(f.Push), "open" => f.Service.ChangesOpen(f.Open), _ => f.Service.ChangesMerge(f.Merge) };
+        ChangeResponse Run() => action switch { "push" => f.Service.ExerciseCheckedPush(f.Push), "open" => f.Service.ChangesOpen(f.Open), _ => f.Service.ChangesMerge(f.Merge) };
         ChangeResponse first = Run();
         Assert.Equal("uncertain", first.Status);
         f.Reopen();
@@ -554,7 +557,7 @@ public sealed class ChangesFlowTests
     [Fact]
     public void RepositoryWriteAuthorityIsRequiredBeforeAllProviderCalls()
     {
-        using var f = new Fixture();
+        using var f = new Fixture(renderAndHold: true);
         f.Provider.BeforeRead = () => Assert.Fail("No provider observation was authorized.");
         Assert.False(f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId }).Ok);
         Assert.False(f.Service.ChangesOpen(f.Open with { By = f.Estate.BuilderId }).Ok);
@@ -566,7 +569,7 @@ public sealed class ChangesFlowTests
     [Fact]
     public void MissingRequestPinsRefuseWithoutInvokingAProvider()
     {
-        using var f = new Fixture();
+        using var f = new Fixture(renderAndHold: true);
         Assert.False(f.Service.ChangesPush(f.Push with { Head = null! }).Ok);
         Assert.False(f.Service.ChangesOpen(f.Open with { Product = null! }).Ok);
         Assert.False(f.Service.ChangesMerge(f.Merge with { PullRequest = null! }).Ok);
@@ -590,7 +593,7 @@ public sealed class ChangesFlowTests
             f.Estate.Add("authority", f.Estate.OperatorId,
                 authority.Body.GetRawText().Replace("repository-write", "local-engineering", StringComparison.Ordinal), supersedes: authority.Id);
         };
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = engineer });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { By = engineer });
         Assert.True(scanned);
         Assert.False(result.Ok);
         Assert.Equal(0, f.Adapter.Pushes);
@@ -602,7 +605,7 @@ public sealed class ChangesFlowTests
         using var f = new Fixture();
         string engineer = f.HumanEngineer();
         f.Grant(engineer);
-        ChangeResponse result = f.Service.ChangesPush(f.Push with { By = engineer });
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push with { By = engineer });
         Assert.True(result.Ok, result.Message);
     }
 
@@ -676,7 +679,7 @@ public sealed class ChangesFlowTests
         JsonObject body = JsonNode.Parse(grant.Body.GetRawText())!.AsObject();
         body["expires"] = "2026-10-13T13:00:00Z";
         f.Estate.Add("authority", f.Estate.OperatorId, body.ToJsonString(), supersedes: grant.Id);
-        Assert.False(f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId }).Ok);
+        Assert.False(f.Service.ExerciseCheckedPush(f.Push with { By = f.Estate.BuilderId }).Ok);
         Assert.Equal(0, f.Adapter.Preparations);
     }
 
@@ -686,7 +689,7 @@ public sealed class ChangesFlowTests
         using var f = new Fixture();
         f.Estate.SetClock(DateTimeOffset.UtcNow.AddHours(1));
         f.Grant();
-        Assert.False(f.Service.ChangesPush(f.Push with { By = f.Estate.BuilderId }).Ok);
+        Assert.False(f.Service.ExerciseCheckedPush(f.Push with { By = f.Estate.BuilderId }).Ok);
         Assert.Equal(0, f.Adapter.Preparations);
     }
 
@@ -722,8 +725,8 @@ public sealed class ChangesFlowTests
     {
         using var f = new Fixture();
         f.Adapter.Uncertain = true;
-        Assert.Equal("uncertain", f.Service.ChangesPush(f.Push).Status);
-        Assert.False(f.Service.ChangesPush(f.Push with { Head = Merged, Reconciliation = "A new head is ready." }).Ok);
+        Assert.Equal("uncertain", f.Service.ExerciseCheckedPush(f.Push).Status);
+        Assert.False(f.Service.ExerciseCheckedPush(f.Push with { Head = Merged, Reconciliation = "A new head is ready." }).Ok);
         Assert.Equal(1, f.Adapter.Pushes);
     }
 
@@ -732,7 +735,7 @@ public sealed class ChangesFlowTests
     {
         using var f = new Fixture();
         f.Adapter.Uncertain = true;
-        ChangeResponse first = f.Service.ChangesPush(f.Push);
+        ChangeResponse first = f.Service.ExerciseCheckedPush(f.Push);
         JsonObject product = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
         RecordEnvelope original = f.Estate.Load().ById[product["changes"]!["repository"]!.GetValue<string>()];
         f.Estate.SetClock(DateTimeOffset.UtcNow);
@@ -740,7 +743,7 @@ public sealed class ChangesFlowTests
         product["changes"]!["repository"] = alias.Id;
         RecordEnvelope revised = f.Estate.Add("product", f.Estate.OperatorId, product.ToJsonString(), supersedes: f.Product);
         RepositoryClones.Register(f.Estate.Estate.Id, alias.Id, f.Estate.Root);
-        ChangeResponse second = f.Service.ChangesPush(f.Push with { Product = revised.Id, Head = Merged });
+        ChangeResponse second = f.Service.ExerciseCheckedPush(f.Push with { Product = revised.Id, Head = Merged });
         Assert.Equal("uncertain", second.Status);
         Assert.Equal(first.Identity, second.Identity);
         Assert.Equal(1, f.Adapter.Pushes);
@@ -1325,16 +1328,16 @@ public sealed class ChangesFlowTests
     {
         using var f = new Fixture();
         string earlier = new('d', 40);
-        ChangeResponse first = f.Service.ChangesPush(f.Push with { Head = earlier });
+        ChangeResponse first = f.Service.ExerciseCheckedPush(f.Push with { Head = earlier });
         Assert.True(first.Ok, first.Message);
         f.Adapter.ChooseBase = recorded => recorded.Count > 0 ? recorded[0] : Basis;
         int pushes = 0;
         f.Adapter.BeforePush = () => { if (pushes++ == 0) throw new ProviderRefusedException("The remote branch moved."); };
-        ChangeResponse refused = f.Service.ChangesPush(f.Push);
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal("known-failure", refused.Status);
         Assert.Equal(first.Operation!.Id, f.Current("change-push").Body.GetProperty("target").GetProperty("basis").GetString());
         if (!stillHeld) f.Adapter.ChooseBase = _ => Basis;
-        ChangeResponse retried = f.Service.ChangesPush(f.Push with { Reconciliation = "The remote branch was observed; nothing was pushed." });
+        ChangeResponse retried = f.Service.ExerciseCheckedPush(f.Push with { Reconciliation = "The remote branch was observed; nothing was pushed." });
         Assert.Equal(stillHeld, retried.Ok);
         Assert.Equal([earlier], f.Adapter.Recorded[^1]);
         if (!stillHeld) Assert.Contains("no longer applies", retried.Message, StringComparison.Ordinal);
@@ -1353,12 +1356,15 @@ public sealed class ChangesFlowTests
         ChangeResponse result = f.Service.ChangesMerge(f.Merge);
         Assert.False(result.Ok);
         Assert.Contains("No complete checked push of this exact head", result.Message, StringComparison.Ordinal);
+        Assert.Contains("recorded scan coverage for every incoming commit", result.Message, StringComparison.Ordinal);
+        Assert.Contains("original operator record command", result.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("vericairn changes push", result.Message, StringComparison.Ordinal);
         Assert.Null(f.Provider.MergedHead);
     }
 
     internal sealed class Fixture : IDisposable
     {
-        internal TestEstate Estate { get; } = new(recordFormat: 3);
+        internal TestEstate Estate { get; }
         internal ControlledProvider Provider { get; } = new();
         internal TestPushAdapter Adapter { get; } = new();
         internal TestScanner Scanner { get; } = new();
@@ -1370,15 +1376,26 @@ public sealed class ChangesFlowTests
 
         // A clone, when given, is registered for the declared repository in place of the estate's own folder.
         private readonly bool rangeEvidence;
+        private readonly bool renderAndHold;
+        private readonly bool checkedCompatibility;
+        private readonly (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview;
 
-        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true)
+        internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
+            bool renderAndHold = false, long recordFormat = 3, bool checkedCompatibility = true,
+            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null)
         {
+            Estate = new(recordFormat);
             this.rangeEvidence = rangeEvidence;
+            this.renderAndHold = renderAndHold;
+            this.checkedCompatibility = checkedCompatibility;
+            this.pushReview = pushReview;
             RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
-            Product = Estate.Add("product", Estate.OperatorId, $$"""
+            JsonObject product = JsonNode.Parse($$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
                  "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} } }
-                """).Id;
+                """)!.AsObject();
+            if (recordFormat < 3) product.Remove("changes");
+            Product = Estate.Add("product", Estate.OperatorId, product.ToJsonString()).Id;
             RepositoryClones.Register(Estate.Estate.Id, repository.Id, clone ?? Estate.Root);
             Service = OpenService();
             Provider.Memory.Checks = Checks(Head);
@@ -1423,18 +1440,27 @@ public sealed class ChangesFlowTests
         // A merge rests on a recorded scanned push of its exact head, so the seeded pull request's head is pushed first unless a test says not.
         internal void SeedPull(bool pushed = true)
         {
-            if (pushed && !ScannedPush()) Assert.True(Service.ChangesPush(Push).Ok);
+            if (pushed && !ScannedPush()) Assert.True(Service.ExerciseCheckedPush(Push).Ok);
             Provider.Memory.Set("Example/widget", new("1", "work/change", "main", Head, "open", null, Checks(Head)));
         }
         private bool ScannedPush() => Service.Session.Load().Current("operation").Any(o => EstateModel.BodyString(o, "action") == "change-push" && EstateModel.BodyString(o, "status") == "observed-success");
         internal RecordEnvelope Current(string action) => Service.Session.Load().Current("operation").Last(o => EstateModel.BodyString(o, "action") == action);
         internal void IntentExists(string action) => Assert.Contains(Service.Session.Load().OfType("operation"), o => o.Supersedes is null && EstateModel.BodyString(o, "action") == action && EstateModel.BodyString(o, "status") == "not-started");
-        internal void Reopen() { Service.Dispose(); Service = OpenService(); }
-        private EstateService OpenService()
+        internal void Reopen(bool bareRegistry = false) { Service.Dispose(); Service = OpenService(bareRegistry); }
+        private EstateService OpenService(bool bareRegistry = false)
         {
             var service = EstateService.Open(Estate.Root);
-            service.Providers = new() { PushAdapter = Adapter, SecretScanner = Scanner };
+            if (bareRegistry)
+            {
+                service.Providers = new();
+                return service;
+            }
+            service.Providers = new() { PushAdapter = pushReview?.Adapter ?? Adapter, SecretScanner = Scanner };
             service.Providers.Register(Provider);
+            if (renderAndHold) SoftwareEffectReviews.Register(service.Providers,
+                pushReview is { } review ? review.Inspect : Adapter.InspectOutgoing,
+                pushReview?.Adapter is GitPushAdapter git ? git.ResolveReviewCheckout : pushReview is null ? Adapter.ResolveReviewCheckout : null);
+            else if (checkedCompatibility) SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
             Provider.ObserveAlreadyCoveredTarget = rangeEvidence;
             return service;
         }
@@ -1448,7 +1474,7 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushAdapter
+    internal sealed class TestPushAdapter : IPushGuardAdapter
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
@@ -1456,10 +1482,33 @@ public sealed class ChangesFlowTests
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
         internal string? RemoteHead { get; set; }
+        internal string? PreparedRemoteHead { get; set; }
+        internal string ReceiverIdentity { get; set; } = "fixture-provider/widget/original";
         internal string TargetHead { get; set; } = Basis;
         // The records' heads each preparation and push was given (FIX-154), and the base a test chooses from them.
         internal List<IReadOnlyList<string>> Recorded { get; } = [];
         internal string? Worktree { get; private set; }
+        internal string GuardDefaultBranch { get; set; } = "main";
+        internal int GuardDefaultReads { get; private set; }
+
+        public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
+            Assert.Equal(Worktree, directory);
+
+        public string ObserveDefaultBranch(string directory, string remote)
+        {
+            GuardDefaultReads++;
+            return GuardDefaultBranch;
+        }
+
+        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+        {
+            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
+            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
+            {
+                RemoteHead = update.RemoteHead,
+            };
+        }
+
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
         {
             Worktree = worktree;
@@ -1471,13 +1520,20 @@ public sealed class ChangesFlowTests
             Push(directory, remote, plan, scan, recorded);
         }
 
+        public void PushWithGuardHandoff(string directory, string remote, PushPlan plan, SecretScan scan,
+            IReadOnlyList<string> recorded, string worktree, Action handoff)
+        {
+            handoff();
+            Push(directory, remote, plan, scan, recorded, worktree);
+        }
+
         internal Func<IReadOnlyList<string>, string>? ChooseBase { get; set; }
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
         {
             BeforePrepare?.Invoke(); Preparations++; Recorded.Add(recorded);
-            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, null, TargetHead);
+            return new(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis, PreparedRemoteHead, TargetHead);
         }
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
@@ -1489,6 +1545,21 @@ public sealed class ChangesFlowTests
             RemoteHead = plan.Head;
         }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        // The fixture's registered clone holds each requested branch and head unless a test moves it. It has no linked worktrees.
+        internal bool CheckoutMoved { get; set; }
+        public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected) =>
+            selected == directory && !CheckoutMoved ? selected : null;
+        internal string? Outgoing { get; set; } = $"commit {Head}\nExact test push payload.\n";
+        internal int Inspections { get; private set; }
+        internal Action? BeforeInspect { get; set; }
+        public (PushPlan Plan, string? ReceiverIdentity, string Text)? InspectOutgoing(string directory, string destination, string branch, string target,
+            string head, IReadOnlyList<string> recorded, string? worktree)
+        {
+            BeforeInspect?.Invoke();
+            Inspections++;
+            return Outgoing is null ? null : (new PushPlan(branch, target, head, ChooseBase?.Invoke(recorded) ?? Basis,
+                PreparedRemoteHead, TargetHead), ReceiverIdentity, Outgoing);
+        }
         internal string? Text { get; set; } = "";
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];
@@ -1528,10 +1599,23 @@ public sealed class ChangesFlowTests
         internal string? MergedHead { get; private set; }
         internal string? ObservedTarget { get; private set; }
         public string Provider => Memory.Provider;
-        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        internal Action? BeforeDescriptor { get; set; }
+        public ProviderDescriptor Descriptor
+        {
+            get
+            {
+                BeforeDescriptor?.Invoke();
+                return Memory.Descriptor;
+            }
+        }
         // A remote, when set, takes the place of the memory provider's address, such as a bare repository on this machine.
         internal string? Remote { get; set; }
-        public string PushRemote(string destination) => Remote ?? Memory.PushRemote(destination);
+        internal Action? BeforeEndpoint { get; set; }
+        public string PushRemote(string destination)
+        {
+            BeforeEndpoint?.Invoke();
+            return Remote ?? Memory.PushRemote(destination);
+        }
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

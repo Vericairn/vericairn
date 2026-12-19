@@ -4,9 +4,11 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
+using Vericairn.BookFixture;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
 
@@ -89,6 +91,98 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
             {
                 window.Close();
             }
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ABuilderReplacementUpdatesTheOnlyExposureCardOnRemote()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner authority = estate.AdmitFileSigner();
+        estate.AdmitFileSigner(estate.BuilderId, authority);
+        RecordEnvelope decision = estate.Add("decision", estate.OperatorId, $$"""
+            {"title":"Book pack access","statement":"Grant local engineering.","summary":"Test grant.","synthesis":"A bounded grant.",
+             "effects":["Prepare the edition."],"affects":[],"decidedBy":"{{estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":["publication"]}
+            """, signer: authority);
+        estate.Add("authority", estate.OperatorId, $$"""
+            {"grantee":"{{estate.BuilderId}}","scope":["local-engineering"],"reserved":["publication"],"conditions":[],"basis":"{{decision.Id}}"}
+            """, signer: authority);
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview
+        {
+            Disposition = new("Paperback edition", null, null, "The paperback stays held.", PreviewWhileHeld: true),
+        };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        RecordEnvelope original = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.BuilderId, pack.Action,
+            new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        RecordEnvelope opened = Assert.Single(service.Session.Load().Current("operator-request"), request => request.Subject == original.Reference);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            Assert.Contains(opened.Id, Assert.Single(model.ExposureStops).Detail, StringComparison.Ordinal);
+
+            RecordEnvelope replacement = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.BuilderId, pack.Action,
+                new(estate.Estate.Reference, "The replacement manuscript."), original).Operation);
+            RecordEnvelope current = Assert.Single(service.Session.Load().Current("operator-request"), request => request.Subject == replacement.Reference);
+            Assert.Equal(estate.BuilderId, replacement.By);
+            Assert.NotEqual(original.Id, replacement.Id);
+            await model.RefreshCommand.ExecuteAsync();
+
+            ExposureStopView stop = Assert.Single(model.ExposureStops);
+            Assert.Contains(current.Id, stop.Detail, StringComparison.Ordinal);
+            Assert.Contains(replacement.Id, stop.Detail, StringComparison.Ordinal);
+            Assert.Contains("The paperback stays held.", stop.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain(opened.Id, stop.Detail, StringComparison.Ordinal);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ARuntimeOperationWithoutARequestKeepsItsReconciliationInRemoteStatus()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner signer = estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview { Disposition = new("Paperback edition", null, null, "The paperback stays held.") };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "operator-request"))
+                throw new IOException("The request write was refused.");
+        };
+        RecordEnvelope operation;
+        try
+        {
+            operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+                new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        }
+        finally { service.BeforeValidatingRecords = null; }
+        estate.SetClock(operation.AtTime.AddSeconds(1));
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        Assert.Empty(service.Session.Load().OfType("operator-request"));
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            ExposureStopView card = Assert.Single(model.ExposureStops);
+            Assert.Contains($"operation {operation.Id} at {operation.ComputedHash}", card.Detail, StringComparison.Ordinal);
+            Assert.Contains("cancellation could not be verified", card.Reason, StringComparison.Ordinal);
+            Assert.Contains(card.Reason!, card.Detail, StringComparison.Ordinal);
+            Assert.Equal("held", card.State);
+            Assert.Equal("guidance", card.NextStepKind);
+            Assert.StartsWith("Reconcile the original operation before preparing another effect.", card.NextStep, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.NextStep, StringComparison.Ordinal);
+            Assert.Contains(card.NextStep!, card.Detail, StringComparison.Ordinal);
+            Assert.Equal(0, connections.SignedWrites);
             return true;
         });
     }

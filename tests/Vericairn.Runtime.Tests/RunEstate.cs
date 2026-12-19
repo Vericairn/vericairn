@@ -192,6 +192,7 @@ internal sealed class RunEstate : IDisposable
     {
         TestPrerequisites.RequireGit();
         var info = new ProcessStartInfo("git") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = directory };
+        RepositoryProgramProbe.Allowlist(info);
         foreach (string argument in GitIdentity.Concat(arguments))
         {
             info.ArgumentList.Add(argument);

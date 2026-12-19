@@ -182,6 +182,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             if (actingOverride == value) return;
             actingOverride = value;
             ClearRemoteHandoffViews();
+            RefreshHeldPreviewAccess();
         }
     }
 
@@ -203,6 +204,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 }
 
                 ClearRemoteHandoffViews();
+                RefreshHeldPreviewAccess();
                 _ = RefreshActingAsync();
             }
         }
@@ -421,6 +423,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         UpdateNotice = string.Empty;
         InvalidateCompanions();
         connection = connect(root);
+        // From 0.9.7 (FIX-205) the picker stays open over the estate until the open completes, so an open canceled with Escape or stopped by
+        // a failure leaves one state: this connection held as the estate's, with the picker below its tabs and the layout of both.
+        choosingEstate = true;
         Raise(nameof(CanManageRuntime));
         await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
         Log($"opened {root}: {connection.Mode}");
@@ -441,6 +446,22 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
 
         EstateOpened();
+    }
+
+    /// <summary>
+    /// From 0.9.7 (FIX-205), after an open that was canceled or failed, the status names what stopped it and how to open it again, and the
+    /// picker's path field holds the estate's root, also when the open came from the command line or the recent list.
+    /// </summary>
+    private void EstateOpenStopped(string root, ClientFailure failure)
+    {
+        root = root.Trim();
+        if (connection?.Root != root || !ShowEstatePicker)
+        {
+            return;
+        }
+
+        EstatePath = root;
+        Status = $"Opening {root} stopped: {failure.Message} The estate picker stays open with its path in Estate root: choose Open or press Enter there to open it again.";
     }
 
     /// <summary>Refreshes every view from the runtime.</summary>
@@ -464,6 +485,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 : $"{connection.Root}: {StateLanguage.Label("runtime", "unavailable")}; the last view is kept as cached.";
             RequestState = "unavailable";
             Freshness = "cached";
+            RefreshHeldPreviewAccess();
             InvalidateCompanions();
             foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             {
@@ -548,6 +570,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                     ? held.FirstOrDefault(d => d.Principal == ActingOverride)
                     : held.FirstOrDefault(d => d.Id == previous) ?? held.FirstOrDefault();
                 Raise(nameof(SelectedActing));
+                RefreshHeldPreviewAccess();
             }
             finally
             {
@@ -574,6 +597,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Status = "The runtime did not answer: " + exception.Message;
             RequestState = "unavailable";
             Freshness = "cached";
+            RefreshHeldPreviewAccess();
             InvalidateCompanions();
             foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             {
@@ -881,7 +905,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         HandoffDocument? page = Documents.OfType<HandoffDocument>().FirstOrDefault();
         if (page is null)
         {
-            page = new HandoffDocument(() => connection?.Api, () => communication, () => ActingPrincipalId, DesktopHandoffDevice);
+            page = new HandoffDocument(() => connection?.Api, () => communication, () => ActingPrincipalId, SignedDesktopClient);
             await page.PrepareAsync(cancellationToken).ConfigureAwait(true);
         }
 
@@ -898,7 +922,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         return page;
     }
 
-    private VericairnClient? DesktopHandoffDevice(IEstateApi estate, string principal) =>
+    private VericairnClient? SignedDesktopClient(IEstateApi estate, string principal) =>
         ReferenceEquals(connection?.Api, estate) && estate is VericairnClient runtimeClient && SelectedActing is { } device && device.Principal == principal &&
         DeviceRequestSigner.Find(device.Id) is { } signer ? DaemonConnection.Signing(runtimeClient, signer) : null;
 

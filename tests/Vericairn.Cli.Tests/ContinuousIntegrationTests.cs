@@ -80,6 +80,26 @@ public class ContinuousIntegrationTests
     }
 
     [Fact]
+    public void WindowsNativeHookFixturesUseTheHostedVisualCppToolchain()
+    {
+        string github = Path.Combine(RepositoryRoot(), ".github");
+        foreach ((string file, string job) in new[] { ("ci.yml", "build-test:"), ("release.yml", "verify:") })
+        {
+            string workflow = Read(Path.Combine(github, "workflows", file));
+            string windows = Block(Block(workflow, job, 2), "- name: Test with the hosted Visual C++ toolchain", 6);
+            Assert.Contains("if: runner.os == 'Windows'", windows, StringComparison.Ordinal);
+            Assert.Contains("shell: pwsh", windows, StringComparison.Ordinal);
+            Assert.Contains("run: ./.github/workflows/test-windows.ps1 --share", windows, StringComparison.Ordinal);
+        }
+        string setup = Read(Path.Combine(github, "workflows", "test-windows.ps1"));
+        Assert.Contains("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", setup, StringComparison.Ordinal);
+        Assert.Contains("Launch-VsDevShell.ps1", setup, StringComparison.Ordinal);
+        Assert.Contains("Test-Path -LiteralPath $compiler -PathType Leaf", setup, StringComparison.Ordinal);
+        Assert.Contains("$env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler", setup, StringComparison.Ordinal);
+        Assert.Contains("python .github/workflows/run-tests-windows.py @args", setup, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PullRequestsCheckAllowedActionsAndTheirFullCommitPins()
     {
         string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
@@ -671,6 +691,53 @@ public class ContinuousIntegrationTests
         string docs = Block(Read(Path.Combine(workflows, "ci.yml")), "docs-check:", 2);
         Assert.Contains("        run: python3 .github/scripts/run-tests.py --docs\n", docs, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet test --no-build", docs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HostedLinuxQualifiesTheKeptHookNoExecRows()
+    {
+        string root = RepositoryRoot();
+        string workflow = Read(Path.Combine(root, ".github", "workflows", "ci.yml"));
+        string step = Assert.Single(Steps(Block(workflow, "build-test:", 2)),
+            candidate => candidate.StartsWith("      - name: Test kept hooks with a noexec temporary root\n", StringComparison.Ordinal));
+        Assert.Contains("runner.os == 'Linux' && matrix.share == 1", step, StringComparison.Ordinal);
+        Assert.Contains("sudo -n mount -t tmpfs", step, StringComparison.Ordinal);
+        Assert.Contains("sudo -n umount --", step, StringComparison.Ordinal);
+        Assert.Contains("env -i PATH=", step, StringComparison.Ordinal);
+        Assert.Contains("python3 .github/scripts/run-tests.py --linux-noexec", step, StringComparison.Ordinal);
+        string runner = Read(Path.Combine(root, ".github", "scripts", "run-tests.py"));
+        Assert.Contains("LinuxKeptHooksRunWithANoExecTemporaryRoot", runner, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HostedLinuxRequiresNativePrePushEventQualification()
+    {
+        string root = RepositoryRoot();
+        string workflow = Read(Path.Combine(root, ".github", "workflows", "ci.yml"));
+        string step = Assert.Single(Steps(Block(workflow, "build-test:", 2)),
+            candidate => candidate.StartsWith("      - name: Qualify the pre-push event switch with Git 2.98\n", StringComparison.Ordinal));
+        Assert.Contains("runner.os == 'Linux' && matrix.share == 1", step, StringComparison.Ordinal);
+        Assert.Contains("git-2.98.0.rc2.tar.xz", step, StringComparison.Ordinal);
+        Assert.Contains("sha256sum --check --strict", step, StringComparison.Ordinal);
+        Assert.Matches(@"rust_archive=rust-\d+\.\d+\.\d+-x86_64-unknown-linux-gnu\.tar\.xz\n", step);
+        Assert.Matches(@"rust_sha512=[0-9a-f]{128}\n", step);
+        int rustVerified = step.IndexOf("\"$rust_sha512\" \"$fixture/$rust_archive\" | sha512sum --check --strict", StringComparison.Ordinal);
+        int rustExtracted = step.IndexOf("tar -xJf \"$fixture/$rust_archive\"", StringComparison.Ordinal);
+        int rustInstalled = step.IndexOf("bash \"$fixture/rust-source/install.sh\" --prefix=\"$fixture/rust\"", StringComparison.Ordinal);
+        int build = step.IndexOf("env -i PATH=\"$fixture/rust/bin:/usr/bin:/bin\"", StringComparison.Ordinal);
+        Assert.True(rustVerified >= 0 && rustVerified < rustExtracted && rustExtracted < rustInstalled && rustInstalled < build,
+            "The pinned Rust archive must be verified before it supplies the isolated Git build path.");
+        Assert.Contains("--components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo", step, StringComparison.Ordinal);
+        Assert.Contains("CARGO_NET_OFFLINE=true", step, StringComparison.Ordinal);
+        Assert.Contains("env -i PATH=\"$fixture/install/bin:$PATH\"", step, StringComparison.Ordinal);
+        Assert.DoesNotContain("GITHUB_PATH", step, StringComparison.Ordinal);
+        Assert.Contains("python3 .github/scripts/run-tests.py --git-pre-push-events", step, StringComparison.Ordinal);
+        string runner = Read(Path.Combine(root, ".github", "scripts", "run-tests.py"));
+        Assert.Contains("PersistedPrePushDisablementPreventsEnrollingAClone", runner, StringComparison.Ordinal);
+        Assert.Contains("DoctorHonorsPrePushEventIncludesAndLaterEnablement", runner, StringComparison.Ordinal);
+        Assert.Contains("CheckedHandoffUsesTheLinkedWorktreesPrePushEventSetting", runner, StringComparison.Ordinal);
+        Assert.Contains("\"--minimum-expected-tests\", \"7\", \"--fail-skips\", \"on\"", runner, StringComparison.Ordinal);
+        Assert.Contains("DisabledPrePushEventInvalidatesWorkspaceCoverage", runner, StringComparison.Ordinal);
     }
 
     [Theory]

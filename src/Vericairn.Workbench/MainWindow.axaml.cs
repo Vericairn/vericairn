@@ -19,9 +19,24 @@ namespace Vericairn.Workbench;
 /// <summary>The shell window: regions, keyboard alternatives for every pointer arrangement, and the handlers that call the view model.</summary>
 public partial class MainWindow : Window
 {
+    // Two 24-unit scroll buttons leave a 72-unit viewport for the title, padding and 24-unit close control.
+    private const double MinimumCenterWidth = 120;
+    private const double SideSplitterWidth = 4;
+    // Beside Home, two thirds of 60 units leaves 40 for the 38-unit strip and its document.
+    private const double MinimumCenterHeight = 60;
+    private const double MinimumPickerHeight = 72;
+    private const double BottomSplitterHeight = 4;
+
     private readonly ShellViewModel shell;
     private readonly DispatcherTimer progressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer updatesTimer = new() { Interval = TimeSpan.FromHours(1) };
+    private ScrollViewer? documentTabScroll;
+    private double appliedLeftWidth;
+    private double appliedRightWidth;
+    private double appliedBottomHeight;
+    private bool? appliedHasEstate;
+    private bool? appliedShowPicker;
+    private bool rememberingPaneSizes;
 
     internal DispatcherTimer TicketTimer { get; } = new() { Interval = TimeSpan.FromMinutes(15) };
 
@@ -36,6 +51,7 @@ public partial class MainWindow : Window
         this.shell = shell;
         DataContext = shell;
         InitializeComponent();
+        DocumentTabs.TemplateApplied += OnDocumentTabsTemplateApplied;
         // From 0.9.7 (FIX-205) the menus name the key the shortcuts take on this platform: Cmd on macOS, Ctrl elsewhere.
         ShowCommandKey(OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
         // Enter on a list or a box acts before the control's own key handling can swallow it.
@@ -49,7 +65,30 @@ public partial class MainWindow : Window
         shell.PropertyChanged += OnShellChanged;
         shell.Documents.CollectionChanged += (_, _) => ApplyCenter();
         TargetBar.SizeChanged += OnTargetBarSized;
-        ApplyLayout();
+        Body.ColumnDefinitions[2].MinWidth = MinimumCenterWidth;
+        SizeChanged += (_, change) =>
+        {
+            if (change.WidthChanged)
+            {
+                ApplySideWidths();
+            }
+        };
+        // The surrounding status and update text can also change the height available to the body.
+        Body.SizeChanged += (_, change) =>
+        {
+            if (change.HeightChanged)
+            {
+                ApplyActivityHeight();
+            }
+        };
+        LeftSplitter.DragCompleted += OnPaneSplitterDragCompleted;
+        RightSplitter.DragCompleted += OnPaneSplitterDragCompleted;
+        BottomSplitter.DragCompleted += OnPaneSplitterDragCompleted;
+        LeftSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
+        RightSplitter.AddHandler(KeyDownEvent, OnSideSplitterKeyDown, handledEventsToo: true);
+        BottomSplitter.AddHandler(KeyDownEvent, OnBottomSplitterKeyDown, handledEventsToo: true);
+        ApplySideWidths();
+        ApplyEstatePickerLayout();
         ApplyCenter();
         // Home's lists sit in a scroll viewer from 0.9.7 (FIX-205); its content joins the visual tree when its template is applied, so apply it
         // now, and Home's lists can take the keyboard as soon as an estate opens, before the first layout pass reaches them.
@@ -184,7 +223,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape)
         {
             if (shell.IsBusy) shell.CancelCurrentRequest();
-            else FocusRegion(Navigation);
+            else FocusRegion(Navigation, NavigationMethod.Tab);
         }
         else if (e.Key == Key.Enter && ReferenceEquals(e.Source, this))
         {
@@ -348,7 +387,7 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private static void FocusRegion(Control control)
+    private static void FocusRegion(Control control, NavigationMethod method = NavigationMethod.Unspecified)
     {
         if (!control.IsEffectivelyVisible)
         {
@@ -364,23 +403,52 @@ public partial class MainWindow : Window
 
             if (items.ContainerFromIndex(items.SelectedIndex) is Control container && container.Focusable)
             {
-                container.Focus();
+                container.Focus(method);
                 return;
             }
         }
 
-        control.Focus();
+        control.Focus(method);
     }
 
     private void ApplyLayout()
     {
+        ApplySideWidths();
+        ApplyActivityHeight();
+    }
+
+    private void ApplyActivityHeight()
+    {
         ShellLayout layout = shell.Layout;
-        Body.ColumnDefinitions[0].Width = layout.LeftVisible ? new GridLength(layout.LeftWidth) : new GridLength(0);
-        Body.ColumnDefinitions[1].Width = layout.LeftVisible ? new GridLength(4) : new GridLength(0);
-        Body.ColumnDefinitions[4].Width = layout.RightVisible ? new GridLength(layout.RightWidth) : new GridLength(0);
-        Body.ColumnDefinitions[3].Width = layout.RightVisible ? new GridLength(4) : new GridLength(0);
-        Body.RowDefinitions[2].Height = layout.BottomVisible ? new GridLength(layout.BottomHeight) : new GridLength(0);
-        Body.RowDefinitions[1].Height = layout.BottomVisible ? new GridLength(4) : new GridLength(0);
+        double splitter = layout.BottomVisible ? BottomSplitterHeight : 0;
+        double available = Math.Max(0, Body.Bounds.Height - Body.RowDefinitions[0].MinHeight - splitter);
+        appliedBottomHeight = layout.BottomVisible ? Math.Clamp(layout.BottomHeight, 0, available) : 0;
+        Body.RowDefinitions[1].Height = new GridLength(splitter);
+        Body.RowDefinitions[2].Height = new GridLength(appliedBottomHeight);
+    }
+
+    private void ApplySideWidths()
+    {
+        ShellLayout layout = shell.Layout;
+        double leftSplitter = layout.LeftVisible ? SideSplitterWidth : 0;
+        double rightSplitter = layout.RightVisible ? SideSplitterWidth : 0;
+        double available = Math.Max(MinWidth, ClientSize.Width) - MinimumCenterWidth - leftSplitter - rightSplitter;
+        double left = layout.LeftVisible ? Math.Max(0, layout.LeftWidth) : 0;
+        double right = layout.RightVisible ? Math.Max(0, layout.RightWidth) : 0;
+        if (left + right > available)
+        {
+            // Divide the available width in the ratio of the visible panes' preferences.
+            double larger = Math.Max(left, right);
+            left = available * (left / larger) / (left / larger + right / larger);
+            right = available - left;
+        }
+
+        appliedLeftWidth = left;
+        appliedRightWidth = right;
+        Body.ColumnDefinitions[0].Width = new GridLength(left);
+        Body.ColumnDefinitions[1].Width = new GridLength(leftSplitter);
+        Body.ColumnDefinitions[3].Width = new GridLength(rightSplitter);
+        Body.ColumnDefinitions[4].Width = new GridLength(right);
     }
 
     /// <summary>
@@ -395,9 +463,32 @@ public partial class MainWindow : Window
         Center.RowDefinitions[1].Height = !documents && home ? new GridLength(0) : new GridLength(home ? 2 : 1, GridUnitType.Star);
     }
 
+    private void ApplyEstatePickerLayout()
+    {
+        bool hasEstate = shell.HasEstate;
+        bool showPicker = shell.ShowEstatePicker;
+        // Every command announces the estate when it ends. Lay out and fit Activity only when the estate or the picker changed, so a
+        // background refresh never resets a splitter the person is dragging.
+        if (appliedHasEstate == hasEstate && appliedShowPicker == showPicker)
+        {
+            return;
+        }
+
+        appliedHasEstate = hasEstate;
+        appliedShowPicker = showPicker;
+        double pickerReserve = hasEstate && showPicker ? MinimumPickerHeight : 0;
+        EstateColumn.RowDefinitions[0].MinHeight = hasEstate ? MinimumCenterHeight : 0;
+        EstateColumn.RowDefinitions[0].Height = new GridLength(hasEstate ? 1 : 0, GridUnitType.Star);
+        EstateColumn.RowDefinitions[1].MinHeight = pickerReserve;
+        EstateColumn.RowDefinitions[1].Height = new GridLength(showPicker ? 1 : 0, GridUnitType.Star);
+        // Constrain Activity and its splitter with the same minimum that protects the picker and retained tabs.
+        Body.RowDefinitions[0].MinHeight = MinimumCenterHeight + pickerReserve;
+        ApplyActivityHeight();
+    }
+
     private void OnShellChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ShellViewModel.Layout) or nameof(ShellViewModel.LeftVisible) or nameof(ShellViewModel.RightVisible) or nameof(ShellViewModel.BottomVisible))
+        if (e.PropertyName == nameof(ShellViewModel.Layout) && !rememberingPaneSizes)
         {
             ApplyLayout();
         }
@@ -405,18 +496,54 @@ public partial class MainWindow : Window
         {
             ApplyCenter();
         }
+        else if (e.PropertyName is nameof(ShellViewModel.ShowEstatePicker) or nameof(ShellViewModel.HasEstate))
+        {
+            // From 0.9.7 (FIX-205) an estate that opens, or stays open after an open stopped, gets the picker layout with it.
+            ApplyEstatePickerLayout();
+        }
     }
 
-    private void OnClosing(object? sender, WindowClosingEventArgs e)
+    private void OnPaneSplitterDragCompleted(object? sender, VectorEventArgs e) => RememberPaneSizes();
+
+    private void OnSideSplitterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right)
+        {
+            RememberPaneSizes();
+        }
+    }
+
+    private void OnBottomSplitterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Up or Key.Down)
+        {
+            RememberPaneSizes();
+        }
+    }
+
+    private void OnClosing(object? sender, WindowClosingEventArgs e) => RememberPaneSizes();
+
+    private void RememberPaneSizes()
     {
         ShellLayout layout = shell.Layout;
-        double left = layout.LeftVisible ? Body.ColumnDefinitions[0].ActualWidth : layout.LeftWidth;
-        double right = layout.RightVisible ? Body.ColumnDefinitions[4].ActualWidth : layout.RightWidth;
-        double bottom = layout.BottomVisible ? Body.RowDefinitions[2].ActualHeight : layout.BottomHeight;
-        if (left > 0 && right > 0 && bottom > 0)
+        double left = Body.ColumnDefinitions[0].Width.Value;
+        double right = Body.ColumnDefinitions[4].Width.Value;
+        double bottom = Body.RowDefinitions[2].Height.Value;
+        // Save positive sizes changed by a splitter. Fitting a pane leaves its preference available for a larger window.
+        rememberingPaneSizes = true;
+        try
         {
-            shell.RememberSizes(left, right, bottom);
+            shell.RememberSizes(left > 0 && left != appliedLeftWidth ? left : layout.LeftWidth,
+                right > 0 && right != appliedRightWidth ? right : layout.RightWidth,
+                bottom > 0 && bottom != appliedBottomHeight ? bottom : layout.BottomHeight);
         }
+        finally
+        {
+            rememberingPaneSizes = false;
+        }
+        appliedLeftWidth = left;
+        appliedRightWidth = right;
+        appliedBottomHeight = bottom;
     }
 
     private async void OnOpenPairedEstate(object? sender, RoutedEventArgs e)
@@ -533,6 +660,12 @@ public partial class MainWindow : Window
     private void OnOpenOperatorAct(object? sender, RoutedEventArgs e) => _ = OpenAndFocusAsync(shell.OpenOperatorActAsync());
 
     private async void OnRefreshOperatorAct(object? sender, RoutedEventArgs e) => await shell.RefreshOperatorActAsync(DocumentOf<OperatorActDocument>(sender)).ConfigureAwait(true);
+
+    private void OnOpenHeldEffect(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is OperatorEffectStopRow row)
+            _ = OpenAndFocusAsync(shell.OpenHeldEffectAsync(row));
+    }
 
     private async void OnSignOperatorAct(object? sender, RoutedEventArgs e) => await shell.SignOperatorActAsync(DocumentOf<OperatorActDocument>(sender)).ConfigureAwait(true);
 
@@ -814,7 +947,10 @@ public partial class MainWindow : Window
     private void FocusOpenEstate()
     {
         shell.ShowOpenEstate();
+        // The path box joins the visual tree when the picker's scroll template is laid out.
+        UpdateLayout();
         FocusRegion(EstatePathBox);
+        EstatePathBox.BringIntoView();
     }
 
     private void OnRefresh(object? sender, RoutedEventArgs e) => _ = shell.RefreshAsync();
@@ -832,6 +968,69 @@ public partial class MainWindow : Window
     private void OnToggleBottom(object? sender, RoutedEventArgs e) => shell.ToggleBottom();
 
     private void OnResetLayout(object? sender, RoutedEventArgs e) => shell.ResetLayout();
+
+    private void OnDocumentTabsTemplateApplied(object? sender, TemplateAppliedEventArgs e)
+    {
+        if (e.NameScope.Find<ScrollViewer>("DocumentTabScroll") is not ScrollViewer scroll ||
+            e.NameScope.Find<Button>("PreviousDocumentTab") is not Button previous ||
+            e.NameScope.Find<Button>("NextDocumentTab") is not Button next)
+        {
+            return;
+        }
+
+        documentTabScroll = scroll;
+        scroll.AddHandler(PointerWheelChangedEvent, OnDocumentTabWheel, RoutingStrategies.Tunnel);
+        scroll.ScrollChanged += (_, change) =>
+        {
+            previous.IsEnabled = scroll.Offset.X > 0;
+            next.IsEnabled = scroll.Offset.X < scroll.ScrollBarMaximum.X;
+            if (change.ViewportDelta.X != 0)
+            {
+                Dispatcher.UIThread.Post(RevealSelectedDocumentTab, DispatcherPriority.Loaded);
+            }
+        };
+    }
+
+    private void RevealSelectedDocumentTab()
+    {
+        if (DocumentTabs.SelectedIndex >= 0 && DocumentTabs.ContainerFromIndex(DocumentTabs.SelectedIndex) is TabItem tab)
+        {
+            tab.BringIntoView();
+        }
+    }
+
+    private static void OnDocumentTabWheel(object? sender, PointerWheelEventArgs e)
+    {
+        // The scroll viewer handles horizontal trackpad input. A vertical mouse wheel can also move along this row.
+        if (sender is ScrollViewer scroll && scroll.ScrollBarMaximum.X > 0 && e.Delta.X == 0 && e.Delta.Y != 0)
+        {
+            scroll.Offset = new Vector(scroll.Offset.X - e.Delta.Y * 48, 0);
+            e.Handled = true;
+        }
+    }
+
+    private void OnScrollToPreviousTab(object? sender, RoutedEventArgs e) => ScrollDocumentTabs(towardEnd: false);
+
+    private void OnScrollToNextTab(object? sender, RoutedEventArgs e) => ScrollDocumentTabs(towardEnd: true);
+
+    private void ScrollDocumentTabs(bool towardEnd)
+    {
+        if (documentTabScroll is not ScrollViewer scroll)
+        {
+            return;
+        }
+
+        IEnumerable<TabItem> tabs = DocumentTabs.GetRealizedContainers().OfType<TabItem>();
+        foreach (TabItem tab in towardEnd ? tabs : tabs.Reverse())
+        {
+            if (tab.TranslatePoint(default, scroll) is Point start &&
+                (towardEnd ? start.X + tab.Bounds.Width > scroll.Viewport.Width : start.X < 0))
+            {
+                tab.BringIntoView();
+                return;
+            }
+        }
+    }
 
     /// <summary>A tab's own close control closes that tab, whichever tab is open.</summary>
     private void OnCloseTab(object? sender, RoutedEventArgs e)
@@ -861,7 +1060,17 @@ public partial class MainWindow : Window
     private void CloseTab(Document document)
     {
         shell.Close(document);
-        FocusRegion(shell.Documents.Count == 0 ? Navigation : DocumentTabs);
+        if (shell.Documents.Count == 0)
+        {
+            FocusRegion(Navigation, NavigationMethod.Tab);
+            return;
+        }
+
+        // Closing can move every following header. Lay out the remaining tabs before scrolling to the selection.
+        DocumentTabs.UpdateLayout();
+        // Show the focus adorner on the new target even when the close came from a pointer click.
+        FocusRegion(DocumentTabs, NavigationMethod.Tab);
+        RevealSelectedDocumentTab();
     }
 
     /// <summary>From 0.9.7 (FIX-205) the record box keeps 300 units in a wide window and 200 in a narrow one, leaving the context beside it room.</summary>

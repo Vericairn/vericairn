@@ -12,14 +12,15 @@ namespace Vericairn.Cli;
 internal static class CliApp
 {
     /// <summary>Builds the root command with every family: records, estate, work, goal, worker, devices, connections, release, sources, check, runtime, recover, objects, docs, mcp, events, status, progress, ask, decisions, doctor, version, updates.</summary>
-    public static RootCommand Build(ReleaseUpdates? updates = null, IEstateApi? borrowedApi = null, CancellationToken cancellationToken = default)
+    public static RootCommand Build(ReleaseUpdates? updates = null, IEstateApi? borrowedApi = null, Func<byte[]>? operatorStandardInput = null,
+        CancellationToken cancellationToken = default)
     {
         updates ??= new ReleaseUpdates(Vericairn.Providers.GitHub.Releases.GitHubReleaseSource.Default);
         // Per-user state on a filesystem that cannot restrict its permissions is used as it is and said once per process, on standard
         // error, which a detached daemon writes to its log; never in a command's output.
         Vericairn.Records.Signing.OwnerOnlyState.Report = path => Console.Error.WriteLine("warning: " + Vericairn.Records.Signing.OwnerOnlyState.Warning(path));
         if (borrowedApi is null) Composition.Register(Vericairn.Runtime.Providers.ProviderRegistry.Current);
-        var context = new CommandContext(cancellationToken: cancellationToken) { BorrowedApi = borrowedApi };
+        var context = new CommandContext(cancellationToken: cancellationToken) { BorrowedApi = borrowedApi, OperatorStandardInput = operatorStandardInput };
         var root = new VericairnCommand(context);
         root.Subcommands.Add(new CommunicationCommand(context));
         root.Subcommands.Add(new PromptCommand(context));

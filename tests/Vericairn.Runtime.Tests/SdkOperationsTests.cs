@@ -284,7 +284,7 @@ public sealed class SdkOperationsTests
     public void EverySynchronousApiOperationHasATypedCancellableCounterpart()
     {
         MethodInfo[] synchronous = typeof(IEstateApi).GetMethods().Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(180, synchronous.Length);
+        Assert.Equal(181, synchronous.Length);
         // From 0.9.4 (ID-11) presence leases, each with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.PresenceRegister), nameof(IEstateApi.PresenceHeartbeat), nameof(IEstateApi.PresenceRelease), nameof(IEstateApi.Presence) })
         {
@@ -308,8 +308,16 @@ public sealed class SdkOperationsTests
         // From 0.9.4 answering asks with their recommendations in one act (OPS-16) and one reviewed act over every ready item (OPS-24), each
         // with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.OperatorAnswerCandidates), nameof(IEstateApi.OperatorAnswer), nameof(IEstateApi.OperatorAnswerCandidatesAsync), nameof(IEstateApi.OperatorAnswerAsync),
-            nameof(IEstateApi.OperatorActItems), nameof(IEstateApi.OperatorAct), nameof(IEstateApi.OperatorActItemsAsync), nameof(IEstateApi.OperatorActAsync) })
+            nameof(IEstateApi.OperatorAct), nameof(IEstateApi.OperatorActAsync) })
             Assert.False(typeof(IEstateApi).GetMethod(name)!.IsAbstract);
+
+        // CODE-177 gives the existing listing operation an explicit command-bearing overload.
+        Assert.Equal(2, synchronous.Count(method => method.Name == nameof(IEstateApi.OperatorActItems)));
+        foreach (Type[] parameters in new[] { new[] { typeof(string) }, new[] { typeof(string), typeof(bool) } })
+        {
+            Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.OperatorActItems), parameters)!.IsAbstract);
+            Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.OperatorActItemsAsync), [.. parameters, typeof(CancellationToken)])!.IsAbstract);
+        }
         // From 0.9.4 (GOAL-08) a standing agent's outputs, with its default and its cancellable counterpart.
         Assert.Single(synchronous, method => method.Name == nameof(IEstateApi.StandingOutput));
         Assert.False(typeof(IEstateApi).GetMethod(nameof(IEstateApi.StandingOutput))!.IsAbstract);

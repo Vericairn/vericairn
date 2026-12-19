@@ -52,6 +52,8 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
     public List<RuntimeConnection> Kept { get; } = [];
 
+    public Func<OperatorActListResponse, OperatorActListResponse>? RewriteActListing { get; set; }
+
     public Exception? PairFailure { get; set; }
 
     public Func<RuntimeConnection, string?, IReadOnlyList<string>, CancellationToken, IAsyncEnumerable<EventStreamItem>>? NotificationStream { get; set; }
@@ -324,6 +326,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         };
         ((CountingApi)client).LoseRunStopResponse = () => LoseRunStopResponse;
         ((CountingApi)client).WaitBeforeOperatorListReply = () => WaitBeforeOperatorListReply?.Invoke() ?? Task.CompletedTask;
+        ((CountingApi)client).ActListing = listing => RewriteActListing?.Invoke(listing) ?? listing;
         ((CountingApi)client).PrepareHandoff = (request, token) => PrepareHandoffAsync(connection, request, token);
         ((CountingApi)client).Basis = () => { BasisReads++; return Basis; };
         ((CountingApi)client).RecordRead = record =>
@@ -373,6 +376,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
         public Func<bool> LoseAcknowledgmentResponse { get; set; } = null!;
         public Func<bool> LoseRunStopResponse { get; set; } = null!;
         public Func<Task> WaitBeforeOperatorListReply { get; set; } = null!;
+        public Func<OperatorActListResponse, OperatorActListResponse> ActListing { get; set; } = null!;
         public Func<DesktopHandoffRequest, CancellationToken, Task<DesktopHandoffResponse>> PrepareHandoff { get; set; } = null!;
         public Func<RecordResponse?, RecordResponse?> RecordRead { get; set; } = null!;
         public Func<EventEnvelope?> EventRead { get; set; } = null!;
@@ -401,7 +405,7 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
                 {
                     Task<AttentionAcknowledgeResponse> acknowledgment when LoseAcknowledgmentResponse() => LostResponse(acknowledgment),
                     Task<RunStopResponse> requested when LoseRunStopResponse() => LostResponse(requested),
-                    Task<OperatorActListResponse> act => WaitForListReplyAsync(act),
+                    Task<OperatorActListResponse> act => ReadActListing(act),
                     Task<OperatorAnswerCandidatesResponse> answers => WaitForListReplyAsync(answers),
                     _ => result,
                 };
@@ -423,6 +427,9 @@ internal sealed partial class FakeConnections(string root) : IRemoteConnections,
 
         private async Task<StatusResponse> ReadStatus(Task<StatusResponse> response) => StatusRead(await response.ConfigureAwait(false));
         private async Task<RecordResponse?> ReadRecord(Task<RecordResponse?> response) => RecordRead(await response.ConfigureAwait(false));
+        private async Task<OperatorActListResponse> ReadActListing(Task<OperatorActListResponse> response) =>
+            ActListing(await WaitForListReplyAsync(response).ConfigureAwait(false));
+
         private async Task<T> WaitForListReplyAsync<T>(Task<T> response)
         {
             T result = await response.ConfigureAwait(false);
