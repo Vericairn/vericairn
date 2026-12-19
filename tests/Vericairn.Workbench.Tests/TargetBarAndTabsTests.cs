@@ -5,10 +5,12 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -22,7 +24,12 @@ namespace Vericairn.Workbench.Tests;
 /// menus and the Workbench guide name Cmd for every shortcut on macOS.
 /// </summary>
 [Collection("workbench")]
-public class TargetBarAndTabsTests(HeadlessFixture fixture)
+// A concurrent headless dispatch can replace the platform render timer while a pointer check is waiting for its scene.
+[CollectionDefinition(nameof(TargetBarAndTabsTests), DisableParallelization = true)]
+public sealed class TargetBarAndTabsTestGroup;
+
+[Collection(nameof(TargetBarAndTabsTests))]
+public class TargetBarAndTabsTests(HeadlessFixture fixture, ITestOutputHelper output)
 {
     [Theory]
     [InlineData(1200, 800)]
@@ -60,7 +67,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 Assert.True(parts.Count >= 6, $"the target bar shows {parts.Count} parts");
                 Assert.All(parts, part => AssertInWindow(window, part));
 
-                // Each text's tooltip gives it whole; at the default width the estate, its runtime, its pin and the freshness show in full.
+                // Each tooltip binds the full text. At the default width these fixture labels fit beside the acting line.
                 foreach (TextBlock text in new[] { window.EstateNameText, window.RuntimeText, window.PinText, window.FreshnessText, window.ActingText })
                 {
                     Assert.Equal(text.Text, ToolTip.GetTip(text));
@@ -81,7 +88,7 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
                 }
                 Assert.Equal(Freshness("2044-04-04T04:04:04Z"), Freshness("2011-11-11T11:11:11Z"), 0.5);
 
-                // The acting line leads with what happens to writes, and keeps room for that part whole, at the default and the smallest width.
+                // The sample name and write disposition fit at both widths.
                 string acting = window.ActingText.Text!;
                 Assert.StartsWith("Sample Approver: ", acting, StringComparison.Ordinal);
                 string consequence = acting[..acting.IndexOf(" (named with --as", StringComparison.Ordinal)];
@@ -116,6 +123,75 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
             await fixture.Ui(window.Close);
         }
     }
+
+    [Fact]
+    public async Task TheGuideDescribesNarrowTargetBarTextAndPendingNativeAnnouncements()
+    {
+        string root = Seed.Temp("wb-target-long");
+        string op = Seed.Init(root, "Example Services");
+        string name = string.Join(" ", Enumerable.Repeat("Sample Approver", 10));
+        string approver = Seed.Admit(root, op, Seed.Temp("wb-target-long-device"), name, "human", "contributor");
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-target-long-prefs")))
+        {
+            ActingOverride = approver,
+            Clock = new FixedClock(WidestTime),
+        };
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = 720, Height = 480 };
+            window.Show();
+            try
+            {
+                await shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken);
+                SettleLayout(window);
+                string acting = Assert.IsType<string>(window.ActingText.Text);
+                Assert.StartsWith(name + ": writes will be ", acting, StringComparison.Ordinal);
+                Assert.False(string.IsNullOrEmpty(window.FreshnessText.Text));
+                Assert.Equal(0, window.FreshnessText.Bounds.Width);
+                var nameOnly = new TextBlock { Text = name, FontFamily = window.ActingText.FontFamily, FontSize = window.ActingText.FontSize };
+                nameOnly.Measure(Size.Infinity);
+                Assert.True(nameOnly.DesiredSize.Width > window.ActingText.Bounds.Width);
+                output.WriteLine($"Acting width {window.ActingText.Bounds.Width}, name width {nameOnly.DesiredSize.Width}, freshness width {window.FreshnessText.Bounds.Width}");
+                Assert.Equal(acting, ToolTip.GetTip(window.ActingText));
+                Assert.Equal(acting, AutomationProperties.GetName(window.ActingText));
+                Assert.True(window.ActingText.Focus(NavigationMethod.Tab));
+                Assert.Contains("Who acts: " + acting, shell.Inspector, StringComparison.Ordinal);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        foreach (string path in new[] { "docs/workbench.md", "docs/changes/0.9.7/FIX-205.md" })
+        {
+            string document = File.ReadAllText(Path.Combine(RepositoryRoot(), path));
+            Assert.Contains("retain a pointer target", document, StringComparison.Ordinal);
+            Assert.Contains("write disposition can be clipped", document, StringComparison.Ordinal);
+            Assert.Contains("acting line’s automation name", document, StringComparison.Ordinal);
+            Assert.Contains("native macOS announcement check is pending", document, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public Task IdleEscapeReturnsToNavigationWithKeyboardFocusVisible() =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            shell.Open(documents[0]);
+            SettleLayout(window);
+            window.KeyPress(Key.D2, RawInputModifiers.Meta, PhysicalKey.Digit2, null);
+            Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+            Assert.False(shell.IsBusy);
+
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            var home = Assert.IsType<ListBoxItem>(window.Navigation.ContainerFromIndex(0));
+            Assert.True(home.IsFocused);
+            Assert.True(home.Classes.Contains(":focus-visible"), "Idle Escape did not request the keyboard focus indicator.");
+
+            window.KeyPress(Key.Down, RawInputModifiers.None, PhysicalKey.ArrowDown, null);
+            Assert.Equal(1, window.Navigation.SelectedIndex);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+        });
 
     // In proportional figures 4 is the widest digit and 0 the next, so this is the widest time each field can show.
     private static readonly DateTimeOffset WidestTime = new(2044, 4, 4, 4, 4, 4, TimeSpan.Zero);
@@ -255,48 +331,777 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         }
     }
 
-    [Fact]
-    public async Task AtTheSmallestWindowEachTabsCloseControlStaysInsideTheTabStrip()
-    {
-        string root = Seed.Temp("wb-tabs-small");
-        Seed.Init(root);
-        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-tabs-small-prefs")));
-        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell) { Width = 720, Height = 480 }; w.Show(); return w; });
-        try
+    [Theory]
+    [InlineData(720, 480)]
+    [InlineData(1200, 800)]
+    public Task ManyCenterTabsFitInOneRowAndEveryTabClosesByPointer(int width, int height) =>
+        WithTabsBesideHome(width, height, (window, shell, documents) =>
         {
-            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            shell.Open(documents[0]);
+            SettleLayout(window);
+            double oneTabHeight = VisibleTabStrip(window).Height;
 
-            // Tabs with the longest titles, in the center at its narrowest, with both side panels shown.
-            foreach ((Key key, RawInputModifiers modifiers) in new[] { (Key.H, RawInputModifiers.Meta | RawInputModifiers.Shift), (Key.I, RawInputModifiers.Meta) })
+            foreach (Document document in documents.Skip(1))
             {
-                await fixture.UiAsync(async () =>
-                {
-                    window.Focus();
-                    window.KeyPress(key, modifiers, key == Key.H ? PhysicalKey.H : PhysicalKey.I, null);
-                    await shell.PendingOperation;
-                });
+                shell.Open(document);
             }
 
-            Assert.Equal(["Hand-over and resume", "Result inbox"], shell.Documents.Select(d => d.Title));
-            await fixture.Ui(() =>
+            SettleLayout(window);
+            Rect strip = VisibleTabStrip(window);
+            Rect[] headers = documents.Select(d => BoundsInWindow(window, TabHeader(window, d))).ToArray();
+            Assert.True(headers.All(h => Math.Abs(h.Top - headers[0].Top) <= 0.5), "The tab headers wrap into separate rows.");
+            Assert.Equal(oneTabHeight, strip.Height, 0.5);
+            var documentHost = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<ContentPresenter>(),
+                p => p.Name == "PART_SelectedContentHost");
+            Rect documentArea = BoundsInWindow(window, documentHost);
+            Assert.True(documentArea.Height >= 24 && documentArea.Top >= strip.Bottom - 0.5,
+                $"The document area {documentArea} has no usable height below the tab strip {strip}.");
+            AssertInWindow(window, documentHost);
+
+            // The selected last tab starts in view. Scroll to both ends by pointer and select their headers.
+            Assert.False(strip.Inflate(0.5).Contains(headers[0]), "The fixture does not overflow the tab strip.");
+            foreach (Document document in new[] { documents[0], documents[^1] })
             {
-                window.UpdateLayout();
-                Rect strip = new Rect(window.DocumentTabs.Bounds.Size).TransformToAABB(window.DocumentTabs.TransformToVisual(window)!.Value);
-                foreach (Document document in shell.Documents)
+                BringTabIntoViewByPointer(window, document, documents.Length);
+                ClickAt(window, TabTitle(window, document), TabHeader(window, document));
+                Assert.Same(document, shell.SelectedDocument);
+            }
+
+            var remaining = documents.ToList();
+            foreach (Document document in documents)
+            {
+                BringTabIntoViewByPointer(window, document, remaining.Count);
+                TabItem tab = TabHeader(window, document);
+                TextBlock title = TabTitle(window, document);
+                Button close = CloseControl(window, document);
+                Rect bounds = BoundsInWindow(window, close);
+                strip = VisibleTabStrip(window);
+                Assert.True(strip.Inflate(0.5).Contains(bounds),
+                    $"The close control for {document.Title} at {bounds} leaves the visible strip {strip}.");
+                Assert.True(BoundsInWindow(window, tab).Inflate(0.5).Contains(bounds), $"The close control leaves the header for {document.Title}.");
+                AssertInWindow(window, close);
+                Assert.True(bounds.Width >= 24 && bounds.Height >= 24, $"{document.Title}: {bounds.Size}");
+                Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
+                Assert.Equal(document.Title, ToolTip.GetTip(title));
+                Assert.Equal(TextTrimming.CharacterEllipsis, title.TextTrimming);
+                Assert.Equal("Close " + document.Title, ControlAutomationPeer.CreatePeerForElement(close).GetName());
+                Assert.NotNull(ToolTip.GetTip(close));
+
+                ClickAt(window, close, close);
+                Assert.True(remaining.Remove(document));
+                Assert.Equal(remaining, shell.Documents.AsEnumerable());
+                if (remaining.Count > 0)
                 {
-                    Button close = CloseControl(window, document);
-                    Rect bounds = new Rect(close.Bounds.Size).TransformToAABB(close.TransformToVisual(window)!.Value);
-                    Assert.True(bounds.Left >= strip.Left - 0.5 && bounds.Right <= strip.Right + 0.5, $"the close control of {document.Title} at {bounds} leaves the tab strip at {strip}");
-                    AssertInWindow(window, close);
-                    TabItem tab = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>(), t => ReferenceEquals(t.DataContext, document));
-                    Assert.Equal(document.Title, ControlAutomationPeer.CreatePeerForElement(tab).GetName());
+                    Assert.Same(documents[^1], shell.SelectedDocument);
                 }
-            });
-        }
-        finally
+            }
+
+            Assert.Null(shell.SelectedDocument);
+            Assert.True(shell.HomeSelected);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+        });
+
+    [Theory]
+    [InlineData(720, 480)]
+    [InlineData(1200, 800)]
+    public Task OpeningNavigatingAndClosingTabsKeepsTheSelectionInView(int width, int height) =>
+        WithTabsBesideHome(width, height, (window, shell, documents) =>
         {
-            await fixture.Ui(window.Close);
+            foreach (Document document in documents)
+            {
+                shell.Open(document);
+                SettleLayout(window);
+                AssertSelectedTabInView(window, shell, document);
+            }
+
+            window.KeyPress(Key.D1, RawInputModifiers.Meta, PhysicalKey.Digit1, null);
+            window.KeyPress(Key.D2, RawInputModifiers.Meta, PhysicalKey.Digit2, null);
+            SettleLayout(window);
+            Assert.Same(TabHeader(window, documents[^1]), window.FocusManager?.GetFocusedElement());
+
+            bool reachedAnOffScreenTab = false;
+            for (int index = documents.Length - 2; index >= 0; index--)
+            {
+                Document document = documents[index];
+                reachedAnOffScreenTab |= !VisibleTabStrip(window).Inflate(0.5).Contains(BoundsInWindow(window, TabHeader(window, document)));
+                window.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
+                SettleLayout(window);
+                AssertSelectedTabInView(window, shell, document);
+            }
+
+            Assert.True(reachedAnOffScreenTab, "The arrow keys never had to reach a tab beyond the visible strip.");
+            window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
+            SettleLayout(window);
+            AssertSelectedTabInView(window, shell, documents[1]);
+
+            // Closing the selected tab brings the tab beside it into view and keeps keyboard focus in the strip.
+            window.KeyPress(Key.W, RawInputModifiers.Meta, PhysicalKey.W, null);
+            SettleLayout(window);
+            Assert.DoesNotContain(documents[1], shell.Documents);
+            AssertSelectedTabInView(window, shell, documents[2]);
+            Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+
+            // Closing a background neighbor leaves the selected tab in view.
+            BringTabIntoViewByPointer(window, documents[0], documents.Length - 1);
+            Button close = CloseControl(window, documents[0]);
+            ClickAt(window, close, close);
+            Assert.DoesNotContain(documents[0], shell.Documents);
+            AssertSelectedTabInView(window, shell, documents[2]);
+        });
+
+    [Theory]
+    [InlineData(260)]
+    [InlineData(400)]
+    public async Task SavedActivityHeightKeepsTheTabCloseTargetClickableWhenNarrowed(int height)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-saved-activity"));
+        ShellLayout saved = ShellLayout.Default with { BottomHeight = height };
+        preferences.SaveLayout(saved);
+        int unobstructedHits = 0;
+        await WithTabsBesideHome(1200, 800, (window, shell, documents) =>
+        {
+            Document document = documents[2];
+            shell.Open(document);
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+            Button wideClose = CloseControl(window, document);
+            Rect wideTarget = BoundsInWindow(window, wideClose);
+            unobstructedHits = CountPointerHits(window, wideClose, wideTarget);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(new Size(720, 480), window.ClientSize);
+            Assert.Equal(152, window.Center.Bounds.Width);
+            AssertWholeCloseTargetAndClick(window, shell, document, unobstructedHits);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+        }, preferences);
+
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            shell.Open(documents[2]);
+            SettleLayout(window);
+            AssertWholeCloseTargetAndClick(window, shell, documents[2], unobstructedHits);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+        await WithTabsBesideHome(1200, 800, (window, _, _) =>
+        {
+            SettleLayout(window);
+            Assert.Equal(height, window.BottomPanel.Bounds.Height);
+        }, preferences);
+    }
+
+    [Fact]
+    public Task DraggingActivityUpKeepsTheTabStripReachable() =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            foreach (Document document in documents)
+            {
+                shell.Open(document);
+            }
+            SettleLayout(window);
+            GridSplitter splitter = window.BottomSplitter;
+            Point start = BoundsInWindow(window, splitter).Center;
+            Point end = start - new Vector(0, 150);
+            window.MouseMove(start, RawInputModifiers.None);
+            var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
+            Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
+            window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            SettleLayout(window);
+            Rect duringDrag = BoundsInWindow(window, splitter);
+            window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
+            SettleLayout(window);
+
+            Assert.Equal(duringDrag, BoundsInWindow(window, splitter));
+            Assert.True(window.Center.Bounds.Height >= 60, $"The center is {window.Center.Bounds.Height} units tall after dragging Activity up.");
+            Assert.True(shell.Layout.BottomHeight > ShellLayout.Default.BottomHeight);
+            Assert.Equal(shell.Layout.BottomHeight, window.BottomPanel.Bounds.Height);
+            AssertSelectedTabInView(window, shell, documents[^1]);
+            // The drag must also leave a working pointer route to tabs at both ends.
+            foreach (Document document in documents)
+            {
+                BringTabIntoViewByPointer(window, document, shell.Documents.Count);
+                ClickAt(window, CloseControl(window, document), CloseControl(window, document));
+                Assert.DoesNotContain(document, shell.Documents);
+            }
+            Assert.Empty(shell.Documents);
+        });
+
+    [Fact]
+    public Task OpeningTheEstatePickerKeepsTheProgressTabCloseTargetClickable() =>
+        WithTabsBesideHomeAsync(720, 480, async (window, shell, _) =>
+        {
+            await shell.OpenProgressAsync(TestContext.Current.CancellationToken);
+            var progress = Assert.IsType<ProgressDocument>(shell.SelectedDocument);
+            SettleLayout(window);
+            Button close = CloseControl(window, progress);
+            Rect before = BoundsInWindow(window, close);
+            int unobstructedHits = CountPointerHits(window, close, before);
+            Assert.True(unobstructedHits > 0);
+            output.WriteLine($"Picker closed: center {window.Center.Bounds.Size}, documents {window.DocumentTabs.Bounds.Size}, close {before}");
+
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+
+            Assert.True(shell.ShowEstatePicker && window.FirstRun.IsEffectivelyVisible);
+            Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+            Assert.True(shell.HomeSelected);
+            output.WriteLine($"Picker open: picker {window.FirstRun.Bounds.Size}");
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+            Assert.True(shell.ShowEstatePicker && window.FirstRun.IsEffectivelyVisible);
+            Assert.True(window.Navigation.IsKeyboardFocusWithin);
+
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Rect visiblePath = BoundsInWindow(window, window.EstatePathBox).Intersect(BoundsInWindow(window, window.FirstRun));
+            Assert.True(visiblePath.Width >= 24 && visiblePath.Height >= 24, $"The focused path field exposes only {visiblePath} in the picker.");
+            Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+
+            await shell.OpenEstateAsync(Assert.Single(shell.Recent), cancellationToken: TestContext.Current.CancellationToken);
+            SettleLayout(window);
+            Assert.False(shell.ShowEstatePicker || window.FirstRun.IsEffectivelyVisible);
+            Assert.Equal(ShellLayout.Default.BottomHeight, window.BottomPanel.Bounds.Height);
+        });
+
+    [Theory]
+    [InlineData(13)]
+    [InlineData(26)]
+    public Task LongRuntimeStatusKeepsTheProgressTabCloseTargetClickable(int lines) =>
+        WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Document progress = documents[0];
+            shell.Open(progress);
+            SettleLayout(window);
+            Button close = CloseControl(window, progress);
+            int unobstructedHits = CountPointerHits(window, close, BoundsInWindow(window, close));
+            Assert.True(unobstructedHits > 0);
+
+            shell.Status = string.Join('\n', Enumerable.Repeat("runtime: status detail", lines));
+            SettleLayout(window);
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+
+            shell.Open(progress);
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            AssertWholeCloseTargetAndClick(window, shell, progress, unobstructedHits);
+        });
+
+    [Theory]
+    [InlineData(350, 350, 260)]
+    [InlineData(340, 330, 400)]
+    public async Task TheEstatePickerPreservesSavedPanesAndPointerOverflow(int left, int right, int activity)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-picker-saved-panes"));
+        ShellLayout saved = ShellLayout.Default with { LeftWidth = left, RightWidth = right, BottomHeight = activity };
+        preferences.SaveLayout(saved);
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Document[] many = [.. documents, .. Enumerable.Range(1, 20)
+                .Select(index => new TextDocument($"Additional record {index} from the annual service review", "A readable record", "record"))];
+            foreach (Document document in many)
+            {
+                shell.Open(document);
+            }
+            Document middle = many[many.Length / 2];
+            shell.SelectedDocument = middle;
+            SettleLayout(window);
+            window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+            SettleLayout(window);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            AssertSelectedTabInView(window, shell, middle);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            AssertPaneWidths(window, left, right);
+            Assert.Equal(activity, window.BottomPanel.Bounds.Height);
+            AssertSelectedTabInView(window, shell, middle);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            AssertSelectedTabInView(window, shell, middle);
+            AssertTabsCloseByPointer(window, shell, many);
+            Assert.True(window.FirstRun.IsEffectivelyVisible);
+            Assert.Equal(saved, shell.Layout);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+    }
+
+    /// <summary>
+    /// From 0.9.7 (FIX-205), a first open that is canceled with Escape, or that stops on a failure the command catches, leaves one state
+    /// at every size: the estate it reached stays open with the picker open below it, both rows keep their reserves, and the status says
+    /// what stopped the open and how to open it again. Revision 4 drew the center zero units tall there, so a tab opened then could not be
+    /// closed by pointer, where main kept 180 units at 1200 by 800. The open stops at its first read, before it can start the runtime, so
+    /// the case does not depend on how the open goes on from there. Nothing the open started is left pending: its read has finished, and
+    /// its connection and the files that connection holds are released when the next open replaces it. The runtime is never asked to act.
+    /// </summary>
+    [Theory]
+    [InlineData(1200, 800, true)]
+    [InlineData(720, 480, true)]
+    [InlineData(1200, 800, false)]
+    [InlineData(720, 480, false)]
+    public async Task AStoppedFirstOpenKeepsTheCenterAndAClickableTabCloseTarget(int width, int height, bool canceled)
+    {
+        string root = Seed.Temp("wb-stopped-open");
+        Seed.Init(root);
+        var runtime = new FakeRuntimeManager();
+        var connections = new List<IEstateConnection>();
+        var shell = new ShellViewModel(r =>
+        {
+            IEstateConnection made = connections.Count == 0 ? new StoppingConnection(r, canceled) : new ServiceConnection(r);
+            connections.Add(made);
+            return made;
+        }, runtime, new Preferences(Seed.Temp("wb-stopped-open-prefs")));
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = width, Height = height };
+            window.Show();
+            try
+            {
+                SettleLayout(window);
+                Task opening = shell.OpenEstateAsync(root, cancel);
+                var stopping = Assert.IsType<StoppingConnection>(Assert.Single(connections));
+                await stopping.Entered.Task.WaitAsync(TestTiming.HangTimeout, cancel);
+                if (canceled)
+                {
+                    Assert.True(shell.IsBusy);
+                    window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                }
+
+                await opening.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                bool centerShown = window.Center.IsEffectivelyVisible, pickerShown = window.FirstRun.IsEffectivelyVisible;
+                Size center = window.Center.Bounds.Size, picker = window.FirstRun.Bounds.Size, column = window.EstateColumn.Bounds.Size;
+                string status = shell.Status;
+                string stopped = $"center {center}, picker {picker}, column {column}, " +
+                    $"Activity {window.BottomPanel.Bounds.Height}, status '{status}'";
+                output.WriteLine($"Stopped open at {width} x {height}: {stopped}");
+                Assert.False(shell.IsBusy);
+                Assert.True(stopping.Stalled?.IsCompleted, "The stopped read is still pending.");
+                Assert.Equal(canceled ? "cancelled" : "timed-out", shell.RequestState);
+
+                // A tab opened now shares the reserved center with Home, and a real click on its close target's midpoint closes it.
+                window.KeyPress(Key.P, RawInputModifiers.Meta | RawInputModifiers.Shift, PhysicalKey.P, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                var progress = Assert.IsType<ProgressDocument>(shell.SelectedDocument);
+                (int stoppedHits, string layout) = CloseByMidpointClick(window, shell, progress);
+                output.WriteLine($"Tab after the stopped open: {layout}");
+                // The status naming the stop can take more than one line; the rows share what is left and keep their reserves either way.
+                Assert.True(centerShown && center.Height >= 60 && pickerShown && picker.Height >= 72, stopped);
+                Assert.Equal(column.Height, center.Height + picker.Height, 1.0);
+                Assert.True(window.FirstRun.IsEffectivelyVisible && window.Center.Bounds.Height >= 60 && window.FirstRun.Bounds.Height >= 72, layout);
+                Assert.Equal(window.EstateColumn.Bounds.Height, window.Center.Bounds.Height + window.FirstRun.Bounds.Height, 1.0);
+                Assert.True(shell.HasEstate && shell.ShowEstatePicker, stopped);
+                Assert.Equal($"Opening {root} stopped: {(canceled ? "The request was cancelled." : "The request timed out.")} " +
+                    "The estate picker stays open with its path in Estate root: choose Open or press Enter there to open it again.", status);
+                Assert.Equal(root, shell.EstatePath);
+                Assert.Empty(runtime.Calls);
+
+                // Cmd+O focuses the path the status names; Enter opens the estate again, which closes the picker and restores Activity.
+                window.KeyPress(Key.O, RawInputModifiers.Meta, PhysicalKey.O, null);
+                SettleLayout(window);
+                Assert.True(window.EstatePathBox.IsKeyboardFocusWithin);
+                Assert.Equal(root, window.EstatePathBox.Text);
+                window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                Assert.Equal(2, connections.Count);
+                Assert.True(stopping.Disposed && stopping.Inner.Service is null, "The stopped open's connection still holds the estate.");
+                Assert.Empty(runtime.Calls);
+                Assert.True(shell.HasEstate && !shell.ShowEstatePicker && !window.FirstRun.IsEffectivelyVisible);
+                Assert.Equal("idle", shell.RequestState);
+                Assert.StartsWith("Example Estate: ", shell.Status, StringComparison.Ordinal);
+                Assert.Equal(window.EstateColumn.Bounds.Height, window.Center.Bounds.Height, 1.0);
+                Assert.Equal(ShellLayout.Default.BottomHeight, window.BottomPanel.Bounds.Height);
+
+                // The same tab, now unobstructed, has the same pointer target as it had beside the picker.
+                window.KeyPress(Key.P, RawInputModifiers.Meta | RawInputModifiers.Shift, PhysicalKey.P, null);
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancel);
+                SettleLayout(window);
+                (int reopenedHits, string reopened) = CloseByMidpointClick(window, shell, Assert.IsType<ProgressDocument>(shell.SelectedDocument));
+                output.WriteLine($"Tab after the reopen: {reopened}");
+                Assert.Equal(reopenedHits, stoppedHits);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+        Assert.Null(Assert.IsType<ServiceConnection>(connections[^1]).Service);
+    }
+
+    private static (int Hits, string Layout) CloseByMidpointClick(MainWindow window, ShellViewModel shell, Document document)
+    {
+        Button close = CloseControl(window, document);
+        Rect target = BoundsInWindow(window, close);
+        Rect strip = VisibleTabStrip(window).Intersect(BoundsInWindow(window, window.DocumentTabs));
+        Rect header = BoundsInWindow(window, TabHeader(window, document));
+        int hits = CountPointerHits(window, close, target);
+        bool midpointHit = HitsControl(window, close, target.Center);
+        string layout = $"center {window.Center.Bounds.Size}, picker {(window.FirstRun.IsEffectivelyVisible ? window.FirstRun.Bounds.Size : default)}, " +
+            $"Home {window.HomePanel.Bounds.Height}, documents {window.DocumentTabs.Bounds.Size}, strip {strip}, close {target}, " +
+            $"Activity {window.BottomPanel.Bounds.Height}, pointer hits {hits}/{target.Width * target.Height}, midpoint {midpointHit}";
+        window.MouseDown(target.Center, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(target.Center, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+        Assert.True(strip.Contains(header) && strip.Contains(target) && hits > 0 && midpointHit && !shell.Documents.Contains(document), layout);
+        return (hits, layout);
+    }
+
+    /// <summary>
+    /// A connection whose first read, the one every open makes before it starts the runtime or reads the estate, stops: it waits until the
+    /// open is canceled, or it fails as a read that timed out. The embedded service stands in for the files and socket a daemon connection
+    /// holds from the moment it is made, and it is released only when the connection is disposed.
+    /// </summary>
+    private sealed class StoppingConnection(string root, bool waitForCancel) : IEstateConnection
+    {
+        public ServiceConnection Inner { get; } = new(root);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task? Stalled { get; private set; }
+
+        public bool Disposed { get; private set; }
+
+        public string Root { get; } = root;
+
+        public Vericairn.Protocol.IEstateApi? Api => null;
+
+        public string Mode => "unavailable";
+
+        public string Where => "no daemon answers for this estate";
+
+        public void Refresh()
+        {
         }
+
+        public Task RefreshAsync(CancellationToken cancellationToken = default)
+        {
+            Stalled = waitForCancel ? Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken)
+                : Task.FromException(new TimeoutException("The daemon did not answer the read in time."));
+            Entered.TrySetResult();
+            return Stalled;
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+            Inner.Dispose();
+        }
+    }
+
+    private void AssertWholeCloseTargetAndClick(MainWindow window, ShellViewModel shell, Document document, int unobstructedHits)
+    {
+        Button close = CloseControl(window, document);
+        Rect target = BoundsInWindow(window, close);
+        Rect strip = VisibleTabStrip(window).Intersect(BoundsInWindow(window, window.DocumentTabs));
+        Rect header = BoundsInWindow(window, TabHeader(window, document));
+        Assert.Same(document, shell.SelectedDocument);
+        int hits = CountPointerHits(window, close, target);
+        var layout = $"center {window.Center.Bounds.Size}, Home {window.HomePanel.Bounds.Height}, documents {window.DocumentTabs.Bounds.Size}, " +
+            $"strip {strip}, close {target}, Activity {window.BottomPanel.Bounds.Height}, pointer hits {hits}/{target.Width * target.Height} (wide: {unobstructedHits})";
+        output.WriteLine(layout);
+        bool midpointHit = HitsControl(window, close, target.Center);
+        window.MouseDown(target.Center, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(target.Center, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+
+        // The button template can miss at rounded corners. Compare to the same button with room for its entire target.
+        Assert.True(strip.Contains(header) && strip.Contains(target) && hits == unobstructedHits && midpointHit && !shell.Documents.Contains(document), layout);
+        Assert.Empty(shell.Documents);
+    }
+
+    private static int CountPointerHits(MainWindow window, Control control, Rect target)
+    {
+        window.MouseMove(target.Center, RawInputModifiers.None);
+        int hits = 0;
+        for (double y = target.Top + 0.5; y < target.Bottom; y++)
+        {
+            for (double x = target.Left + 0.5; x < target.Right; x++)
+            {
+                if (HitsControl(window, control, new Point(x, y)))
+                {
+                    hits++;
+                }
+            }
+        }
+        return hits;
+    }
+
+    private static bool HitsControl(MainWindow window, Control control, Point point) =>
+        window.InputHitTest(point) is Visual hit && hit.GetSelfAndVisualAncestors().Contains(control);
+
+    [Theory]
+    [InlineData(332, 320)] // The former 60-unit center.
+    [InlineData(350, 350)] // The selected close control was completely outside the 12-unit viewport.
+    [InlineData(340, 330)] // Both scroll buttons had zero width beside the 42-unit viewport.
+    public Task NarrowingTheWindowKeepsSavedPaneWidthsAndEveryTabReachable(int left, int right) =>
+        WithTabsBesideHome(1200, 800, (window, shell, documents) =>
+        {
+            shell.RememberSizes(left, right, shell.Layout.BottomHeight);
+            SettleLayout(window);
+            AssertPaneWidths(window, left, right);
+
+            window.Width = 720;
+            window.Height = 480;
+            SettleLayout(window);
+            Assert.Equal(new Size(720, 480), window.ClientSize);
+            AssertTabsCloseByPointer(window, shell, documents);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            double expectedLeft = 592.0 * left / (left + right);
+            AssertPaneWidths(window, expectedLeft, 592 - expectedLeft);
+
+            window.Width = 1200;
+            window.Height = 800;
+            SettleLayout(window);
+            AssertPaneWidths(window, left, right);
+        });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DraggingEitherSideSplitterPreservesTheTabStrip(bool left)
+    {
+        var preferences = new Preferences(Seed.Temp("wb-tabs-dragged-pane"));
+        double leftWidth = left ? 272 : 240;
+        double rightWidth = left ? 320 : 352;
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            GridSplitter splitter = left ? window.LeftSplitter : window.RightSplitter;
+            double centerDuringDrag = DragSideSplitter(window, splitter, left ? 140 : -140);
+
+            AssertTabsCloseByPointer(window, shell, documents);
+            Assert.Equal(120, centerDuringDrag, precision: 0);
+            Assert.Equal(120, window.Center.Bounds.Width, precision: 0);
+            AssertPaneWidths(window, leftWidth, rightWidth);
+            Assert.Equal(leftWidth, shell.Layout.LeftWidth);
+            Assert.Equal(rightWidth, shell.Layout.RightWidth);
+
+            // Collapsing by dragging leaves the last usable preference available on reopening.
+            double start = BoundsInWindow(window, splitter).Center.X;
+            double end = left ? 0 : window.ClientSize.Width - 1;
+            DragSideSplitter(window, splitter, end - start);
+            AssertPaneWidths(window, left ? 0 : leftWidth, left ? rightWidth : 0);
+        }, preferences);
+
+        ShellLayout saved = preferences.LoadLayout();
+        Assert.Equal(leftWidth, saved.LeftWidth);
+        Assert.Equal(rightWidth, saved.RightWidth);
+        await WithTabsBesideHome(720, 480, (window, _, _) => AssertPaneWidths(window, leftWidth, rightWidth), preferences);
+    }
+
+    private static double DragSideSplitter(MainWindow window, GridSplitter splitter, double delta)
+    {
+        Point start = BoundsInWindow(window, splitter).Center;
+        Point end = start + new Vector(delta, 0);
+        window.MouseMove(start, RawInputModifiers.None);
+        var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(start));
+        Assert.Contains(splitter, hit.GetSelfAndVisualAncestors());
+        window.MouseDown(start, MouseButton.Left, RawInputModifiers.None);
+        window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        SettleLayout(window);
+        double centerDuringDrag = window.Center.Bounds.Width;
+        window.MouseUp(end, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+        return centerDuringDrag;
+    }
+
+    [Fact]
+    public async Task OpeningAndClosingAtTheMinimumPreservesTheWiderSavedPanes()
+    {
+        var preferences = new Preferences(Seed.Temp("wb-tabs-saved-panes"));
+        ShellLayout saved = ShellLayout.Default with { LeftWidth = 350, RightWidth = 350 };
+        preferences.SaveLayout(saved);
+        await WithTabsBesideHome(720, 480, (window, shell, documents) =>
+        {
+            Assert.Equal(saved, shell.Layout);
+            AssertTabsCloseByPointer(window, shell, documents);
+            AssertPaneWidths(window, 296, 296);
+        }, preferences);
+        Assert.Equal(saved, preferences.LoadLayout());
+        await WithTabsBesideHome(1200, 800, (window, shell, _) =>
+        {
+            Assert.Equal(saved, shell.Layout);
+            AssertPaneWidths(window, 350, 350);
+        }, preferences);
+    }
+
+    private static void AssertPaneWidths(MainWindow window, double left, double right)
+    {
+        Assert.InRange(window.Body.ColumnDefinitions[0].ActualWidth, left - 0.5, left + 0.5);
+        Assert.InRange(window.Body.ColumnDefinitions[4].ActualWidth, right - 0.5, right + 0.5);
+    }
+
+    private static void AssertTabsCloseByPointer(MainWindow window, ShellViewModel shell, Document[] documents)
+    {
+        foreach (Document document in documents)
+        {
+            shell.Open(document);
+        }
+
+        SettleLayout(window);
+        Rect strip = VisibleTabStrip(window);
+        Rect selectedClose = BoundsInWindow(window, CloseControl(window, documents[^1]));
+        Assert.True(strip.Inflate(0.5).Contains(selectedClose),
+            $"The selected close control {selectedClose} leaves the viewport {strip} in a {window.Center.Bounds.Width}-unit center.");
+        AssertSelectedTabInView(window, shell, documents[^1]);
+
+        foreach (string name in new[] { "PreviousDocumentTab", "NextDocumentTab" })
+        {
+            Button edge = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), button => button.Name == name);
+            Assert.True(edge.Bounds.Width >= 24, $"{name} is {edge.Bounds.Width} units wide in a {window.Center.Bounds.Width}-unit center.");
+            AssertInWindow(window, edge);
+        }
+
+        Assert.InRange(strip.Width, 71.5, 72.5);
+        BringTabIntoViewByPointer(window, documents[0], documents.Length);
+        BringTabIntoViewByPointer(window, documents[^1], documents.Length);
+        // Keep the last tab selected so each background close returns to that end of the strip.
+        for (int index = 0; index < documents.Length; index++)
+        {
+            Document document = documents[index];
+            BringTabIntoViewByPointer(window, document, documents.Length - index);
+            Button close = CloseControl(window, document);
+            Rect bounds = BoundsInWindow(window, close);
+            Assert.True(bounds.Width >= 24 && bounds.Height >= 24, $"The close target for {document.Title} is {bounds}.");
+            Assert.True(VisibleTabStrip(window).Inflate(0.5).Contains(bounds),
+                $"The close control for {document.Title} at {bounds} leaves the viewport {VisibleTabStrip(window)}.");
+            AssertInWindow(window, close);
+            ClickAt(window, close, close);
+            Assert.Equal(documents.Skip(index + 1), shell.Documents.AsEnumerable());
+            if (index < documents.Length - 1)
+            {
+                AssertSelectedTabInView(window, shell, documents[^1]);
+                Assert.True(window.DocumentTabs.IsKeyboardFocusWithin);
+            }
+        }
+
+        Assert.True(shell.HomeSelected);
+        Assert.True(window.Navigation.IsKeyboardFocusWithin);
+    }
+
+    private Task WithTabsBesideHome(int width, int height, Action<MainWindow, ShellViewModel, Document[]> check, Preferences? preferences = null) =>
+        WithTabsBesideHomeAsync(width, height, (window, shell, documents) =>
+        {
+            check(window, shell, documents);
+            return Task.CompletedTask;
+        }, preferences);
+
+    private async Task WithTabsBesideHomeAsync(int width, int height, Func<MainWindow, ShellViewModel, Document[], Task> check, Preferences? preferences = null)
+    {
+        string root = Seed.Temp("wb-tabs-scroll");
+        Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(),
+            preferences ?? new Preferences(Seed.Temp("wb-tabs-scroll-prefs")));
+        // Layout and pointer input must use the same headless application and compositor.
+        await fixture.UiAsync(async () =>
+        {
+            var window = new MainWindow(shell) { Width = width, Height = height };
+            window.Show();
+            try
+            {
+                await shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken);
+                Assert.True(shell.HomeSelected);
+                Assert.True(window.HomePanel.IsEffectivelyVisible && window.LeftPanel.IsEffectivelyVisible && window.RightPanel.IsEffectivelyVisible);
+                Assert.Equal(new Size(width, height), window.ClientSize);
+                Document[] documents =
+                [
+                    new ProgressDocument(),
+                    new ResultInboxDocument([]),
+                    .. Enumerable.Range(1, 10).Select<int, Document>(index => index % 2 == 0
+                        ? new TextDocument($"Readable record {index} from the quarterly service review", "A readable record", "record")
+                        : new ComparisonDocument($"Comparison {index} of revisions from the quarterly service review", "Earlier", "Old text", "Later", "New text")),
+                ];
+                await check(window, shell, documents);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    private static void BringTabIntoViewByPointer(MainWindow window, Document document, int tabCount)
+    {
+        for (int step = 0; step <= tabCount; step++)
+        {
+            Rect strip = VisibleTabStrip(window).Inflate(0.5);
+            Rect header = BoundsInWindow(window, TabHeader(window, document));
+            if (strip.Contains(header))
+            {
+                return;
+            }
+
+            Assert.True(header.Top >= strip.Top && header.Bottom <= strip.Bottom,
+                $"The header for {document.Title} at {header} lies outside the strip {strip} vertically.");
+            string buttonName = header.Left < strip.Left ? "PreviousDocumentTab" : "NextDocumentTab";
+            Button scroll = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), b => b.Name == buttonName);
+            ClickAt(window, scroll, scroll);
+            Assert.NotEqual(header.X, BoundsInWindow(window, TabHeader(window, document)).X);
+        }
+
+        Assert.Fail($"The scroll controls could not bring the header for {document.Title} into view.");
+    }
+
+    private static void AssertSelectedTabInView(MainWindow window, ShellViewModel shell, Document document)
+    {
+        Assert.Same(document, shell.SelectedDocument);
+        TabItem tab = TabHeader(window, document);
+        Assert.True(tab.IsSelected);
+        Rect header = BoundsInWindow(window, tab);
+        Rect strip = VisibleTabStrip(window);
+        Assert.True(strip.Inflate(0.5).Contains(header),
+            $"The selected header for {document.Title} at {header} lies outside the visible strip {strip}.");
+    }
+
+    private static TabItem TabHeader(MainWindow window, Document document) =>
+        Assert.IsType<TabItem>(window.DocumentTabs.ContainerFromItem(document));
+
+    private static TextBlock TabTitle(MainWindow window, Document document) =>
+        Assert.Single(TabHeader(window, document).GetVisualDescendants().OfType<TextBlock>(), t => t.Text == document.Title);
+
+    private static Rect VisibleTabStrip(MainWindow window)
+    {
+        ScrollViewer? scroll = window.DocumentTabs.GetVisualDescendants().OfType<ScrollViewer>()
+            .SingleOrDefault(s => s.Name == "DocumentTabScroll");
+        if (scroll is not null)
+        {
+            return BoundsInWindow(window, Assert.Single(scroll.GetVisualDescendants().OfType<ScrollContentPresenter>()));
+        }
+
+        // The wrapping theme has no scroll viewport. Its arranged panel is visible only inside the TabControl.
+        Visual panel = TabHeader(window, (Document)window.DocumentTabs.SelectedItem!).GetVisualParent()!;
+        return BoundsInWindow(window, panel).Intersect(BoundsInWindow(window, window.DocumentTabs));
+    }
+
+    private static void ClickAt(MainWindow window, Control position, Control target)
+    {
+        Assert.True(target.IsEffectivelyEnabled && target.IsEffectivelyVisible, target.Name ?? target.GetType().Name);
+        AssertInWindow(window, position);
+        Point point = BoundsInWindow(window, position).Center;
+        window.MouseMove(point, RawInputModifiers.None);
+        var hit = Assert.IsAssignableFrom<Visual>(window.InputHitTest(point));
+        Assert.Contains(target, hit.GetSelfAndVisualAncestors());
+        window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
+        SettleLayout(window);
+    }
+
+    private static void SettleLayout(MainWindow window)
+    {
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
     }
 
     [Fact]
@@ -373,9 +1178,12 @@ public class TargetBarAndTabsTests(HeadlessFixture fixture)
         Dispatcher.UIThread.RunJobs();
     }
 
+    private static Rect BoundsInWindow(Window window, Visual control) =>
+        new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(window)!.Value);
+
     private static void AssertInWindow(Window window, Control control)
     {
-        Rect bounds = new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(window)!.Value);
+        Rect bounds = BoundsInWindow(window, control);
         Assert.True(new Rect(window.ClientSize).Inflate(0.5).Contains(bounds),
             $"{(string.IsNullOrEmpty(control.Name) ? control.GetType().Name : control.Name)} at {bounds} is outside the window of {window.ClientSize}.");
     }
