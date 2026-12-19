@@ -156,7 +156,7 @@ public sealed partial class LocalPushTests
         var (range, used) = adapter.PrepareGuard(repository, remote, update, "main", [first], allowNonFastForward: true);
 
         Assert.True(update.IsTag);
-        Assert.Equal("main", update.Name);
+        Assert.Equal("main", update.Destination);
         Assert.False(used);
         PushPlan proved = Assert.IsType<PushPlan>(range);
         Assert.Equal(first, proved.RemoteHead);
