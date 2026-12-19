@@ -916,22 +916,22 @@ internal sealed partial class ReleaseCoordinationService(
         ReleaseProfile profile = productRecord is not null && productRecord.Type == "product" ? ReleaseProfile.FromProductBody(productRecord.Envelope.GetProperty("body")) : ReleaseProfile.None;
         JsonElement effectTarget = releaseStop?.Body.GetProperty("target") ?? target;
         IReadOnlyDictionary<string, string> recordedSettings = ReleaseSettings(effectTarget);
-        IReadOnlyDictionary<string, string> settings = releaseStop is null ? profile.Settings(provider.Descriptor, providerId, recordedSettings) : recordedSettings;
-        string destination = provider.Descriptor.Destination is string key && settings.TryGetValue(key, out string? named) ? named : request.Repository ?? providerId;
-        if (releaseStop is not null)
-        {
-            destination = ReleasePin(effectTarget, "releaseDestination") ?? destination;
-            if (identity != ReleaseFlow.Identity(providerId, destination, request.Version))
-                return ReleaseProblem(identity, status, "release.reconcile", "The original provider destination cannot be verified from the stopped release.")
-                    with { Recovery = recovery };
-        }
+        string? pinnedDestination = ReleasePin(effectTarget, "releaseDestination");
+        string destination = pinnedDestination
+            ?? (provider.Descriptor.Destination is string key ? recordedSettings.GetValueOrDefault(key) : providerId) ?? "";
+        if (destination.Length == 0 || identity != ReleaseFlow.Identity(providerId, destination, request.Version))
+            return ReleaseProblem(identity, status, "release.reconcile", "The original provider destination cannot be verified from the recorded release intent.")
+                with { Recovery = recovery };
+        IReadOnlyDictionary<string, string> settings = recordedSettings;
         string checksums = settings.TryGetValue("checksums", out string? checksumFile) ? checksumFile : "SHA256SUMS";
         ReleaseObservation? release;
         RunObservation? run;
         string? pinnedCommit = ReleasePin(effectTarget, "releaseCommit") ?? ReleasePin(effectTarget, "commit")
             ?? (ReleasePin(effectTarget, "ref") is { } exactRef && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
         ReleaseRow? recorded = Releases().FirstOrDefault(r => r.Version == request.Version && SubjectProduct(r.Id) == product);
-        bool needExactProof = releaseStop is not null && (status != "observed-success" || recorded is null);
+        bool waitingForCandidate = status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
+        bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
+            || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
         try
         {
             if (needExactProof)
@@ -944,7 +944,7 @@ internal sealed partial class ReleaseCoordinationService(
                     proof = new(receiptRun, receiptDraft);
                 if (proof is null || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
                     return new(identity, "held", "The original provider has not proved the exact run and draft. Dispatch remains held.", true,
-                        Operation: OperationPin(releaseStop!), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
+                        Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
                 run = proof.Run;
                 release = proof.Draft;
             }
@@ -974,8 +974,11 @@ internal sealed partial class ReleaseCoordinationService(
                     if (withPresence)
                         Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"), Candidate(request.Version)], "the exact provider run and draft are reconciled");
                     JsonObject reconciled = ReleaseFlow.AfterUncertainty(body, "The original provider identified the exact run and draft without another dispatch.");
-                    reconciled["target"]!["releaseStop"] = releaseStop!.Id;
-                    reconciled["target"]!["releaseStopHash"] = releaseStop.ComputedHash;
+                    if (releaseStop is not null)
+                    {
+                        reconciled["target"]!["releaseStop"] = releaseStop.Id;
+                        reconciled["target"]!["releaseStopHash"] = releaseStop.ComputedHash;
+                    }
                     reconciled["target"]!["run"] = run!.RunId;
                     WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(reconciled), $"product:{product}", current.Id));
                     if (!revision.Ok) return ReleaseProblem(identity, "held", revision.Problem!);
