@@ -34,9 +34,9 @@ public sealed partial class EstateService
                 if (resource is not null && Providers.GuardDestination(declaration.Provider) is { } provider)
                     declaredDestinations.Add((provider, GuardLocation(resource)));
                 foreach (CheckedChangeRelaxation item in declaration.Settings.EffectiveRelaxations(estate))
-                    rows.Add(new(repository, name, declaration.Key, item.Setting, item.Reason, item.Decision));
+                    rows.Add(new(repository, name, declaration.Key, item.Setting, SafeChangeRelaxationReason(item.Reason), item.Decision));
                 foreach (CommitMessages.WarningRelaxation warning in declaration.Settings.Messages(estate, declaration.Key).WarningRelaxations)
-                    rows.Add(new(repository, name, declaration.Key, CheckedChangeSettings.BlockedTermsSetting, warning.Reason, warning.Decision, warning.Policy));
+                    rows.Add(new(repository, name, declaration.Key, CheckedChangeSettings.BlockedTermsSetting, SafeChangeRelaxationReason(warning.Reason), warning.Decision, warning.Policy));
             }
         }
         if (!estate.WarningRelaxations.IsEmpty)
@@ -47,12 +47,15 @@ public sealed partial class EstateService
                     || declaredDestinations.Any(entry => entry.Provider.LocationsMatch(GuardLocation(repository), entry.Location))) continue;
                 string name = EstateModel.BodyString(repository, "name") ?? repository.Id;
                 foreach (CommitMessages.WarningRelaxation warning in estate.WarningRelaxations)
-                    rows.Add(new(repository.Id, name, null, CheckedChangeSettings.BlockedTermsSetting, warning.Reason, warning.Decision, warning.Policy));
+                    rows.Add(new(repository.Id, name, null, CheckedChangeSettings.BlockedTermsSetting, SafeChangeRelaxationReason(warning.Reason), warning.Decision, warning.Policy));
             }
         }
         return [.. rows.OrderBy(row => row.Repository, StringComparer.Ordinal)
             .ThenBy(row => row.Setting, StringComparer.Ordinal).ThenBy(row => row.Policy, StringComparer.Ordinal)];
     }
+
+    private static string? SafeChangeRelaxationReason(string? reason) =>
+        reason is null ? null : SecretShapes.RedactOutput(reason);
 
     private static void AddCheckedChangeRelaxations(JsonObject json, IReadOnlyList<CheckedChangeRelaxationRow> rows)
     {

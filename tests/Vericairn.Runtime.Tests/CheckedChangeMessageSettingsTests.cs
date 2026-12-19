@@ -64,6 +64,31 @@ public sealed class CheckedChangeMessageSettingsTests
         AssertApproval(f.Current("change-push"), "messages.blockedTerms", decision);
     }
 
+    [Fact]
+    public void AnAppliedWarningKeepsItsDecisionWithoutCopyingCredentialShapedTextIntoEvidence()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        string inert = "sk-" + new string('x', 36);
+        JsonObject rule = CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = "Transition reference " + inert, ["decision"] = decision,
+        });
+        rule["version"] = 2;
+        CommitMessageTests.Declare(f.Estate, signing, "message-level", rule);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+        Assert.True(pushed.Ok, "The checked push must retain only the safe approval reason.");
+        Assert.False(pushed.Message.Contains(inert, StringComparison.Ordinal), "The response contained credential-shaped text.");
+        string[] evidence = Evidence(f.Current("change-push"));
+        Assert.All(evidence, row => Assert.False(row.Contains(inert, StringComparison.Ordinal), "Evidence contained credential-shaped text."));
+        Assert.Contains("Transition reference <secret>", evidence);
+        Assert.Contains(evidence, row => row.Contains(decision, StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

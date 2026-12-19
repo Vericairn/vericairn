@@ -291,6 +291,7 @@ public sealed partial class EstateService
 
     private static string RecordChangeRelaxation(ChangeClaim claim, string setting, string? reason, string? decision, string? policy = null)
     {
+        reason = SafeChangeRelaxationReason(reason);
         string summary = ChangeRelaxationSummary(setting, decision, policy);
         JsonArray evidence = claim.Body["evidence"]!.AsArray();
         // The reason can be as long as an evidence summary by itself.

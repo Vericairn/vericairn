@@ -63,6 +63,32 @@ public sealed class CheckedChangeRelaxationViewsTests
         }
     }
 
+    [Fact]
+    public void RelaxationViewsKeepApprovalDetailsWithoutRepeatingCredentialShapedText()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        RecordEnvelope decision = Decision(fixture.Estate, signing);
+        string inert = "sk-" + new string('x', 36);
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "hostStatus", ["reason"] = "Transition reference " + inert, ["decision"] = decision.Id,
+        });
+        fixture.Declare(fixture.Product, entry);
+
+        foreach ((string text, JsonElement json) in Views(fixture.Service))
+        {
+            JsonElement row = Assert.Single(json.GetProperty("checkedChangeRelaxations").EnumerateArray());
+            string reason = Text(row, "reason")!;
+            Assert.False(text.Contains(inert, StringComparison.Ordinal), "The view printed credential-shaped text.");
+            Assert.False(reason.Contains(inert, StringComparison.Ordinal), "The JSON reason contained credential-shaped text.");
+            Assert.Contains("Transition reference <secret>", reason, StringComparison.Ordinal);
+            Assert.Equal(decision.Id, Text(row, "decision"));
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -141,7 +167,7 @@ public sealed class CheckedChangeRelaxationViewsTests
         StatusResponse status = service.Status();
         ProgressResponse progress = service.Progress();
         OperatorActionsResponse actions = service.OperatorActions(view: new(Status: "short"));
-        Assert.False(actions.HasErrors, actions.Text);
+        Assert.False(actions.HasErrors, "Operator actions reported an estate error.");
         return [(status.Text, status.Json), (progress.Text, progress.Json), (actions.Text, actions.Json)];
     }
 

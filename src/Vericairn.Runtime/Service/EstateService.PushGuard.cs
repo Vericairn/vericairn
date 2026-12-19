@@ -139,7 +139,8 @@ public sealed partial class EstateService
     }
 
     private static string GuardRelaxation(string setting, string? reason, string? decision, string? policy = null) =>
-        ChangeRelaxationSummary(setting, decision, policy) + (reason is null ? string.Empty : " " + reason);
+        ChangeRelaxationSummary(setting, decision, policy)
+        + (SafeChangeRelaxationReason(reason) is { } safe ? " " + safe : string.Empty);
 
     private sealed record GuardDeclaration(RecordEnvelope Product, RecordEnvelope Repository, ProductChangeDeclaration Entry,
         IGuardDestinationProvider Provider, GuardDestination Destination);

@@ -283,6 +283,27 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void AppliedGuardApprovalKeepsItsDecisionWithoutRepeatingCredentialShapedText()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        string inert = "sk-" + new string('x', 36);
+        JsonObject code = f.Entry("code");
+        code["settings"] = new JsonObject { ["guard"] = new JsonObject { ["state"] = "off" } };
+        JsonObject approval = Approval("guard.state", decision);
+        approval["reason"] = "Transition reference " + inert;
+        code["relaxations"] = new JsonArray(approval);
+        f.Declare(f.Product, code);
+
+        IReadOnlyList<string> notices = Judge(f, Update("work/topic"));
+        Assert.All(notices, text => Assert.False(text.Contains(inert, StringComparison.Ordinal), "The guard printed credential-shaped text."));
+        string notice = Assert.Single(notices);
+        Assert.Contains("Transition reference <secret>", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnInheritedVersionTwoGuardWarningPrintsItsPolicyDecisionAndReason()
     {
         using var f = new Fixture();
