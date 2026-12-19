@@ -98,6 +98,22 @@ public sealed class CommitMessageVersionTwoTests
         Assert.Equal(CommitMessages.Refuse, CommitMessages.In(model, fixture.Estate.Clock).Level);
     }
 
+    [Fact]
+    public void AWarningCannotRestOnADecisionRecordedByAnotherPrincipal()
+    {
+        using var fixture = new PolicyFixture();
+        RecordEnvelope decision = fixture.Add("decision", fixture.DecisionBody(), builder: true);
+        JsonObject policy = fixture.PolicyBody("unproved-warning", duty: false);
+        policy["startsAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(2));
+        policy["rules"] = new JsonArray(WarnRule(decision.Id));
+        fixture.Policy(policy);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.Contains(model.Findings, finding => finding.Code == Code
+            && finding.Message.Contains("operator decision recorded before this policy", StringComparison.Ordinal));
+        Assert.Equal(CommitMessages.Refuse, CommitMessages.In(model, fixture.Estate.Clock).Level);
+    }
+
     [Theory]
     [InlineData("legacy")]
     [InlineData("unsigned-list")]

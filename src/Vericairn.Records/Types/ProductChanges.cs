@@ -42,6 +42,7 @@ public static class ProductChanges
     internal const int KeyLength = 24;
     private const int MaximumRepositories = 16;
     internal const string RepositoryCode = "product.changes-repository";
+    private const string ReaderMarker = "requiresReader";
     private const string RelaxationCode = "product.changes-relaxation";
 
     /// <summary>Returns all entries, empty when absent, or null when the declaration is malformed or ambiguous.</summary>
@@ -65,6 +66,13 @@ public static class ProductChanges
     }
 
     internal static void Validate(ValidationContext context) => Read(context.Body, context);
+
+    internal static bool HasRequiredReader(JsonElement productBody)
+    {
+        JsonElement entries = PolicyRecords.Property(PolicyRecords.Property(productBody, "changes"), "repositories");
+        return entries.ValueKind == JsonValueKind.Array && entries.EnumerateArray().Any(entry =>
+            PolicyRecords.Property(PolicyRecords.Property(entry, "settings"), ReaderMarker).ValueKind == JsonValueKind.True);
+    }
 
     internal readonly record struct RepositoryKey(string Kind, string Provider, string Location);
 
@@ -176,7 +184,9 @@ public static class ProductChanges
     {
         var values = CheckedChangeSettings.Default;
         CommitMessages.Settings? messageDefaults = null;
-        if (entry.Nested("settings", false) is { } settings)
+        BodyReader? settings = entry.Nested("settings", false);
+        bool marked = settings?.Flag(ReaderMarker, false) == true;
+        if (settings is not null)
         {
             if (settings.Nested("messages", false) is { } messages)
             {
@@ -187,67 +197,45 @@ public static class ProductChanges
                 {
                     if (!CommitMessages.IsTrailerLine(trailer))
                         messages.Error("body.value", "trailer", "Use one exact trailer line or none.");
-                    else if (messageDefaults is not null && CommitMessages.HoldsBlockedTerm(trailer, messageDefaults.Lists.SelectMany(list => list.Terms)))
+                    else if (marked && messageDefaults is not null && CommitMessages.HoldsBlockedTerm(trailer, messageDefaults.Lists.SelectMany(list => list.Terms)))
                         messages.RelationshipError("product.changes-trailer", "trailer", "A required trailer cannot contain a blocked term.");
                 }
                 values = values with { BlockedTerms = level, Trailer = trailer };
                 messages.NoOtherKeys();
             }
-            if (settings.Nested("guard", false) is { } guard)
-            {
-                bool enabled = guard.Enum("state", false, "on", "off") != "off";
-                bool tagsAllowed = guard.Enum("tags", false, "refused", "allowed") == "allowed";
-                IReadOnlyList<string> patterns = guard.StringArray("exemptBranches", false, maxItemLength: 200) ?? [];
-                if (patterns.Count > 8 || patterns.Any(p => !PathPatterns.Valid(p) || p.Any(char.IsWhiteSpace)
-                    || p.IndexOfAny(['?', '[', ']', '~', '^']) >= 0 || p.Contains("***", StringComparison.Ordinal)))
-                    guard.Error("body.value", "exemptBranches", "Declare at most eight branch patterns, with * within a segment or ** across segments.");
-                if (target is not null && patterns.Any(p => CheckedChangeSettings.BranchMatches(target, p)))
-                    guard.Error(RelaxationCode, "exemptBranches", "A guard exemption must not match the declared target.");
-                values = values with { GuardEnabled = enabled, GuardTagsAllowed = tagsAllowed, GuardExemptBranches = [.. patterns] };
-                guard.NoOtherKeys();
-            }
-            if (settings.Has("workflows"))
-            {
-                if (settings.Element.GetProperty("workflows").ValueKind == JsonValueKind.String)
-                {
-                    if (settings.Enum("workflows", true, "none") == "none") values = values with { WorkflowChecksEnabled = false };
-                }
-                else if (settings.Nested("workflows", true) is { } workflows)
-                {
-                    string? allowList = workflows.Text("allowList", true, 500, Patterns.RelativePath, "a normalized repository-relative allow-list path");
-                    if (allowList is not null) values = values with { WorkflowAllowList = allowList };
-                    workflows.NoOtherKeys();
-                }
-            }
-            values = values with { HostStatusRequired = settings.Enum("hostStatus", false, "required", "none") != "none" };
-            // The first list-form reader understood these values but did not enforce them. Its closed settings shape
-            // refuses the marker, so a reader unaware of the requirement cannot carry out the change.
-            bool requiresReader = values.BlockedTerms == CommitMessages.Refuse || values.Trailer is not null and not "none";
-            bool? readerMarker = settings.Flag("requiresReader", false);
-            if (requiresReader && readerMarker != true)
-                settings.Error("product.changes-reader", "requiresReader", "Refusing blocked terms or requiring an exact trailer needs requiresReader set to true.");
-            else if (!requiresReader && settings.Has("requiresReader"))
-                settings.Error("product.changes-reader", "requiresReader", "Use requiresReader only when refusing blocked terms or requiring an exact trailer.");
+            values = values with { Domain = CheckedChangeSettingProfile.Read(settings, target, RelaxationCode) };
             settings.NoOtherKeys();
         }
 
-        return values with { Relaxations = ReadRelaxations(entry, context, values, messageDefaults) };
+        ImmutableArray<CheckedChangeRelaxation> relaxations = ReadRelaxations(entry, context, values, messageDefaults, marked);
+        if (settings is not null)
+        {
+            bool strengthensMessages = values.BlockedTerms == CommitMessages.Refuse || values.Trailer is not null and not "none";
+            if (settings.Has(ReaderMarker) && (!marked || !strengthensMessages && relaxations.IsEmpty))
+                settings.Error("product.changes-reader", ReaderMarker, "Set requiresReader to true when requiring an exact trailer, refusing blocked terms or recording a relaxation.");
+        }
+
+        // The first list reader validated these fields but did not use them. A signed, marked revision opts in
+        // to the new judgment and is refused by readers whose closed settings shape does not know the marker.
+        if (!marked) return CheckedChangeSettings.Default with { Domain = values.Domain };
+        if (!relaxations.IsEmpty && context is not null && !context.HasRole(context.Record.By, Roles.Operator))
+            entry.RelationshipError(RelaxationCode, "relaxations", "Have the operator sign this revision to apply its checked-change relaxations.");
+        return values with { Relaxations = relaxations };
     }
 
     private static ImmutableArray<CheckedChangeRelaxation> ReadRelaxations(BodyReader entry, ValidationContext? context,
-        CheckedChangeSettings values, CommitMessages.Settings? estate)
+        CheckedChangeSettings values, CommitMessages.Settings? estate, bool marked)
     {
-        string[] settings = [CheckedChangeSettings.BlockedTermsSetting, CheckedChangeSettings.TrailerSetting,
-            CheckedChangeSettings.GuardStateSetting, CheckedChangeSettings.GuardExemptBranchesSetting, CheckedChangeSettings.GuardTagsSetting,
-            CheckedChangeSettings.WorkflowsSetting, CheckedChangeSettings.HostStatusSetting];
-        var needed = new HashSet<string>(settings.Where(setting => values.IsLooser(setting, estate)), StringComparer.Ordinal);
+        string[] settings = [CheckedChangeSettings.BlockedTermsSetting, CheckedChangeSettings.TrailerSetting, .. values.Domain.LooserSettings];
+        // Older readers allowed these rows even when an explicit warn or none equaled the estate default.
+        var remaining = new HashSet<string>(settings.Where(setting => values.IsLooser(setting, marked ? estate : null)), StringComparer.Ordinal);
         var relaxations = ImmutableArray.CreateBuilder<CheckedChangeRelaxation>();
         foreach (BodyReader relaxation in entry.NestedArray("relaxations", false) ?? [])
         {
             string? setting = relaxation.Text("setting", true, 100);
             string? reason = relaxation.Text("reason", true, 2000);
             string? decision = relaxation.Ulid("decision", true);
-            if (setting is null || !needed.Remove(setting))
+            if (setting is null || !remaining.Remove(setting))
             {
                 const string problem = "Name one looser setting once. A default or stricter value takes no relaxation.";
                 if (setting is not null && values.IsLooser(setting, null) && !values.IsLooser(setting, estate))
@@ -260,12 +248,14 @@ public static class ProductChanges
                 relaxations.Add(new(setting, reason, decision));
             if (decision is not null && context is not null
                 && (context.RequireReference(Field(context, relaxation, "decision"), decision, "decision") is not { } recorded
-                    || !GoalRules.Before(recorded, context.Record)
-                    || !context.Model.HasRoleAt(EstateModel.BodyString(recorded, "decidedBy"), Roles.Operator, recorded)))
-                relaxation.RelationshipError(RelaxationCode, "decision", "A relaxation needs an operator decision already recorded in this estate.");
+                    || (marked ? !DecisionType.OperatorRecordedBefore(context.Model, recorded, context.Record)
+                        : recorded.AtTime > context.Record.AtTime)))
+                relaxation.RelationshipError(RelaxationCode, "decision", marked
+                    ? "A relaxation needs a decision the operator recorded before this product revision."
+                    : "A historical relaxation needs a decision recorded no later than this product revision.");
             relaxation.NoOtherKeys();
         }
-        foreach (string setting in needed.Order(StringComparer.Ordinal))
+        foreach (string setting in remaining.Where(setting => values.IsLooser(setting, estate)).Order(StringComparer.Ordinal))
         {
             bool message = setting is CheckedChangeSettings.BlockedTermsSetting or CheckedChangeSettings.TrailerSetting;
             if (message && context is null) continue; // Reading a pinned entry alone has no estate defaults to compare.

@@ -24,7 +24,7 @@ public sealed class CheckedChangeMessageSettingsTests
         string decision = Approval(f, signing);
         JsonObject code = f.Entry("code");
         SetMessage(code, "blockedTerms", "warn", decision);
-        string product = f.Declare(f.Product, code, f.OtherEntry());
+        string product = f.Declare(f.Product, signing.Signer, code, f.OtherEntry());
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
 
         ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product, Repository = "tools" });
@@ -40,7 +40,9 @@ public sealed class CheckedChangeMessageSettingsTests
         RecordEnvelope dispatch = Assert.Single(f.Service.Session.Load().OfType("operation"), operation =>
             EstateModel.BodyString(operation, "action") == "change-push" && EstateModel.BodyString(operation, "status") == "dispatched");
         AssertApproval(dispatch, "messages.blockedTerms", decision);
+        AssertJudgmentOnly(Evidence(dispatch));
         AssertApproval(f.Current("change-push"), "messages.blockedTerms", decision);
+        Assert.Contains("was pushed and observed", pushed.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -117,6 +119,9 @@ public sealed class CheckedChangeMessageSettingsTests
         Assert.Equal(0, f.Adapter.Pushes);
         Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), operation =>
             EstateModel.BodyString(operation, "action") == "change-push" && EstateModel.BodyString(operation, "status") == "dispatched");
+        RecordEnvelope failure = f.Current("change-push");
+        AssertApproval(failure, "messages.blockedTerms", decision);
+        AssertJudgmentOnly(Evidence(failure));
     }
 
     [Theory]
@@ -163,6 +168,111 @@ public sealed class CheckedChangeMessageSettingsTests
             EstateModel.BodyString(operation, "action") == "change-merge" && EstateModel.BodyString(operation, "status") == "dispatched");
     }
 
+    [Theory]
+    [InlineData("push", "empty")]
+    [InlineData("push", "clean")]
+    [InlineData("push", "legacy warning")]
+    [InlineData("merge", "empty")]
+    [InlineData("merge", "clean")]
+    [InlineData("merge", "legacy warning")]
+    [InlineData("enqueue", "empty")]
+    [InlineData("enqueue", "clean")]
+    [InlineData("enqueue", "legacy warning")]
+    public void EveryPreparedMessageJudgmentIsRecheckedBeforeDispatch(string route, string initialJudgment)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        if (initialJudgment == "clean")
+            CommitMessageTests.Declare(f.Estate, signing, "original-terms",
+                CommitMessageTests.Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("Petrel") }));
+        if (initialJudgment == "legacy warning")
+        {
+            DeclareTerms(f, signing);
+            CommitMessageTests.Declare(f.Estate, signing, "message-warning",
+                CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "warn" }));
+        }
+        if (route == "push") f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+        else
+        {
+            f.SeedPull();
+            SetPullMessage(f, queued: route == "enqueue");
+        }
+
+        bool revised = false;
+        f.Service.PolicyClock = new DispatchClock(() =>
+        {
+            if (initialJudgment == "legacy warning")
+                CommitMessageTests.Declare(f.Estate, signing, "message-refusal",
+                    CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "refuse" }));
+            else DeclareTerms(f, signing);
+            revised = true;
+        });
+
+        ChangeResponse result = route == "push" ? f.Service.ExerciseCheckedPush(f.Push) : f.Service.ChangesMerge(f.Merge);
+
+        Assert.True(revised);
+        Assert.False(result.Ok);
+        Assert.Equal("known-failure", result.Status);
+        Assert.Contains("message policy changed", result.Message, StringComparison.Ordinal);
+        Assert.Equal(route == "push" ? 0 : 1, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Equal("known-failure", EstateModel.BodyString(f.Current(route == "push" ? "change-push" : "change-merge"), "status"));
+    }
+
+    [Theory]
+    [InlineData("push")]
+    [InlineData("merge")]
+    [InlineData("enqueue")]
+    public void AnUnconfirmedEffectKeepsTheWarningAndApprovalWithoutClaimingCompletion(string route)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        CommitMessageTests.Declare(f.Estate, signing, "message-warning", CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        }, version: 2));
+        if (route == "push")
+        {
+            f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
+            f.Adapter.Uncertain = true;
+        }
+        else
+        {
+            f.SeedPull();
+            SetPullMessage(f, queued: route == "enqueue");
+            if (route == "enqueue") f.Provider.AfterEffect = () => f.Provider.QueueUnavailable = true;
+            else f.Provider.Uncertain = true;
+        }
+
+        ChangeResponse result = route == "push" ? f.Service.ExerciseCheckedPush(f.Push) : f.Service.ChangesMerge(f.Merge);
+
+        Assert.False(result.Ok);
+        Assert.Equal("uncertain", result.Status);
+        RecordEnvelope uncertain = f.Current(route == "push" ? "change-push" : "change-merge");
+        AssertApproval(uncertain, "messages.blockedTerms", decision);
+        AssertJudgmentOnly([.. Evidence(uncertain), result.Message]);
+    }
+
+    private static void SetPullMessage(ChangesFlowTests.Fixture f, bool queued)
+    {
+        f.Provider.Memory.QueueRequired = queued;
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head,
+            "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))
+        {
+            Title = "Add the " + Term + " widget",
+            Body = "Further details.",
+        });
+    }
+
+    private static void AssertJudgmentOnly(string[] evidence)
+    {
+        Assert.Contains(evidence, line => line.Contains("Warned", StringComparison.Ordinal));
+        foreach (string effect in new[] { "pushed", "merged", "enqueued" })
+            Assert.DoesNotContain(evidence, line => line.Contains("The change was " + effect, StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class DispatchClock(Action revise) : TimeProvider
     {
         private Action? afterSnapshot = revise;
@@ -185,7 +295,7 @@ public sealed class CheckedChangeMessageSettingsTests
         string decision = Approval(f, signing);
         JsonObject entry = f.Entry("code");
         SetMessage(entry, "blockedTerms", "warn", decision);
-        string product = f.Declare(f.Product, entry);
+        string product = f.Declare(f.Product, signing.Signer, entry);
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
         Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
         Assert.DoesNotContain(Evidence(f.Current("change-push")), line => line.Contains(decision, StringComparison.Ordinal));
@@ -213,7 +323,7 @@ public sealed class CheckedChangeMessageSettingsTests
             CommitMessageTests.Rule("level", CommitMessages.Kind, new() { ["blockedTerms"] = "warn" }));
         JsonObject entry = f.Entry("code");
         SetMessage(entry, "blockedTerms", "refuse");
-        string product = f.Declare(f.Product, entry);
+        string product = f.Declare(f.Product, signing.Signer, entry);
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the " + Term + " widget")];
 
         ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
@@ -226,9 +336,10 @@ public sealed class CheckedChangeMessageSettingsTests
     public void TheRepositoryCanRequireItsOwnTrailer()
     {
         using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
         JsonObject entry = f.Entry("code");
         SetMessage(entry, "trailer", Trailer);
-        string product = f.Declare(f.Product, entry);
+        string product = f.Declare(f.Product, signing.Signer, entry);
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
 
         ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
@@ -253,7 +364,7 @@ public sealed class CheckedChangeMessageSettingsTests
             string decision = Approval(f, signing);
             JsonObject entry = f.Entry("code");
             SetMessage(entry, "trailer", "none", decision);
-            string product = f.Declare(f.Product, entry);
+            string product = f.Declare(f.Product, signing.Signer, entry);
             f.Adapter.Commits = commit == "unreadable" ? null :
                 [new(ChangesFlowTests.Head, "Add the widget" + (commit == "present" ? "\n\n" + Trailer : string.Empty))];
 
@@ -280,7 +391,7 @@ public sealed class CheckedChangeMessageSettingsTests
     private static void SetMessage(JsonObject entry, string setting, string value, string? decision = null)
     {
         var settings = new JsonObject { ["messages"] = new JsonObject { [setting] = value } };
-        if (value == "refuse" || setting == "trailer" && value != "none") settings["requiresReader"] = true;
+        settings["requiresReader"] = true;
         entry["settings"] = settings;
         if (decision is not null)
             entry["relaxations"] = new JsonArray(new JsonObject

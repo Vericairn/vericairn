@@ -6,16 +6,15 @@ namespace Vericairn.Runtime.Providers;
 /// <summary>The checks that share a checked push adapter's range and readers.</summary>
 internal interface IPushGuardAdapter : IPushAdapter
 {
-    /// <summary>Observes the default branch for a guarded repository without a checked-change declaration.</summary>
-    string ObserveDefaultBranch(string directory, string remote);
+    /// <summary>Observes the default protected destination when there is no checked-change declaration.</summary>
+    string ObserveDefaultTarget(string directory, string remote);
 
-    /// <summary>Verifies the proposed update under the default fast-forward check. Null means a permitted deletion.</summary>
-    PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
-        PrepareGuard(directory, remote, update, target, recorded, allowNonFastForward: false).Plan;
+    /// <summary>Refuses update types that the adapter cannot judge under the selected settings.</summary>
+    void RequireSupportedUpdates(IReadOnlyList<GuardUpdate> updates, GuardRules rules) { }
 
-    /// <summary>Verifies the range and reports whether an observed branch update needed the fast-forward exemption.</summary>
-    (PushPlan? Plan, bool ExemptionUsed) PrepareGuard(string directory, string remote, GuardUpdate update, string target,
-        IReadOnlyList<string> recorded, bool allowNonFastForward);
+    /// <summary>Verifies the exact range, consulting recorded coverage only when it applies. A null range means a permitted deletion.</summary>
+    GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update, string target,
+        Func<IReadOnlyList<string>> recorded, GuardRules rules);
 
     /// <summary>Verifies the selected checkout shares the registered source's local guard.</summary>
     void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository);

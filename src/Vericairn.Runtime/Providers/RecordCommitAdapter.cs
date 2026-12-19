@@ -56,6 +56,12 @@ public interface IRecordCommitAdapter
             : throw new ProviderRefusedException("This record commit adapter cannot end its commit with the trailer lines the estate requires; nothing was committed.");
     }
 
+    /// <summary>Render the message the adapter would commit, for a read-only policy judgment.</summary>
+    internal string? PrepareCommitMessage(string recordPath, int carriedCount, IReadOnlyList<string> trailers) => null;
+
+    /// <summary>Read the complete message of an exact retained commit or return null if it cannot be read.</summary>
+    internal string? ReadCommitMessage(string directory, string head) => null;
+
     /// <summary>Verify the retained commit contains exactly the original record and members on its pinned base, without changing the working tree.</summary>
     void Verify(string directory, string head, string basis, IReadOnlyDictionary<string, string> files);
 

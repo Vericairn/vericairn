@@ -253,8 +253,8 @@ internal sealed class MachineDiagnostics(CommandContext context)
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {
-        return declaration.Settings.GuardEnabled ? null
-            : declaration.Settings.Relaxations.FirstOrDefault(approval => approval.Setting == CheckedChangeSettings.GuardStateSetting)?.Reason;
+        string? setting = ProviderRegistry.Current.CheckedChangeGuardRules?.Invoke(declaration.Settings).OptionalChecksExemption;
+        return setting is null ? null : declaration.Settings.Relaxations.FirstOrDefault(approval => approval.Setting == setting)?.Reason;
     }
 
     private static Probe ClaudeVersion(string root, bool estate, IReadOnlyDictionary<string, string> settings)

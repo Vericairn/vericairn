@@ -26,13 +26,14 @@ public sealed class CheckedChangeRelaxationViewsTests
         {
             ["guard"] = new JsonObject { ["tags"] = "allowed" },
             ["hostStatus"] = "none",
+            ["requiresReader"] = true,
         };
         const string tagReason = "The code repository pushes release tags.";
         const string statusReason = "The host does not support commit status.";
         code["relaxations"] = new JsonArray(
             new JsonObject { ["setting"] = "guard.tags", ["reason"] = tagReason, ["decision"] = decision.Id },
             new JsonObject { ["setting"] = "hostStatus", ["reason"] = statusReason, ["decision"] = decision.Id });
-        string current = fixture.Declare(fixture.Product, code, tools);
+        string current = fixture.Declare(fixture.Product, signing.Signer, code, tools);
         int recorded = fixture.Estate.Load().Records.Count;
 
         foreach ((string text, JsonElement json) in Views(fixture.Service))
@@ -71,12 +72,12 @@ public sealed class CheckedChangeRelaxationViewsTests
         RecordEnvelope decision = Decision(fixture.Estate, signing);
         string inert = "sk-" + new string('x', 36);
         JsonObject entry = fixture.Entry("code");
-        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
         entry["relaxations"] = new JsonArray(new JsonObject
         {
             ["setting"] = "hostStatus", ["reason"] = "Transition reference " + inert, ["decision"] = decision.Id,
         });
-        fixture.Declare(fixture.Product, entry);
+        fixture.Declare(fixture.Product, signing.Signer, entry);
 
         foreach ((string text, JsonElement json) in Views(fixture.Service))
         {
@@ -114,7 +115,7 @@ public sealed class CheckedChangeRelaxationViewsTests
             ["requiresReader"] = true,
         };
         JsonObject tools = fixture.OtherEntry();
-        fixture.Declare(fixture.Product, code, tools);
+        fixture.Declare(fixture.Product, signing.Signer, code, tools);
         string repository = tools["repository"]!.GetValue<string>();
 
         foreach ((string text, JsonElement json) in Views(fixture.Service))

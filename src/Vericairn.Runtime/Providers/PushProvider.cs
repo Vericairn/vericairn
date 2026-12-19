@@ -108,8 +108,8 @@ public interface IPushAdapter
     /// <summary>
     /// Every commit the plan's range carries that its target branch's head does not already hold, merge commits included, each with
     /// its whole message: a commit the target already holds is in the repository already, so taking the target into a branch adds
-    /// none of its commits. Null when the adapter cannot read them, which refuses a push while the estate checks commit messages for
-    /// blocked terms or required trailers (CODE-81, from 0.9.4).
+    /// none of its commits. Null when the adapter cannot read them completely. A checked push and the plain guard require a
+    /// complete read even when no message filters apply.
     /// </summary>
     IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => null;
 

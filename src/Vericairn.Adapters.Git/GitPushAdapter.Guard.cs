@@ -9,7 +9,9 @@ namespace Vericairn.Adapters.Git;
 public sealed partial class GitPushAdapter
 {
     /// <inheritdoc />
-    string IPushGuardAdapter.ObserveDefaultBranch(string directory, string remote)
+    string IPushGuardAdapter.ObserveDefaultTarget(string directory, string remote) => ObserveDefaultBranch(directory, remote);
+
+    internal string ObserveDefaultBranch(string directory, string remote)
     {
         ProcessResult result = Remote(remote, null, ["ls-remote", "--symref", "--", remote, "HEAD"], allowSsh: true);
         string[] lines = result.StandardOutput.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n').Split('\n');
@@ -27,8 +29,37 @@ public sealed partial class GitPushAdapter
     }
 
     /// <inheritdoc />
-    (PushPlan? Plan, bool ExemptionUsed) IPushGuardAdapter.PrepareGuard(string directory, string remote,
-        GuardUpdate update, string target, IReadOnlyList<string> recorded, bool allowNonFastForward)
+    void IPushGuardAdapter.RequireSupportedUpdates(IReadOnlyList<GuardUpdate> updates, GuardRules rules)
+    {
+        if (updates.Any(update => update is not GitGuardUpdate))
+            throw new GuardRefusedException("guard.ref", "Git did not supply a verified ref update.");
+        if (rules.AllowUpdateKind?.Invoke(GitPrePushUpdates.TagPrefix) is null && updates.OfType<GitGuardUpdate>().Any(update => update.IsTag))
+            throw new GuardRefusedException("guard.tag", "Tag updates are refused by the push guard.");
+    }
+
+    /// <inheritdoc />
+    GuardPreparation IPushGuardAdapter.PrepareGuard(string directory, string remote, GuardUpdate update, string target,
+        Func<IReadOnlyList<string>> recorded, GuardRules rules)
+    {
+        if (update is not GitGuardUpdate reference)
+            throw new GuardRefusedException("guard.ref", "Git did not supply a verified ref update.");
+        string? tagApproval = reference.IsTag
+            ? rules.AllowUpdateKind?.Invoke(GitPrePushUpdates.TagPrefix)
+                ?? throw new GuardRefusedException("guard.tag", "Tag updates are refused by the push guard.")
+            : null;
+        string? exemption = reference.IsTag ? null : rules.ExemptDestination?.Invoke(reference.Destination, target);
+        bool off = rules.OptionalChecksExemption is not null;
+        var (plan, exemptionUsed) = PrepareGuard(directory, remote, reference, target,
+            reference.IsTag ? [] : recorded(), off || exemption is not null);
+        if (tagApproval is not null) return new(plan, [tagApproval], reference.Reference);
+        return new(plan, exemptionUsed && !off && exemption is not null ? [exemption] : []);
+    }
+
+    internal PushPlan? PrepareGuard(string directory, string remote, GitGuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+        PrepareGuard(directory, remote, update, target, recorded, allowNonFastForward: false).Plan;
+
+    internal (PushPlan? Plan, bool ExemptionUsed) PrepareGuard(string directory, string remote,
+        GitGuardUpdate update, string target, IReadOnlyList<string> recorded, bool allowNonFastForward)
     {
         ArgumentNullException.ThrowIfNull(update);
         ArgumentNullException.ThrowIfNull(recorded);
@@ -36,7 +67,7 @@ public sealed partial class GitPushAdapter
             throw new GuardRefusedException("guard.target", "The push guard protects the target branch. Push a topic branch and use checked merge.");
         try
         {
-            string reference = (update.IsTag ? "refs/tags/" : "refs/heads/") + update.Destination;
+            string reference = update.Reference;
             bool? valid = CheckReference(directory, reference, update.Destination);
             if (valid is null) throw new ProviderRefusedException("Git could not verify the destination ref.");
             if (valid == false)

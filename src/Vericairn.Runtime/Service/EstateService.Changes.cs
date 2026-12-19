@@ -47,7 +47,7 @@ public sealed partial class EstateService
         internal string? MergeTargetHead { get; set; }
         internal OperatorCommit? OperatorCommit { get; set; }
         internal byte[]? OpeningPayload { get; set; }
-        internal string? ApprovedMessagePolicy { get; set; }
+        internal string? PreparedMessageJudgment { get; set; }
         internal RecordEnvelope? PriorAttempt { get; init; }
         internal RecordEnvelope? StoppedIntent { get; init; }
         internal RecordEnvelope? StopApproval { get; init; }
@@ -216,29 +216,34 @@ public sealed partial class EstateService
     }
 
     // Read the estate and repository message settings together because an override's approval is relative to the estate's defaults.
-    private (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations)
-        ChangeMessageSettings(ChangeConfiguration configuration)
+    private static (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations)
+        ChangeMessageSettings(EstateModel model, ChangeConfiguration configuration, DateTimeOffset at)
     {
-        CommitMessages.Settings estate;
-        lock (gate) estate = CommitMessages.In(session.Load(), PolicyClock.GetUtcNow());
+        CommitMessages.Settings estate = CommitMessages.In(model, at);
         return (estate, configuration.Declaration.Settings.Messages(estate, configuration.Declaration.Key),
             configuration.Declaration.Settings.EffectiveRelaxations(estate));
     }
 
+    private (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations)
+        PrepareMessageJudgment(ChangeClaim claim)
+    {
+        lock (gate)
+        {
+            var settings = ChangeMessageSettings(session.Load(), claim.Configuration, PolicyClock.GetUtcNow());
+            claim.PreparedMessageJudgment = MessagePolicyJudgment(settings, pushed: claim.Action == "change-push");
+            return settings;
+        }
+    }
+
     private string? CheckPushedMessages(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
     {
-        var (estate, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
+        var (estate, settings, relaxations) = PrepareMessageJudgment(claim);
         CheckedChangeRelaxation? trailer = relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.TrailerSetting);
-        if (!settings.Checks && trailer is null) return null;
-
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
         if (trailer is not null && RequiresWaivedTrailer(estate, messages))
-        {
-            claim.ApprovedMessagePolicy = MessagePolicyJudgment(estate);
             trailerNotice = RecordChangeRelaxation(claim, trailer.Setting, trailer.Reason, trailer.Decision);
-        }
-        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings, "pushed");
+        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings);
         if (settings.Checks)
         {
             string checkedWhat = (settings.Lists.IsEmpty ? string.Empty : "the estate's blocked terms")
@@ -250,7 +255,7 @@ public sealed partial class EstateService
                     + (warned is null ? "; none was refused." : ". " + warned),
             });
         }
-        warned = RecordWarningRelaxations(claim, estate, settings, relaxations, warned);
+        warned = RecordWarningRelaxations(claim, settings, relaxations, warned);
         return warned is null ? trailerNotice : trailerNotice is null ? warned : warned + " " + trailerNotice;
     }
 
@@ -259,7 +264,7 @@ public sealed partial class EstateService
     {
         IReadOnlyList<PushedCommit> commits = adapter.CommitMessages(directory, plan)
             ?? throw new ProviderRefusedException("The push's commit messages could not be read; nothing was pushed.");
-        if (commits.Any(c => c is null || !Patterns.Commit.IsMatch(c.Commit) || c.Message is null))
+        if (commits.Any(c => c is null || c.Commit is null || !Patterns.Commit.IsMatch(c.Commit) || c.Message is null))
             throw new ProviderRefusedException("The push's commit messages could not be read completely; nothing was pushed.");
 
         (string Commit, string Message)[] messages = [.. commits.Select(c => ("Commit `" + c.Commit + "`", c.Message))];
@@ -280,7 +285,7 @@ public sealed partial class EstateService
 
     // The warning names the relevant approval and never repeats the text that matched a list.
     private static string? MessageWarning(string? declaration, CommitMessages.Settings settings,
-        IReadOnlyList<CheckedChangeRelaxation> relaxations, IReadOnlyList<CommitMessages.Finding> warnings, string effect)
+        IReadOnlyList<CheckedChangeRelaxation> relaxations, IReadOnlyList<CommitMessages.Finding> warnings)
     {
         if (warnings.Count == 0) return null;
         CheckedChangeRelaxation? repositoryLevel = relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting);
@@ -289,8 +294,7 @@ public sealed partial class EstateService
             : "the checked-change declaration " + declaration;
         return "Warned, not refused, as " + level + " sets blocked terms in commit messages to warn: "
             + string.Join(" ", warnings.Take(5).Select(CommitMessages.Describe))
-            + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty)
-            + " The change was " + effect + ".";
+            + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty);
     }
 
     private static string RecordChangeRelaxation(ChangeClaim claim, string setting, string? reason, string? decision, string? policy = null)
@@ -317,23 +321,33 @@ public sealed partial class EstateService
         return settings.WarningRelaxations.Select(approval => (approval.Reason, approval.Decision, (string?)approval.Policy));
     }
 
-    private static string? RecordWarningRelaxations(ChangeClaim claim, CommitMessages.Settings estate,
-        CommitMessages.Settings settings, IReadOnlyList<CheckedChangeRelaxation> relaxations, string? warning)
+    private static string? RecordWarningRelaxations(ChangeClaim claim, CommitMessages.Settings settings,
+        IReadOnlyList<CheckedChangeRelaxation> relaxations, string? warning)
     {
         if (warning is null) return null;
         foreach (var (reason, decision, policy) in WarningApprovals(settings, relaxations))
-        {
-            if (decision is not null) claim.ApprovedMessagePolicy ??= MessagePolicyJudgment(estate);
             warning += " " + RecordChangeRelaxation(claim, CheckedChangeSettings.BlockedTermsSetting, reason, decision, policy);
-        }
         return warning;
     }
 
-    // Compare by value at handoff. Rule arrays are rebuilt on every estate read.
-    private static string MessagePolicyJudgment(CommitMessages.Settings estate) => JsonSerializer.Serialize(new
+    // Compare by value at handoff. Only a push checks trailers or needs to know which estate trailers it waived.
+    private static string MessagePolicyJudgment(
+        (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations) judgment,
+        bool pushed)
     {
-        estate.Level, estate.LevelPolicies, estate.Lists, estate.Trailers, estate.Alternatives, estate.WarningRelaxations,
-    }, ChangeJson);
+        var (estate, effective, relaxations) = judgment;
+        bool waivedTrailer = pushed && relaxations.Any(r => r.Setting == CheckedChangeSettings.TrailerSetting);
+        return JsonSerializer.Serialize(new
+        {
+            effective.Level, effective.LevelPolicies, effective.Lists, effective.WarningRelaxations,
+            Trailers = pushed ? effective.Trailers : [],
+            Alternatives = pushed ? effective.Alternatives : [],
+            Relaxations = relaxations.Where(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting
+                || pushed && r.Setting == CheckedChangeSettings.TrailerSetting),
+            WaivedTrailers = waivedTrailer ? estate.Trailers : [],
+            WaivedAlternatives = waivedTrailer ? estate.Alternatives : [],
+        }, ChangeJson);
+    }
 
     private void RefusePublicOutsideRecords(RecordEnvelope repository, IPushAdapter adapter, string directory, PushPlan plan,
         (EstateModel Model, IReadOnlyList<RecordFile> Files)? snapshot = null)
@@ -372,12 +386,16 @@ public sealed partial class EstateService
     // push may carry them (FIX-137): the carrying release's documentation set, with the held fixes it carries, once the operator has
     // approved that release's Security section (DisclosureHolds.DocumentationSetRelease); the push must carry that set and nothing else
     // but the release's held fixes.
-    private static void RefuseHeldDisclosure(EstateModel model, RecordEnvelope repository, string? product, IPushAdapter adapter, string directory, PushPlan plan)
+    private static void RefuseHeldDisclosure(EstateModel model, RecordEnvelope repository, string? product, IPushAdapter adapter,
+        string directory, PushPlan plan, string? publishedName = null)
     {
         if (EstateModel.BodyString(repository, "visibility") != "public") return;
-        List<(DisclosureHolds.Hold Hold, string? Release)> holds = [.. DisclosureHolds.Active(model)
+        IReadOnlyList<DisclosureHolds.Hold> active = DisclosureHolds.Active(model);
+        if (active.Count == 0) return;
+        if (publishedName is not null && DisclosureHolds.Disclosed(active, publishedName) is string namedHold)
+            throw new ProviderRefusedException($"The published destination name would disclose held work order {namedHold} before its release is published; nothing was pushed.");
+        List<(DisclosureHolds.Hold Hold, string? Release)> holds = [.. active
             .Select(h => (h, product is null ? null : DisclosureHolds.DocumentationSetRelease(model, h, product)))];
-        if (holds.Count == 0) return;
         // The repository is read outside the gate, once for each release whose documentation set could let a hold pass.
         Dictionary<string, string?> refusedSet = holds.Select(h => h.Release).OfType<string>().Distinct(StringComparer.Ordinal)
             .ToDictionary(version => version, version => NotTheDocumentationSet(adapter, directory, plan, version,
@@ -636,7 +654,7 @@ public sealed partial class EstateService
     // the host creates. Returns the message to merge with, null where the estate checks no commit message, and the warning, if any.
     private (string? Message, string? Warned) CheckMergeMessage(ChangeClaim claim, PullRequestObservation pull, bool queued)
     {
-        var (estate, settings, relaxations) = ChangeMessageSettings(claim.Configuration);
+        var (_, settings, relaxations) = PrepareMessageJudgment(claim);
         if (settings.Lists.IsEmpty) return (null, null);
         if (queued && (pull.Title is null || pull.Body is null))
             throw new ProviderRefusedException("The estate checks commit messages, and the pull request's title and description, which the merge queue's merge commit may carry, could not be observed; nothing was merged.");
@@ -650,13 +668,13 @@ public sealed partial class EstateService
             CommitMessages.Check(settings, [("The merge commit of pull request " + pull.Number, checkedText)], trailers: false);
         if (refusal is not null)
             throw new ProviderRefusedException(CommitMessages.Describe(refusal) + (queued ? " Nothing was merged; reword the pull request's title or description and merge again." : " Nothing was merged; retitle the pull request and merge again."));
-        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings, queued ? "enqueued" : "merged");
+        string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings);
         claim.Body["evidence"]!.AsArray().Add(new JsonObject
         {
-            ["summary"] = (queued ? "The message the merge queue composes for this change's merge commit, with the pull request's description it may add, was checked" : "The merge commit's message was checked, and the merge sets it exactly,")
+            ["summary"] = (queued ? "The message the merge queue composes for this change's merge commit, with the pull request's description it may add, was checked" : "The proposed merge commit's exact message was checked")
                 + " against the estate's blocked terms" + (warned is null ? "; none was refused." : ". " + warned),
         });
-        return (message, RecordWarningRelaxations(claim, estate, settings, relaxations, warned));
+        return (message, RecordWarningRelaxations(claim, settings, relaxations, warned));
     }
 
     /// <summary>
@@ -1418,8 +1436,9 @@ public sealed partial class EstateService
                 if (checkDeclaration)
                 {
                     RequireCurrentChangeDeclaration(model, claim.Configuration);
-                    if (claim.ApprovedMessagePolicy is { } policy
-                        && policy != MessagePolicyJudgment(CommitMessages.In(model, PolicyClock.GetUtcNow())))
+                    if ((claim.Action is "change-push" or "change-merge")
+                        && claim.PreparedMessageJudgment != MessagePolicyJudgment(ChangeMessageSettings(model, claim.Configuration, PolicyClock.GetUtcNow()),
+                            pushed: claim.Action == "change-push"))
                         throw new ProviderRefusedException("The estate's commit-message policy changed before dispatch. Review its current settings and prepare the change again.");
                     CheckChangeDispatchExposure(claim);
                 }

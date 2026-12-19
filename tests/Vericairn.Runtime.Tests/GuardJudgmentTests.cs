@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
@@ -8,6 +9,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
@@ -19,6 +21,37 @@ public sealed class GuardJudgmentTests
 {
     private static readonly string Zero = new('0', 40);
     private const string Trailer = "Signed-off-by: Estate Builder <builder@example.invalid>";
+
+    [Theory]
+    [InlineData(typeof(CheckedChangeSettings), "GuardExemptBranches")]
+    [InlineData(typeof(CheckedChangeSettings), "WorkflowAllowList")]
+    [InlineData(typeof(CheckedChangeSettings), "HostStatusRequired")]
+    [InlineData(typeof(GuardUpdate), "IsTag")]
+    public void CoreGuardContractsHaveNoSoftwareSettingOrRefType(Type contract, string softwareMember)
+    {
+        const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        Assert.Empty(contract.GetMember(softwareMember, members));
+    }
+
+    [Theory]
+    [InlineData("scratch/*", "scratch/notes", "main", true)]
+    [InlineData("scratch/*", "scratch/team/notes", "main", false)]
+    [InlineData("scratch/**", "scratch/team/notes", "main", true)]
+    [InlineData("scratch", "scratch/team", "main", false)]
+    [InlineData("**", "main", "main", false)]
+    public void BranchPatternsMatchWholeRefsAndNeverExemptTheTarget(string pattern, string branch, string target, bool expected)
+    {
+        const string exemption = "guard.exemptBranches";
+        var settings = new CheckedChangeSettings
+        {
+            Domain = new(JsonSerializer.SerializeToElement(new { guard = new { exemptBranches = new[] { pattern } } }), [exemption]),
+            Relaxations = [new(exemption, ApprovalReason, "fixture-decision")],
+        };
+        var registry = new ProviderRegistry();
+        SoftwareGuardDestinations.Register(registry);
+        GuardRules rules = registry.CheckedChangeGuardRules!(settings);
+        Assert.Equal(expected ? exemption : null, rules.ExemptDestination!(branch, target));
+    }
 
     [Fact]
     public void AGuardUsesTheSelectedListEntryAndWritesNoRecordOrHostEffect()
@@ -258,10 +291,10 @@ public sealed class GuardJudgmentTests
         Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
         string decision = Approve(f, signing);
         JsonObject code = f.Entry("code");
-        code["settings"] = JsonNode.Parse("""{"messages":{"blockedTerms":"warn","trailer":"none"}}""");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"messages":{"blockedTerms":"warn","trailer":"none"}}""");
         code["relaxations"] = new JsonArray(Approval("messages.blockedTerms", decision), Approval("messages.trailer", decision));
         JsonObject tools = f.OtherEntry();
-        f.Declare(f.Product, code, tools);
+        f.Declare(f.Product, signing.Signer, code, tools);
         string toolsRepository = tools["repository"]!.GetValue<string>();
         int records = f.Estate.Load().Records.Count;
         f.Adapter.Commits = [new(Head, "Tern adds a feature")];
@@ -290,11 +323,11 @@ public sealed class GuardJudgmentTests
         string decision = Approve(f, signing);
         string inert = "sk-" + new string('x', 36);
         JsonObject code = f.Entry("code");
-        code["settings"] = new JsonObject { ["guard"] = new JsonObject { ["state"] = "off" } };
+        code["settings"] = new JsonObject { ["requiresReader"] = true, ["guard"] = new JsonObject { ["state"] = "off" } };
         JsonObject approval = Approval("guard.state", decision);
         approval["reason"] = "Transition reference " + inert;
         code["relaxations"] = new JsonArray(approval);
-        f.Declare(f.Product, code);
+        f.Declare(f.Product, signing.Signer, code);
 
         IReadOnlyList<string> notices = Judge(f, Update("work/topic"));
         Assert.All(notices, text => Assert.False(text.Contains(inert, StringComparison.Ordinal), "The guard printed credential-shaped text."));
@@ -332,9 +365,9 @@ public sealed class GuardJudgmentTests
         using var signing = new Signing(f.Estate);
         string decision = Approve(f, signing);
         JsonObject code = f.Entry("code");
-        code["settings"] = JsonNode.Parse("""{"guard":{"exemptBranches":["work/**"]}}""");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"exemptBranches":["work/**"]}}""");
         code["relaxations"] = new JsonArray(Approval("guard.exemptBranches", decision));
-        f.Declare(f.Product, code);
+        f.Declare(f.Product, signing.Signer, code);
 
         Assert.Empty(Judge(f, Update("work/topic")));
         f.Adapter.GuardNonFastForward = true;
@@ -354,9 +387,9 @@ public sealed class GuardJudgmentTests
         using var signing = new Signing(f.Estate);
         string decision = Approve(f, signing);
         JsonObject code = f.Entry("code");
-        code["settings"] = JsonNode.Parse("""{"guard":{"tags":"allowed"}}""");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"tags":"allowed"}}""");
         code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
-        f.Declare(f.Product, code);
+        f.Declare(f.Product, signing.Signer, code);
         string tag = $"refs/tags/v1 {Head} refs/tags/v1 {Zero}\n";
 
         string notice = Assert.Single(Judge(f, tag));
@@ -370,6 +403,35 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void AnApprovedTagCannotPublishAHeldWorkOrderThroughItsDestinationName()
+    {
+        using var f = new Fixture(visibility: "public");
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse(
+            """{"requiresReader":true,"messages":{"blockedTerms":"refuse"},"guard":{"tags":"allowed"}}""");
+        code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
+        f.Declare(f.Product, signing.Signer, code);
+        HoldWork(f);
+        f.Adapter.ChooseBase = _ => Head;
+        f.Adapter.TargetHead = Head;
+        f.Adapter.Commits = [];
+        f.Adapter.Text = "";
+        int count = f.Estate.Load().Records.Count;
+
+        Assert.Single(Judge(f, $"refs/tags/local {Head} refs/tags/release/clean {Zero}\n"));
+        var refusal = Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, $"refs/tags/local {Head} refs/tags/release/FIX-90 {Zero}\n"));
+
+        Assert.Equal("guard.disclosure", refusal.Code);
+        Assert.DoesNotContain("refs/tags/release", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
     public void TheOffApprovalKeepsRequiredJudgmentsAndIsPrinted()
     {
         using var f = new Fixture(visibility: "public");
@@ -377,9 +439,9 @@ public sealed class GuardJudgmentTests
         Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
         string decision = Approve(f, signing);
         JsonObject code = f.Entry("code");
-        code["settings"] = JsonNode.Parse("""{"guard":{"state":"off"}}""");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"state":"off"}}""");
         code["relaxations"] = new JsonArray(Approval("guard.state", decision));
-        f.Declare(f.Product, code);
+        f.Declare(f.Product, signing.Signer, code);
         HoldWork(f);
         f.Adapter.Commits = [new(Head, "Clean subject")];
 

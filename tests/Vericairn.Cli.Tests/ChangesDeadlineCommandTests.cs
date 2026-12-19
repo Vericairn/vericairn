@@ -354,5 +354,7 @@ public sealed class ChangesDeadlineCommandTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) => remoteHead = plan.Head;
 
         public string? Observe(string directory, string remote, string branch) => remoteHead;
+
+        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, "Fixture push.")];
     }
 }

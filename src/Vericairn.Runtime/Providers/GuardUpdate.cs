@@ -11,8 +11,14 @@ internal sealed class GuardRefusedException(string code, string message, Excepti
 }
 
 /// <summary>An intended change to a destination and the revision the caller observed there.</summary>
-internal sealed record GuardUpdate(string Destination, string? Head, string? RemoteHead)
+internal record GuardUpdate(string Destination, string? Head, string? RemoteHead);
+
+/// <summary>An adapter's exact range and the judgment applicable to the proposed update.</summary>
+internal sealed record GuardPreparation(PushPlan? Plan, IReadOnlyList<string> AppliedRelaxations, string? PublishedName = null);
+
+/// <summary>A pack's approvals for optional guard rules, using destination kinds supplied by the adapter.</summary>
+internal sealed record GuardRules(string? OptionalChecksExemption = null, Func<string, string?>? AllowUpdateKind = null,
+    Func<string, string, string?>? ExemptDestination = null)
 {
-    /// <summary>Whether this update uses a tag instead of the provider's ordinary destination.</summary>
-    public bool IsTag { get; init; }
+    internal static GuardRules Default { get; } = new();
 }

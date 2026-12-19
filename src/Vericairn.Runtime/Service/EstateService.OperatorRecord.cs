@@ -37,6 +37,8 @@ public sealed partial class EstateService
     }
 
     private sealed record OperatorDisposition(string Status, string Reason, string By, string At, string Stage);
+    private const string OperatorMessageRefusal = "commit-message-refused";
+
 
     // This proof stays inside the operator action. The adapter verified this exact head, its sole parent, and all
     // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
@@ -98,6 +100,17 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             ChangeConfiguration configuration;
             IRecordCommitAdapter adapter = Providers.RecordCommitAdapter ?? throw new ProviderRefusedException("No local record commit adapter is registered.");
+            CommitMessages.Settings EffectiveMessageSettings(EstateModel model) =>
+                ChangeMessageSettings(model, configuration, PolicyClock.GetUtcNow()).Effective;
+
+            Problem? CheckNewMessage(AuthoredRecord proposed, int carriedCount)
+            {
+                CommitMessages.Settings settings = EffectiveMessageSettings(session.LoadWithProposed([proposed]));
+                if (!settings.Checks) return null;
+                string[] lines = [.. settings.RequiredTrailers.Select(trailer => trailer.Line).Distinct(StringComparer.Ordinal)];
+                return CheckMessage(settings, adapter.PrepareCommitMessage(proposed.Envelope.ExpectedPath, carriedCount, lines), "The generated commit");
+            }
+
             AuthoredRecord? authored = null;
             lock (gate)
             {
@@ -193,6 +206,8 @@ public sealed partial class EstateService
                         return new(identity, "refused", removal.Message, false, removal.NextStep, Problem: removal.Problem);
                     if (JudgeProposedLocked([authored]) is Problem rejected)
                         return new(identity, "refused", "The proposed signed record did not pass validation.", false, "Correct the JSON body and " + resume, Problem: rejected);
+                    if (CheckNewMessage(authored, carried.Count) is Problem messageRefusal)
+                        return Answer("refused", messageRefusal.Message, false, "Resolve the commit message requirements and " + resume) with { Problem = messageRefusal };
                     checkpoint = new(configuration.Product.Id, configuration.Product.ComputedHash, configuration.Repository.ComputedHash,
                         id, at, basis, "operator/" + id, authored.Envelope.ComputedHash, Type: request.Type, Subject: request.Subject, By: request.By,
                         Follows: followed is null ? null : follows, Carried: carried.Count == 0 ? null : carried);
@@ -260,7 +275,7 @@ public sealed partial class EstateService
                         return Answer("refused", late.Message, false, late.NextStep) with { Problem = late.Problem };
                     }
                     (IReadOnlyList<RecordWritten> stored, Problem? problem) = StoreTogetherLocked([authored],
-                        "Store the operator record and its generated register members.", null);
+                        "Store the operator record and its generated register members.", null, _ => CheckNewMessage(authored, checkpoint.CarriedFiles.Count));
                     written = stored.SingleOrDefault();
                     if (problem is not null)
                         return Answer("refused", problem.Message, false, "Resolve the record or generated output findings and " + resume) with { Problem = problem };
@@ -276,24 +291,37 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             adapter.Branch(Root, checkpoint.Basis, checkpoint.Branch, files, Receipts());
             stage = "commit";
-            // The commit carries the trailers required by the checked declaration, choosing a line from each group of alternatives.
-            IReadOnlyList<CommitMessages.Trailer> trailers;
+            CommitMessages.Settings messages;
+            string[] trailerLines;
             RecordReference[] trailerSources;
             lock (gate)
             {
                 EstateModel model = session.Load();
-                CommitMessages.Settings estate = CommitMessages.In(model, DateTimeOffset.UtcNow);
-                trailers = configuration.Declaration.Settings.Messages(estate, configuration.Declaration.Key).RequiredTrailers;
+                messages = EffectiveMessageSettings(model);
+                IReadOnlyList<CommitMessages.Trailer> trailers = messages.RequiredTrailers;
+                trailerLines = [.. trailers.Select(t => t.Line).Distinct(StringComparer.Ordinal)];
                 trailerSources = [.. model.Current("estate-policy")
                     .Where(policy => trailers.Any(t => !t.Repository && t.Policy == model.Chain(policy)[0]))
                     .Select(policy => policy.Reference)];
                 if (trailers.Any(t => t.Repository)) trailerSources = [.. trailerSources, configuration.Product.Reference];
             }
-            string[] trailerLines = [.. trailers.Select(t => t.Line).Distinct(StringComparer.Ordinal)];
+            Problem? proposedMessage = messages.Checks ? CheckMessage(messages,
+                adapter.PrepareCommitMessage(written!.Path, checkpoint.CarriedFiles.Count, trailerLines),
+                checkpoint.Head is null ? "The generated commit" : "The retained commit") : null;
+            if (checkpoint.Head is null && proposedMessage is not null)
+                return RetainedMessageRefusal("This action has a retained record. " + proposedMessage.Message, proposedMessage);
+
             string head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailerLines);
-            bool runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written!.Path, checkpoint.CarriedFiles.Count, trailerLines);
             if (checkpoint.Head is not null && checkpoint.Head != head) throw new ProviderRefusedException("The recorded commit changed; reconcile it before continuing.");
             checkpoint = checkpoint with { Head = head };
+            bool runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written!.Path, checkpoint.CarriedFiles.Count, trailerLines);
+            Problem? retainedMessage = !messages.Checks ? null : runtimeMetadata ? proposedMessage
+                : CheckMessage(messages, adapter.ReadCommitMessage(Root, head), "The retained commit");
+            if (retainedMessage is not null)
+            {
+                lock (gate) SaveOperatorCheckpoint(identity, checkpoint);
+                return RetainedMessageRefusal(retainedMessage.Message, retainedMessage);
+            }
             OperatorCommit operatorCommit;
             lock (gate)
             {
@@ -482,6 +510,10 @@ public sealed partial class EstateService
         OperatorRecordResponse Answer(string status, string message, bool ok, string next, ChangeResponse? latest = null) =>
             new(identity, status, message, ok, next, written, checkpoint?.Branch, checkpoint?.Head, latest);
 
+        OperatorRecordResponse RetainedMessageRefusal(string message, Problem problem) =>
+            Answer("stopped", message, false, "Inspect the retained branch and reconcile the operator action with the current message requirements before resuming.", change)
+            with { Problem = problem };
+
         OperatorRecordResponse AuthoringRefused(Problem problem) =>
             Answer("stopped", Describe(problem), false, "Resolve this failure and " + resume, change) with { Problem = problem };
 
@@ -527,6 +559,15 @@ public sealed partial class EstateService
                 return receipts;
             }
         }
+    }
+
+    private static Problem? CheckMessage(CommitMessages.Settings settings, string? message, string subject)
+    {
+        if (!settings.Checks) return null;
+        if (message is null)
+            return new(OperatorMessageRefusal, $"{subject} cannot be read completely for the current message judgment.", []);
+        CommitMessages.Finding? refusal = CommitMessages.Check(settings, [(subject, message)]).Refusal;
+        return refusal is null ? null : new(OperatorMessageRefusal, CommitMessages.Describe(refusal), []);
     }
 
     /// <summary>

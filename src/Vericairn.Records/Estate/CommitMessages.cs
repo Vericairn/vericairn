@@ -77,8 +77,17 @@ internal static partial class CommitMessages
         internal static Settings None { get; } = new(Refuse, [], [], []);
 
         /// <summary>Exact lines to add to an operator-generated commit, choosing one from each alternative group.</summary>
-        internal ImmutableArray<Trailer> RequiredTrailers => [.. Trailers, .. Alternatives.Select(group => new Trailer(
-            group.Lines.FirstOrDefault(line => Trailers.Any(trailer => trailer.Line == line)) ?? group.Lines[0], group.Policy))];
+        internal ImmutableArray<Trailer> RequiredTrailers
+        {
+            get
+            {
+                IEnumerable<string> terms = Lists.SelectMany(list => list.Terms);
+                return [.. Trailers, .. Alternatives.Select(group => new Trailer(
+                    group.Lines.FirstOrDefault(line => Trailers.Any(trailer => trailer.Line == line))
+                    ?? group.Lines.FirstOrDefault(line => Level == Warn || !HoldsBlockedTerm(line, terms))
+                    ?? group.Lines[0], group.Policy))];
+            }
+        }
 
         internal Settings WithRepository(string? level, string? trailer, string policy)
         {
@@ -219,7 +228,7 @@ internal static partial class CommitMessages
 
     private static bool ValidDecision(EstateModel model, RecordEnvelope policy, string id) =>
         model.ById.GetValueOrDefault(id) is { Type: "decision" } decision && model.Counts(decision)
-        && GoalRules.Before(decision, policy) && model.HasRoleAt(EstateModel.BodyString(decision, "decidedBy"), Roles.Operator, decision);
+        && DecisionType.OperatorRecordedBefore(model, decision, policy);
 
     /// <summary>
     /// The first finding that refuses the messages, if any, and every blocked-term finding the warn level lets through, commit by commit

@@ -6,20 +6,27 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Adapters.Git;
 
+/// <summary>One Git destination, with its full verified protocol name for disclosure judgment.</summary>
+internal sealed record GitGuardUpdate(string Destination, string? Head, string? RemoteHead, bool IsTag)
+    : GuardUpdate(Destination, Head, RemoteHead)
+{
+    internal string Reference => (IsTag ? GitPrePushUpdates.TagPrefix : GitPrePushUpdates.BranchPrefix) + Destination;
+}
+
 /// <summary>Converts Git's pre-push input into the destinations and revisions judged by the guard.</summary>
 internal static class GitPrePushUpdates
 {
     private const int MaxLineLength = 4096;
     private const int MaxUpdates = 4096;
-    private const string BranchPrefix = "refs/heads/";
-    private const string TagPrefix = "refs/tags/";
+    internal const string BranchPrefix = "refs/heads/";
+    internal const string TagPrefix = "refs/tags/";
 
     /// <summary>Reads every proposed update, refusing malformed, duplicate or unsupported refs before any judgment passes.</summary>
-    public static IReadOnlyList<GuardUpdate> Read(TextReader input, bool includeTags = false)
+    public static IReadOnlyList<GitGuardUpdate> Read(TextReader input, bool includeTags = false)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var updates = new List<GuardUpdate>();
-        var seen = new HashSet<(string Destination, bool IsTag)>();
+        var updates = new List<GitGuardUpdate>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         var line = new char[MaxLineLength];
         int length = 0;
         for (int character; (character = input.Read()) != -1;)
@@ -34,8 +41,8 @@ internal static class GitPrePushUpdates
             // Git's protocol is line terminated. Accept CRLF for the same hook on all platforms.
             int contentLength = length > 0 && line[length - 1] == '\r' ? length - 1 : length;
             if (updates.Count == MaxUpdates) throw InvalidLine();
-            GuardUpdate update = ParseLine(new string(line, 0, contentLength), includeTags);
-            if (!seen.Add((update.Destination, update.IsTag))) throw InvalidLine();
+            GitGuardUpdate update = ParseLine(new string(line, 0, contentLength), includeTags);
+            if (!seen.Add(update.Reference)) throw InvalidLine();
             updates.Add(update);
             length = 0;
         }
@@ -43,7 +50,7 @@ internal static class GitPrePushUpdates
         return updates;
     }
 
-    private static GuardUpdate ParseLine(string line, bool includeTags)
+    private static GitGuardUpdate ParseLine(string line, bool includeTags)
     {
         string[] fields = line.Split(' ');
         if (fields.Length != 4 || fields.Any(field => field.Length == 0 || field.Any(char.IsControl))
@@ -61,7 +68,7 @@ internal static class GitPrePushUpdates
         string? head = fields[1].All(character => character == '0') ? null : fields[1];
         string? remoteHead = fields[3].All(character => character == '0') ? null : fields[3];
         if ((fields[0] == "(delete)") != (head is null) || head is null && remoteHead is null) throw InvalidLine();
-        return new(reference[(isTag ? TagPrefix.Length : BranchPrefix.Length)..], head, remoteHead) { IsTag = isTag };
+        return new(reference[(isTag ? TagPrefix.Length : BranchPrefix.Length)..], head, remoteHead, isTag);
     }
 
     private static GuardRefusedException InvalidLine() =>

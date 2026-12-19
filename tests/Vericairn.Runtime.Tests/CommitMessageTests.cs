@@ -241,15 +241,35 @@ public sealed class CommitMessageTests
         Assert.Equal(0, f.Adapter.PathReads);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APrivateCheckedPushRefusesIncompleteMessagesEvenWithoutAPolicy(bool partial)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        f.Adapter.Commits = partial ? [new(ChangesFlowTests.Head, null!)] : null;
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.False(pushed.Ok);
+        Assert.Equal("known-failure", pushed.Status);
+        Assert.Contains("commit messages could not be read", pushed.Message, StringComparison.Ordinal);
+        Assert.Equal(1, f.Adapter.MessageReads);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     [Fact]
-    public void WithNothingToCheckThePushReadsNoMessages()
+    public void ACheckedPushReadsCompleteMessagesWithNoActiveFilter()
     {
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "commit-messages", Rule("level", CommitMessages.Kind, new JsonObject { ["blockedTerms"] = "warn" }));
-        f.Adapter.Commits = null;
-        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
-        Assert.Equal(0, f.Adapter.MessageReads);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.MessageReads);
     }
 
     [Theory]
