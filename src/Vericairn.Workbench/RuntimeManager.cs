@@ -17,7 +17,11 @@ public sealed record RuntimeOutcome(bool Ok, string Output)
     /// <summary>The new instance observed answering by this start command.</summary>
     public DaemonInstance? Launch { get; init; }
 
+    // A receipt exists for the start's request, or its directory cannot be read, yet no usable receipt identifies a launch.
     internal bool LaunchReceiptUnavailable { get; init; }
+
+    // The start launched nothing: no receipt exists for its request, as when the command found a daemon already serving.
+    internal bool LaunchedNothing { get; init; }
 }
 
 /// <summary>Starts, stops and plans the daemon for an estate; Workbench is the runtime's manager, never its host.</summary>
@@ -155,7 +159,15 @@ public sealed class CliRuntimeManager : IRuntimeManager
 
         DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.ReadFor(root, request);
         if (receipt is null || receipt.InstanceId != request)
-            return new RuntimeOutcome(true, command.WithDiagnostics(string.Empty)) { LaunchReceiptUnavailable = true };
+        {
+            // A start that finds a daemon already serving launches nothing, so no receipt exists for its request.
+            bool launchedNothing = DaemonLaunchReceipt.IsAbsentFor(root, request);
+            return new RuntimeOutcome(true, command.WithDiagnostics(string.Empty))
+            {
+                LaunchedNothing = launchedNothing,
+                LaunchReceiptUnavailable = !launchedNothing,
+            };
+        }
 
         return new RuntimeOutcome(true, command.WithDiagnostics($"Daemon process {receipt.ProcessId} answered."))
         {

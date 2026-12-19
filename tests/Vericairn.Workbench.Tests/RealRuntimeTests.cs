@@ -25,6 +25,77 @@ public class RealRuntimeTests(HeadlessFixture fixture)
         OpenAndStopAsync(missStopDiscovery: true);
 
     [Fact]
+    public async Task AStartThatFindsADaemonAlreadyServingConnectsWithoutRefresh()
+    {
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+        string root = Seed.Temp("wb-already-serving");
+        Seed.Init(root);
+        // Every daemon a start launches here is held from the moment its receipt names it, and confirmed stopped on every exit path.
+        await using var daemons = new LaunchedDaemons(root);
+        CliRuntimeManager runtime = CreateRuntimeManager(daemons);
+        int discoveries = 0;
+        var connected = new List<(DaemonEndpoint Endpoint, DaemonLaunchProcess? Launch)>();
+        // The production publication read and transport; only Workbench's first read is made to miss.
+        using var connection = new DaemonConnection(root, Discover, (endpoint, launch) =>
+        {
+            connected.Add((endpoint, launch));
+            return DaemonConnection.Connect(endpoint, launch);
+        });
+        var shell = new ShellViewModel(_ => connection, runtime, new Preferences(Seed.Temp("wb-prefs-already-serving")));
+        using var opening = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        Task open = Task.CompletedTask;
+        try
+        {
+            // Another start brings up the estate's daemon after Workbench looked for one: Workbench's first read of the publication
+            // misses it, so Workbench's own start finds the daemon already serving and launches nothing.
+            using (var starting = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken))
+            {
+                starting.CancelAfter(TestTiming.HangTimeout);
+                RuntimeOutcome earlier = await runtime.StartAsync(root, starting.Token);
+                Assert.True(earlier.Ok, earlier.Output);
+            }
+            DaemonLaunchProcess serving = Assert.IsType<DaemonLaunchProcess>(daemons.Held(Assert.Single(daemons.Requests)));
+
+            open = fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: opening.Token));
+            bool opened = await TestTiming.CompletesAsync(open, TestContext.Current.CancellationToken);
+            Assert.True(opened, $"Workbench did not finish opening the estate within 120 seconds. Status {shell.Status}. Activity {string.Join(" / ", shell.Activity)}");
+            await open;
+
+            // Workbench's start launched nothing, so no receipt exists for its request.
+            Assert.Equal(2, daemons.Requests.Count);
+            Guid request = daemons.Requests[1];
+            Assert.Null(daemons.Held(request));
+            Assert.Null(DaemonLaunchReceipt.ReadFor(root, request));
+
+            // Without Refresh, Workbench is connected through ordinary discovery to the daemon that was already serving.
+            Assert.True(shell.RuntimeMode == "daemon", $"Runtime mode was {shell.RuntimeMode}. Status {shell.Status}. Activity {string.Join(" / ", shell.Activity)}");
+            Assert.Equal("Example Estate", shell.EstateName);
+            Assert.Equal(2, discoveries);
+            (DaemonEndpoint endpoint, DaemonLaunchProcess? launch) = Assert.Single(connected);
+            Assert.Null(launch);
+            Assert.Equal(serving.Receipt.ProcessId, endpoint.ProcessId);
+            IEstateApi accepted = Assert.IsAssignableFrom<IEstateApi>(connection.Api);
+            Assert.Equal(serving.Receipt.ProcessId, (await accepted.HealthAsync(TestContext.Current.CancellationToken)).ProcessId);
+            Assert.DoesNotContain("could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            opening.Cancel();
+            // Let any in-flight opening finish canceling, then stop what was launched and confirm that it exited.
+            using var settle = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await open.WaitAsync(settle.Token); }
+            catch (OperationCanceledException) { }
+            await daemons.StopAsync();
+        }
+
+        Assert.Contains("no daemon", Seed.Cli("--estate", root, "runtime", "status"), StringComparison.Ordinal);
+
+        DaemonEndpoint? Discover(string estate) => ++discoveries == 1 ? null : DaemonConnection.ReadPublication(estate);
+    }
+
+    [Fact]
     public async Task CleanupReapsOnlyAChildThatMatchesTheLaunchReceipt()
     {
         string root = Seed.Temp("wb-cleanup-receipt");

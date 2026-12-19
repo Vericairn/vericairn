@@ -105,6 +105,30 @@ internal sealed record DaemonLaunchReceipt(int ProcessId, long CreationMarker, G
         }
     }
 
+    internal static bool IsAbsentFor(string root, Guid id) => IsAbsentIn(RuntimeDirectoryFor(root), id);
+
+    /// <summary>
+    /// Whether no receipt exists for the request: neither the receipt directory nor any entry at the request's name. A start that
+    /// finds a daemon already serving launches nothing, so it leaves none. A receipt directory that cannot be opened as private, or
+    /// an entry of any kind at the name, an emptied receipt included, is not absence.
+    /// </summary>
+    internal static bool IsAbsentIn(string runtimeDirectory, Guid id)
+    {
+        try
+        {
+            using OpenedDirectory directory = OpenReceiptDirectory(runtimeDirectory);
+            return !directory.HasEntry(id.ToString("N"));
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (EvidenceUnavailable(exception))
+        {
+            return false;
+        }
+    }
+
     private static bool EvidenceUnavailable(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or FormatException or DecoderFallbackException;
 

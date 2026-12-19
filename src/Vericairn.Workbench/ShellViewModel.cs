@@ -724,6 +724,14 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         RuntimeOutcome outcome = await runtime.StartAsync(connection.Root, cancellationToken).ConfigureAwait(true);
         Log($"runtime start: {(outcome.Ok ? "answered" : "did not answer")}: {outcome.Output}");
+        if (outcome is { Ok: true, Launch: null, LaunchedNothing: true })
+        {
+            // The start found a daemon already serving and launched nothing, so no receipt exists for its request. Workbench connects
+            // through ordinary discovery, as before 0.9.7, and trusts the daemon only as far as that discovery checks it.
+            await RefreshCoreAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
+            return;
+        }
+
         (string? failure, StatusResponse? status) = outcome switch
         {
             { Ok: false } => ("The start command failed.", null),

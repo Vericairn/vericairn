@@ -290,6 +290,38 @@ public sealed class DaemonLaunchReceiptTests
         Assert.Single(Directory.EnumerateFiles(Path.GetDirectoryName(path)!));
     }
 
+    [Fact]
+    public void OnlyAReceiptThatWasNeverPublishedIsAbsent()
+    {
+        using var scratch = new Scratch();
+        Guid request = Guid.NewGuid();
+        // No launch was recorded here: the receipt directory does not exist.
+        Assert.True(DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, request));
+
+        DaemonLaunchReceipt receipt = DeadLaunch();
+        string path = scratch.Publish(receipt);
+        Assert.True(DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, request));
+        Assert.False(DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, receipt.InstanceId));
+
+        // A retired receipt is deleted on Windows and emptied in place on macOS and Linux, where its name stays.
+        receipt.RemoveArtifacts(scratch.Runtime);
+        AssertRetired(path);
+        Assert.Equal(OperatingSystem.IsWindows(), DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, receipt.InstanceId));
+
+        // Unusable evidence at the request's name is not absence.
+        File.WriteAllText(DaemonLaunchReceipt.PathIn(scratch.Runtime, request), "invalid daemon receipt");
+        Assert.Null(DaemonLaunchReceipt.ReadIn(scratch.Runtime, request));
+        Assert.False(DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, request));
+
+        // Nor is a receipt directory that is not private to this user.
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(Path.GetDirectoryName(path)!, RegularFileHandle.PrivateDirectoryMode | UnixFileMode.GroupRead
+                | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            Assert.False(DaemonLaunchReceipt.IsAbsentIn(scratch.Runtime, Guid.NewGuid()));
+        }
+    }
+
     private static DaemonLaunchReceipt DeadLaunch()
     {
         using Process current = Process.GetCurrentProcess();
