@@ -62,8 +62,17 @@ public sealed class DaemonConnection : IEstateConnection
     private readonly Func<string, DaemonEndpoint?> discover;
     private readonly Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect;
 
+    // The daemon's endpoint publication is a small JSON document; nothing it holds comes near this size.
+    private const int PublicationLimit = 64 * 1024;
+
     /// <summary>A connection for an estate root.</summary>
-    public DaemonConnection(string root) : this(root, DaemonDiscovery.Discover, Connect)
+    public DaemonConnection(string root) : this(root, Connect)
+    {
+    }
+
+    // The production publication read with another transport.
+    internal DaemonConnection(string root, Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect)
+        : this(root, ReadPublication, connect)
     {
     }
 
@@ -78,6 +87,54 @@ public sealed class DaemonConnection : IEstateConnection
         Root = root;
         this.discover = discover;
         this.connect = connect;
+    }
+
+    /// <summary>
+    /// Reads the estate's endpoint publication as <see cref="DaemonDiscovery.Discover"/> does, without waiting on whatever holds its
+    /// name: only a regular file is opened, an entry of any other kind or a link is refused without blocking, and at most
+    /// <see cref="PublicationLimit"/> bytes are read. A refusal names the publication and why, and the connection shows it.
+    /// </summary>
+    internal static DaemonEndpoint? ReadPublication(string root)
+    {
+        string file;
+        try
+        {
+            file = DaemonDiscovery.EndpointFilePath(root);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(RegularFileHandle.Open(file), FileAccess.Read);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException exception)
+        {
+            throw new IOException($"Workbench did not read the daemon's endpoint publication {file}: {exception.Message}", exception);
+        }
+
+        using (stream)
+        {
+            byte[] bytes = new byte[PublicationLimit + 1];
+            int length = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+            if (length > PublicationLimit)
+                throw new IOException($"Workbench did not read the daemon's endpoint publication {file}: it is larger than {PublicationLimit} bytes.");
+            try
+            {
+                return JsonSerializer.Deserialize<DaemonEndpoint>(bytes.AsSpan(0, length), ProtocolJson.Options);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
     }
 
     /// <summary>

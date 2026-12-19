@@ -416,6 +416,70 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 #pragma warning restore CA2101
 #pragma warning restore SYSLIB1054
 
+    [Theory]
+    [InlineData("before the first read")]
+    [InlineData("during the first status read")]
+    public async Task ReconnectingRefusesAnEndpointPublicationItCannotReadWithoutWaiting(string when)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS() || OperatingSystem.IsLinux(), "This publication fixture needs a Unix FIFO.");
+        using var estate = new TestEstate();
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        string publication = DaemonDiscovery.EndpointFilePath(estate.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(publication)!);
+        File.WriteAllBytes(publication, JsonSerializer.SerializeToUtf8Bytes(PublishedEndpoint(estate.Root, launch), ProtocolJson.Options));
+        var health = new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced", 3, "now", launch.ProcessId);
+        var status = new StatusResponse("Test Estate", JsonSerializer.SerializeToElement(new { estate = new { name = "Test Estate" } }), false);
+        // A FIFO takes the publication's name: an ordinary read of it waits until something writes to it.
+        if (when == "before the first read") ReplaceWithFifo();
+        List<string> requests = [];
+        // The production publication read, with a transport that answers as the launched daemon.
+        using var connection = new DaemonConnection(estate.Root, (_, _) =>
+            new VericairnClient(new HttpClient(new FixtureHttp(Respond)) { BaseAddress = new("http://fixture.invalid") }));
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+
+        try
+        {
+            Task<(LaunchReconnect Result, StatusResponse? Status)> reconnect = Task.Run(() => connection.ReconnectAsync(launch, cancellation), cancellation);
+            if (await Task.WhenAny(reconnect, Task.Delay(TimeSpan.FromSeconds(3), cancellation)) != reconnect)
+            {
+                // Release a regressed blocking reader before failing, so no thread is left waiting on the FIFO.
+                ReleaseFifoReader(publication);
+                await reconnect.WaitAsync(TestTiming.HangTimeout, cancellation);
+                Assert.Fail($"Reconnecting waited on the FIFO at the endpoint publication {when}.");
+            }
+
+            (LaunchReconnect result, StatusResponse? read) = await reconnect;
+            string[] expected = when == "before the first read" ? [] : ["/v1/health", "/v1/status"];
+            Assert.Equal(LaunchReconnect.Unavailable, result);
+            Assert.Null(read);
+            Assert.Null(connection.Api);
+            Assert.Equal(expected, requests);
+            Assert.Contains($"Workbench did not read the daemon's endpoint publication {publication}", connection.Where, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(publication);
+        }
+
+        Task<HttpResponseMessage> Respond(HttpRequestMessage request, CancellationToken _)
+        {
+            string resource = request.RequestUri!.AbsolutePath;
+            requests.Add(resource);
+            if (resource == "/v1/health")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(health, options: ProtocolJson.Options) });
+
+            Assert.Equal("/v1/status", resource);
+            ReplaceWithFifo();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(status, options: ProtocolJson.Options) });
+        }
+
+        void ReplaceWithFifo()
+        {
+            File.Delete(publication);
+            MakeFifo(publication);
+        }
+    }
+
     [Fact]
     public async Task FirstLaunchRefusesAReceiptThatBecomesMalformedDuringTheFirstStatusRead()
     {
