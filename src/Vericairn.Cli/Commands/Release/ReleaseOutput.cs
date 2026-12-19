@@ -6,6 +6,8 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Release;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -44,13 +46,13 @@ internal static class ReleaseOutput
                     CommandContext.WriteRuntime(context.Output, $"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}");
             if (response.Policies is { } policies) context.Output.Write(policies.Text);
             if (response.Recovery is { } recovery)
-                WriteRecovery(context.Output, recovery, version, by, product);
+                WriteRecovery(context.Output, response, recovery, version, by, product);
         }
 
         return response.Problem is { Code: "rejected" } ? HasErrors : response.Problem is not null ? Failed : response.Ok ? Clean : HasErrors;
     }
 
-    private static void WriteRecovery(TextWriter output, ReleaseRecovery recovery, string? version, string? by, string? product)
+    private static void WriteRecovery(TextWriter output, ReleaseResponse response, ReleaseRecovery recovery, string? version, string? by, string? product)
     {
         CommandContext.WriteRuntime(output, $"Held operation {recovery.StopOperation}. Dispatch evidence is {recovery.Evidence}.");
         if (recovery.Rendering is { ValueKind: JsonValueKind.Object } rendering)
@@ -60,8 +62,8 @@ internal static class ReleaseOutput
         }
 
         string actor = Ulid.IsValid(by) ? by! : "<operator-id>";
-        string selection = $"--version {version ?? "<version>"} --product {(Ulid.IsValid(product) ? product : "<product-id>")} --by {actor}";
-        if (recovery.NextAction == "review" && Ulid.IsValid(recovery.Request) && ContentHash.IsValid(recovery.RequestHash))
+        if (recovery.NextAction == "review" && response.Problem is null && recovery.Rendering is { ValueKind: JsonValueKind.Object }
+            && Ulid.IsValid(recovery.Request) && ContentHash.IsValid(recovery.RequestHash))
         {
             output.WriteLine($"Review and approve with presence using vericairn --embedded operator done {recovery.Request} --expected {recovery.RequestHash} --by {actor}");
         }
@@ -71,7 +73,45 @@ internal static class ReleaseOutput
         }
         else if (recovery.NextAction == "reconcile")
         {
-            output.WriteLine($"Reconcile the original provider identity with vericairn release observe {selection} --reconcile");
+            WriteReconciliation(output, response.Identity, version, by, product);
         }
+    }
+
+    private static void WriteReconciliation(TextWriter output, string identity, string? version, string? by, string? product)
+    {
+        const string guidance = "Use vericairn release observe --reconcile with the original provider and destination.";
+        if (version is null || !Patterns.SemanticVersion.IsMatch(version) || version.Any(char.IsControl) || !Ulid.IsValid(by))
+        {
+            output.WriteLine(guidance);
+            return;
+        }
+
+        // The signed identity uses a provider slug and ends in the selected version's tag. A destination can contain colons.
+        string tag = ":" + ReleaseFlow.Tag(version);
+        int separator = identity.IndexOf(':', StringComparison.Ordinal);
+        if (separator <= 0 || identity.Length <= separator + 1 + tag.Length || !identity.EndsWith(tag, StringComparison.Ordinal)
+            || !Patterns.Slug.IsMatch(identity[..separator]))
+        {
+            output.WriteLine(guidance);
+            return;
+        }
+
+        string provider = identity[..separator];
+        string destination = identity[(separator + 1)..^tag.Length];
+        bool windows = OperatingSystem.IsWindows();
+        bool encoded;
+        // A leading slash can be a parser alias. Attach it to the option to bind it as the repository value.
+        string repositoryOption = destination.StartsWith('/')
+            ? OperatorShellCommand.QuoteOption("--repository", destination, windows, out encoded)
+            : "--repository " + OperatorShellCommand.Quote(destination, windows, out encoded);
+        if (encoded)
+        {
+            output.WriteLine(guidance);
+            CommandContext.WriteRuntime(output, $"Provider {provider}. Destination {destination}.");
+            return;
+        }
+
+        string productOption = Ulid.IsValid(product) ? $" --product {product}" : string.Empty;
+        output.WriteLine($"Reconcile the original provider identity with vericairn release observe --version {version}{productOption} --by {by} --provider {provider} {repositoryOption} --reconcile");
     }
 }

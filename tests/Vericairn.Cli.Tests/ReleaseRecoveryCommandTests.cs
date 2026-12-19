@@ -51,6 +51,58 @@ public sealed class ReleaseRecoveryCommandTests
         Assert.Null(handler.Requests[2].Resume);
     }
 
+    [Fact]
+    public void ReconciliationGuidanceKeepsBothSelectorsWhenAProductVersionHasSeveralOperations()
+    {
+        using var estate = new TestEstate(3);
+        string product = Ulid.NewUlid().Value;
+        string stop = Ulid.NewUlid().Value;
+        const string provider = "fixture-releases";
+        const string destination = "example/widget";
+        using var handler = new RecoveryTransport(estate.OperatorId, stop, Ulid.NewUlid().Value)
+        {
+            PendingOperations =
+            [
+                new(product, provider, destination, stop),
+                new(product, provider, "example/other-widget", Ulid.NewUlid().Value),
+                new(product, "other-releases", destination, Ulid.NewUlid().Value),
+            ],
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var api = new VericairnClient(http);
+        string[] command = ["--estate", estate.Root, "release", "observe", "--version", Version, "--by", estate.OperatorId,
+            "--product", product, "--check"];
+
+        CliHarness.Outcome ambiguous = CliHarness.RunWithApi(api, null, command);
+        Assert.Equal(2, ambiguous.Code);
+        Assert.Contains("Several release operations", ambiguous.Err, StringComparison.Ordinal);
+
+        CliHarness.Outcome selected = CliHarness.RunWithApi(api, null, [.. command, "--provider", provider, "--repository", destination]);
+        Assert.Equal(0, selected.Code);
+        Assert.Contains($"Held operation {stop}", selected.Out, StringComparison.Ordinal);
+        Assert.Contains($"--provider {provider}", selected.Out, StringComparison.Ordinal);
+        Assert.Contains($"--repository {destination}", selected.Out, StringComparison.Ordinal);
+        Assert.Contains("--reconcile", selected.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PreviewWithUnavailableRenderingDoesNotSuggestApproval()
+    {
+        using var estate = new TestEstate(3);
+        string stop = Ulid.NewUlid().Value;
+        using var handler = new RecoveryTransport(estate.OperatorId, stop, Ulid.NewUlid().Value) { RenderingAvailable = false };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var api = new VericairnClient(http);
+
+        CliHarness.Outcome preview = CliHarness.RunWithApi(api, null,
+            "--estate", estate.Root, "release", "observe", "--version", Version, "--by", estate.OperatorId, "--check");
+
+        Assert.Equal(2, preview.Code);
+        Assert.Contains("complete exact approval could not be rendered", preview.Err, StringComparison.Ordinal);
+        Assert.Contains($"Held operation {stop}", preview.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", preview.Out, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("--check", null)]
     [InlineData("--reconcile", null)]
@@ -71,6 +123,8 @@ public sealed class ReleaseRecoveryCommandTests
     private sealed class RecoveryTransport(string actor, string stop, string approval) : HttpMessageHandler
     {
         public List<ReleaseObserveRequest> Requests { get; } = [];
+        public bool RenderingAvailable { get; init; } = true;
+        public PendingOperation[] PendingOperations { get; init; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -88,18 +142,38 @@ public sealed class ReleaseRecoveryCommandTests
         private ReleaseResponse Observe(ReleaseObserveRequest request)
         {
             Requests.Add(request);
+            if (PendingOperations.Length > 0)
+            {
+                PendingOperation[] matching = [.. PendingOperations.Where(operation => operation.Product == request.Product
+                    && (request.Provider is null || operation.Provider == request.Provider)
+                    && (request.Repository is null || operation.Destination == request.Repository))];
+                if (matching.Length != 1)
+                {
+                    const string message = "Several release operations match. Name the provider and destination.";
+                    return new("release " + request.Version, "unknown", message, false, Problem: new("not-found", message, []));
+                }
+
+                PendingOperation selected = matching[0];
+                return new($"{selected.Provider}:{selected.Destination}:v{request.Version}", "held", "Reconcile the original identity.", true)
+                {
+                    Recovery = new(selected.Stop, approval, "possible-dispatch", "reconcile"),
+                };
+            }
+
             if (request.Reconcile)
                 return new("fixture:widget:v" + Version, "uncertain", "Reconcile the original identity.", true)
                 {
                     Recovery = new(stop, approval, "possible-dispatch", "reconcile"),
                 };
+            const string renderingProblem = "The complete exact approval could not be rendered from its retained evidence.";
             return request.PreviewRecovery
-                ? new("fixture:widget:v" + Version, "not-started", "Held for the operator.", true)
+                ? new("fixture:widget:v" + Version, "not-started", RenderingAvailable ? "Held for the operator." : renderingProblem,
+                    RenderingAvailable, Problem: RenderingAvailable ? null : new("release.rendering", renderingProblem, []))
                 {
                     Recovery = new(stop, approval, "verified-non-dispatch", "review")
                     {
                         RequestHash = ReleaseRecoveryCommandTests.RequestHash,
-                        Rendering = JsonSerializer.SerializeToElement(new { workflow = "Pinned release workflow" }),
+                        Rendering = RenderingAvailable ? JsonSerializer.SerializeToElement(new { workflow = "Pinned release workflow" }) : null,
                     },
                 }
                 : new("fixture:widget:v" + Version, "dispatched", "The checked provider claimed the release.", true)
@@ -108,4 +182,6 @@ public sealed class ReleaseRecoveryCommandTests
                 };
         }
     }
+
+    private sealed record PendingOperation(string Product, string Provider, string Destination, string Stop);
 }
