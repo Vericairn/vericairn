@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -159,6 +160,63 @@ public class FlowHandOffTests
         Assert.Contains(Errors(run, ReviewAssignment(run, run.Estate.BuilderId, drafted, "notes")), f => f.Code == "assignment.review");
         run.Review(drafted);
         Assert.Equal("done", run.Step("draft").State);
+    }
+
+    [Fact]
+    public void AStepWithTwoPendingReviewsShowsItsPlacedWorkOnce()
+    {
+        JsonObject flow = FlowFixture.Song();
+        JsonObject draft = Step(flow, "draft");
+        draft["outputs"] = new JsonArray(Item("lyrics", "independent"), Item("notes", "person"));
+        draft["done"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "work-order", ["fields"] = new JsonObject { ["placement.carrier"] = "{subject.recording}" },
+            ["state"] = "accepted", ["min"] = 2,
+        });
+        using var run = new FlowFixture(flow, new JsonObject { ["step.review-lyrics"] = "off" });
+        RecordEnvelope product = run.Add("product", JsonNode.Parse("""
+            {"name":"Example Music","slug":"music","summary":"A recording.","editions":[{"name":"Album","slug":"album","summary":"The album."}],"surfaces":[{"name":"Audio","slug":"audio","summary":"Recorded audio."}]}
+            """)!.AsObject());
+        JsonObject carrier = PolicyFixture.Body(run.Work);
+        carrier["releasePlan"] = new JsonObject { ["product"] = product.Id, ["version"] = "1.0.0" };
+        run.Add("work-order", carrier, supersedes: run.Work.Id);
+        Place("MIX-1", "Mix the song");
+        Place("ART-1", "Draw the cover");
+        run.Result(run.Assign("draft", run.Estate.BuilderId), "completed", ("lyrics", FlowFixture.Hash('a'), null), ("notes", FlowFixture.Hash('b'), null));
+
+        EstateModel model = run.Estate.Load();
+        Assert.Empty(model.Findings.Where(f => f.Severity == Severity.Error).Select(f => f.ToString()));
+        NextEligible.FlowRunRoutes routes = NextEligible.FlowRoutes(model, run.Goal, new Routing.Machine([], _ => false, (_, _) => [], run.Estate.Clock));
+        using JsonDocument next = JsonDocument.Parse(NextEligible.RenderJson(model, routes));
+        JsonElement[] reviews = next.RootElement.GetProperty("steps").EnumerateArray()
+            .Where(step => step.GetProperty("key").GetString() == "draft").ToArray();
+        Assert.Equal(["lyrics", "notes"], reviews.Select(step => Assert.Single(step.GetProperty("review").GetProperty("items").EnumerateArray()).GetString()).Order(StringComparer.Ordinal));
+        Assert.All(reviews, step => Assert.Equal("in-review", step.GetProperty("status").GetString()));
+
+        string human = NextEligible.RenderText(model, routes);
+        Assert.Contains("review of item lyrics", human, StringComparison.Ordinal);
+        Assert.Contains("review of item notes", human, StringComparison.Ordinal);
+        Assert.Equal(["ART-1", "MIX-1"], human.Split('\n').Select(line => line.TrimStart())
+            .Where(line => line.StartsWith("ART-1  ", StringComparison.Ordinal) || line.StartsWith("MIX-1  ", StringComparison.Ordinal))
+            .Select(line => line[..line.IndexOf(' ')]));
+
+        using JsonDocument status = JsonDocument.Parse(EstateStatus.RenderJson(model, new FindingList()));
+        JsonElement waiting = Assert.Single(Assert.Single(status.RootElement.GetProperty("runs").EnumerateArray()).GetProperty("waitingSteps").EnumerateArray());
+        Assert.Equal("draft", waiting.GetProperty("name").GetString());
+        JsonElement[] canonicalRows = waiting.GetProperty("waitingWork").EnumerateArray().ToArray();
+        Assert.Equal(["ART-1", "MIX-1"], canonicalRows.Select(order => order.GetProperty("key").GetString()));
+
+        JsonElement[] routedRows = reviews.SelectMany(step => step.GetProperty("waitingWork").EnumerateArray()).ToArray();
+        Assert.Equal(canonicalRows.Select(order => order.GetProperty("key").GetString()), routedRows.Select(order => order.GetProperty("key").GetString()));
+        Assert.All(canonicalRows.Zip(routedRows), rows => Assert.True(JsonElement.DeepEquals(rows.First, rows.Second)));
+        Assert.Single(reviews, step => step.GetProperty("waitingWork").GetArrayLength() > 0);
+
+        void Place(string key, string title) => run.Add("work-order", new JsonObject
+        {
+            ["key"] = key, ["title"] = title, ["kind"] = "ordinary", ["intent"] = title,
+            ["scope"] = new JsonArray("the song"), ["exitQuestion"] = "Is it ready?", ["inputs"] = new JsonArray(), ["deliverables"] = new JsonArray(title),
+            ["placement"] = new JsonObject { ["kind"] = "release", ["carrier"] = run.Work.Id, ["product"] = product.Id, ["version"] = "1.0.0" },
+        });
     }
 
     [Fact]
