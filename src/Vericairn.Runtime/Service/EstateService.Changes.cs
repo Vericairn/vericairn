@@ -153,11 +153,16 @@ public sealed partial class EstateService
             claim.Body["scan"] = JsonSerializer.SerializeToNode(scan, ChangeJson);
             RequirePassingScan(scan, plan);
             BeforeDispatch(claim, "checking the push's commit messages and disclosures");
-            string? warned = CheckPushedMessages(claim, adapter, directory, plan);
+            var judgment = PrepareMessageJudgment(claim);
+            bool hasMessageRules = judgment.Effective.Checks
+                || judgment.Relaxations.Any(r => r.Setting == CheckedChangeSettings.TrailerSetting);
+            string? warned = hasMessageRules ? CheckPushedMessages(claim, adapter, directory, plan, judgment) : null;
             EstateModel disclosures;
             lock (gate) disclosures = session.Load();
             RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
             RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
+            // With no message rules, preserve the disclosure judgment's specific refusal before the mandatory message read.
+            if (!hasMessageRules) CheckPushMessages(judgment.Effective, adapter, directory, plan, guarded: false);
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
 
@@ -235,9 +240,10 @@ public sealed partial class EstateService
         }
     }
 
-    private string? CheckPushedMessages(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan)
+    private static string? CheckPushedMessages(ChangeClaim claim, IPushAdapter adapter, string directory, PushPlan plan,
+        (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations) judgment)
     {
-        var (estate, settings, relaxations) = PrepareMessageJudgment(claim);
+        var (estate, settings, relaxations) = judgment;
         CheckedChangeRelaxation? trailer = relaxations.FirstOrDefault(r => r.Setting == CheckedChangeSettings.TrailerSetting);
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
