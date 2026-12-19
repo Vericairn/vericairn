@@ -180,7 +180,8 @@ public class LaunchPeerTests
         TestPrerequisites.RequireLocalIpc();
         TestPrerequisites.RequireLoopback();
         TestPrerequisites.RequireTlsCertificates();
-        OtherEstateDaemon other = await OtherEstateDaemon.StartAsync("wb-missed-responder", TestContext.Current.CancellationToken);
+        // Disposed on every exit path from here on, so the daemon is confirmed stopped even when a line before the try throws.
+        await using OtherEstateDaemon other = await OtherEstateDaemon.StartAsync("wb-missed-responder", TestContext.Current.CancellationToken);
         DaemonLaunchProcess? daemon = null;
         string publication = DaemonDiscovery.EndpointFilePath(other.Root);
         string hidden = publication + ".test-hidden";
