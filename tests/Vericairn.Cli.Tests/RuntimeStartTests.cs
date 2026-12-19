@@ -159,6 +159,8 @@ public class RuntimeStartTests
             }
 
             IsolateRuntimeChild(info);
+            await using LaunchedDaemons daemons = HoldLaunches(root);
+            daemons.Request(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -175,10 +177,16 @@ public class RuntimeStartTests
             }
             finally
             {
-                CliHarness.Run("--estate", root, "runtime", "stop");
-                if (!process.HasExited)
+                try
                 {
-                    process.Kill(entireProcessTree: true);
+                    await daemons.StopAsync();
+                }
+                finally
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
                 }
             }
 
@@ -237,6 +245,8 @@ public class RuntimeStartTests
             info.ArgumentList.Add(argument);
 
         IsolateRuntimeChild(info);
+        await using LaunchedDaemons daemons = HoldLaunches(estate.Root);
+        daemons.Request(info);
         using Process process = Process.Start(info)!;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -268,9 +278,16 @@ public class RuntimeStartTests
                 await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
             }
 
-            await output.WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
-            CliHarness.Run("--estate", estate.Root, "runtime", "stop");
-            File.Delete(receipts);
+            try
+            {
+                await output.WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+                // A daemon whose receipt was published after all is held and confirmed stopped.
+                await daemons.StopAsync();
+            }
+            finally
+            {
+                File.Delete(receipts);
+            }
         }
     }
 
@@ -294,6 +311,8 @@ public class RuntimeStartTests
             }
 
             IsolateRuntimeChild(info);
+            await using LaunchedDaemons daemons = HoldLaunches(root);
+            daemons.Request(info);
             using Process process = Process.Start(info)!;
             Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
             Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
@@ -312,9 +331,17 @@ public class RuntimeStartTests
             }
             finally
             {
-                if (!process.HasExited)
+                try
                 {
-                    process.Kill(entireProcessTree: true);
+                    // A daemon that served after all is held and confirmed stopped.
+                    await daemons.StopAsync();
+                }
+                finally
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
                 }
             }
 
@@ -324,6 +351,21 @@ public class RuntimeStartTests
         {
             CliHarness.Delete(root);
         }
+    }
+
+    /// <summary>
+    /// Holds each daemon the built command line launches for the estate from the moment its receipt names it. Stopping runs
+    /// 'runtime stop' in this process first, then confirms through each held reference that the daemon exited.
+    /// </summary>
+    internal static LaunchedDaemons HoldLaunches(string root)
+    {
+        var daemons = new LaunchedDaemons(root);
+        daemons.StopWith(_ =>
+        {
+            CliHarness.Run("--estate", root, "runtime", "stop");
+            return Task.CompletedTask;
+        });
+        return daemons;
     }
 
     internal static void IsolateRuntimeChild(ProcessStartInfo info)

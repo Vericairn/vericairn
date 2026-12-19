@@ -48,7 +48,6 @@ public class RuntimeStartPeerTests
     private static async Task<Impersonation> StartBesideAnImpostorAsync(CancellationToken cancellationToken)
     {
         using var estate = new TestEstate();
-        Guid instanceId = Guid.NewGuid();
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -56,7 +55,9 @@ public class RuntimeStartPeerTests
         foreach (string argument in new[] { "--estate", estate.Root, "runtime", "start" })
             info.ArgumentList.Add(argument);
         RuntimeStartTests.IsolateRuntimeChild(info);
-        info.Environment[DaemonLaunchReceipt.RequestVariable] = instanceId.ToString("N");
+        // The launched daemon is held from the moment its receipt names it, and confirmed stopped however this attempt ends.
+        await using LaunchedDaemons daemons = RuntimeStartTests.HoldLaunches(estate.Root);
+        Guid instanceId = daemons.Request(info);
 
         using Process start = Process.Start(info)!;
         Task<string> output = start.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -101,16 +102,17 @@ public class RuntimeStartPeerTests
         {
             if (!start.HasExited) start.Kill(entireProcessTree: true);
             impostor?.Dispose();
-            // A start that accepted the impostor's answer left its daemon serving at the ordinary address.
-            CliHarness.Run("--estate", estate.Root, "runtime", "stop");
-            if (receipt is not null && !HasExited(receipt.ProcessId))
+            try
             {
-                using DaemonLaunchProcess? left = DaemonLaunchProcess.Open(receipt);
-                left?.TryKill();
+                // A start that accepted the impostor's answer left its daemon serving at the ordinary address.
+                await daemons.StopAsync();
             }
-            foreach (string? path in new[] { receipt?.SocketPath, aside })
+            finally
             {
-                if (path is not null && File.Exists(path)) File.Delete(path);
+                foreach (string? path in new[] { receipt?.SocketPath, aside })
+                {
+                    if (path is not null && File.Exists(path)) File.Delete(path);
+                }
             }
         }
     }

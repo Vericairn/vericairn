@@ -78,11 +78,17 @@ public interface IRuntimeManager
 public sealed class CliRuntimeManager : IRuntimeManager
 {
     private readonly Action<ProcessStartInfo>? configure;
+    private readonly Func<Guid>? launchRequests;
 
     /// <summary>Uses the installed command line for local runtime operations.</summary>
     public CliRuntimeManager() { }
 
-    internal CliRuntimeManager(Action<ProcessStartInfo> configure) => this.configure = configure;
+    // Tests choose each start's launch request, so they can hold the daemon its receipt names from the moment it is published.
+    internal CliRuntimeManager(Action<ProcessStartInfo> configure, Func<Guid>? launchRequests = null)
+    {
+        this.configure = configure;
+        this.launchRequests = launchRequests;
+    }
 
     /// <summary>Where the command line was found, for the target context.</summary>
     public static string Locate()
@@ -143,7 +149,7 @@ public sealed class CliRuntimeManager : IRuntimeManager
 
     private async Task<RuntimeOutcome> StartAndObserveAsync(string root, CancellationToken cancellationToken)
     {
-        Guid request = Guid.NewGuid();
+        Guid request = launchRequests?.Invoke() ?? Guid.NewGuid();
         CommandOutput command = await RunCommandAsync(root, request, cancellationToken, "runtime", "start").ConfigureAwait(false);
         if (!command.Ok) return command.Outcome;
 

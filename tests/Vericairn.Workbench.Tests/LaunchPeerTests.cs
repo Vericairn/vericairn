@@ -79,19 +79,11 @@ public class LaunchPeerTests
             estate.RecordFormat, launch.Endpoint.StartedAt, current.Id));
 
         // The different process is a real daemon for another estate, started through the command line.
-        string other = Seed.Temp("wb-other-responder");
-        Seed.Init(other, "Other Estate");
-        CliRuntimeManager runtime = RealRuntimeTests.CreateRuntimeManager();
+        await using OtherEstateDaemon other = await OtherEstateDaemon.StartAsync("wb-other-responder", cancellationToken);
         string aside = Path.Combine(Path.GetDirectoryName(launch.Address)!, "h" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
-            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                startup.CancelAfter(TestTiming.HangTimeout);
-                RuntimeOutcome started = await runtime.StartAsync(other, startup.Token);
-                Assert.True(started.Ok, started.Output);
-            }
-            DaemonEndpoint different = Assert.IsType<DaemonEndpoint>(DaemonDiscovery.Discover(other));
+            DaemonEndpoint different = other.Endpoint;
             Assert.Equal("unix", different.Kind);
             Assert.NotEqual(current.Id, different.ProcessId);
 
@@ -118,18 +110,10 @@ public class LaunchPeerTests
         }
         finally
         {
-            try
+            // The other estate's daemon is stopped and confirmed stopped when the fixture is disposed.
+            foreach (string path in new[] { launch.Address, aside })
             {
-                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await runtime.StopAsync(other, stop.Token);
-            }
-            catch (OperationCanceledException) { }
-            finally
-            {
-                foreach (string path in new[] { launch.Address, aside })
-                {
-                    if (File.Exists(path) || new FileInfo(path).LinkTarget is not null) File.Delete(path);
-                }
+                if (File.Exists(path) || new FileInfo(path).LinkTarget is not null) File.Delete(path);
             }
         }
     }
@@ -151,19 +135,11 @@ public class LaunchPeerTests
         byte[] status = Json(new StatusResponse("Launched Estate", JsonSerializer.SerializeToElement(new { estate = new { name = "Launched Estate" } }), false));
 
         // The different process is a real daemon for another estate, started through the command line.
-        string other = Seed.Temp("wb-signed-responder");
-        Seed.Init(other, "Other Estate");
-        CliRuntimeManager runtime = RealRuntimeTests.CreateRuntimeManager();
+        await using OtherEstateDaemon other = await OtherEstateDaemon.StartAsync("wb-signed-responder", cancellationToken);
         string aside = Path.Combine(Path.GetDirectoryName(launch.Address)!, "h" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
-            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                startup.CancelAfter(TestTiming.HangTimeout);
-                RuntimeOutcome started = await runtime.StartAsync(other, startup.Token);
-                Assert.True(started.Ok, started.Output);
-            }
-            DaemonEndpoint different = Assert.IsType<DaemonEndpoint>(DaemonDiscovery.Discover(other));
+            DaemonEndpoint different = other.Endpoint;
             Assert.Equal("unix", different.Kind);
             Assert.NotEqual(current.Id, different.ProcessId);
 
@@ -190,20 +166,103 @@ public class LaunchPeerTests
         }
         finally
         {
-            try
+            // The other estate's daemon is stopped and confirmed stopped when the fixture is disposed.
+            foreach (string path in new[] { launch.Address, aside })
             {
-                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await runtime.StopAsync(other, stop.Token);
-            }
-            catch (OperationCanceledException) { }
-            finally
-            {
-                foreach (string path in new[] { launch.Address, aside })
-                {
-                    if (File.Exists(path) || new FileInfo(path).LinkTarget is not null) File.Delete(path);
-                }
+                if (File.Exists(path) || new FileInfo(path).LinkTarget is not null) File.Delete(path);
             }
         }
+    }
+
+    [Fact]
+    public async Task AnotherEstatesDaemonIsConfirmedStoppedWhenItsRuntimeStopMisses()
+    {
+        TestPrerequisites.RequireLocalIpc();
+        TestPrerequisites.RequireLoopback();
+        TestPrerequisites.RequireTlsCertificates();
+        OtherEstateDaemon other = await OtherEstateDaemon.StartAsync("wb-missed-responder", TestContext.Current.CancellationToken);
+        DaemonLaunchProcess? daemon = null;
+        string publication = DaemonDiscovery.EndpointFilePath(other.Root);
+        string hidden = publication + ".test-hidden";
+        try
+        {
+            // This test's own reference to the daemon, opened from the single receipt its launch recorded.
+            string recorded = Assert.Single(Directory.GetFiles(DaemonLaunchReceipt.DirectoryFor(other.Root)));
+            DaemonLaunchReceipt receipt = Assert.IsType<DaemonLaunchReceipt>(
+                DaemonLaunchReceipt.ReadFor(other.Root, Guid.ParseExact(Path.GetFileName(recorded), "N")));
+            daemon = DaemonLaunchProcess.Open(receipt);
+            Assert.True(daemon is { IsAlive: true }, "The other estate's launch receipt must identify its live daemon.");
+
+            // Runtime stop finds no publication, as when its discovery misses the daemon.
+            File.Move(publication, hidden);
+            await other.DisposeAsync();
+
+            Assert.False(daemon.IsAlive, $"Daemon {receipt.ProcessId} outlived its fixture after the runtime stop missed it.");
+            Assert.Equal(1, other.Signaled);
+        }
+        finally
+        {
+            try
+            {
+                if (daemon is { IsAlive: true })
+                {
+                    daemon.TryKill();
+                    using var exit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await daemon.WaitForExitAsync(exit.Token);
+                }
+            }
+            finally
+            {
+                daemon?.Dispose();
+                await other.DisposeAsync();
+                File.Delete(hidden);
+            }
+        }
+    }
+
+    // A real daemon for another estate, started through the command line. The daemon is held from the moment its launch receipt
+    // names it; disposing stops it through the runtime, then confirms through that reference that it exited, signaling it first if
+    // the runtime stop missed it.
+    private sealed class OtherEstateDaemon : IAsyncDisposable
+    {
+        private readonly LaunchedDaemons daemons;
+
+        private OtherEstateDaemon(LaunchedDaemons daemons, DaemonEndpoint endpoint)
+        {
+            this.daemons = daemons;
+            Endpoint = endpoint;
+        }
+
+        internal string Root => daemons.Root;
+
+        internal DaemonEndpoint Endpoint { get; }
+
+        // How many times disposing signaled the daemon because the runtime stop missed it.
+        internal int Signaled => daemons.Signaled;
+
+        internal static async Task<OtherEstateDaemon> StartAsync(string name, CancellationToken cancellationToken)
+        {
+            string root = Seed.Temp(name);
+            Seed.Init(root, "Other Estate");
+            var daemons = new LaunchedDaemons(root);
+            try
+            {
+                CliRuntimeManager runtime = RealRuntimeTests.CreateRuntimeManager(daemons);
+                using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                startup.CancelAfter(TestTiming.HangTimeout);
+                RuntimeOutcome started = await runtime.StartAsync(root, startup.Token);
+                Assert.True(started.Ok, started.Output);
+                return new OtherEstateDaemon(daemons, Assert.IsType<DaemonEndpoint>(DaemonDiscovery.Discover(root)));
+            }
+            catch (Exception failure)
+            {
+                try { await daemons.StopAsync(); }
+                catch (InvalidOperationException stopped) { throw new AggregateException(failure, stopped); }
+                throw;
+            }
+        }
+
+        public ValueTask DisposeAsync() => daemons.DisposeAsync();
     }
 
     private sealed record Launch(Guid InstanceId, string Kind, string Address, DaemonEndpoint Endpoint,
@@ -254,7 +313,7 @@ public class LaunchPeerTests
     // A test-owned process that keeps the program it started with while it waits on its input. On macOS, git on the PATH can be a
     // shim that runs the real tool by exec after it starts, which gives the process a new identity, so a launch opened before that
     // exec rightly stops matching it. Windows has no exec, and a Windows launch holds a handle to its process.
-    private static Process StartIdleChild()
+    internal static Process StartIdleChild()
     {
         var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "git" : "/bin/cat") { UseShellExecute = false, RedirectStandardInput = true };
         if (OperatingSystem.IsWindows())
@@ -266,7 +325,7 @@ public class LaunchPeerTests
         return Process.Start(start)!;
     }
 
-    private static void Stop(Process child)
+    internal static void Stop(Process child)
     {
         if (!child.HasExited) child.Kill();
         child.WaitForExit(5000);
