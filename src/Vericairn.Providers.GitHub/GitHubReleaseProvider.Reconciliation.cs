@@ -17,6 +17,8 @@ public sealed partial class GitHubReleaseProvider
     private const string WorkflowDirectory = ".github/workflows/";
     private const string PackageWorkflow = WorkflowDirectory + "package.yml";
     private const string ChecksumsStep = "Checksums and notes";
+    private const string ProofProfileSetting = "proof-profile";
+    private const string FirstPartyProofProfile = "vericairn-release-v1";
     private const int MaximumChecksumBytes = 64 * 1024;
 
     /// <inheritdoc />
@@ -29,6 +31,7 @@ public sealed partial class GitHubReleaseProvider
     public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        RequireProofProfile(request);
         string repository = request.Destination;
         string workflow = request.Setting("workflow", "release.yml");
         if (!workflow.StartsWith(WorkflowDirectory, StringComparison.Ordinal)) workflow = WorkflowDirectory + workflow;
@@ -69,6 +72,13 @@ public sealed partial class GitHubReleaseProvider
             // Unreadable or unavailable evidence cannot establish either an exact match or an absence of dispatch.
             return null;
         }
+    }
+
+    private static void RequireProofProfile(DispatchRequest request)
+    {
+        string profile = request.Setting(ProofProfileSetting, FirstPartyProofProfile);
+        if (profile != FirstPartyProofProfile)
+            throw new ProviderRefusedException($"GitHub release proof profile '{profile}' is unsupported. Use '{FirstPartyProofProfile}' with a workflow that supplies its required packaging and draft evidence.");
     }
 
     private static long? RunFromDraftNotes(string? notes, string version, string commit)

@@ -44,6 +44,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
             new ProviderSetting("ref", "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", false, "main"),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
+            new ProviderSetting(ProofProfileSetting, "The hosted proof contract for matching the workflow run, packaging evidence and draft assets.", false, FirstPartyProofProfile),
         ],
         "repository",
         ["github"]);
@@ -62,6 +63,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     public DispatchReceipt Dispatch(DispatchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        RequireProofProfile(request);
         string reference = request.Setting("ref", "");
         if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
             !reference[TagPrefix.Length..].Split('/').All(FileName))

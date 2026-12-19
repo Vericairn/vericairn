@@ -56,7 +56,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             ReleaseWorkspace workspace = Assert.IsType<ReleaseWorkspace>(shell.SelectedDocument);
             Assert.Equal("Widget", workspace.Product?.Name);
             Assert.Equal("github-releases", workspace.SelectedProvider?.Provider);
-            Assert.Equal(["repository", "workflow", "ref", "checksums"], workspace.Settings.Select(s => s.Name));
+            Assert.Equal(["repository", "workflow", "ref", "checksums", "proof-profile"], workspace.Settings.Select(s => s.Name));
             Assert.Equal("release.yml", workspace.Settings.Single(s => s.Name == "workflow").Value);
             Assert.Equal("ref (default main when empty)", workspace.Settings.Single(s => s.Name == "ref").Label);
             // The keyboard lands in the first field of the workspace.
@@ -266,7 +266,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
                 providers.SelectedItem = workspace.Providers.Single(p => p.Provider == "github-releases");
                 await shell.PendingOperation;
             });
-            Assert.Equal(["repository", "workflow", "ref", "checksums"], workspace.Settings.Select(s => s.Name));
+            Assert.Equal(["repository", "workflow", "ref", "checksums", "proof-profile"], workspace.Settings.Select(s => s.Name));
             Assert.Equal(string.Empty, workspace.Settings.Single(s => s.Name == "workflow").Value);
             Assert.True(await fixture.Ui(() => SettingFieldShown(window, "repository")));
 

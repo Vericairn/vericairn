@@ -19,6 +19,9 @@ public sealed class ProviderReleaseReconciliationTests
     private const string Manifest = "repos/Example/widget/releases/assets/500";
     private const string Log = "repos/Example/widget/actions/jobs/700/logs";
     private const string Archive = "vericairn-1.0.0-linux-x64.tar.gz";
+    private const string ProofProfileSetting = "proof-profile";
+    private const string FirstPartyProfile = "vericairn-release-v1";
+    private const string AlternateProfile = "alternate-package-v1";
     private static readonly string ArchiveHash = ContentHash.Sha256("fixture archive"u8);
     private static readonly string ManifestText = ArchiveHash[7..] + "  " + Archive + "\n";
     private static readonly string ManifestHash = ContentHash.Sha256(Encoding.UTF8.GetBytes(ManifestText));
@@ -36,6 +39,64 @@ public sealed class ProviderReleaseReconciliationTests
         Assert.True(evidence.Draft.Draft);
         Assert.Equal([Archive], evidence.Draft.ChecksumNames);
         Assert.Equal(ArchiveHash, evidence.Draft.Assets.Single(asset => asset.Name == Archive).Hash);
+    }
+
+    [Fact]
+    public void GitHubDeclaresTheFirstPartyPackagingProofProfile()
+    {
+        GitHubReleaseProvider provider = Provider(Hosted());
+        ProviderSetting profile = Assert.Single(provider.Descriptor.DeclaredSettings, setting => setting.Name == ProofProfileSetting);
+        Assert.Equal(FirstPartyProfile, profile.Default);
+        Assert.NotNull(provider.ObserveDispatch(WithProfile(Request(), FirstPartyProfile)));
+    }
+
+    [Fact]
+    public void AnUnsupportedProofProfileRefusesBeforeTheProviderDispatches()
+    {
+        DispatchRequest request = WithProfile(GitHubReleaseTagTests.Request(), AlternateProfile);
+        int writes = 0;
+        var provider = new GitHubReleaseProvider(info =>
+        {
+            if (info.ArgumentList[0] == "workflow")
+            {
+                writes++;
+                return new(ProcessOutcome.Exited, true, 0, "https://github.com/example/widget/actions/runs/123", "");
+            }
+            if (info.ArgumentList.Any(argument => argument.Contains("/commits/", StringComparison.Ordinal)))
+                return new(ProcessOutcome.Exited, true, 0, request.ExpectedCommit!, "");
+            return GitHubReleaseTagTests.ApprovedTagRead(info)!;
+        });
+
+        Exception? refused = Record.Exception(() => provider.Dispatch(request));
+
+        Assert.Multiple(
+            () => Assert.Equal(0, writes),
+            () => Assert.IsType<ProviderRefusedException>(refused),
+            () => Assert.Contains(AlternateProfile, refused?.Message ?? "", StringComparison.Ordinal),
+            () => Assert.Contains(FirstPartyProfile, refused?.Message ?? "", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnUnsupportedProofProfileIsNamedEvenWithADirectRunReceipt()
+    {
+        Dictionary<string, string> hosted = Hosted();
+        JsonObject jobs = JsonNode.Parse(hosted[Jobs])!.AsObject();
+        jobs["jobs"]![0]!["name"] = "alternate / package";
+        hosted[Jobs] = jobs.ToJsonString();
+        hosted["receipt-run"] = $$"""
+            {"databaseId":100,"status":"completed","conclusion":"success","headSha":"{{Commit}}",
+             "url":"https://github.com/{{Repository}}/actions/runs/100"}
+            """;
+        GitHubReleaseProvider provider = Provider(hosted);
+        var receipt = new DispatchReceipt("100", $"https://github.com/{Repository}/actions/runs/100", "A direct receipt identified the run.", "2026-12-14T19:31:24Z");
+        RunObservation run = Assert.IsType<RunObservation>(provider.ObserveRun(Repository, receipt.RunId!));
+        Assert.Equal(("100", "success", Commit), (run.RunId, run.Conclusion, run.HeadSha));
+        Assert.True(provider.RequiresDraftProof);
+
+        ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() => provider.ObserveDispatch(WithProfile(Request(), AlternateProfile)));
+
+        Assert.Contains(AlternateProfile, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(FirstPartyProfile, refused.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -154,6 +215,11 @@ public sealed class ProviderReleaseReconciliationTests
             Assert.Equal(["release", "view", "v" + Version, "-R", Repository, "--json", "databaseId"], info.ArgumentList);
             path = "databaseId";
         }
+        else if (info.ArgumentList[0] == "run")
+        {
+            Assert.Equal(["run", "view", "100", "-R", Repository, "--json", "databaseId,status,conclusion,headSha,url"], info.ArgumentList);
+            path = "receipt-run";
+        }
         else
         {
             Assert.Equal("api", info.ArgumentList[0]);
@@ -172,4 +238,7 @@ public sealed class ProviderReleaseReconciliationTests
 
     private static DispatchRequest Request() => new(Repository, new Dictionary<string, string> { ["ref"] = "refs/heads/main" },
         new Dictionary<string, string> { ["version"] = Version }, Commit);
+
+    private static DispatchRequest WithProfile(DispatchRequest request, string profile) =>
+        request with { Settings = new Dictionary<string, string>(request.Settings, StringComparer.Ordinal) { [ProofProfileSetting] = profile } };
 }
