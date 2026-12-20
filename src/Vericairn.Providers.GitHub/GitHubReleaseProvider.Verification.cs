@@ -22,7 +22,7 @@ public sealed partial class GitHubReleaseProvider
     private const string ReviewedReusableWorkflow = ".github/workflows/package.yml";
     // The reviewed dispatch uses the event checkout throughout, and ci-gate requires the full shard plan.
     // Review both workflow definitions and their qualifying inputs before changing either digest.
-    private const string ReviewedWorkflowHash = "sha256:24073872ec27f242bd29c6f56e4a4e044a3428d39fe21f47876a332085b69e58";
+    private const string ReviewedWorkflowHash = "sha256:2f9a2c6741d374ec8a03133d0541c53d95f98126ac6ae91dc506545dc88e6a90";
     private const string ReviewedReusableWorkflowHash = "sha256:b1982aea3dcb20f8caed1bf4d88c9a15488c91036d53dda4680602dc660ea9fc";
     private const int JobsPerPage = 100;
     private const int MaxJobs = 500;
