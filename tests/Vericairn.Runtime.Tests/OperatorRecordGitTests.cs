@@ -403,11 +403,14 @@ public sealed class OperatorRecordGitTests : IDisposable
     [InlineData("next alternative")]
     [InlineData("all alternatives blocked")]
     [InlineData("retained commit")]
+    [InlineData("confirmed push")]
+    [InlineData("unconfirmed push")]
     public void AnOperatorActionsCommitCarriesTheRequiredTrailerAndMeetsTheSameMatcher(string scenario)
     {
         const string trailer = "Signed-off-by: Estate Operator <operator@example.invalid>";
         const string alternative = "Signed-off-by: Estate Reviewer <reviewer@example.invalid>";
-        bool alternatives = scenario is "next alternative" or "all alternatives blocked" or "retained commit";
+        bool recoverPush = scenario is "confirmed push" or "unconfirmed push";
+        bool alternatives = recoverPush || scenario is "next alternative" or "all alternatives blocked" or "retained commit";
         using var estate = new TestEstate(3);
         using var signing = new CommitMessageTests.Signing(estate);
         RecordEnvelope repository = estate.Add("resource", estate.OperatorId, """{"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate"},"visibility":"private"}""");
@@ -444,7 +447,13 @@ public sealed class OperatorRecordGitTests : IDisposable
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string prepared = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = scenario != "retained commit" };
+        int preparedCommits = commits;
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"))
+        {
+            ScanPasses = scenario != "retained commit",
+            PullChecksPending = scenario == "confirmed push",
+            PushObservationUnavailable = scenario == "unconfirmed push",
+        };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
@@ -469,10 +478,21 @@ public sealed class OperatorRecordGitTests : IDisposable
         string message = Git("log", "-1", "--format=%B", response.Head!);
         Assert.EndsWith("\n\n" + (scenario == "next alternative" ? alternative : trailer), message, StringComparison.Ordinal);
         Assert.StartsWith("Record operator action ", message, StringComparison.Ordinal);
-        if (scenario == "retained commit")
+        if (scenario == "retained commit" || recoverPush)
         {
-            Assert.Equal(0, remote.Pushes);
+            Assert.Equal(recoverPush ? 1 : 0, remote.Pushes);
             Assert.NotNull(response.Record);
+            if (scenario == "confirmed push")
+            {
+                Assert.Equal("waiting", response.Status);
+                Assert.NotNull(response.Change?.Observation);
+                Assert.Equal(1, remote.Memory.Effects);
+            }
+            if (scenario == "unconfirmed push")
+            {
+                Assert.Equal("uncertain", response.Change?.Status);
+                Assert.Equal(0, remote.Memory.Effects);
+            }
             RecordEnvelope terms = Block("operator@example.invalid");
             RecordEnvelope approval = estate.Load().ById[terms.Body.GetProperty("basis")[0].GetProperty("decision").GetProperty("id").GetString()!];
             foreach (RecordEnvelope record in new[] { approval, terms })
@@ -482,6 +502,26 @@ public sealed class OperatorRecordGitTests : IDisposable
                 Write(record.ExpectedPath, File.ReadAllText(Path.Combine(estate.Root, record.ExpectedPath)));
             }
             remote.ScanPasses = true;
+            if (recoverPush)
+            {
+                remote.PushObservationUnavailable = false;
+                remote.Memory.Checks = [new("tests", response.Head!, "completed", "success")];
+                if (scenario == "confirmed push")
+                {
+                    PullRequestObservation pull = Assert.IsType<PullRequestObservation>(remote.Memory.Observe("Example/estate", response.Branch!));
+                    remote.Memory.Set("Example/estate", pull with { Checks = remote.Memory.Checks });
+                }
+                OperatorRecordResponse resumed = service.OperatorRecord(request, TestContext.Current.CancellationToken);
+                Assert.True(resumed.Ok, resumed.Message);
+                Assert.Equal("completed", resumed.Status);
+                Assert.Equal(response.Record, resumed.Record);
+                Assert.Equal(response.Head, resumed.Head);
+                Assert.Equal(response.Head, Git("rev-parse", "HEAD"));
+                Assert.Equal(preparedCommits + 1, commits);
+                Assert.Equal(1, remote.Pushes);
+                Assert.Equal(2, remote.Memory.Effects);
+                return;
+            }
             OperatorRecordResponse retried = service.OperatorRecord(request with { Reconciliation = "The earlier scan stopped before dispatch." }, TestContext.Current.CancellationToken);
             Assert.False(retried.Ok);
             Assert.Equal(response.Record, retried.Record);
@@ -1172,6 +1212,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         private readonly GitPushAdapter git = new();
         internal bool ScanPasses { get; set; }
         internal bool PullChecksPending { get; set; }
+        internal bool PushObservationUnavailable { get; set; }
         internal bool TargetPending { get; set; }
         internal Action? BeforeMergeObservation { get; set; }
         internal int Pushes { get; private set; }
@@ -1191,7 +1232,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
-        public string? Observe(string directory, string remote, string branch) => pushed;
+        public string? Observe(string directory, string remote, string branch) => PushObservationUnavailable ? null : pushed;
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
         public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);

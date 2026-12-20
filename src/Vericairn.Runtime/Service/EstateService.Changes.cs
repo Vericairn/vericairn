@@ -336,7 +336,7 @@ public sealed partial class EstateService
         return warning;
     }
 
-    // Compare by value at handoff. Only a push checks trailers or needs to know which estate trailers it waived.
+    // Exact trailer lines exempt matching text on either route. Only a push checks trailer presence or records waivers.
     private static string MessagePolicyJudgment(
         (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations) judgment,
         bool pushed)
@@ -346,8 +346,7 @@ public sealed partial class EstateService
         return JsonSerializer.Serialize(new
         {
             effective.Level, effective.LevelPolicies, effective.Lists, effective.WarningRelaxations,
-            Trailers = pushed ? effective.Trailers : [],
-            Alternatives = pushed ? effective.Alternatives : [],
+            effective.Trailers, effective.Alternatives,
             Relaxations = relaxations.Where(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting
                 || pushed && r.Setting == CheckedChangeSettings.TrailerSetting),
             WaivedTrailers = waivedTrailer ? estate.Trailers : [],

@@ -77,16 +77,20 @@ internal static partial class CommitMessages
         internal static Settings None { get; } = new(Refuse, [], [], []);
 
         /// <summary>Exact lines to add to an operator-generated commit, choosing one from each alternative group.</summary>
-        internal ImmutableArray<Trailer> RequiredTrailers
+        internal ImmutableArray<Trailer> RequiredTrailers => SelectTrailers([]);
+
+        /// <summary>Recover the declared exact lines used in the original message for a retained commit's metadata proof.</summary>
+        internal ImmutableArray<Trailer> RetainedTrailers(string message) =>
+            SelectTrailers(CommitMessages.Trailers(message.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n')));
+
+        private ImmutableArray<Trailer> SelectTrailers(string[] retained)
         {
-            get
-            {
-                IEnumerable<string> terms = Lists.SelectMany(list => list.Terms);
-                return [.. Trailers, .. Alternatives.Select(group => new Trailer(
-                    group.Lines.FirstOrDefault(line => Trailers.Any(trailer => trailer.Line == line))
-                    ?? group.Lines.FirstOrDefault(line => Level == Warn || !HoldsBlockedTerm(line, terms))
-                    ?? group.Lines[0], group.Policy))];
-            }
+            IEnumerable<string> terms = Lists.SelectMany(list => list.Terms);
+            return [.. Trailers, .. Alternatives.Select(group => new Trailer(
+                group.Lines.FirstOrDefault(line => Trailers.Any(trailer => trailer.Line == line))
+                ?? group.Lines.FirstOrDefault(line => retained.Contains(line, StringComparer.Ordinal))
+                ?? group.Lines.FirstOrDefault(line => Level == Warn || !HoldsBlockedTerm(line, terms))
+                ?? group.Lines[0], group.Policy))];
         }
 
         internal Settings WithRepository(string? level, string? trailer, string policy)

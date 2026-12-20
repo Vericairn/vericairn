@@ -653,11 +653,15 @@ through a required merge queue cannot set the message, and the queue's merge com
 where the repository's setting adds it: the check then reads that message with the description, as the host reports both when
 the merge observes the pull request, and a pull request whose title or description cannot be observed is refused. A title or
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
-applies to the carried commits. From 0.9.7, `operator record` uses the selected
+applies to the carried commits. The merge message uses the same exact-line exemptions from blocked-term matching as a push.
+Before dispatching a direct merge or enqueue, the runtime rechecks the effective message policy, including those exemptions.
+From 0.9.7, `operator record` uses the selected
 repository's effective trailer requirements. It chooses exact lines that pass
 the current message judgment before storing the record or creating its commit.
-When the current judgment refuses a retained commit, it reports that the
-operator must reconcile the action before continuing.
+Before dispatching a new push, it checks the retained commit's actual message against
+the current policy. A refusal on that path asks the operator to reconcile the action.
+On recovery, it observes an earlier dispatched push or reuses its recorded success
+and continues the original action.
 
 ## The pre-push guard (0.9.7)
 

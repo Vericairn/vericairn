@@ -169,6 +169,54 @@ public sealed class CheckedChangeMessageSettingsTests
     }
 
     [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    public void ACheckedMergeStopsWhenItsTrailerExemptionsChangeBeforeDispatch(bool queued, int trailerRuleVersion)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        JsonObject declaration = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
+        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(f.Entry("code")) };
+        string product = f.Estate.Add("product", f.Estate.OperatorId, declaration.ToJsonString(),
+            supersedes: f.Product, signer: signing.Signer).Id;
+        DeclareTerms(f, signing);
+        string decision = Approval(f, signing);
+        CommitMessageTests.Declare(f.Estate, signing, "message-warning", CommitMessageTests.Rule("level", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        }, version: 2));
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
+        SetPullMessage(f, queued);
+
+        bool revised = false;
+        f.Service.PolicyClock = new DispatchClock(() =>
+        {
+            JsonNode trailer = trailerRuleVersion == 1 ? JsonValue.Create(Trailer)!
+                : new JsonArray(Trailer, "Reviewed-by: Another Reviewer <another@example.invalid>");
+            JsonObject rule = CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = trailer }, trailerRuleVersion);
+            if (trailerRuleVersion == 2) rule[CommitMessages.ReaderMarker] = true;
+            CommitMessageTests.Declare(f.Estate, signing, "message-trailers", rule);
+            revised = true;
+        });
+
+        ChangeResponse result = f.Service.ChangesMerge(f.Merge with { Product = product });
+
+        Assert.True(revised);
+        Assert.False(result.Ok);
+        Assert.Equal("known-failure", result.Status);
+        Assert.Contains("message policy changed", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Null(f.Provider.MergedHead);
+        Assert.Null(f.Provider.EnqueuedHead);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-merge" && EstateModel.BodyString(operation, "status") == "dispatched");
+        AssertApproval(f.Current("change-merge"), "messages.blockedTerms", decision);
+    }
+
+    [Theory]
     [InlineData("push", "empty")]
     [InlineData("push", "clean")]
     [InlineData("push", "legacy warning")]

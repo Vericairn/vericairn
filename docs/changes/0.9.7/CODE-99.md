@@ -15,9 +15,13 @@
 > and decision and sets `settings.requiresReader: true` on that entry. The first
 > list reader refuses the marked revision.
 > The checked push requires a complete message read even with no active filter.
+> Direct merge and enqueue recheck the message policy at handoff, including
+> exact trailer lines that are exempt from blocked-term matching.
 > `operator record` selects passing exact trailer lines from the repository's
-> effective requirements before storing new work. A retained commit that fails
-> the current judgment requires reconciliation.
+> effective requirements before storing new work. A new push of a retained
+> commit uses its actual message and requires reconciliation if it fails the
+> current judgment. An earlier dispatched push is observed, and a confirmed
+> push is reused when the action resumes.
 > `status`, `progress` and `operator list` show the effective relaxations by
 > repository. An operation records the approvals it uses to pass its checks.
 > The pre-push guard prints the approvals it applies and checks the full
@@ -35,6 +39,11 @@
 > that do not enforce trailer alternatives or marked repository settings.
 > A version 2 warning names a decision the operator recorded before the policy.
 > Existing version 1 rules still apply.
+> Public `IRecordCommitAdapter` implementations can supply `PrepareCommitMessage`
+> for a complete read-only preview before storing a record and `ReadCommitMessage`
+> for the exact local commit before a new push. When message checks are active,
+> the default unavailable results refuse the respective steps. The checked push
+> still reads the full range through `IPushAdapter.CommitMessages`.
 > The status, progress and operator list JSON include `checkedChangeRelaxations`
 > when the view has an effective relaxation to report, including
 > inherited warnings on undeclared repository resources.

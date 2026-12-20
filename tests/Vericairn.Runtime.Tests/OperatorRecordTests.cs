@@ -1759,6 +1759,7 @@ public sealed class OperatorRecordTests
         internal string? RemoteHead { get; set; }
         internal string? PushTargetHead { get; set; }
         internal int Pushes { get; private set; }
+        internal string CommitMessage { get; set; } = "Record the operator action.";
         internal Func<PullRequestObservation, PullRequestObservation>? Read { get; set; }
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
@@ -1788,7 +1789,7 @@ public sealed class OperatorRecordTests
         { fixture.Step("push"); Assert.True(scan.Passed(plan)); Pushes++; RemoteHead = plan.Head; Receipt("push"); }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
 
-        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, "Record the operator action.")];
+        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, CommitMessage)];
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { fixture.Step("open"); ChangeReceipt receipt = Memory.Open(destination, branch, target, head, title, body); Receipt("open"); return receipt; }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
