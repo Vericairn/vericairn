@@ -999,7 +999,15 @@ internal sealed partial class ReleaseCoordinationService(
             || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
         try
         {
-            if (needExactProof)
+            if (needExactProof && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
+                && provider.ObserveRun(destination, runId) is { Status: "completed", Conclusion: { Length: > 0 } conclusion } failed
+                && conclusion != "success" && failed.RunId == runId && failed.HeadSha == pinnedCommit)
+            {
+                // The exact recorded receipt can establish failure without a draft. It does not establish non-dispatch.
+                run = failed;
+                release = null;
+            }
+            else if (needExactProof)
             {
                 DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
                 ReleaseDispatchObservation? proof = pinnedCommit is null ? null : provider.ObserveDispatch(original);
@@ -1127,7 +1135,7 @@ internal sealed partial class ReleaseCoordinationService(
                 if (newStatus != "observed-success")
                 {
                     string observedSummary = revisionBody["observed"]?["summary"]?.GetValue<string>() is { } summary ? " " + summary : string.Empty;
-                    return new ReleaseResponse(identity, newStatus, $"{identity}: {newStatus}.{observedSummary} Retry with a reconciliation once the cause is settled.", false, revision.Written, Run: run?.RunId, Url: run?.Url);
+                    return new ReleaseResponse(identity, newStatus, $"{identity}: {newStatus}.{observedSummary} Reconcile the observed run under this identity.", false, revision.Written, Run: run?.RunId, Url: run?.Url);
                 }
 
                 string? commit = run?.HeadSha ?? release?.TargetCommit;
