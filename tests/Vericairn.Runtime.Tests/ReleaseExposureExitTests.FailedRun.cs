@@ -36,6 +36,11 @@ public sealed partial class ReleaseExposureExitTests
             Assert.Equal(dispatched.Operation!.Id, failure.Supersedes);
             Assert.True(failure.HasSignatures);
             Assert.Equal(id, observed.Run);
+            ReleaseResponse repeated = fixture.Service.ReleaseObserve(fixture.Observe);
+            Assert.Equal("known-failure", repeated.Status);
+            Assert.Contains("Dispatch remains fenced", repeated.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Retry with", repeated.Message, StringComparison.Ordinal);
+            Assert.Equal(failure.Id, fixture.Service.Session.Load().Latest(failure).Id);
             Assert.False(fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The run failed." }).Ok);
         }
         else

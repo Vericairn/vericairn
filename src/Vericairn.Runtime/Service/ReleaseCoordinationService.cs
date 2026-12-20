@@ -958,6 +958,10 @@ internal sealed partial class ReleaseCoordinationService(
 
         bool missingReceipt = status == "not-started" && releaseStop is null;
         string? runId = body.GetProperty("target").TryGetProperty("run", out JsonElement runElement) ? runElement.GetString() : null;
+        JsonElement failedRun = RunExposure.Child(body, "observed");
+        if (status == "known-failure" && releaseStop is null && runId is not null && ReleasePin(failedRun, "reference") == runId)
+            return FailedOrdinaryRun(identity, ReleasePin(failedRun, "summary"), runId, ReleasePin(failedRun, "url"));
+
         IReleaseProvider? provider = Providers.Release(providerId);
         if (provider is null)
         {
@@ -1158,8 +1162,10 @@ internal sealed partial class ReleaseCoordinationService(
                 string newStatus = revisionBody["status"]!.GetValue<string>();
                 if (newStatus != "observed-success")
                 {
-                    string observedSummary = revisionBody["observed"]?["summary"]?.GetValue<string>() is { } summary ? " " + summary : string.Empty;
-                    return new ReleaseResponse(identity, newStatus, $"{identity}: {newStatus}.{observedSummary} Reconcile the observed run under this identity.", false, revision.Written, Run: run?.RunId, Url: run?.Url);
+                    string? summary = revisionBody["observed"]?["summary"]?.GetValue<string>();
+                    if (releaseStop is null && run is not null)
+                        return FailedOrdinaryRun(identity, summary, run.RunId, run.Url, revision.Written);
+                    return new ReleaseResponse(identity, newStatus, $"{identity}: {newStatus}. {summary} Reconcile the observed run under this identity.", false, revision.Written, Run: run?.RunId, Url: run?.Url);
                 }
 
                 string? commit = run?.HeadSha ?? release?.TargetCommit;
@@ -1213,6 +1219,10 @@ internal sealed partial class ReleaseCoordinationService(
                 return new ReleaseResponse(identity, status, $"{identity}: {status}. Retry with a reconciliation once the cause is settled.", false);
         }
     }
+
+    private static ReleaseResponse FailedOrdinaryRun(string identity, string? summary, string run, string? url, RecordWritten? operation = null) =>
+        new(identity, "known-failure", $"{identity}: known-failure. {summary} Dispatch remains fenced for this identity. Reconcile the observed run under this identity.",
+            false, operation, Run: run, Url: url);
 
     /// <summary>
     /// The record formats a candidate records: those the release states in the manifest of the documentation set its draft carries,
