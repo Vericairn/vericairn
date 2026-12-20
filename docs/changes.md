@@ -653,8 +653,9 @@ through a required merge queue cannot set the message, and the queue's merge com
 where the repository's setting adds it: the check then reads that message with the description, as the host reports both when
 the merge observes the pull request, and a pull request whose title or description cannot be observed is refused. A title or
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
-applies to the carried commits. The merge message uses the same exact-line exemptions from blocked-term matching as a push.
-Before dispatching a direct merge or enqueue, the runtime rechecks the effective message policy, including those exemptions.
+applies to the carried commits. Before dispatching a direct merge or enqueue, the runtime rechecks the effective message
+policy, including any addition or removal of a blocked-term list. When a list is active, it also rechecks the exact trailer
+lines exempt from blocked-term matching. With no list at either check, a trailer-only change lets the merge continue.
 From 0.9.7, `operator record` uses the selected
 repository's effective trailer requirements. It chooses exact lines that pass
 the current message judgment before storing the record or creating its commit.

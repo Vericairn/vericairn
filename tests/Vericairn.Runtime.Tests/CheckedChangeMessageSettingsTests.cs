@@ -173,6 +173,42 @@ public sealed class CheckedChangeMessageSettingsTests
     [InlineData(true, 1)]
     [InlineData(false, 2)]
     [InlineData(true, 2)]
+    public void ACheckedMergeWithoutBlockedTermsContinuesWhenOnlyTrailersChange(bool queued, int trailerRuleVersion)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        JsonObject declaration = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
+        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(f.Entry("code")) };
+        string product = f.Estate.Add("product", f.Estate.OperatorId, declaration.ToJsonString(),
+            supersedes: f.Product, signer: signing.Signer).Id;
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
+        SetPullMessage(f, queued);
+
+        bool revised = false;
+        f.Service.PolicyClock = new DispatchClock(() =>
+        {
+            DeclareTrailers(f, signing, trailerRuleVersion);
+            CommitMessages.Settings current = CommitMessages.In(f.Estate.Load(), DateTimeOffset.UtcNow);
+            Assert.True(current.RequiresTrailers);
+            Assert.Empty(current.Lists);
+            revised = true;
+        });
+
+        ChangeResponse result = f.Service.ChangesMerge(f.Merge with { Product = product });
+
+        Assert.True(revised);
+        Assert.Equal(queued ? "dispatched" : "observed-success", result.Status);
+        Assert.Equal(queued ? "queued" : "passed", result.CheckStatus);
+        Assert.Equal(!queued, result.Ok);
+        Assert.Equal(1, f.Provider.Calls);
+        Assert.Equal(ChangesFlowTests.Head, queued ? f.Provider.EnqueuedHead : f.Provider.MergedHead);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
     public void ACheckedMergeStopsWhenItsTrailerExemptionsChangeBeforeDispatch(bool queued, int trailerRuleVersion)
     {
         using var f = new ChangesFlowTests.Fixture();
@@ -194,11 +230,7 @@ public sealed class CheckedChangeMessageSettingsTests
         bool revised = false;
         f.Service.PolicyClock = new DispatchClock(() =>
         {
-            JsonNode trailer = trailerRuleVersion == 1 ? JsonValue.Create(Trailer)!
-                : new JsonArray(Trailer, "Reviewed-by: Another Reviewer <another@example.invalid>");
-            JsonObject rule = CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = trailer }, trailerRuleVersion);
-            if (trailerRuleVersion == 2) rule[CommitMessages.ReaderMarker] = true;
-            CommitMessageTests.Declare(f.Estate, signing, "message-trailers", rule);
+            DeclareTrailers(f, signing, trailerRuleVersion);
             revised = true;
         });
 
@@ -301,6 +333,15 @@ public sealed class CheckedChangeMessageSettingsTests
         RecordEnvelope uncertain = f.Current(route == "push" ? "change-push" : "change-merge");
         AssertApproval(uncertain, "messages.blockedTerms", decision);
         AssertJudgmentOnly([.. Evidence(uncertain), result.Message]);
+    }
+
+    private static void DeclareTrailers(ChangesFlowTests.Fixture f, CommitMessageTests.Signing signing, int version)
+    {
+        JsonNode trailer = version == 1 ? JsonValue.Create(Trailer)!
+            : new JsonArray(Trailer, "Reviewed-by: Another Reviewer <another@example.invalid>");
+        JsonObject rule = CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = trailer }, version);
+        if (version == 2) rule[CommitMessages.ReaderMarker] = true;
+        CommitMessageTests.Declare(f.Estate, signing, "message-trailers", rule);
     }
 
     private static void SetPullMessage(ChangesFlowTests.Fixture f, bool queued)

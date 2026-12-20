@@ -336,17 +336,19 @@ public sealed partial class EstateService
         return warning;
     }
 
-    // Exact trailer lines exempt matching text on either route. Only a push checks trailer presence or records waivers.
+    // Merges use exact trailer lines only when matching blocked terms. Pushes also check trailer presence and record waivers.
     private static string MessagePolicyJudgment(
         (CommitMessages.Settings Estate, CommitMessages.Settings Effective, IReadOnlyList<CheckedChangeRelaxation> Relaxations) judgment,
         bool pushed)
     {
         var (estate, effective, relaxations) = judgment;
+        bool useTrailers = pushed || !effective.Lists.IsEmpty;
         bool waivedTrailer = pushed && relaxations.Any(r => r.Setting == CheckedChangeSettings.TrailerSetting);
         return JsonSerializer.Serialize(new
         {
             effective.Level, effective.LevelPolicies, effective.Lists, effective.WarningRelaxations,
-            effective.Trailers, effective.Alternatives,
+            Trailers = useTrailers ? effective.Trailers : [],
+            Alternatives = useTrailers ? effective.Alternatives : [],
             Relaxations = relaxations.Where(r => r.Setting == CheckedChangeSettings.BlockedTermsSetting
                 || pushed && r.Setting == CheckedChangeSettings.TrailerSetting),
             WaivedTrailers = waivedTrailer ? estate.Trailers : [],
