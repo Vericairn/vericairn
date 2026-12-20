@@ -1097,8 +1097,9 @@ jobs, such as Homebrew and winget, run in the same environment: CI refuses a job
 token or reads a secret outside it.
 
 Each repository entry in the product's `actions.allow` records its owner's and repository's GitHub IDs
-(`owner=<id> repository=<id>`). Container references use digest-only entries. Beside the offline pin check,
-CI asks GitHub for the repository under each action's name and fails when its
+(`owner=<id> repository=<id>`). The shared offline policy requires both IDs and checks that entries for
+the same owner or repository agree on its ID. Container references use digest-only entries. CI also asks
+GitHub for the repository under each action's name and fails when its
 ids differ from the recorded ones, when GitHub serves it only under another name, as after a rename or
 transfer, or when the pinned commit is not in it, so a repository deleted and re-created under the same
 name by another account is not trusted by name. CI also lints every workflow with actionlint 1.7.12 and
@@ -1140,7 +1141,9 @@ the event runs passed, and for every event but a pull request it requires the fu
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
 did, killed or lost while still setting up, is re-run once by `retry.yml`; a test failure, a timeout or a
 cancellation never is, and the pull request of a queue group that only its runners failed is queued again by
-the builder's queue script instead. This is the repository's own workflow, not a product behavior.
+the builder's queue script instead. The retry workflow keeps unfinished judgments in a checkpoint
+between scheduled polls. When GitHub confirms a pending run is gone, the poll removes it from the
+checkpoint. A transient lookup failure stays pending. The repository's own CI manages these retries.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

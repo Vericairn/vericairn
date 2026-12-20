@@ -155,8 +155,10 @@ FAKE = textwrap.dedent('''\
         print(json.dumps(scenario["artifact_runs"][route])); sys.exit(0)
     if "/jobs?" in route:
         open(os.path.join(state, "judged"), "a").write(route + "\\n")
-        if scenario.get("broken_judgment"):
-            sys.stderr.write("HTTP 502"); sys.exit(1)
+        run = route.split("/runs/")[1].split("/")[0]
+        status = scenario.get("jobs_errors", {}).get(run, 502 if scenario.get("broken_judgment") else None)
+        if status:
+            sys.stderr.write(f"gh: Could not read jobs (HTTP {status})"); sys.exit(1)
         print(json.dumps({"total_count": len(scenario["jobs"]), "jobs": scenario["jobs"]})); sys.exit(0)
     if "/check-runs/" in route:
         identifier = route.split("/check-runs/")[1].split("/")[0]
@@ -185,6 +187,16 @@ FAKE = textwrap.dedent('''\
         if "/workflows/retry.yml/" in route:
             print(json.dumps({"workflow_runs": scenario.get("previous_polls", [])})); sys.exit(0)
         print(json.dumps({"workflow_runs": [{"id": scenario.get("newest", 42)}]})); sys.exit(0)
+    if "--include" in args:
+        with (Path(state) / "observed").open("a") as observations:
+            observations.write(route + "\\n")
+    status = scenario.get("run_errors", {}).get(route.rsplit("/", 1)[-1])
+    if status:
+        if "--include" in args:
+            print(f"HTTP/2.0 {status}\\n")
+        sys.stderr.write(f"gh: Could not read run (HTTP {status})"); sys.exit(1)
+    if "--include" in args:
+        print("HTTP/2.0 200 OK\\n")
     run = {"id": 42, "status": "completed", "run_attempt": 1, "event": "push", "head_branch": "main", "workflow_id": 7}
     run.update(scenario.get("run", {}))
     if accepted.exists() and route + "/rerun-failed-jobs" in accepted.read_text().splitlines():
@@ -205,7 +217,7 @@ class ScriptTests(unittest.TestCase):
 
     def run_script(self, scenario, *arguments, checkpoint=False, hosted=False):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
-        for name in ("reruns", "judged", "listed", "downloaded"):
+        for name in ("reruns", "judged", "listed", "downloaded", "observed"):
             (self.root / name).unlink(missing_ok=True)
         selection = [] if "--discover" in arguments else ["--run", "42"]
         env = {name: os.environ[name] for name in ("HOME", "VERICAIRN_HOME", "TMPDIR", "VERICAIRN_TEST_MARKER")
@@ -393,6 +405,56 @@ class ScriptTests(unittest.TestCase):
                                             checkpoint=True, hosted=True)
         self.assertEqual((0, 1, 1), (code, len(self.trace("judged")), len(reruns)), out)
         self.assertEqual([], json.loads(file.read_text())["pending"])
+
+    def test_a_deleted_pending_run_is_retired_after_restoring_the_hosted_checkpoint(self):
+        scenario = {"discover": [self.failed_run(42)], "jobs_errors": {"42": 502},
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        file = self.root / "checkpoint.json"
+        first_code, first_output, first_reruns = self.run_script(scenario, "--discover", "--rerun",
+                                                                checkpoint=True, hosted=True)
+        first_state = json.loads(file.read_text())
+        self.assertEqual([42], first_state["pending"])
+        self.assertEqual([], first_reruns)
+        file.unlink()
+
+        artifact = {"artifacts": [{"id": 97, "expired": False, "workflow_run": {"id": 99, "head_branch": "main"}}],
+                    "artifact_runs": {"repos/example/repo/actions/runs/99": {
+                        "event": "schedule", "head_branch": "main", "path": ".github/workflows/retry.yml@main"}}}
+        subsequent = dict(scenario, **artifact, jobs_errors={"42": 404}, run_errors={"42": 404})
+        second_code, second_output, second_reruns = self.run_script(
+            dict(subsequent, discover=[self.failed_run(43)], stored_checkpoint=first_state),
+            "--discover", "--rerun", checkpoint=True, hosted=True)
+        self.assertEqual(["repos/example/repo/actions/runs/43/rerun-failed-jobs"], second_reruns)
+        self.assertEqual(["repos/example/repo/actions/artifacts/97/zip"], self.trace("downloaded"))
+        second_observations = self.trace("observed")
+        second_state = json.loads(file.read_text())
+        file.unlink()
+
+        third_code, third_output, third_reruns = self.run_script(
+            dict(subsequent, discover=[], stored_checkpoint=second_state),
+            "--discover", "--rerun", checkpoint=True, hosted=True)
+        self.assertEqual(["repos/example/repo/actions/artifacts/97/zip"], self.trace("downloaded"))
+        self.assertEqual((1, 0, 0), (first_code, second_code, third_code), first_output + second_output + third_output)
+        self.assertEqual(["repos/example/repo/actions/runs/42"], second_observations)
+        self.assertEqual([], second_state["pending"])
+        self.assertEqual([], json.loads(file.read_text())["pending"])
+        self.assertEqual(([], [], []), (self.trace("judged"), self.trace("observed"), third_reruns))
+        self.assertEqual(second_reruns, self.trace("accepted"))
+
+    def test_a_pending_run_is_kept_when_its_absence_cannot_be_confirmed(self):
+        scenario = {"discover": [], "jobs_errors": {"42": 404},
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        state = {"discovered_through": datetime.now(timezone.utc).isoformat(), "pending": [42]}
+        file = self.root / "checkpoint.json"
+        file.write_text(json.dumps(state))
+        for run_errors in ({}, {"42": 502}):
+            with self.subTest(run_errors=run_errors):
+                code, out, reruns = self.run_script(dict(scenario, run_errors=run_errors), "--discover", "--rerun",
+                                                    checkpoint=True)
+                self.assertEqual((1, [], [42]), (code, reruns, json.loads(file.read_text())["pending"]), out)
+        code, out, reruns = self.run_script(dict(scenario, jobs_errors={}), "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, ["repos/example/repo/actions/runs/42/rerun-failed-jobs"], []),
+                         (code, reruns, json.loads(file.read_text())["pending"]), out)
 
     def test_a_missing_artifact_recovers_from_the_last_successful_scheduled_poll(self):
         previous = datetime.now(timezone.utc) - timedelta(minutes=130)

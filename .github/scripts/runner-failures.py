@@ -16,7 +16,8 @@ It re-runs the failed jobs and the jobs that need them (ci-gate among them), so 
 Exit status: 0 when every job of the attempt that neither passed nor was skipped, ci-gate apart, is a runner failure (with
 --rerun, re-run), 3 when not or when the run may not be re-run, 1 when GitHub could not be read. With --discover,
 reconcile completed failed first attempts of ci.yml, leaving merge queue groups to the queue script. This mode
-returns 0 after checking the candidates, or 1 if any candidate or the run list could not be read or a re-run failed.
+returns 0 after settling the candidates, including runs GitHub confirms are gone, or 1 if the list could not be read
+or a candidate is still unresolved.
 """
 
 import argparse
@@ -245,6 +246,14 @@ def save_checkpoint(file, through, pending):
     temporary.replace(file)
 
 
+def run_is_missing(repository, run):
+    # A missing attempt or job does not establish that the run itself is gone.
+    # Read the status from the response line, independent of the error body.
+    result = subprocess.run(["gh", "api", "--include", f"repos/{repository}/actions/runs/{run}"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return result.returncode != 0 and re.match(r"HTTP/\d+(?:\.\d+)? 404(?:[ \r\n]|$)", result.stdout) is not None
+
+
 def discover(repository, now, rerun, file=None, branch=None):
     previous, pending = now, set()
     try:
@@ -262,7 +271,8 @@ def discover(repository, now, rerun, file=None, branch=None):
             # A failed listing preserves the current checkpoint, including a
             # starting point for recovering after a delayed first poll.
             save_checkpoint(file, previous, pending)
-        pending.update(recent_failures(repository, previous - DISCOVERY_WINDOW, now))
+        recent = recent_failures(repository, previous - DISCOVERY_WINDOW, now)
+        pending.update(recent)
         if file:
             save_checkpoint(file, now, pending)
     except (RuntimeError, KeyError, AttributeError, TypeError, ValueError, OSError, BadZipFile,
@@ -273,6 +283,9 @@ def discover(repository, now, rerun, file=None, branch=None):
     for run in sorted(pending):
         print(f"Checking ci.yml run {run}.")
         if judge(repository, run, 1, rerun) != 1:
+            pending.remove(run)
+        elif run not in recent and run_is_missing(repository, run):
+            print(f"Run {run} is gone and no longer pending.")
             pending.remove(run)
     if file:
         save_checkpoint(file, now, pending)

@@ -617,7 +617,8 @@ The check reads the proposed head's committed workflows, local actions and
 selected allow list. Configure the list under `settings.workflows` in the
 repository entry. See [Workflow policy](changes.md#workflow-policy-097) for the
 default path, exact commit pins, digest-only entries and recorded opt-outs.
-Pull-request CI judges the branch merged with its target. The push check covers
+The product's repository pins also require consistent recorded owner and
+repository IDs. Pull-request CI judges the branch merged with its target. The push check covers
 only the proposed branch head.
 
 ## Runs of a flow (0.9.2)

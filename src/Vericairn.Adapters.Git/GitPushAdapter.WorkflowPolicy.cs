@@ -85,6 +85,6 @@ public sealed partial class GitPushAdapter
                 return WorkflowReadFailure;
             }
         }
-        return WorkflowPolicy.Check(allowed, documents, WorkflowPolicy.RequiresProductOwners(destination));
+        return WorkflowPolicy.Check(allowed, documents, WorkflowPolicy.IsProductDestination(destination));
     }
 }

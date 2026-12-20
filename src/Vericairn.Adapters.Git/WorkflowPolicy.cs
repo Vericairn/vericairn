@@ -10,7 +10,7 @@ using YamlDotNet.Core.Events;
 namespace Vericairn.Adapters.Git;
 
 // This is the offline policy for checked pushes, the guard and the product's CI. Its descriptions omit YAML and allow-list
-// values, since a refusal can appear in an operation record. GitHub identity checks are separate and run in CI.
+// values, since a refusal can appear in an operation record. CI separately checks the recorded identities and pinned commits against GitHub.
 internal static partial class WorkflowPolicy
 {
     internal const string Workflows = ".github/workflows";
@@ -39,7 +39,7 @@ internal static partial class WorkflowPolicy
         && (path.EndsWith("/action.yml", StringComparison.Ordinal) || path.EndsWith("/action.yaml", StringComparison.Ordinal));
 
     // Use the verified receiver of the planned effect. The product's CI selects the same receiver explicitly.
-    internal static bool RequiresProductOwners(string? destination)
+    internal static bool IsProductDestination(string? destination)
     {
         if (!Uri.TryCreate(destination, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort
             || !uri.IdnHost.TrimEnd('.').Equals(ProductHost, StringComparison.OrdinalIgnoreCase))
@@ -50,12 +50,14 @@ internal static partial class WorkflowPolicy
         return path.Equals(ProductRepository, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string? Check(string? allowList, IReadOnlyDictionary<string, string> documents, bool restrictOwners)
+    internal static string? Check(string? allowList, IReadOnlyDictionary<string, string> documents, bool productPolicy)
     {
         if (allowList is null && documents.Keys.Any(IsWorkflow))
             return "The workflow action allow list is missing at the commit being checked.";
 
         var allowed = new HashSet<string>(StringComparer.Ordinal);
+        // Owner names and owner/repository names occupy distinct keys.
+        var productIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using var lines = new StringReader(allowList ?? string.Empty);
         for (int line = 1; lines.ReadLine() is { } text; line++)
         {
@@ -63,12 +65,19 @@ internal static partial class WorkflowPolicy
             if (entry.Length == 0) continue;
             Match parsed = AllowListEntry().Match(entry);
             string action = parsed.Groups["action"].Value;
-            bool repositoryPin = RepositoryPin().IsMatch(action);
-            if (!parsed.Success || !repositoryPin && (!ContainerPin().IsMatch(action) || parsed.Groups["identity"].Success)
+            Match repository = RepositoryPin().Match(action);
+            Group ownerId = parsed.Groups["ownerId"];
+            if (!parsed.Success || !repository.Success && (!ContainerPin().IsMatch(action) || ownerId.Success)
                 || !allowed.Add(action))
                 return $"The workflow action allow list has an invalid or duplicate pin on line {line}.";
-            if (restrictOwners && repositoryPin && !ProductOwnerPermitted(action))
+            if (!productPolicy || !repository.Success) continue;
+            if (!ProductOwnerPermitted(action))
                 return $"The workflow action owner is not permitted on allow-list line {line}.";
+            if (!ownerId.Success)
+                return $"A product workflow repository pin must record its owner and repository IDs on allow-list line {line}.";
+            if (!RecordIdentity(productIds, repository.Groups["owner"].Value, ownerId.Value)
+                || !RecordIdentity(productIds, repository.Groups["repository"].Value, parsed.Groups["repositoryId"].Value))
+                return $"The product workflow action allow list records inconsistent IDs on line {line}.";
         }
 
         foreach ((string path, string text) in documents.OrderBy(item => item.Key, StringComparer.Ordinal))
@@ -98,6 +107,9 @@ internal static partial class WorkflowPolicy
     private static bool ProductOwnerPermitted(string action) =>
         action.StartsWith("actions/", StringComparison.Ordinal) || action.StartsWith("github/", StringComparison.Ordinal)
         || action.StartsWith("NuGet/login@", StringComparison.Ordinal);
+
+    private static bool RecordIdentity(Dictionary<string, string> ids, string name, string id) =>
+        ids.TryAdd(name, id) || ids[name] == id;
 
     private static void CheckWorkflow(Mapping root, HashSet<string> allowed, IReadOnlyDictionary<string, string> documents)
     {
@@ -197,11 +209,11 @@ internal static partial class WorkflowPolicy
             throw new PolicyRefusal("An external action or container pin is absent from the workflow action allow list.");
     }
 
-    // GitHub identity fields belong to CI-08. Accept the existing allow-list syntax without looking up the identities here.
-    [GeneratedRegex(@"\A(?<action>\S+)(?<identity>[ \t]+owner=[1-9][0-9]{0,18}[ \t]+repository=[1-9][0-9]{0,18})?\z", RegexOptions.CultureInvariant)]
+    // Identity fields are optional for other destinations. Product policy requires them for repository pins.
+    [GeneratedRegex(@"\A(?<action>\S+)(?:[ \t]+owner=(?<ownerId>[1-9][0-9]{0,18})[ \t]+repository=(?<repositoryId>[1-9][0-9]{0,18}))?\z", RegexOptions.CultureInvariant)]
     private static partial Regex AllowListEntry();
 
-    [GeneratedRegex(@"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-fA-F]{40}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(?<repository>(?<owner>[A-Za-z0-9_.-]+)/[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_.-]+)*@[0-9a-fA-F]{40}\z", RegexOptions.CultureInvariant)]
     private static partial Regex RepositoryPin();
 
     [GeneratedRegex(@"\Adocker://[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant)]

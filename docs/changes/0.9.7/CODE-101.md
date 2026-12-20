@@ -22,6 +22,8 @@
 > `guard.workflow`.
 >
 > The Vericairn product's CI and the push check apply the same offline rules
-> on the same committed tree. Pull-request CI judges the
-> branch merged with its target. The push check covers only the proposed branch
-> head. See [Workflow policy](changes.md#workflow-policy-097).
+> on the same committed tree, including the requirement for recorded GitHub
+> owner and repository IDs that agree across entries for the same owner or
+> repository. CI also verifies the identities and commits with GitHub.
+> Pull-request CI judges the branch merged with its target. The push check
+> covers only the proposed branch head. See [Workflow policy](changes.md#workflow-policy-097).

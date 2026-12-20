@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
@@ -17,10 +18,7 @@ public sealed class WorkflowPolicyCheckoutTests
     [Fact]
     public void ProductCheckoutUsesTheSamePolicyAsAPush()
     {
-        string? checkout = AppContext.BaseDirectory;
-        while (checkout is not null && !File.Exists(Path.Combine(checkout, "Vericairn.slnx")))
-            checkout = Path.GetDirectoryName(checkout);
-        Assert.NotNull(checkout);
+        string checkout = FindCheckout();
         string head = GitHistory.Run(checkout, "rev-parse", "--verify", "HEAD^{commit}").Trim();
         string policyJob = GitHistory.Run(checkout, "show", head + ":.github/workflows/ci.yml");
         Assert.Contains("  workflow-policy:", policyJob, StringComparison.Ordinal);
@@ -59,6 +57,34 @@ public sealed class WorkflowPolicyCheckoutTests
             () => Assert.Contains("owner is not permitted", repo.PushTo(0, 1, destination), StringComparison.Ordinal),
             () => Assert.Contains("owner is not permitted", repo.Tree(2, destination: product), StringComparison.Ordinal),
             () => Assert.Contains("owner is not permitted", repo.PushTo(1, 2, destination), StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("missing IDs", "must record its owner and repository IDs")]
+    [InlineData("conflicting repository IDs", "records inconsistent IDs")]
+    [InlineData("conflicting owner IDs", "records inconsistent IDs")]
+    [InlineData("consistent IDs", null)]
+    public void ProductPushAndCiCheckTheSameRecordedActionIdentities(string scenario, string? diagnostic)
+    {
+        string path = Path.Combine(FindCheckout(), ".github", "scripts", "workflow-identity-cases.json");
+        using JsonDocument cases = JsonDocument.Parse(File.ReadAllText(path));
+        string entries = string.Join("\n", cases.RootElement.GetProperty(scenario).EnumerateArray().Select(line => line.GetString())) + "\n";
+
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Workflow without external actions", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Change only the allow list", Blob(AllowList, entries));
+        });
+
+        string product = WorkflowPolicy.ProductDestination;
+        string? checkedPush = repo.PushTo(0, 1, product);
+        string? ciTree = repo.Tree(1, destination: product);
+        Assert.Null(repo.PushTo(0, 1, "https://github.com/example/other"));
+        Assert.Equal(checkedPush, ciTree);
+        if (diagnostic is null)
+            Assert.Null(checkedPush);
+        else
+            Assert.Contains(diagnostic, checkedPush, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -491,6 +517,15 @@ public sealed class WorkflowPolicyCheckoutTests
             "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", repo.Commits[0], "-p", repo.Commits[1], "-m", "Combine branch and target").Trim();
         var plan = new PushPlan("fixture", "target", merged, repo.Commits[0], repo.Commits[0], repo.Commits[1]);
         Assert.Contains("forbidden trigger", new GitPushAdapter().CheckWorkflowPolicy(repo.Root, plan, AllowList), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string FindCheckout()
+    {
+        string? checkout = AppContext.BaseDirectory;
+        while (checkout is not null && !File.Exists(Path.Combine(checkout, "Vericairn.slnx")))
+            checkout = Path.GetDirectoryName(checkout);
+        Assert.NotNull(checkout);
+        return checkout;
     }
 
     private static (string Mode, string Path, byte[] Bytes) Blob(string path, string text, string mode = "100644") =>

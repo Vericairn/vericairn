@@ -1,0 +1,19 @@
+{
+  "missing IDs": [
+    "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "conflicting repository IDs": [
+    "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629",
+    "actions/Checkout@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb owner=44036562 repository=3"
+  ],
+  "conflicting owner IDs": [
+    "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629",
+    "actions/cache@cccccccccccccccccccccccccccccccccccccccc owner=4 repository=5"
+  ],
+  "consistent IDs": [
+    "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629",
+    "actions/Checkout@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb owner=44036562 repository=197814629",
+    "actions/cache@cccccccccccccccccccccccccccccccccccccccc owner=44036562 repository=8",
+    "actions/checkout/subaction@dddddddddddddddddddddddddddddddddddddddd owner=44036562 repository=197814629"
+  ]
+}

@@ -79,11 +79,21 @@ Dir.mktmpdir('workflow-actions') do |directory|
     'actions/checkout' => served,
     'actions/cache' => { 'full_name' => 'actions/cache', 'id' => 8, 'owner' => { 'id' => 44036562 } },
     'github/codeql-action' => { 'full_name' => 'github/codeql-action', 'id' => 3, 'owner' => { 'id' => 9919 } },
-    'NuGet/login' => { 'full_name' => 'NuGet/login', 'id' => 4, 'owner' => { 'id' => 968310 } },
+    'nuget/login' => { 'full_name' => 'NuGet/login', 'id' => 4, 'owner' => { 'id' => 968310 } },
   }
-  fetch = ->(api) { api.include?('/commits/') ? { 'sha' => api.split('/').last } : repositories.fetch(api.delete_prefix('repos/')) }
+  fetch = ->(api) { api.include?('/commits/') ? { 'sha' => api.split('/').last } : repositories.fetch(api.delete_prefix('repos/').downcase) }
   raise 'Permitted GitHub owners with consistent ids failed' unless WorkflowActions.check_identities(directory, fetch).empty?
   puts 'PASS permitted GitHub owners with consistent ids'
+
+  # Use the same allow-list contents as the committed-tree and push fixture.
+  cases = JSON.parse(File.read(File.join(__dir__, 'workflow-identity-cases.json')))
+  cases.each do |name, lines|
+    File.write(list_path, lines.join("\n") + "\n")
+    passes = name == 'consistent IDs'
+    errors = WorkflowActions.check_identities(directory, passes ? fetch : no_fetch)
+    raise "#{name}: unexpected CI identity verdict: #{errors.inspect}" unless errors.empty? == passes
+    puts "PASS recorded identity parity: #{name}"
+  end
 
   File.delete(list_path)
   raise 'Missing allow-list passed' if WorkflowActions.check_identities(directory, no_fetch).empty?

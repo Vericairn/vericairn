@@ -24,7 +24,8 @@ the update until the builder regenerates them as the software guide describes.
 
 Each GitHub entry also records its owner's and repository's ids after the action, as
 `owner=<id> repository=<id>` (CI-08), read from `https://api.github.com/repos/<owner>/<repository>`
-when the entry is added. Every entry of one repository records the same ids. CI's
+when the entry is added. The shared offline policy requires both IDs and checks that
+entries for the same owner or repository agree on its ID. CI's
 `--identities` run asks GitHub for the repository under each action's name, with the
 workflow's read token, and fails when its ids differ, when GitHub serves it only under
 another name (a rename or transfer), or when the pinned commit is not in it, so a
@@ -372,8 +373,10 @@ runs by creation time, so a run changing status stays in the listing. It
 reconciles completed failed first attempts from the last completed discovery
 with two hours of overlap (24 scheduled intervals). The first poll looks back
 two hours. A checkpoint artifact from this scheduled workflow carries the
-discovery time and unfinished judgments and retries into the next poll. If
-the artifact expires, the last successful scheduled run anchors a rescan.
+discovery time and unfinished judgments and retries into the next poll. When a
+pending run drops out of discovery and GitHub confirms it is gone, the poll
+removes it from the checkpoint. Unresolved lookups stay pending. If the artifact
+expires, the last successful scheduled run anchors a rescan.
 An incomplete listing leaves the previous discovery time in force.
 The script re-runs a candidate's failed jobs once (with the jobs that
 need them, `ci-gate` among them) when every job that neither passed nor was
