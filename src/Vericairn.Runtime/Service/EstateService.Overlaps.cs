@@ -260,16 +260,20 @@ public sealed partial class EstateService
     /// The write boundary's wait (from 0.9.4, CODE-73): a new attempt on an assignment whose brief names after is refused while an
     /// assignment it names, followed to its current revision, is not released.
     /// </summary>
-    private void AttemptWaits(EstateModel model, IReadOnlyList<AuthoredRecord> records, FindingList relevant)
+    private void AttemptWaits(EstateModel model, IReadOnlyList<AuthoredRecord> records, FindingList relevant,
+        Action<string, string, Action> validate)
     {
         RepositoryView? view = null;
         foreach (AuthoredRecord record in records.Where(r => r.Envelope.Type == "attempt" && r.Envelope.Subject is not null))
         {
             if (!model.ById.TryGetValue(record.Envelope.Subject!.Id, out RecordEnvelope? assignment) || assignment.Type != "assignment" || AssignmentOverlaps.Brief(assignment).After.Count == 0) continue;
-            if (AssignmentOverlaps.WaitRefusal(model, assignment, "a new attempt", view ??= View(model)) is string refusal)
+            validate("checking assignment prerequisites", record.RelativePath + "#subject", () =>
             {
-                relevant.Add(new Finding(Severity.Error, "attempt.after", record.RelativePath + "#subject", refusal));
-            }
+                if (AssignmentOverlaps.WaitRefusal(model, assignment, "a new attempt", view ??= View(model)) is string refusal)
+                {
+                    relevant.Add(new Finding(Severity.Error, "attempt.after", record.RelativePath + "#subject", refusal));
+                }
+            });
         }
     }
 

@@ -152,9 +152,10 @@ public class FlowStopsTests
             ["operatorWords"] = new JsonObject { ["by"] = run.Estate.OperatorId, ["statement"] = "I have done it.", ["source"] = "Operator conversation, message 4", ["at"] = request.At },
         }, builder: true, subject: request.Reference);
         Assert.Equal("stopped", run.Step("accept").State);
-        FlowStops.RunStop stop = Assert.Single(run.Position().Stops);
+        EstateModel judged = run.Estate.LoadWithVerifiedCuts();
+        FlowStops.RunStop stop = Assert.Single(FlowPosition.Derive(judged, run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("due", null), (stop.Delivery, stop.Record));
-        Assert.Empty(OperatorRequests.WaitingOf(run.Estate.Load(), null, run.Estate.Clock).Open);
+        Assert.Empty(OperatorRequests.WaitingOf(judged, null, run.Estate.Clock).Open);
 
         // An agent's record of the act does not count; the operator's own revision of it does.
         RecordEnvelope claimed = run.Marked("ACCEPTED", builder: true);
@@ -168,6 +169,38 @@ public class FlowStopsTests
             ["exitQuestion"] = "Recorded?", ["inputs"] = new JsonArray(), ["deliverables"] = new JsonArray("marker"),
         }, supersedes: claimed.Id);
         Assert.Equal("done", run.Step("accept").State);
+    }
+
+    [Fact]
+    public void ReplayingAReservedStepFindsTheCloseInItsOwnWindowAfterAnEarlierCutRecovers()
+    {
+        using var run = new FlowFixture(options: new JsonObject { ["step.review-lyrics"] = "off", ["step.shorts"] = "off" });
+        ToAcceptance(run);
+        FlowPosition.StepInstance step = run.Step("accept");
+        string command = Assert.IsType<string>(step.Command);
+        DateTimeOffset since = step.AskedSince ?? run.Goal.AtTime;
+        RecordEnvelope request = run.Add("operator-request", RequestBody(run, command), subject: run.Work.Reference);
+        JsonObject dismissed = new() { ["outcome"] = "dismissed", ["reason"] = "Use the alternative take." };
+        RecordEnvelope first = run.Add("operator-request-close", dismissed, subject: request.Reference);
+        DateTimeOffset replayAt = first.AtTime;
+        bool firstCutAvailable = true;
+        Assert.Equal(first.Reference, DismissalAt(Load(), replayAt));
+
+        firstCutAvailable = false;
+        Assert.Null(DismissalAt(Load(), replayAt));
+        RecordEnvelope replacement = run.Add("operator-request-close", dismissed, subject: request.Reference);
+        Assert.Equal(replacement.Reference, DismissalAt(Load(), replacement.AtTime));
+
+        firstCutAvailable = true;
+        EstateModel recovered = Load();
+        Assert.Equal(replacement.Reference, Assert.Single(OperatorRequests.Closures(recovered, request)).Reference);
+        Assert.Equal(first.Reference, DismissalAt(recovered, replayAt));
+
+        RecordReference? DismissalAt(EstateModel model, DateTimeOffset at) =>
+            FlowStops.Dismissal(model, run.Goal, step.Ref, command, since, at)?.Reference;
+
+        EstateModel Load() => EstateLoader.Load(run.Estate.Root, EstateLoader.EnumerateRecordFiles(run.Estate.Root),
+            cache: null, verifyRecordedCut: (_, close, _) => close.Reference != first.Reference || firstCutAvailable);
     }
 
     [Fact]
@@ -381,13 +414,13 @@ public class FlowStopsTests
         // It closes the operator's own request the same way: neither close silences the step, whose request stays due.
         RecordEnvelope request = run.Add("operator-request", RequestBody(run, accept), subject: run.Work.Reference);
         run.Add("operator-request-close", Words(request), builder: true, subject: request.Reference);
-        FlowStops.RunStop stop = Assert.Single(run.Position().Stops);
+        FlowStops.RunStop stop = Assert.Single(FlowPosition.Derive(run.Estate.LoadWithVerifiedCuts(), run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("due", null), (stop.Delivery, stop.Record));
 
         // Only the addressed operator's own close stops the request being made again while its command holds.
         RecordEnvelope again = run.Add("operator-request", RequestBody(run, accept), subject: run.Work.Reference);
         run.Add("operator-request-close", new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Not now." }, subject: again.Reference);
-        stop = Assert.Single(run.Position().Stops);
+        stop = Assert.Single(FlowPosition.Derive(run.Estate.LoadWithVerifiedCuts(), run.Goal, run.Estate.Clock).Stops);
         Assert.Equal(("closed", again.Id), (stop.Delivery, stop.Record!.Id));
     }
 

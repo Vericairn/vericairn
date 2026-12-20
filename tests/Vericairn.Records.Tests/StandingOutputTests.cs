@@ -311,6 +311,45 @@ public class StandingOutputTests
         Assert.Contains(Validate(fixture, "goal", body, supersedes: revised.Id), f => f.Code == "standing.outputs");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoredDispatchNeedsAnInWindowCloseWithAVerifiedCut(bool firstCutAvailable)
+    {
+        using var fixture = new StandingFixture();
+        (RecordEnvelope assignment, RecordEnvelope run, string key) = Carried(fixture);
+        JsonObject raised = RaisedBy(fixture, assignment, run, key);
+        RecordEnvelope request = fixture.Add("operator-request", Publication(fixture, raised, fixture.Estate.OperatorId, fixture.Estate.BuilderId),
+            builder: true, subject: fixture.Work.Reference);
+        fixture.Settle(run, "observed-success");
+
+        JsonObject body = fixture.GoalBody();
+        body["plan"]!["standing"]!["outputs"] = new JsonObject { ["open"] = 1 };
+        RecordEnvelope revised = fixture.Add("goal", body, supersedes: fixture.Goal.Id);
+        fixture.Activate(revised);
+        Assert.Equal(1, StandingOutputs.OpenCount(fixture.Estate.Load(), revised));
+        JsonObject dismissed = new() { ["outcome"] = "dismissed", ["reason"] = "Keep these words as a draft." };
+        RecordEnvelope first = fixture.Add("operator-request-close", dismissed, subject: request.Reference);
+        RecordEnvelope dispatched = fixture.RunIntent(assignment, "run-after-close");
+        Assert.True(SignatureChecks.IsAuthentic(fixture.Estate.Load(), dispatched));
+        Assert.False(fixture.Estate.Load().Findings.HasErrors, Errors(fixture.Estate.Load().Findings));
+        RecordEnvelope replacement = fixture.Add("operator-request-close", dismissed, subject: request.Reference);
+
+        EstateModel replayed = Judge();
+        Assert.Equal(replacement.Reference, Assert.Single(OperatorRequests.Closures(replayed, request)).Reference);
+        HasOpenCapFinding(replayed, "operation.standing-cut-unavailable", Severity.Warning, true);
+        HasOpenCapFinding(Judge([dispatched.Reference]), "operation.standing", Severity.Error, !firstCutAvailable);
+        HasOpenCapFinding(fixture.Estate.Load(), "operation.standing-cut-unavailable", Severity.Warning, true);
+
+        void HasOpenCapFinding(EstateModel model, string code, Severity severity, bool expected) => Assert.Equal(expected, model.Findings.Any(f =>
+            f.Location == dispatched.ExpectedPath && f.Code == code && f.Severity == severity && f.Message.Contains("outputs are open", StringComparison.Ordinal)));
+
+        EstateModel Judge(HashSet<RecordReference>? proposals = null) =>
+            EstateLoader.Load(fixture.Estate.Root, EstateLoader.EnumerateRecordFiles(fixture.Estate.Root),
+                cache: null, verifyRecordedCut: (_, close, _) => close.Reference != first.Reference || firstCutAvailable,
+                proposedRecords: proposals);
+    }
+
     [Fact]
     public void ARevisionThatDisposesOfNothingIsWrittenAndLoadsWhoeverRevisesIt()
     {
@@ -432,7 +471,7 @@ public class StandingOutputTests
             subject: new RecordReference("work-order", clean.Work.Id, clean.Work.ComputedHash));
         clean.Add("operator-request-close", new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Not now." }, subject: new RecordReference("operator-request", posted.Id, posted.ComputedHash));
         Assert.False(clean.Estate.Load().Findings.HasErrors, Errors(clean.Estate.Load().Findings));
-        Assert.Equal(0, clean.Agent(clean.Estate.Clock).OpenOutputs);
+        Assert.Equal(0, StandingAgents.Derive(clean.Estate.LoadWithVerifiedCuts(), clean.Goal, clean.Estate.Clock).OpenOutputs);
 
         // A person carrying the occurrence puts its publication request to an operator other than itself, who then closes it.
         using var person = new StandingFixture();
@@ -988,14 +1027,14 @@ public class StandingOutputTests
         Assert.Equal(string.Empty, Errors(Validate(fixture, "decision", Answer(fixture, ask))));
         RecordEnvelope decided = fixture.Add("decision", Answer(fixture, ask));
         RecordEnvelope dismissed = fixture.Add("operator-request-close", new JsonObject { ["outcome"] = "dismissed", ["reason"] = "Not now." }, subject: closing);
-        model = fixture.Estate.Load();
+        model = fixture.Estate.LoadWithVerifiedCuts();
         List<(string Code, string Location)> after = [.. model.Findings.Where(f => f.Severity == Severity.Error).Select(f => (f.Code, f.Location))];
         Assert.All(after, e => Assert.Contains(invalid, id => e.Location.Contains(id, StringComparison.Ordinal)));
         Assert.DoesNotContain(after, e => e.Location.Contains(decided.Id, StringComparison.Ordinal) || e.Location.Contains(dismissed.Id, StringComparison.Ordinal));
         Assert.Subset(after.ToHashSet(), errors.ToHashSet());
         Assert.Equal("answered", Asks.State(model, ask).State);
         Assert.Single(OperatorRequests.Closures(model, request));
-        Assert.Equal(0, fixture.Agent(fixture.Estate.Clock).OpenOutputs);
+        Assert.Equal(0, StandingAgents.Derive(model, fixture.Goal, fixture.Estate.Clock).OpenOutputs);
     }
 
     [Fact]

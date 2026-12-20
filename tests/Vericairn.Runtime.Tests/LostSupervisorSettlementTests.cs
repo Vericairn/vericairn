@@ -228,6 +228,88 @@ public sealed class LostSupervisorSettlementTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestedStopKeepsTheFindingsOfARefusedSettlementBatch(bool pauseGoal)
+    {
+        using var run = new RunEstate(Budget, keepOperatorKey: pauseGoal);
+        Action restoreOperator = pauseGoal ? RunEstate.WithholdFixtureKeys(run.OperatorDevice) : static () => { };
+        Lost lost;
+        try { lost = Abandon(run, "refused-stop-settlement"); }
+        finally { restoreOperator(); }
+        Write(lost, lost.Supervisor, lost.State.ProcessId!.Value, TimeSpan.FromMinutes(3), tokens: 1200);
+
+        // This retained warning would be written both on the settlement and in its review ask.
+        string localPath = string.Join('/', "", "Users", "example", "notes");
+        lost.State.Signals = [new("scope-settlement", "warning", lost.State.Heartbeat!, $"Inspect {localPath} for this fixture.")];
+        lost.Directory.Write(lost.State);
+        IReadOnlyList<AuthoredRecord>? batch = null;
+        run.Service.BeforeValidatingRecords = records => batch = records;
+
+        RunStopResponse stopped;
+        if (pauseGoal)
+        {
+            WriteOutcome paused = run.Service.GoalPause(run.Goal, new(run.Estate.OperatorId) { StopRuns = true });
+            Assert.True(paused.Ok, paused.Problem?.Message);
+            Assert.Equal("goal-status", run.Estate.Load().ById[paused.Written!.Id].Type);
+            JsonElement response = JsonSerializer.SerializeToElement(paused, ProtocolJson.Options);
+            Assert.True(response.TryGetProperty("runStops", out JsonElement stops));
+            stopped = Assert.Single(stops.Deserialize<RunStopResponse[]>(ProtocolJson.Options)!);
+        }
+        else
+        {
+            stopped = run.Service.RunStop(lost.Run, new(run.Estate.OperatorId, "End the fixture."));
+        }
+
+        Assert.True(stopped.Ok);
+        Assert.Equal("requested", stopped.State);
+        Assert.Equal("requested", stopped.Stop!.State);
+        Assert.Null(stopped.Stop.TransmittedAt);
+        Assert.Equal("dispatched", run.Row(lost.Run).Status);
+        Assert.Equal(2, Revisions(run, lost.Run));
+        Assert.NotNull(batch);
+        Assert.Equal(["operation", "ask"], batch.Select(record => record.Envelope.Type));
+        var expected = batch.SelectMany(record => EstateChecks.Content(record.RelativePath, record.Bytes))
+            .Where(finding => finding.Severity == Severity.Error).OrderBy(finding => finding.Location, StringComparer.Ordinal)
+            .Select(finding => new FindingDto("error", finding.Code, finding.Location, finding.Message)).ToArray();
+        Assert.Equal(2, expected.Length);
+        Assert.Equal("unresolved", stopped.Problem?.Code);
+        Assert.Equal(expected, stopped.Problem!.Findings.OrderBy(finding => finding.Location, StringComparer.Ordinal));
+        Assert.Equal(expected, run.Row(lost.Run).SettlementProblem!.Findings.OrderBy(finding => finding.Location, StringComparer.Ordinal));
+        EstateModel model = run.Estate.Load();
+        Assert.DoesNotContain(batch, record => model.ById.ContainsKey(record.Envelope.Id));
+    }
+
+    [Fact]
+    public void TheReleasedTwoParameterSettledMethodIsStillPublic()
+    {
+        var method = typeof(RunSupervisor).GetMethod(nameof(RunSupervisor.Settled), [typeof(string), typeof(string)]);
+        Assert.NotNull(method);
+        Assert.False(method.IsStatic);
+        Assert.Equal(typeof(void), method.ReturnType);
+    }
+
+    [Fact]
+    public void AnObservedSettlementRefusalReachesTheRunAndStopReaders()
+    {
+        using var run = new RunEstate(Budget);
+        Lost lost = Abandon(run, "observed-settlement-refusal");
+        var finding = new FindingDto("error", "portability.absolute-path", "records/ask/review.json", "The review question contains a machine path.");
+        var problem = new Problem("rejected", "The settlement batch was refused.", [finding]);
+        lost.State.ExitedAt = lost.State.Heartbeat;
+        lost.State.Problem = problem.Message;
+        lost.State.SettlementProblem = problem;
+        lost.Directory.Write(lost.State);
+
+        RunStopResponse stopped = run.Service.RunStop(lost.Run, new(run.Estate.OperatorId, "End the fixture."));
+
+        Assert.True(stopped.Ok);
+        Assert.Equal("requested", stopped.State);
+        Assert.Equal(finding, Assert.Single(stopped.Problem!.Findings));
+        Assert.Equal(finding, Assert.Single(run.Row(lost.Run).SettlementProblem!.Findings));
+    }
+
+    [Theory]
     [InlineData(9000L)]
     [InlineData(null)]
     public void UsageObservedBeyondTheCapIsChargedAtMostTheCapAndUnreportedUsageAtTheCap(long? tokens)
@@ -330,6 +412,7 @@ public sealed class LostSupervisorSettlementTests
         state.SettlementPrepared = false;
         state.Settled = null;
         state.Problem = null;
+        state.SettlementProblem = null;
         state.Stop = null;
         state.Heartbeat = RecordParser.FormatTimestamp(lost.LaunchedAt + heartbeat);
         state.Heartbeats = 90;

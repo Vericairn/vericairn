@@ -300,7 +300,7 @@ public sealed class ReleaseFlowFixture : IDisposable
     public RecordEnvelope Clear(RecordEnvelope declaration) => Add("document-review", JsonNode.Parse(
         $$"""{"outcome":"current","content":{"hash":"{{ContentHash.Sha256("# Guide\n"u8)}}","bytes":8},"answers":[],"independence":"operator","summary":"Read it.","findings":[],"checks":[]}""")!.AsObject(), subject: declaration.Reference);
 
-    public FlowPosition.Position Position() => FlowPosition.Derive(Estate.Load(), Goal, Estate.Clock);
+    public FlowPosition.Position Position() => FlowPosition.Derive(Estate.LoadWithVerifiedCuts(), Goal, Estate.Clock);
 
     public FlowPosition.StepInstance Step(string key) => Assert.Single(Position().Steps, s => s.Name == key);
 

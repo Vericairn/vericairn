@@ -452,7 +452,8 @@ internal sealed partial class ReleaseCoordinationService(
                 {
                     var objection = new FindingDto("error", "history.checkpoint", "release",
                         $"The release gate writes a history checkpoint with trigger release before the submission check, and none could be written: {written.Skipped}");
-                    return ReleaseProblem(identity, "not-started", new Problem("refused", "Release admission refused: history.checkpoint: " + objection.Message + " No build or provider call was made.", [objection]));
+                    return ReleaseProblem(identity, "not-started", new Problem("refused", "Release admission refused: history.checkpoint: " + objection.Message + " No build or provider call was made.",
+                        [objection, .. written.Problem?.Findings ?? []]));
                 }
             }
 
@@ -584,7 +585,16 @@ internal sealed partial class ReleaseCoordinationService(
                         return WriteStop(session.Load(), stoppedIntent, claimRevision) with { Policies = admitted.View, BasisEvidence = basisEvidence };
                     }
                     ReleaseResponse refusal = GateRefusal(identity, settled.Ok ? "canceled" : "not-started", admitted, fresh.Objections, releaseCheck);
-                    return refusal with { Operation = settled.Written, BasisEvidence = basisEvidence, Message = refusal.Message + (settled.Ok ? " The intent was canceled before effects." : " The intent could not be canceled; reconcile it before retrying. " + settled.Problem!.Message) };
+                    Problem problem = refusal.Problem!;
+                    if (settled.Problem is { } settlement)
+                        problem = problem with { Findings = [.. problem.Findings.Concat(settlement.Findings).Distinct()] };
+                    return refusal with
+                    {
+                        Operation = settled.Written,
+                        BasisEvidence = basisEvidence,
+                        Message = refusal.Message + (settled.Ok ? " The intent was canceled before effects." : " The intent could not be canceled; reconcile it before retrying. " + settled.Problem!.Message),
+                        Problem = problem,
+                    };
                 }
                 // A changed pre-dispatch basis must survive a crash before the provider returns a receipt.
                 if (checkedBody.ToJsonString() != JsonNode.Parse(previousBody.GetRawText())!.ToJsonString())

@@ -149,23 +149,38 @@ internal static partial class StandingOutputs
     /// asks still waiting and its publication requests not closed, each read at its revision as it stood then. From FIX-155 no record of
     /// the agent, or of an agent tied to its goal, closes one, whatever its date: a possibility reads as <see cref="Disposition"/> says, an
     /// ask waits until a decision <see cref="Counting"/> keeps answers it (no revision withdraws a standing agent's ask), and a publication
-    /// request stays open until an operator who is a person closes it (<see cref="OperatorRequests.Closures"/>). From FIX-156 an output whose
+    /// request stays open until an operator who is a person closes it (<see cref="OperatorRequests.Closures(EstateModel, RecordEnvelope)"/>). From FIX-156 an output whose
     /// line the loader left out as unreadable (<see cref="EstateModel.UnreadableLines"/>) stays open, so no reused identifier frees one.
     /// </summary>
-    public static int OpenCount(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
+    public static int OpenCount(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null, bool historicalDispatch = false) =>
+        OpenCount(model, goal, before, historicalDispatch, out _);
+
+    internal static int OpenCount(EstateModel model, RecordEnvelope goal, RecordEnvelope? before, bool historicalDispatch, out int unverified)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
         string identity = model.ById.ContainsKey(goal.Id) ? model.Chain(model.Latest(goal))[0] : goal.Id;
         int open = 0;
+        unverified = 0;
         // From FIX-156, while the estate leaves a record unread, an output whose first revision does not count is read too, against the agent:
         // its device, admission, principal or grant may be the unread record, and it stays open until a revision that counts disposes of it.
-        IEnumerable<RecordEnvelope> unverified = OutputTypes.SelectMany(type => StandingAgents.AgainstOnly(model, type))
+        IEnumerable<RecordEnvelope> withheld = OutputTypes.SelectMany(type => StandingAgents.AgainstOnly(model, type))
             .Where(r => (r.Supersedes is null || !model.ById.TryGetValue(r.Supersedes, out RecordEnvelope? prior) || prior.Type != r.Type) && Of(r)?.Goal == identity && (before is null || GoalRules.Before(r, before)));
-        foreach (RecordEnvelope first in Raised(model, identity, before).Concat(unverified))
+        foreach (RecordEnvelope first in Raised(model, identity, before).Concat(withheld))
         {
             if (AsOf(model, first, before) is not RecordEnvelope standing)
             {
+                continue;
+            }
+
+            if (standing.Type == "operator-request")
+            {
+                if (OperatorRequests.SelectClosure(model, standing, close => before is null || GoalRules.Before(close, before),
+                    historicalDispatch, out bool cutUnavailable) is null)
+                {
+                    open++;
+                    if (cutUnavailable) unverified++;
+                }
                 continue;
             }
 
@@ -174,7 +189,6 @@ internal static partial class StandingOutputs
             {
                 "possibility" => Disposition(model, standing, before) == "open",
                 "ask" => !Counting(model, standing, model.DecisionsAnswering(model.Chain(standing)), before).Any(d => before is null || GoalRules.Before(d, before)),
-                "operator-request" => !OperatorRequests.Closures(model, standing).Any(c => before is null || GoalRules.Before(c, before)),
                 _ => false,
             };
             open += counts ? 1 : 0;

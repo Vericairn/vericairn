@@ -16,7 +16,7 @@ namespace Vericairn.Runtime.Service;
 internal sealed partial class RunDispatchService
 {
     // Startup failures remain visible even when the observation itself cannot be updated.
-    private readonly Dictionary<string, string> settlementProblems = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Summary, Problem? Problem)> settlementProblems = new(StringComparer.Ordinal);
 
     internal RunSettleResponse RunSettle(string run, RunSettleRequest request)
     {
@@ -51,7 +51,7 @@ internal sealed partial class RunDispatchService
             foreach (AgentRuns.Run run in AgentRuns.All(model).Where(r => r.InFlight))
             {
                 RunSettleResponse response = SettleRetained(run, run.Intent.By, recordsChecked: false);
-                if (!response.Ok && response.Problem?.Code is not ("in-flight" or "no-observation")) settlementProblems[run.Id] = response.Message;
+                if (!response.Ok && response.Problem?.Code is not ("in-flight" or "no-observation")) settlementProblems[run.Id] = (response.Message, response.Problem);
             }
 
             return session.Writes == writes ? model : null;
@@ -196,6 +196,7 @@ internal sealed partial class RunDispatchService
         settlementProblems.Remove(run.Id);
         observed.Settled = status;
         observed.Problem = null;
+        observed.SettlementProblem = null;
         string message = settledMessage(status!);
         try { directory.Write(observed); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -221,8 +222,9 @@ internal sealed partial class RunDispatchService
 
     private RunSettleResponse UnresolvedSettlement(AgentRuns.Run run, string reason, IReadOnlyList<FindingDto>? findings = null)
     {
-        settlementProblems[run.Id] = reason;
-        return new(run.Id, run.Status, reason, false, Problem: new Problem("unresolved", reason, findings ?? []));
+        var problem = new Problem("unresolved", reason, findings ?? []);
+        settlementProblems[run.Id] = (reason, problem);
+        return new(run.Id, run.Status, reason, false, Problem: problem);
     }
 
     /// <summary>A run whose supervising worker died: when it was launched and last observed running, when its loss was established, and its stall limit.</summary>

@@ -90,7 +90,9 @@ public class FlowDecisionRoutingTests
         {
             Assert.Equal(expected, written.Problem!.Code);
             Assert.Equal("Not written: " + refused, written.Problem.Message);
-            Assert.Empty(written.Problem.Findings);
+            FindingDto finding = Assert.Single(written.Problem.Findings);
+            Assert.Equal(new FindingDto("error", "validation.interrupted", path,
+                "Validation stopped while checking the proposed estate. Not written: " + refused), finding);
         }
         else
         {
