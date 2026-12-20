@@ -293,10 +293,10 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         if (Number(asset, "id") is not (> 0 and { } id) || Number(asset, "size") is not (>= 0 and { } size) ||
             size > limit || Text(asset, "state") != "uploaded")
             return null;
-        byte[]? bytes = requests.GetBytes($"repos/{repository}/releases/assets/{id.ToString(CultureInfo.InvariantCulture)}", (int)size);
-        string? uploaded = Text(asset, "digest");
+        byte[]? bytes = requests.GetAsset($"repos/{repository}/releases/assets/{id.ToString(CultureInfo.InvariantCulture)}", (int)size, out bool redirected);
+        string? hash = expectedHash ?? Text(asset, "digest");
         return bytes is not null && bytes.LongLength == size &&
-            ((expectedHash ?? uploaded) is not { } hash || ContentHash.Sha256(bytes) == hash) ? bytes : null;
+            (hash is null ? !redirected : ContentHash.Sha256(bytes) == hash) ? bytes : null;
     }
 
     private static string? ExactHtmlUrl(string? value, string path) =>

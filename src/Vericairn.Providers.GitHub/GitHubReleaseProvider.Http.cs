@@ -90,6 +90,13 @@ public sealed partial class GitHubReleaseProvider
 
     private static ProviderRefusedException Denied(string message) => new(message) { DestinationDenied = true };
 
+    private enum RequestRoute
+    {
+        Api,
+        JobLog,
+        ReleaseAsset,
+    }
+
     private sealed class Requests
     {
         private readonly GitHubReleaseProvider provider;
@@ -114,8 +121,16 @@ public sealed partial class GitHubReleaseProvider
             return response.Bytes is { } value ? ParseEvidence(value, response.Uri) : null;
         }
 
-        public byte[]? GetBytes(string path, int limit, string accept = AssetMediaType)
-            => Get(new Uri(Api, path), accept, limit).Bytes;
+        public byte[]? GetJobLog(string path)
+            => Get(new Uri(Api, path), JsonMediaType, MaximumJsonBytes, RequestRoute.JobLog).Bytes;
+
+        public byte[]? GetAsset(string path, int limit, out bool redirected)
+        {
+            int before = redirects.Count;
+            byte[]? bytes = Get(new Uri(Api, path), AssetMediaType, limit, RequestRoute.ReleaseAsset).Bytes;
+            redirected = redirects.Count != before;
+            return bytes;
+        }
 
         public List<JsonElement>? Pages(string path)
         {
@@ -158,18 +173,18 @@ public sealed partial class GitHubReleaseProvider
             return result;
         }
 
-        private Hop Get(Uri next, string accept, int limit)
+        private Hop Get(Uri next, string accept, int limit, RequestRoute route = RequestRoute.Api)
         {
             var seen = new HashSet<Uri>();
             for (int count = 0; ; count++)
             {
-                RequireAuthority(next);
+                RequireAuthority(next, route);
                 seen.Add(next);
                 Hop response = Send(next, HttpMethod.Get, accept, limit);
                 if (!IsRedirect(response.Status)) return response;
 
                 Uri target = RedirectTarget(response);
-                RequireAuthority(target);
+                RequireAuthority(target, route);
                 if (count == MaximumHops || seen.Contains(target))
                     throw Denied($"GitHub release redirect to {target.IdnHost} looped or exceeded its hop limit.");
                 redirects.Add(new(next.GetLeftPart(UriPartial.Authority), target.GetLeftPart(UriPartial.Authority), response.Status));
@@ -189,12 +204,19 @@ public sealed partial class GitHubReleaseProvider
             }
         }
 
-        private void RequireAuthority(Uri uri)
+        private void RequireAuthority(Uri uri, RequestRoute route = RequestRoute.Api)
         {
             if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
-                !authorities.Contains(uri.IdnHost))
-                throw Denied($"GitHub release request to {(uri.IsAbsoluteUri ? uri.IdnHost : ApiHost)} was refused. It must use HTTPS on a signed host and port with no user information.");
+                !authorities.Contains(uri.IdnHost) || !RouteAllows(uri.IdnHost, route))
+                throw Denied($"GitHub release request to {(uri.IsAbsoluteUri ? uri.IdnHost : ApiHost)} was refused. This route requires HTTPS on its signed host and default port with no user information.");
         }
+
+        private static bool RouteAllows(string host, RequestRoute route) => host == ApiHost || (route switch
+        {
+            RequestRoute.JobLog => host == LogHost || JobLogHosts.Contains(host, StringComparer.Ordinal),
+            RequestRoute.ReleaseAsset => host == AssetHost,
+            _ => false,
+        });
 
         private static bool IsRedirect(int status) => status is 301 or 302 or 303 or 307 or 308;
 

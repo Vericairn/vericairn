@@ -15,27 +15,27 @@ namespace Vericairn.Runtime.Tests;
 public sealed class GitHubReleaseJournalTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ProviderCredentialsStayOutsideSignedReleaseHistoryAndTheDispatchJournal(bool allowed)
+    [InlineData(GitHubReleaseProvider.ApiHost, true)]
+    [InlineData(GitHubReleaseProvider.AssetHost, false)]
+    [InlineData("elsewhere.invalid", false)]
+    public void ProviderCredentialsStayOutsideSignedReleaseHistoryAndTheDispatchJournal(string host, bool allowed)
     {
         using var estate = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         const string version = "1.0.0";
         DispatchRequest original = GitHubReleaseTagTests.Request();
         string commit = original.ExpectedCommit!;
         string principal = estate.Estate.OperatorId;
-        string host = allowed ? GitHubReleaseProvider.AssetHost : "elsewhere.invalid";
         string queryMarker = Guid.NewGuid().ToString("N");
         int tagReads = 0;
-        int downloads = 0;
+        int redirectedReads = 0;
         int writes = 0;
         var standIn = new GitHubReleaseStandIn(http =>
         {
             if (http.Method == HttpMethod.Post) writes++;
-            if (http.RequestUri!.IdnHost != GitHubReleaseProvider.ApiHost)
+            if (http.RequestUri!.AbsolutePath == "/tag")
             {
-                downloads++;
-                Assert.True(http.RequestUri.Query.Contains(queryMarker, StringComparison.Ordinal), "The authorized request omitted its download query.");
+                redirectedReads++;
+                Assert.True(http.RequestUri.Query.Contains(queryMarker, StringComparison.Ordinal), "The authorized request omitted its redirect query.");
                 return GitHubReleaseStandIn.Ok(JsonSerializer.Serialize(new
                 {
                     @ref = GitHubReleaseTagTests.Tag,
@@ -62,10 +62,14 @@ public sealed class GitHubReleaseJournalTests
 
         ReleaseResponse response = estate.Service.ReleaseSubmit(submit);
 
-        Assert.Equal(allowed ? "dispatched" : "known-failure", response.Status);
-        Assert.Equal(allowed ? 1 : 0, writes);
-        Assert.Equal(allowed ? 1 : 0, downloads);
-        if (!allowed) Assert.True(response.Message.Contains(host, StringComparison.Ordinal), "The refusal omitted the host.");
+        Assert.Multiple(
+            () => Assert.Equal(allowed ? "dispatched" : "known-failure", response.Status),
+            () => Assert.Equal(allowed ? 1 : 0, writes),
+            () => Assert.Equal(allowed ? 1 : 0, redirectedReads),
+            () =>
+            {
+                if (!allowed) Assert.Contains(host, response.Message, StringComparison.Ordinal);
+            });
         var session = estate.Service.Session;
         var model = session.Load();
         var operation = model.ById[Assert.IsType<RecordWritten>(response.Operation).Id];

@@ -146,7 +146,7 @@ public sealed partial class GitHubReleaseProvider
         JsonElement[] steps = [.. Items(package[0], "steps").Where(step => Text(step, "name") == ChecksumsStep)];
         if (steps.Length != 1 || Text(steps[0], "conclusion") != "success" ||
             Time(Text(steps[0], "started_at")) is not { } started || Time(Text(steps[0], "completed_at")) is not { } completed ||
-            requests.GetBytes($"repos/{repository}/actions/jobs/{jobId}/logs", MaximumJsonBytes, JsonMediaType) is not { } log)
+            requests.GetJobLog($"repos/{repository}/actions/jobs/{jobId}/logs") is not { } log)
             return null;
 
         // GitHub prefixes runner log lines with a timestamp. Read checksums only from the successful packaging step.
@@ -191,7 +191,7 @@ public sealed partial class GitHubReleaseProvider
                 Number(asset, "size") is not long size || size < 0 || Text(asset, "state") != "uploaded" ||
                 name != checksumName && Text(asset, "digest") != hash)
                 return null;
-            observed.Add(new(name, size, name == checksumName ? null : hash));
+            observed.Add(new(name, size, name == checksumName && Text(asset, "digest") is null ? null : hash));
         }
 
         return new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,

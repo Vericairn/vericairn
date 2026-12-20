@@ -118,7 +118,55 @@ public sealed class ProviderReleaseReconciliationTests
         }
 
         CheckRefusal($"https://{foreign}/jobs?signature={queryMarker}", foreign);
+        CheckRefusal($"https://{GitHubReleaseProvider.AssetHost}/jobs?signature={queryMarker}", GitHubReleaseProvider.AssetHost);
         CheckRefusal("https://" + GitHubReleaseProvider.ApiHost + "/" + Jobs, GitHubReleaseProvider.ApiHost);
+    }
+
+    [Theory]
+    [InlineData(Log, GitHubReleaseProvider.AssetHost)]
+    [InlineData(Manifest, GitHubReleaseProvider.LogHost)]
+    public void DownloadsUseOnlyTheSignedHostsForTheirEvidenceRoute(string route, string host)
+    {
+        Dictionary<string, string> hosted = Hosted();
+        int downloads = 0;
+        var standIn = new GitHubReleaseStandIn(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            if (request.RequestUri!.IdnHost == host)
+            {
+                downloads++;
+                return Read(hosted, route);
+            }
+            string path = GitHubReleaseStandIn.Path(request);
+            return path == route ? GitHubReleaseStandIn.Redirect($"https://{host}/evidence") : Read(hosted, path);
+        });
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => standIn.Provider().ObserveDispatch(Request()));
+        Assert.True(refusal.DestinationDenied);
+        Assert.Contains(host, refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(0, downloads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RedirectedChecksumsRequireAnExactUploadedDigest(bool changedMarker)
+    {
+        Dictionary<string, string> hosted = Hosted();
+        JsonObject draft = JsonNode.Parse(hosted[Draft])!.AsObject();
+        draft["assets"]![0]!.AsObject().Remove("digest");
+        hosted[Draft] = draft.ToJsonString();
+        string bytes = changedMarker ? ManifestText[..65] + "*" + ManifestText[66..] : ManifestText;
+        var standIn = new GitHubReleaseStandIn(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            if (request.RequestUri!.IdnHost == GitHubReleaseProvider.AssetHost)
+                return GitHubReleaseStandIn.Ok(bytes);
+            string path = GitHubReleaseStandIn.Path(request);
+            return path == Manifest ? GitHubReleaseStandIn.Redirect($"https://{GitHubReleaseProvider.AssetHost}/checksums") : Read(hosted, path);
+        });
+
+        Assert.Null(standIn.Provider().ObserveDispatch(Request()));
     }
 
     [Fact]
@@ -188,6 +236,7 @@ public sealed class ProviderReleaseReconciliationTests
             return;
         }
         ReleaseDispatchObservation found = Assert.IsType<ReleaseDispatchObservation>(proof);
+        Assert.Equal(ManifestHash, found.Draft.Assets.Single(asset => asset.Name == "SHA256SUMS").Hash);
         Assert.True(found.Draft.Redirects.SequenceEqual(
         [
             new($"https://{GitHubReleaseProvider.ApiHost}", $"https://{GitHubReleaseProvider.LogHost}", 302),

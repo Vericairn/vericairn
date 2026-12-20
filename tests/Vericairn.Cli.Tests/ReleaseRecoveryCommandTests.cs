@@ -149,6 +149,93 @@ public sealed class ReleaseRecoveryCommandTests
         Assert.Equal(1, github.Reads);
     }
 
+    [Fact]
+    public void ProtectedTagRedirectToASignedDownloadHostRefusesBeforeDispatchInHumanAndJsonOutput()
+    {
+        using var estate = new TestEstate(3);
+        const string repository = "example/widget";
+        const string tag = "refs/tags/reviewed-0.9.7";
+        const string host = GitHubReleaseProvider.AssetHost;
+        string commit = new('a', 40);
+        string login = string.Concat("fixture", "-", Guid.NewGuid().ToString("N"));
+        string queryMarker = Guid.NewGuid().ToString("N");
+        using var github = new TagRedirectTransport(repository, tag, commit, queryMarker);
+        var provider = new GitHubReleaseProvider(_ => new(ProcessOutcome.Exited, true, 0, login, ""), github);
+        var request = new DispatchRequest(repository, new Dictionary<string, string>
+        {
+            ["ref"] = tag,
+            [GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities,
+        }, new Dictionary<string, string> { ["version"] = Version }, commit);
+
+        Exception? failure = Record.Exception(() => provider.Dispatch(request));
+        Assert.Multiple(
+            () => Assert.Equal(0, github.Writes),
+            () => Assert.Equal(0, github.RedirectedReads),
+            () => Assert.IsType<ProviderRefusedException>(failure));
+        var refusal = (ProviderRefusedException)failure!;
+        Assert.True(refusal.DestinationDenied);
+        using var handler = new RecoveryTransport(estate.OperatorId, Ulid.NewUlid().Value, Ulid.NewUlid().Value)
+        {
+            ProviderRefusal = refusal.Message,
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var api = new VericairnClient(http);
+        string[] command = ["--estate", estate.Root, "release", "submit", "--version", Version, "--by", estate.OperatorId,
+            "--product", Ulid.NewUlid().Value, "--repository", repository, "--ref", tag, "--commit", commit, "--expected", RequestHash];
+
+        CliHarness.Outcome human = CliHarness.RunWithApi(api, null, command);
+        CliHarness.Outcome json = CliHarness.RunWithApi(api, null, ["--json", .. command]);
+
+        Assert.Equal(1, human.Code);
+        Assert.Equal(1, json.Code);
+        Assert.Contains(host, human.Out + human.Err, StringComparison.Ordinal);
+        Assert.Contains(host, json.Out, StringComparison.Ordinal);
+        string surfaced = human.Out + human.Err + json.Out + json.Err + refusal;
+        Assert.False(surfaced.Contains(login, StringComparison.Ordinal), "The release refusal exposed the login.");
+        Assert.False(surfaced.Contains(queryMarker, StringComparison.Ordinal), "The release refusal exposed the redirect query.");
+    }
+
+    private sealed class TagRedirectTransport(string repository, string tag, string commit, string queryMarker) : HttpMessageHandler
+    {
+        public int Writes { get; private set; }
+        public int RedirectedReads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                Writes++;
+                return Json($$"""{"workflow_run_id":123,"html_url":"https://github.com/{{repository}}/actions/runs/123"}""");
+            }
+
+            Uri uri = request.RequestUri!;
+            if (uri.IdnHost == GitHubReleaseProvider.AssetHost)
+            {
+                RedirectedReads++;
+                return Json($$$"""{"ref":"{{{tag}}}","object":{"type":"commit","sha":"{{{commit}}}"}}""");
+            }
+
+            return uri.AbsolutePath switch
+            {
+                var path when path == $"/repos/{repository}/git/ref/{tag[5..]}" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect)
+                {
+                    Headers = { Location = new Uri($"https://{GitHubReleaseProvider.AssetHost}/tag?signature={queryMarker}") },
+                }),
+                var path when path == $"/repos/{repository}/rulesets" =>
+                    Json("""[{"id":17,"target":"tag","enforcement":"active"}]"""),
+                var path when path == $"/repos/{repository}/rulesets/17" => Json($$$"""
+                    {"id":17,"target":"tag","source_type":"Repository","source":"{{{repository}}}","enforcement":"active",
+                     "bypass_actors":[],"conditions":{"ref_name":{"include":["{{{tag}}}"],"exclude":[]}},
+                     "rules":[{"type":"update"},{"type":"deletion"}]}
+                    """),
+                _ => throw new InvalidOperationException("Unexpected protected tag request."),
+            };
+        }
+
+        private static Task<HttpResponseMessage> Json(string value) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(value) });
+    }
+
     private sealed class RedirectTransport(string login, string host, string queryMarker) : HttpMessageHandler
     {
         public int Reads { get; private set; }
@@ -199,6 +286,8 @@ public sealed class ReleaseRecoveryCommandTests
                 "/v1/presence/prompts" => new PresencePromptsResponse([], 0, new("unavailable", "No presence stream in this fixture.", [])),
                 "/v1/releases/observe" => Observe(Assert.IsType<ReleaseObserveRequest>(
                     await request.Content!.ReadFromJsonAsync<ReleaseObserveRequest>(ProtocolJson.Options, cancellationToken))),
+                "/v1/releases/submit" when ProviderRefusal is { } refusal =>
+                    new ReleaseResponse("fixture:widget:v" + Version, "known-failure", refusal, false, Problem: new("provider", refusal, [])),
                 _ => throw new InvalidOperationException("Unexpected request " + request.RequestUri.AbsolutePath),
             };
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(value, options: ProtocolJson.Options) };
