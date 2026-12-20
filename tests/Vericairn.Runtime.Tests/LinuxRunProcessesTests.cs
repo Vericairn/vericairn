@@ -41,6 +41,39 @@ public sealed class LinuxRunProcessesTests
         Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.LinuxBoundary(original, groupGone: true));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinuxSingleViewAndNamespaceViewsAreNeverComparable(bool readingSingleView)
+    {
+        var single = new LinuxProcessView(null, 0, SinglePidView: true);
+        LinuxProcessView recorded = readingSingleView ? View : single;
+        LinuxProcessView reader = readingSingleView ? single : View;
+        var absent = new LinuxProcessReading(Boot, reader, new(null, true), MissingConfirmed: true);
+
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, recorded, absent).Judgment);
+    }
+
+    [Fact]
+    public void LinuxSingleViewRequiresReadableStatEvenWithDescriptorEvidence()
+    {
+        var view = new LinuxProcessView(null, 0, SinglePidView: true);
+        var actual = new LinuxProcessReading(Boot, view, Stat: null, PidInode: 81, ExitConfirmed: true);
+
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, view, actual, inode: 80).Judgment);
+        Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.JudgeLinux(100, Boot, view, actual, inode: 81).Judgment);
+    }
+
+    [Fact]
+    public void LinuxSingleViewProvesReuseWithComparableKernelStarts()
+    {
+        var view = new LinuxProcessView(null, 0, SinglePidView: true);
+        var replacement = new LinuxProcessReading(Boot, view, new(101, false));
+
+        Assert.Equal(new ProcessObservation(ProcessJudgment.Gone, Reused: true, GroupGone: true),
+            RunProcesses.JudgeLinux(100, Boot, view, replacement));
+    }
+
     [Fact]
     public void AValidRetainedExitAndProvenReuseResolveTheOldBoundary()
     {

@@ -27,6 +27,20 @@ internal static class SleepCountingClock
 
     internal static Guid? CurrentBootId => BootId.Value;
 
+    internal const string LinuxBootIdEntry = "sys/kernel/random/boot_id";
+
+    internal static Guid? ReadLinuxBootId(string procfs)
+    {
+        try
+        {
+            return Guid.TryParse(File.ReadAllText(Path.Combine(procfs, LinuxBootIdEntry)), out Guid id) && id != Guid.Empty ? id : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     internal static SleepCountingClockSample? Sample(TimeProvider clock)
     {
         if (clock is ISleepCountingClock injected)
@@ -100,7 +114,7 @@ internal static class SleepCountingClock
         try
         {
             if (OperatingSystem.IsLinux())
-                return Guid.TryParse(File.ReadAllText("/proc/sys/kernel/random/boot_id"), out Guid id) && id != Guid.Empty ? id : null;
+                return ReadLinuxBootId("/proc");
 
             if (OperatingSystem.IsMacOS())
             {

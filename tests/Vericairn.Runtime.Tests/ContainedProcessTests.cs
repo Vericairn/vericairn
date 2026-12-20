@@ -121,11 +121,23 @@ public class ContainedProcessTests
         });
     }
 
+    [Fact]
+    public void LinuxMountInfoAcceptsTheNativeProcfsMount()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires the Linux kernel's mountinfo.");
+        Assert.True(ContainedProcess.HasUnobscuredProcfsMount(File.ReadLines("/proc/thread-self/mountinfo")));
+    }
+
     [Theory]
     [InlineData("foreign PID view", 0)]
-    [InlineData("unreadable PID namespace link", 0)]
+    [InlineData("listed PID namespace entry", 0)]
     [InlineData("filtered procfs", 0)]
     [InlineData("covered process directory", 0)]
+    [InlineData("bound procfs subtree", 0)]
+    [InlineData("duplicate procfs mount", 0)]
+    [InlineData("PID-only procfs subset", 0)]
+    [InlineData("empty namespace listing", 0)]
+    [InlineData("status PID mismatch", 0)]
     [InlineData("live member", 1)]
     [InlineData("unreadable stat", 1)]
     public void LinuxProcfsWithMissingPidNamespaceMetadataHoldsWithoutExitProof(string obstacle, int expectedScans)
@@ -141,7 +153,7 @@ public class ContainedProcessTests
                     int pid = Environment.ProcessId;
                     File.AppendAllText(Path.Combine(self, "status"), FormattableString.Invariant($"NStgid:\t{pid}\t{pid}\n"));
                     break;
-                case "unreadable PID namespace link":
+                case "listed PID namespace entry":
                     File.WriteAllText(Path.Combine(self, "ns", "pid"), "");
                     break;
                 case "filtered procfs":
@@ -149,6 +161,22 @@ public class ContainedProcessTests
                     break;
                 case "covered process directory":
                     File.AppendAllText(mountInfo, FormattableString.Invariant($"43 42 0:9 / /proc/{process.Id + 1} ro - tmpfs tmpfs ro\n"));
+                    break;
+                case "bound procfs subtree":
+                    File.WriteAllText(mountInfo, "42 1 0:8 /fs /proc rw - proc proc rw\n");
+                    break;
+                case "duplicate procfs mount":
+                    File.AppendAllText(mountInfo, "43 42 0:9 / /proc rw - proc proc rw\n");
+                    break;
+                case "PID-only procfs subset":
+                    File.WriteAllText(mountInfo, "42 1 0:8 / /proc rw - proc proc rw,subset=pid\n");
+                    break;
+                case "empty namespace listing":
+                    File.Delete(Path.Combine(self, "ns", "mnt"));
+                    break;
+                case "status PID mismatch":
+                    File.WriteAllText(Path.Combine(self, "status"),
+                        FormattableString.Invariant($"Tgid:\t{Environment.ProcessId}\nPid:\t{Environment.ProcessId + 1}\n"));
                     break;
                 case "live member":
                     File.WriteAllText(childStat, LinuxMemberStat(process.Id + 1, process.Id, 'S'));
