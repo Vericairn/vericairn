@@ -162,13 +162,14 @@ public class RuntimeStartTests
             IsolateRuntimeChild(info);
             await using LaunchedDaemons daemons = HoldLaunches(root);
             daemons.Request(info);
-            using Process process = Process.Start(info)!;
-            Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task both = Task.WhenAll(output, error);
-            bool finished = await TestTiming.CompletesAsync(both, TestContext.Current.CancellationToken);
+            Process? process = null;
             try
             {
+                process = Process.Start(info)!;
+                Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+                Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+                Task both = Task.WhenAll(output, error);
+                bool finished = await TestTiming.CompletesAsync(both, TestContext.Current.CancellationToken);
                 Assert.True(finished, "The output of 'runtime start' did not end before the hang guard."
                     + (error.IsCompletedSuccessfully ? Environment.NewLine + await error : " The diagnostic stream is still open."));
                 await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
@@ -178,17 +179,7 @@ public class RuntimeStartTests
             }
             finally
             {
-                try
-                {
-                    await daemons.StopAsync();
-                }
-                finally
-                {
-                    if (!process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                }
+                await EndLaunchAsync(process, daemons);
             }
 
             Assert.Contains("no daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
@@ -232,12 +223,13 @@ public class RuntimeStartTests
             Assert.Equal(home, info.Environment[VericairnHome.EnvironmentVariable]);
             await using LaunchedDaemons daemons = HoldLaunches(root);
             Guid request = daemons.Request(info);
-            using Process process = Process.Start(info)!;
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-            Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            Task<string> error = process.StandardError.ReadToEndAsync(cancellationToken);
+            Process? process = null;
             try
             {
+                process = Process.Start(info)!;
+                Task<string> output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+                Task<string> error = process.StandardError.ReadToEndAsync(cancellationToken);
                 await process.WaitForExitAsync(cancellationToken).WaitAsync(TestTiming.HangTimeout, cancellationToken);
                 string said = await error.WaitAsync(TestTiming.HangTimeout, cancellationToken);
                 Assert.True(process.ExitCode == 0, $"runtime start exited {process.ExitCode}.{Environment.NewLine}{said}{await output}");
@@ -254,14 +246,7 @@ public class RuntimeStartTests
             }
             finally
             {
-                try
-                {
-                    await daemons.StopAsync();
-                }
-                finally
-                {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
-                }
+                await EndLaunchAsync(process, daemons);
             }
 
             Assert.Contains("no daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
@@ -388,13 +373,14 @@ public class RuntimeStartTests
             IsolateRuntimeChild(info);
             await using LaunchedDaemons daemons = HoldLaunches(root);
             daemons.Request(info);
-            using Process process = Process.Start(info)!;
-            Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task both = Task.WhenAll(output, error);
-            bool finished = await TestTiming.CompletesAsync(both, TestContext.Current.CancellationToken);
+            Process? process = null;
             try
             {
+                process = Process.Start(info)!;
+                Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+                Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+                Task both = Task.WhenAll(output, error);
+                bool finished = await TestTiming.CompletesAsync(both, TestContext.Current.CancellationToken);
                 Assert.True(finished, "The output of a failed 'runtime start' did not end before the hang guard.");
                 await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
                 string log = Path.Combine(Path.GetDirectoryName(live)!, "daemon.log");
@@ -406,18 +392,8 @@ public class RuntimeStartTests
             }
             finally
             {
-                try
-                {
-                    // A daemon that served after all is held and confirmed stopped.
-                    await daemons.StopAsync();
-                }
-                finally
-                {
-                    if (!process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                }
+                // A daemon that served after all is held and confirmed stopped.
+                await EndLaunchAsync(process, daemons);
             }
 
             Assert.Contains("no daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
@@ -425,6 +401,30 @@ public class RuntimeStartTests
         finally
         {
             CliHarness.Delete(root);
+        }
+    }
+
+    /// <summary>
+    /// Ends a test's launch on every exit path. The launcher, if it started and still runs, is killed and its exit awaited first,
+    /// so that no receipt it publishes and no daemon it releases can follow the fixture's last read; then every daemon the fixture
+    /// holds is stopped and confirmed stopped.
+    /// </summary>
+    private static async Task EndLaunchAsync(Process? launcher, LaunchedDaemons daemons)
+    {
+        try
+        {
+            if (launcher is not null)
+            {
+                using (launcher)
+                {
+                    if (!launcher.HasExited) launcher.Kill(entireProcessTree: true);
+                    await launcher.WaitForExitAsync(CancellationToken.None).WaitAsync(TestTiming.HangTimeout, CancellationToken.None);
+                }
+            }
+        }
+        finally
+        {
+            await daemons.StopAsync();
         }
     }
 
