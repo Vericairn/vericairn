@@ -6,9 +6,13 @@ using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -52,6 +56,9 @@ public sealed class CheckedPushStatusTests
         Assert.False(moved.Ok);
         Assert.Equal("observed-success", moved.Status);
         Assert.Equal(new[] { (Destination, Head), (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        Assert.Contains("remote", moved.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("head", moved.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(moved.Message, JsonSerializer.SerializeToElement(moved, ProtocolJson.Options).GetProperty("message").GetString());
     }
 
     [Fact]
@@ -80,6 +87,76 @@ public sealed class CheckedPushStatusTests
         Assert.Equal("observed-success", EstateModel.BodyString(StatusObservation(fixture), "status"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStatusRetryCanUseARevisionTwoSignedPushWithoutALocalHandoff(bool remoteMovesAfterObservation)
+    {
+        using var fixture = new Fixture();
+        StoreSigner signer = fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        string product = Declare(fixture);
+        RecordEnvelope push = WriteRevisionTwoPush(fixture, signer, product, Head, Basis, "merge-base");
+        fixture.Adapter.RemoteHead = Head;
+        if (remoteMovesAfterObservation) fixture.Adapter.AfterObserve = () => fixture.Adapter.RemoteHead = Basis;
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(new(push.Id, fixture.Estate.OperatorId));
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Empty(fixture.Adapter.Recorded);
+        if (remoteMovesAfterObservation)
+        {
+            Assert.Empty(fixture.Provider.CheckedPushRequests);
+            Assert.Contains("remote branch head", observed.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(observed.Message, JsonSerializer.SerializeToElement(observed, ProtocolJson.Options).GetProperty("message").GetString());
+            Assert.Equal("uncertain", EstateModel.BodyString(StatusObservation(fixture), "status"));
+            return;
+        }
+        Assert.Equal(new[] { (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        Assert.Equal("observed-success", EstateModel.BodyString(StatusObservation(fixture), "status"));
+    }
+
+    [Fact]
+    public void AStatusRetryCanUseSignedRecordsSyncedToAnotherRegisteredClone()
+    {
+        using var fixture = new Fixture();
+        fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        string product = Declare(fixture);
+        fixture.Provider.CheckedPushStatusUnavailable = true;
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Contains("host status was not confirmed", pushed.Message, StringComparison.Ordinal);
+        RecordWritten written = Assert.IsType<RecordWritten>(pushed.Operation);
+        EstateModel original = fixture.Service.Session.Load();
+        RecordEnvelope complete = original.ById[written.Id];
+        RecordEnvelope dispatch = original.Chain(complete).Select(id => original.ById[id])
+            .Single(operation => EstateModel.BodyString(operation, "status") == "dispatched");
+        Assert.NotEmpty(complete.Signatures);
+        Assert.True(new EffectDispatchJournal(fixture.Service.Session).HasHandoff(dispatch));
+        fixture.Provider.CheckedPushStatusUnavailable = false;
+
+        UnlockedWriter.Sync(fixture.Estate.Root, clone =>
+        {
+            RepositoryClones.Register(fixture.Estate.Estate.Id, Field(complete, "repository")!, clone);
+            using EstateService service = EstateService.Open(clone);
+            service.KeyStores = [new FileKeyStore(service.Session.Home)];
+            service.Providers = new() { PushAdapter = fixture.Adapter, SecretScanner = fixture.Scanner };
+            service.Providers.Register(fixture.Provider);
+            SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
+            Assert.NotEqual(fixture.Service.Session.Live.Path, service.Session.Live.Path);
+            Assert.False(new EffectDispatchJournal(service.Session).HasHandoff(dispatch));
+
+            ChangeResponse observed = service.ChangesObserve(new(written.Id, fixture.Estate.OperatorId));
+
+            Assert.True(observed.Ok, observed.Message);
+            Assert.Equal(written, observed.Operation);
+            Assert.Equal(new[] { (Destination, Head), (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+            Assert.Equal(1, fixture.Adapter.Pushes);
+            return true;
+        });
+    }
+
     [Fact]
     public void AnExposedObserverCanConfirmThePushWithoutSendingAStatus()
     {
@@ -98,6 +175,22 @@ public sealed class CheckedPushStatusTests
         Assert.Equal(pushed.Operation, observed.Operation);
         Assert.Equal(1, fixture.Adapter.Pushes);
         Assert.Empty(fixture.Provider.CheckedPushRequests);
+        RecordEnvelope status = StatusObservation(fixture);
+        Assert.True(status.Body.TryGetProperty("exposure", out JsonElement exposure));
+        Assert.Equal("stop", exposure.GetProperty("verdict").GetString());
+        Assert.Equal("operation.exposure-unknown", exposure.GetProperty("code").GetString());
+        JsonElement[] facts = exposure.GetProperty("facts").EnumerateArray().ToArray();
+        Assert.Contains(facts, fact => fact.GetProperty("kind").ValueEquals("holds")
+            && fact.GetProperty("source").ValueEquals(fixture.Estate.OperatorId));
+        Assert.Contains(facts, fact => fact.GetProperty("kind").ValueEquals("reads")
+            && fact.GetProperty("source").ValueEquals(fixture.Estate.OperatorId));
+        Assert.Contains(facts, fact => fact.GetProperty("kind").ValueEquals("sends")
+            && fact.GetProperty("source").ValueEquals("push-status"));
+        Assert.Contains("review the exact operation", Evidence(status), StringComparison.Ordinal);
+        Assert.Contains("changes observe on the original push", Evidence(status), StringComparison.Ordinal);
+        Assert.Equal("not-started", EstateModel.BodyString(status, "status"));
+        Assert.Equal("unconfirmed", Field(status, "state"));
+        Assert.Single(fixture.Service.Session.Load().Chain(status));
     }
 
     [Fact]
@@ -221,6 +314,35 @@ public sealed class CheckedPushStatusTests
     }
 
     [Fact]
+    public void AStatusEnabledRetryKeepsItsRevisionTwoPinnedScanBasis()
+    {
+        using var fixture = new Fixture();
+        StoreSigner signer = fixture.Estate.AdmitFileSigner();
+        fixture.Service.KeyStores = [new FileKeyStore(fixture.Service.Session.Home)];
+        string product = Declare(fixture);
+        RecordEnvelope basis = WriteRevisionTwoPush(fixture, signer, product, Head, Basis, "merge-base");
+        RecordEnvelope stopped = WriteRevisionTwoPush(fixture, signer, product, Merged, Head, basis.Id, completed: false);
+        fixture.Adapter.RemoteHead = Head;
+        fixture.Adapter.PreparedRemoteHead = Head;
+        fixture.Adapter.ChooseBase = candidates => candidates.Contains(Head, StringComparer.Ordinal) ? Head : Basis;
+
+        ChangeResponse retried = fixture.Service.ExerciseCheckedPush(fixture.Push with
+        {
+            Product = product, Head = Merged, Reconciliation = "The earlier checked push was refused without an effect.",
+        });
+
+        Assert.True(retried.Ok, retried.Message);
+        Assert.All(fixture.Adapter.Recorded, candidates => Assert.Equal([Head], candidates));
+        Assert.Equal(1, fixture.Adapter.Pushes);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope result = model.ById[Assert.IsType<RecordWritten>(retried.Operation).Id];
+        Assert.Contains(stopped.Id, model.Chain(result));
+        Assert.Equal(basis.Id, Field(result, "basis"));
+        Assert.Equal(Head + ".." + Merged, result.Body.GetProperty("scan").GetProperty("range").GetString());
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void ObservingAnIncompleteHistoricalPushNeverPublishesItsStatus()
     {
         using var fixture = new Fixture();
@@ -234,6 +356,8 @@ public sealed class CheckedPushStatusTests
         Assert.Equal("observed-success", observed.Status);
         Assert.Empty(fixture.Provider.CheckedPushRequests);
         Assert.DoesNotContain(fixture.Service.Session.Load().Current("operation"), operation => Field(operation, "observation") == "push-status");
+        Assert.Contains("signed operation chain", observed.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(observed.Message, JsonSerializer.SerializeToElement(observed, ProtocolJson.Options).GetProperty("message").GetString());
     }
 
     [Theory]
@@ -296,10 +420,10 @@ public sealed class CheckedPushStatusTests
     }
 
     [Theory]
-    [InlineData("legacy", true)]
-    [InlineData("legacy-status", false)]
-    [InlineData("list-status", false)]
-    public void WithoutThePackOnlyAnOrdinarySingleDeclarationCanMerge(string declaration, bool admitted)
+    [InlineData("legacy")]
+    [InlineData("legacy-status")]
+    [InlineData("list-status")]
+    public void ACheckedProviderSuppliesTheMergePolicyWithoutSeparatePackRegistration(string declaration)
     {
         bool status = declaration != "legacy";
         using var fixture = new Fixture(required: status ? [.. Required, CheckedPushStatus.Context] : Required, checkedCompatibility: false);
@@ -311,14 +435,29 @@ public sealed class CheckedPushStatusTests
 
         ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
 
-        Assert.Equal(admitted ? "observed-success" : "known-failure", merged.Status);
-        Assert.Equal(admitted ? Head : null, fixture.Provider.MergedHead);
-        if (admitted)
-        {
-            Assert.Equal("passed", merged.CheckStatus);
-            ChangeResponse recovered = fixture.Service.ChangesObserve(new(merged.Operation!.Id, fixture.Estate.OperatorId));
-            Assert.Equal("passed", recovered.CheckStatus);
-        }
+        Assert.Equal("observed-success", merged.Status);
+        Assert.Equal(Head, fixture.Provider.MergedHead);
+        Assert.Equal("passed", merged.CheckStatus);
+        ChangeResponse recovered = fixture.Service.ChangesObserve(new(merged.Operation!.Id, fixture.Estate.OperatorId));
+        Assert.Equal("passed", recovered.CheckStatus);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACheckedProviderPublishesStatusWithoutSeparatePackRegistration(bool listForm)
+    {
+        using var fixture = new Fixture(required: [.. Required, CheckedPushStatus.Context], checkedCompatibility: false);
+        string product = listForm ? fixture.Declare(fixture.Product, fixture.Entry("code")) : fixture.Product;
+
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal((Destination, Head), Assert.Single(fixture.Provider.CheckedPushRequests));
+        RecordEnvelope observation = StatusObservation(fixture);
+        RecordWritten push = Assert.IsType<RecordWritten>(pushed.Operation);
+        Assert.Equal(push.Id, Field(observation, "operation"));
+        Assert.Equal("observed-success", EstateModel.BodyString(observation, "status"));
     }
 
     [Fact]
@@ -410,6 +549,88 @@ public sealed class CheckedPushStatusTests
 
     private static RecordEnvelope StatusObservation(Fixture fixture) => fixture.Service.Session.Load().Current("operation")
         .Where(operation => Field(operation, "observation") == "push-status").OrderBy(operation => operation.Id, StringComparer.Ordinal).Last();
+
+    // Revision 2 signed these operation and observation revisions without writing a handoff receipt.
+    private static RecordEnvelope WriteRevisionTwoPush(Fixture fixture, StoreSigner signer, string productId, string head, string scanBase,
+        string basis, bool completed = true)
+    {
+        EstateModel model = fixture.Estate.Load();
+        RecordEnvelope product = model.ById[productId];
+        ProductChangeDeclaration entry = Assert.Single(ProductChanges.Read(product.Body)!);
+        RecordEnvelope repository = model.ById[entry.Repository];
+        string identity = $"{entry.Provider}:{repository.Id}:change-push:{Branch}:{head}:{entry.Hash[7..]}";
+        var pins = new JsonObject
+        {
+            ["product"] = product.Id, ["productHash"] = product.ComputedHash, ["repository"] = repository.Id,
+            ["repositoryHash"] = repository.ComputedHash, ["destination"] = Destination, ["target"] = Target, ["head"] = head,
+            ["declaration"] = entry.Key, ["declarationHash"] = entry.Hash,
+        };
+        var push = new JsonObject
+        {
+            ["provider"] = entry.Provider, ["action"] = "change-push", ["identity"] = identity,
+            ["intent"] = "change-push at the pinned head, with the declared repository and checks.", ["status"] = "not-started",
+            ["target"] = pins.DeepClone(), ["requiredChecks"] = JsonSerializer.SerializeToNode(entry.RequiredChecks), ["evidence"] = new JsonArray(),
+            ["exposure"] = new JsonObject
+            {
+                ["verdict"] = "pass",
+                ["facts"] = new JsonArray(new JsonObject
+                {
+                    ["kind"] = "sends", ["name"] = "outward effect", ["source"] = "change-push", ["state"] = "present",
+                }),
+            },
+        };
+        push["target"]!["branch"] = Branch;
+        RecordEnvelope intent = Write(push, product.Reference);
+        push["status"] = "dispatched";
+        push["dispatchedAt"] = Timestamp();
+        push["target"]!["base"] = scanBase;
+        push["target"]!["basis"] = basis;
+        push["target"]!["remoteHead"] = basis == "merge-base" ? string.Empty : scanBase;
+        push["target"]!["targetHead"] = Basis;
+        push["scan"] = new JsonObject
+        {
+            ["tool"] = "scanner", ["version"] = "1.2.3", ["range"] = scanBase + ".." + head, ["verdict"] = "passed", ["findingCount"] = 0,
+        };
+        RecordEnvelope dispatch = Write(push, product.Reference, intent);
+        if (!completed)
+        {
+            push["status"] = "known-failure";
+            push["observed"] = Observation("The remote branch moved.");
+            return Write(push, product.Reference, dispatch);
+        }
+
+        var observation = new JsonObject
+        {
+            ["provider"] = entry.Provider, ["action"] = "change-observe", ["identity"] = identity + ":observe:" + Ulid.NewUlid().Value,
+            ["intent"] = "change-observe at the pinned head, with the declared repository and checks.", ["status"] = "not-started",
+            ["target"] = pins, ["requiredChecks"] = JsonSerializer.SerializeToNode(entry.RequiredChecks), ["evidence"] = new JsonArray(),
+        };
+        pins["operation"] = dispatch.Id;
+        pins["observation"] = "push-head";
+        var subject = new RecordReference("operation", dispatch.Id, null);
+        RecordEnvelope observationIntent = Write(observation, subject);
+        observation["status"] = "dispatched";
+        observation["dispatchedAt"] = Timestamp();
+        RecordEnvelope observationDispatch = Write(observation, subject, observationIntent);
+        pins["remoteObserved"] = head;
+        pins["state"] = "present";
+        observation["status"] = "observed-success";
+        observation["observed"] = Observation("The host observation was recorded; missing facts and incomplete inventories remain uncertain.");
+        Write(observation, subject, observationDispatch);
+
+        push["status"] = "observed-success";
+        push["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Request success for vericairn/checked-push on this push's exact head." });
+        push["observed"] = Observation("The scanned commit was observed at the remote branch.");
+        RecordEnvelope result = Write(push, product.Reference, dispatch);
+        Assert.NotEmpty(result.Signatures);
+        Assert.False(new EffectDispatchJournal(fixture.Service.Session).HasHandoff(dispatch));
+        return result;
+
+        string Timestamp() => RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        JsonObject Observation(string summary) => new() { ["summary"] = summary, ["at"] = Timestamp() };
+        RecordEnvelope Write(JsonObject body, RecordReference subject, RecordEnvelope? previous = null) =>
+            fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject, supersedes: previous?.Id, signer: signer);
+    }
 
     private static RecordEnvelope RecordHistoricalPush(Fixture fixture, string productId, bool fromMergeBase, bool recordedDispatch)
     {

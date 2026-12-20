@@ -27,6 +27,7 @@ public sealed class PresenceSessionRulesTests
     [InlineData("Vericairn.Records", "Signing/PresenceSessionRules.cs")]
     [InlineData("Vericairn.Enclave", "vericairn-enclave.swift")]
     [InlineData("Vericairn.Runtime", "Service/EstateService.PresencePlans.cs")]
+    [InlineData("Vericairn.Runtime", "Service/EstateService.PresencePrompts.cs")]
     [InlineData("Vericairn.Sdk", "PresenceNoticeReader.cs")]
     public void SharedPresenceCodeLeavesTheHostStatusRuleAndLabelToThePack(string project, string file)
     {

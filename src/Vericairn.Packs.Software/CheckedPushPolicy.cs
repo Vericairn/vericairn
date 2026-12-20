@@ -29,6 +29,8 @@ public sealed record CheckedPushQueueObservation(TargetObservation Observation, 
 /// <summary>Software Domain Pack provider operations for checked-push status.</summary>
 public interface ICheckedPushProvider : IPullRequestProvider
 {
+    ICheckedChangeCheckPolicy? IPullRequestProvider.CheckedChangePolicy => CheckedPushPolicy.Instance;
+
     /// <summary>Sets the fixed success status on the exact observed commit.</summary>
     void SetCheckedPushStatus(string destination, string head);
 
@@ -58,7 +60,7 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
         " The checked-push host status was not confirmed. Observe the push again to set it.",
         (provider, destination, head) => CheckedProvider(provider).SetCheckedPushStatus(destination, head));
 
-    internal static CheckedChangeObservation? Observation(ProductChangeDeclaration declaration) =>
+    public CheckedChangeObservation? PushObservation(ProductChangeDeclaration declaration) =>
         RequiresStatus(declaration) ? StatusObservation : null;
 
     // The activation marker and operator authorization belong to CODE-99's effective profile.

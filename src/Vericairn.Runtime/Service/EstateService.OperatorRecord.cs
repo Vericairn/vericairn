@@ -47,7 +47,7 @@ public sealed partial class EstateService
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
         string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null,
-        RecordEnvelope? Ask = null, RecordEnvelope? Review = null)
+        RecordEnvelope? Ask = null, RecordEnvelope? Review = null, bool NeedsQueueObservation = false)
     {
         internal string? Type => Record?.Type ?? Checkpoint.Type;
         internal string? Subject => Record?.Subject is RecordReference subject ? subject.Type + ":" + subject.Id + (subject.Hash is null ? string.Empty : ":" + subject.Hash) : Checkpoint.Subject;
@@ -747,7 +747,12 @@ public sealed partial class EstateService
             && ChangeText(t, "observation") == "target-run" && revisions.Contains(ChangeText(t, "operation") ?? string.Empty))
             .OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
         RecordEnvelope? ask = model.Current("ask").Where(a => a.Subject is not null && revisions.Contains(a.Subject.Id)).OrderBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-        return new(identity, checkpoint, record, stage, pull, merge, target, target is null ? null : TargetVerdict(merge!, target, TargetVerdictDeclaration(model, merge!)), ask);
+        string? checkStatus = target is null ? null : TargetVerdict(merge!, target, TargetVerdictDeclaration(model, merge!));
+        // An unfinished action needs a new observation when its signed queue receipt predates source qualification.
+        bool needsQueueObservation = target is not null && QueuedMerge(merge!)
+            && ChangeText(target.Body.GetProperty("target"), "qualifiedCheck") is null;
+        return new(identity, checkpoint, record, stage, pull, merge, target,
+            needsQueueObservation && checkStatus == "passed" ? "pending" : checkStatus, ask, NeedsQueueObservation: needsQueueObservation);
 
         RecordEnvelope? Operation(string action, string field, string value) => operations.Where(o => EstateModel.BodyString(o, "action") == action
             && ChangeText(o.Body.GetProperty("target"), field) == value).OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
@@ -821,6 +826,8 @@ public sealed partial class EstateService
         string finish = $"vericairn operator unfinished --finish --by {by}";
         if (progress.Finishable)
         {
+            if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
+                return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"
@@ -955,8 +962,8 @@ public sealed partial class EstateService
             }
             ChangeCheck[] observedChecks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
             bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
-            IReadOnlyList<ChangeCheck> checks = Providers.CheckedChanges?.CheckPolicy?.FilterHeadChecks(configuration.Declaration, head, observedChecks, queued)
-                ?? observedChecks;
+            IReadOnlyList<ChangeCheck> checks = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
+                ?.FilterHeadChecks(configuration.Declaration, head, observedChecks, queued) ?? observedChecks;
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";

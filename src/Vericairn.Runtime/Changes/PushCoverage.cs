@@ -19,6 +19,9 @@ namespace Vericairn.Runtime.Changes;
 /// </summary>
 internal static class PushCoverage
 {
+    private static readonly string[] ObservationPins =
+        ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head", "declaration", "declarationHash"];
+
     /// <summary>The basis of a push whose scan began at the merge base of its head with the target branch's observed head.</summary>
     internal const string MergeBase = "merge-base";
 
@@ -60,8 +63,33 @@ internal static class PushCoverage
         return new Judge(model, Pushes(model, repository, destination, branch, target), verifyHandoff).Complete(push);
     }
 
-    // A dispatch revision precedes transport. Only its exact handoff receipt attests that the runtime passed that boundary.
-    internal static bool HandedOffRange(EstateModel model, RecordEnvelope push, Func<RecordEnvelope, bool> hasHandoff)
+    // A dispatch revision precedes transport. Its exact local handoff can attest that the runtime passed that boundary.
+    internal static bool HandedOffRange(EstateModel model, RecordEnvelope push, Func<RecordEnvelope, bool> hasHandoff) =>
+        MatchingDispatch(model, push) is { } dispatch && hasHandoff(dispatch);
+
+    // A portable completion needs the direct signed outcome and the exact signed remote read the push made before sealing it.
+    // Reconciliation writes an uncertain bridge after a bare dispatch. The signed dispatch alone cannot replace a handoff.
+    internal static bool SignedDirectCompletion(EstateModel model, RecordEnvelope push)
+    {
+        if (!Observed(push) || MatchingDispatch(model, push) is not { } dispatch || push.Supersedes != dispatch.Id
+            || !SignedChain(model, push)) return false;
+
+        return model.About(dispatch.Id, "operation").Any(observation =>
+            model.IsCurrent(observation) && observation.By == push.By && observation.AtTime <= push.AtTime
+            && EstateModel.BodyString(observation, "action") == "change-observe"
+            && EstateModel.BodyString(observation, "status") == "observed-success"
+            && EstateModel.BodyString(observation, "provider") == EstateModel.BodyString(push, "provider")
+            && Text(observation, "operation") == dispatch.Id && Text(observation, "observation") == "push-head"
+            && Text(observation, "state") == "present" && Text(observation, "remoteObserved") == Text(push, "head")
+            && ObservationPins.All(pin => Text(observation, pin) == Text(push, pin))
+            && observation.Supersedes is { } previous && model.ById.TryGetValue(previous, out RecordEnvelope? read)
+            && EstateModel.BodyString(read, "status") == "dispatched" && SignedChain(model, observation));
+    }
+
+    private static bool SignedChain(EstateModel model, RecordEnvelope outcome) =>
+        model.Chain(outcome).All(id => SignatureChecks.IsAuthentic(model, model.ById[id]));
+
+    private static RecordEnvelope? MatchingDispatch(EstateModel model, RecordEnvelope push)
     {
         foreach (string id in model.Chain(push).Reverse())
         {
@@ -69,15 +97,15 @@ internal static class PushCoverage
             string? status = EstateModel.BodyString(revision, "status");
             // A provider can refuse to start after the runtime hands the request to it.
             // Later observation of the same head does not turn that refusal into a send.
-            if (status is "known-failure" or "canceled") return false;
+            if (status is "known-failure" or "canceled") return null;
             if (status != "dispatched") continue;
             return Scanned(revision)
                 && EstateModel.BodyString(revision, "dispatchedAt") == EstateModel.BodyString(push, "dispatchedAt")
                 && Text(revision, "head") == Text(push, "head") && Text(revision, "base") == Text(push, "base")
                 && Text(revision, "basis") == Text(push, "basis") && Text(revision, "targetHead") == Text(push, "targetHead")
-                && Text(revision, "remoteHead") == Text(push, "remoteHead") && hasHandoff(revision);
+                && Text(revision, "remoteHead") == Text(push, "remoteHead") ? revision : null;
         }
-        return false;
+        return null;
     }
 
     // The current, observed checked pushes of a branch, scanned against the target.

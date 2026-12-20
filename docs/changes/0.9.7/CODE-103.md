@@ -7,11 +7,15 @@
 > The operator-record workflow records a complete checked push's exact head
 > before setting `vericairn/checked-push` on the host. Use `changes observe`
 > on its operation ID to request it again after a held or unconfirmed status.
-> The push keeps its confirmed outcome. List-form declarations require the
-> status by default. CODE-99 permits a relaxation in an operator-signed
-> product revision with the reader marker, its reason and the recorded
-> decision. The [changes guide](changes.md) specifies the required merge queue
-> job.
+> The push keeps its confirmed outcome. When the clone has no handoff
+> receipt, the retry requires the signed chain that proves the completed push
+> and a fresh observation of its exact remote branch head. A held status
+> intent records the exposure facts and review guidance. List-form
+> declarations require the status by default. CODE-99 permits a relaxation
+> in an operator-signed product revision with the reader marker, its reason
+> and the recorded decision. Operator recovery requests a fresh exact host
+> observation for a saved queue receipt that predates source qualification.
+> The [changes guide](changes.md) specifies the required merge queue job.
 
 ### In "Presence prompts, announced and counted (0.9.3)", in the signature table
 

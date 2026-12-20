@@ -1478,6 +1478,7 @@ public sealed class ChangesFlowTests
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
+        internal Action? AfterObserve { get; set; }
         internal bool Uncertain { get; set; }
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
@@ -1544,7 +1545,12 @@ public sealed class ChangesFlowTests
             if (Uncertain) throw new ProviderUncertainException("Unconfirmed request.");
             RemoteHead = plan.Head;
         }
-        public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        public string? Observe(string directory, string remote, string branch)
+        {
+            string? head = RemoteHead;
+            AfterObserve?.Invoke();
+            return head;
+        }
         // The fixture's registered clone holds each requested branch and head unless a test moves it. It has no linked worktrees.
         internal bool CheckoutMoved { get; set; }
         public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected) =>

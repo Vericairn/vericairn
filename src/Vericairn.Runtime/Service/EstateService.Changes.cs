@@ -449,7 +449,7 @@ public sealed partial class EstateService
         return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
         {
             if (claim.Configuration.Required.Count == 0) throw new ProviderRefusedException("No required checks are declared on the product.");
-            ICheckedChangeCheckPolicy checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration)
+            ICheckedChangeCheckPolicy checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider)
                 ?? throw new ProviderRefusedException("The installed Domain Pack does not supply the checked merge policy.");
             checkPolicy.RequireDeclaration(claim.Configuration.Declaration);
             BeforeDispatch(claim, "observing the pull request and its checks before the merge");
@@ -488,7 +488,7 @@ public sealed partial class EstateService
             if (queue.Required && claim.Body["target"]!["mergeQueue"]?.GetValue<string>() == "none")
                 throw new ProviderRefusedException("The target now requires a merge queue, and the stopped intent pins a direct merge.");
             if (checkPolicy.ValidateTarget(claim.Configuration, queue.Required) is { } rulesEvidence)
-                AddChangeEvidence(claim, rulesEvidence);
+                AddChangeEvidence(claim.Body, rulesEvidence);
             // Every merged head rests on a complete checked push of exactly that head, which scanned and checked every commit it carries
             // that the target does not hold, even when its pull request was opened elsewhere (FIX-154).
             lock (gate)
@@ -527,7 +527,7 @@ public sealed partial class EstateService
             claim.Body["target"]!["branch"] = pull.Branch;
             claim.Body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Checks observed before merge.", ["hash"] = observed.Hash, ["location"] = observed.Path });
             if ((queue.Required || pinnedToQueue) && checkPolicy.QueueEvidence(claim.Configuration, pull, claim.MergeTargetHead) is { } workflowEvidence)
-                AddChangeEvidence(claim, workflowEvidence);
+                AddChangeEvidence(claim.Body, workflowEvidence);
             if (queue.Required || pinnedToQueue)
             {
                 if (!queue.Required)
@@ -814,7 +814,8 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            Func<RecordEnvelope, bool>? verifyHandoff = PushHandoffRequired(configuration) ? VerifyChangeHandoffs(model) : null;
+            // An existing retry keeps its recorded scan basis independently of eligibility for an outward observation.
+            Func<RecordEnvelope, bool>? verifyHandoff = kept is null && PushHandoffRequired(configuration) ? VerifyChangeHandoffs(model) : null;
             IReadOnlyList<PushCoverage.Covered> covered = PushCoverage.Covering(model, configuration.Repository.Id,
                 configuration.Destination, branch, configuration.Target, verifyHandoff);
             return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
@@ -822,7 +823,7 @@ public sealed partial class EstateService
     }
 
     private bool PushHandoffRequired(ChangeConfiguration configuration) =>
-        Providers.CheckedChanges?.PushObservation?.Invoke(configuration.Declaration) is not null;
+        CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null;
 
     private Func<RecordEnvelope, bool> VerifyChangeHandoffs(EstateModel model)
     {
@@ -894,6 +895,7 @@ public sealed partial class EstateService
         }), Ulid.IsValid(request.Operation) && request.Cancel is null ? ObserveSession(request.Operation) : null);
         ChangeClaim? claim = null;
         bool observeBeforeCancel = false;
+        CheckedChangeObservation? statusRetry = null;
         try
         {
             lock (gate)
@@ -968,10 +970,12 @@ public sealed partial class EstateService
                 return ObserveChangeTarget(claim, merged.GetValue<string>());
             if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
             bool confirmed;
+            Func<bool>? confirmRemoteHead = null;
             RecordWritten observation;
             if (ClientOperationActivity.StopRequested) return ObservationDeadlineStop(claim, bridged);
             if (action == "change-push")
             {
+                if (claim.Status == "observed-success" && request.Cancel is null) statusRetry = PushObservation(claim);
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
                 string directory = ChangeClone(claim.Configuration);
                 string branch = claim.Body["target"]!["branch"]!.GetValue<string>();
@@ -985,6 +989,7 @@ public sealed partial class EstateService
                     return value;
                 }, out observation);
                 confirmed = head == claim.Head;
+                if (confirmed) confirmRemoteHead = () => adapter.Observe(directory, remote, branch) == claim.Head;
             }
             else
             {
@@ -997,8 +1002,11 @@ public sealed partial class EstateService
                     if (value is not null)
                     {
                         // Operator record polls an opening before it calls the checked merge.
-                        IReadOnlyList<ChangeCheck> checks = action == "change-open" && Providers.CheckedChanges?.CheckPolicy is { } filters
-                            ? filters.FilterHeadChecks(claim.Configuration.Declaration, claim.Head, value.Checks, queued: false) : value.Checks;
+                        ChangeConfiguration configuration = claim.Configuration;
+                        IReadOnlyList<ChangeCheck> checks = action == "change-open"
+                            ? CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
+                                ?.FilterHeadChecks(configuration.Declaration, claim.Head, value.Checks, queued: false) ?? value.Checks
+                            : value.Checks;
                         StorePullObservation(observed, value with { Checks = checks });
                     }
                     return value;
@@ -1041,15 +1049,20 @@ public sealed partial class EstateService
                 return ChangeAnswer(claim, false, confirmed ? "The original effect was confirmed and cannot be canceled."
                     : "The observation did not establish that the original dispatch had no effect. The branch stays reserved for reconciliation.")
                     with { Observation = observation, CheckStatus = confirmed ? null : "uncertain" };
-            string? statusWarning = confirmed && action == "change-push" ? SendObservedPushEffect(claim) : null;
-            return ChangeAnswer(claim, confirmed, confirmed ? "The original effect is confirmed." + statusWarning : "The original effect remains unconfirmed; do not retry.")
+            string? statusWarning = confirmRemoteHead is null ? null : SendObservedPushEffect(claim, confirmRemoteHead);
+            string message = confirmed ? "The original effect is confirmed." + statusWarning
+                : statusRetry is not null ? "The remote branch is not at the head recorded for the push." + statusRetry.Warning
+                : "The original effect remains unconfirmed; do not retry.";
+            return ChangeAnswer(claim, confirmed, message)
                 with { Observation = observation, CheckStatus = confirmed ? null : "uncertain" };
         }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or ChangeWriteException or IOException or UnauthorizedAccessException)
         {
-            return claim is null ? ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.")
-                : ChangeAnswer(claim, false, exception is ProviderRefusedException refusal ? refusal.SharedSummary ?? refusal.Message
-                    : "The observation is incomplete; the original outcome has not been changed.") with { CheckStatus = "uncertain" };
+            if (claim is null) return ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.");
+            string message = exception is ProviderRefusedException refusal ? refusal.SharedSummary ?? refusal.Message
+                : "The observation is incomplete; the original outcome has not been changed.";
+            if (statusRetry is not null) message += " The remote branch head could not be confirmed." + statusRetry.Warning;
+            return ChangeAnswer(claim, false, message) with { CheckStatus = "uncertain" };
         }
         finally
         {
@@ -1613,11 +1626,17 @@ public sealed partial class EstateService
         return ChangeExposureStop(session.Load().ById[stopped.Written!.Id]);
     }
 
-    private T ObserveChange<T>(ChangeClaim original, string kind, Func<ChangeClaim, T> observe, out RecordWritten written)
+    private static JsonObject ChangeObservationIntent(ChangeClaim original, string kind)
     {
         JsonObject body = ChangeIntent(original.Configuration, "change-observe", original.Identity + ":observe:" + Ulid.NewUlid().Value, original.Head);
         body["target"]!["operation"] = original.Written.Id;
         body["target"]!["observation"] = kind;
+        return body;
+    }
+
+    private T ObserveChange<T>(ChangeClaim original, string kind, Func<ChangeClaim, T> observe, out RecordWritten written)
+    {
+        JsonObject body = ChangeObservationIntent(original, kind);
         ChangeClaim observation;
         lock (gate)
         {
@@ -1649,7 +1668,7 @@ public sealed partial class EstateService
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
         bool queued = QueuedMerge(claim.Body);
-        ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration);
+        ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider);
         CheckedChangeTargetObservation targetEvidence = ObserveChange(claim, "target-run", observation =>
         {
             observation.Body["target"]!["mergeCommit"] = commit;
@@ -1662,7 +1681,7 @@ public sealed partial class EstateService
             observation.Body["target"]!["observedHead"] = value.Head;
             observation.Body["target"]!["observedTarget"] = value.Branch;
             if (queued && value.Group is not null) observation.Body["target"]!["queueGroup"] = value.Group;
-            if (evidence.QualifiedCheck is { } qualified) observation.Body["target"]!["qualifiedCheck"] = qualified;
+            if (queued) observation.Body["target"]!["qualifiedCheck"] = evidence.QualifiedCheck ?? string.Empty;
             observation.Body["target"]!["complete"] = value.Complete && (value.Group is null || queued && Patterns.Commit.IsMatch(value.Group)) ? "true" : "false";
             return evidence;
         }, out RecordWritten recorded);

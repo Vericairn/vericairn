@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 
 namespace Vericairn.Runtime.Providers;
 
@@ -84,6 +85,9 @@ public interface IPullRequestProvider
 {
     /// <summary>The version implemented by every provider.</summary>
     const string Contract = "vericairn.provider.pull-request/1";
+
+    // A pack provider can supply its checked-change policy to an embedded host.
+    internal virtual ICheckedChangeCheckPolicy? CheckedChangePolicy => null;
 
     /// <summary>The stable provider id recorded with each operation.</summary>
     string Provider { get; }

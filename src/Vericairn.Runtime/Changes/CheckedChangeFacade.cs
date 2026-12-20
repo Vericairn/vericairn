@@ -16,6 +16,7 @@ internal sealed record CheckedChangeTargetObservation(TargetObservation Observat
 
 internal interface ICheckedChangeCheckPolicy
 {
+    CheckedChangeObservation? PushObservation(ProductChangeDeclaration declaration) => null;
     void RequireDeclaration(ProductChangeDeclaration declaration);
     IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued);
     IReadOnlyList<string> RefuseHead(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool complete);
@@ -32,12 +33,15 @@ internal sealed partial record CheckedChangeFacade(
     Func<string, string, string, byte[]?> ReadPayload,
     string RangeHoldReason)
 {
-    internal Func<ProductChangeDeclaration, CheckedChangeObservation?>? PushObservation { get; init; }
-
     internal ICheckedChangeCheckPolicy? CheckPolicy { get; init; }
 
-    internal static ICheckedChangeCheckPolicy? ResolveCheckPolicy(ProviderRegistry providers, ProductChangeDeclaration declaration) =>
-        providers.CheckedChanges?.CheckPolicy ?? CompatibilityPolicy(declaration);
+    internal static ICheckedChangeCheckPolicy? ResolveCheckPolicy(ProviderRegistry providers, ProductChangeDeclaration declaration,
+        IPullRequestProvider? provider = null) => providers.CheckedChanges?.CheckPolicy
+        ?? (provider ?? providers.PullRequests(declaration.Provider))?.CheckedChangePolicy
+        ?? CompatibilityPolicy(declaration);
+
+    internal static CheckedChangeObservation? ResolvePushObservation(ProviderRegistry providers, EstateService.ChangeConfiguration configuration) =>
+        ResolveCheckPolicy(providers, configuration.Declaration, configuration.Provider)?.PushObservation(configuration.Declaration);
 
     private static partial ICheckedChangeCheckPolicy? CompatibilityPolicy(ProductChangeDeclaration declaration);
 

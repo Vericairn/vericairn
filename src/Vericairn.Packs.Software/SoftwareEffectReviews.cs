@@ -40,7 +40,6 @@ public static class SoftwareEffectReviews
         registry.CheckedChanges ??= new(ChangeExposure.ReadCheckedIntent, ChangePayload.PutOpening,
             (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage)
         {
-            PushObservation = CheckedPushPolicy.Observation,
             CheckPolicy = CheckedPushPolicy.Instance,
         };
         foreach (IEffectReviewProvider historical in CheckedEffectCompatibility.Reviews)
