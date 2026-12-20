@@ -158,9 +158,9 @@ internal sealed class PresenceSessionView
                 text.Append(" of ").Append(entry.Observation switch
                 {
                     "push-head" => "the pushed head",
-                    "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request",
                     "target-run" => "the target branch's run",
+                    string observation when PresenceSessionProtocol.PackObservations.TryGetValue(observation, out var binding) => binding.Label,
                     _ => entry.Observation,
                 });
                 if (entry.Observes is int observed) text.Append(CultureInfo.InvariantCulture, $", observing entry {observed + 1}'s operations");

@@ -767,7 +767,7 @@ public sealed partial class EstateService
     }
 
     // A recorded target-run observation's verdict, by the rules the merge observation applies: passed, failed, pending or uncertain.
-    private static string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation, ProductChangeDeclaration? declaration)
+    private string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation, ProductChangeDeclaration? declaration)
     {
         JsonElement merged = merge.Body.GetProperty("target");
         JsonElement observed = observation.Body.GetProperty("target");
@@ -779,8 +779,9 @@ public sealed partial class EstateService
             && ChangeText(observed, "complete") == "true";
         // A commit a merge queue landed inside a group is judged by the runs of that group's head (CODE-71).
         string? gate = queued ? QueueGate(observed, commit) : commit;
-        if (declaration is null) return "uncertain";
-        if (exact && TargetRunRefusals(declaration, queued, gate!, checks).Count == 0) return "passed";
+        if (declaration is null || Providers.CheckedChanges?.CheckPolicy is not { } checkPolicy) return "uncertain";
+        if (exact && checkPolicy.RefuseTarget(declaration, queued, gate!, checks, ChangeText(observed, "qualifiedCheck")).Count == 0)
+            return "passed";
         if (exact && checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure")) return "failed";
         return !exact || checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown") ? "uncertain" : "pending";
@@ -954,7 +955,8 @@ public sealed partial class EstateService
             }
             ChangeCheck[] observedChecks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
             bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
-            IReadOnlyList<ChangeCheck> checks = MergeHeadChecks(configuration, head, observedChecks, queued);
+            IReadOnlyList<ChangeCheck> checks = Providers.CheckedChanges?.CheckPolicy?.FilterHeadChecks(configuration.Declaration, head, observedChecks, queued)
+                ?? observedChecks;
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";

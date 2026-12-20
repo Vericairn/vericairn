@@ -31,6 +31,11 @@ internal sealed class EffectDispatchJournal(EstateSession session)
 
     internal bool RecordClaim(RecordEnvelope attempt) => Record("claimed", attempt);
 
+    // The claim can reserve a possible dispatch without proving it. Handoff is positive evidence for an exact dispatch revision.
+    internal bool RecordHandoff(RecordEnvelope dispatch) => Record("handoff", dispatch);
+
+    internal bool HasHandoff(RecordEnvelope dispatch) => Matches(PathFor("handoff", dispatch), dispatch);
+
     // The checked route writes this after observing the original provider's outcome.
     internal bool RecordObservedSuccess(RecordEnvelope outcome) => Record("observed", outcome);
 

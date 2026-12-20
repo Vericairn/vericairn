@@ -83,18 +83,19 @@ public sealed partial class EstateService
                 }, $"records the {OperationName(step.Action)}'s intent, dispatch and outcome", $"adds or revises the {OperationName(step.Action)} of {key} {at}"));
             }
 
-            List<(string, int, bool)> observations = [.. step.Observations];
-            if (RequiresCheckedPushStatus(pinned) && step.Action == "change-push" && step.Observations.Any(item => item.Item1 == "push-head"))
-                observations.Add(("push-status", 3, true));
-            foreach ((string observation, int count, bool atMost) in observations)
+            IEnumerable<(string Observation, int Count, bool AtMost, string? Label)> observations = step.Observations
+                .Select(item => (item.Observation, item.Count, item.AtMost, (string?)null));
+            if (Providers.CheckedChanges?.PushObservation?.Invoke(pinned.Declaration) is { } additional
+                && step.Action == additional.ObservedAction && step.Observations.Any(item => item.Observation == additional.AfterObservation))
+                observations = observations.Append((additional.Kind, additional.Count, true, additional.Label));
+            foreach ((string observation, int count, bool atMost, string? label) in observations)
             {
-                string what = observation switch
+                string what = label ?? (observation switch
                 {
                     "push-head" => "the pushed branch at the remote",
-                    "push-status" => "the checked-push status on the exact head",
                     "pull-request" => "the pull request and its checks",
                     _ => "the target branch's run at the merge commit",
-                };
+                });
                 PresenceListEntry entry = new()
                 {
                     Type = "operation", Action = "change-observe", Count = count, AtMost = atMost, Statuses = AllStatuses,

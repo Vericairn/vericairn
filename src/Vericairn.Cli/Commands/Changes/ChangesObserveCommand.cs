@@ -9,7 +9,7 @@ namespace Vericairn.Cli;
 internal sealed class ChangesObserveCommand : Command
 {
     public ChangesObserveCommand(CommandContext context)
-        : base("observe", "Observe the original change, cancel a held intent, or resume an eligible opening or merge.")
+        : base("observe", "Observe the original change, cancel a held intent, or resume an eligible opening or merge. Observing a complete push can set the checked-push commit status on the host.")
     {
         var operationOption = new Option<string>("--operation") { Description = "Recorded push, opening or merge operation id to observe under its original pins.", Required = true };
         var byOption = new Option<string>("--by") { Description = "Principal id with repository-write authority in force.", Required = true };

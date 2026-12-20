@@ -6,10 +6,21 @@
 
 > The operator-record workflow records a complete checked push's exact head
 > before setting `vericairn/checked-push` on the host. Use `changes observe`
-> on its operation ID to set it again after an unconfirmed status. List-form
-> declarations require the status by default. A declaration that disables it
-> carries the reason and recorded operator decision. The
-> [changes guide](changes.md) specifies the required merge queue job.
+> on its operation ID to request it again after a held or unconfirmed status.
+> The push keeps its confirmed outcome. List-form declarations require the
+> status by default. CODE-99 permits a relaxation in an operator-signed
+> product revision with the reader marker, its reason and the recorded
+> decision. The [changes guide](changes.md) specifies the required merge queue
+> job.
+
+### In "Presence prompts, announced and counted (0.9.3)", in the signature table
+
+> In the `operator record` and `changes push`, `open`, `merge`, `observe`
+> rows, add up to 3 signatures when a complete push's host status is recorded.
+> A new `operator record` action can ask for up to 25 signatures before
+> additional observations. Observing a confirmed push can ask for up to 6
+> signatures when it records the remote head and the status. The status
+> observation can share the applicable presence session.
 
 ## docs/limitations-and-platforms.md
 

@@ -30,7 +30,7 @@ another resource. The role describes the repository. The declaration's key selec
         "provider": "github-pull-requests",
         "repository": "<estate-repository-resource-id>",
         "target": "main",
-        "requiredChecks": ["check"]
+        "requiredChecks": ["check", "vericairn/checked-push"]
       },
       {
         "key": "code",
@@ -38,7 +38,7 @@ another resource. The role describes the repository. The declaration's key selec
         "provider": "github-pull-requests",
         "repository": "<product-repository-resource-id>",
         "target": "main",
-        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)"]
+        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)", "vericairn/checked-push"]
       }
     ]
   }
@@ -53,10 +53,10 @@ product and repository records, head, declaration key and declaration hash.
 Changes to other entries leave that entry's effect identity and dispatch check
 intact. Observations use the original pins.
 
-The list also validates optional `mergeQueue`, `queueChecks`, `settings` and
-`relaxations`. `queueChecks` requires `mergeQueue: required`. A relaxation needs a
-recorded decision and a reason. The runtime continues to apply its existing checks
-while support for those fields is built separately.
+The list also supports optional `mergeQueue`, `queueChecks`, `settings` and
+`relaxations`. `queueChecks` requires `mergeQueue: required`. A checked merge
+verifies the host rule for the declared route. See the
+[checked-push host status](#checked-push-host-status-097) for direct and queued targets.
 
 ### Upgrading an existing declaration
 
@@ -788,16 +788,20 @@ references, including refusals.
 The operator-record workflow records a complete checked push's exact remote
 head before the provider sets `vericairn/checked-push` to success on that commit. The
 request has a fixed description and carries no estate record ID. If its result
-is unconfirmed, the push remains `observed-success`. Run `changes observe` with
-the push's operation ID to confirm the branch head and set the status again.
+is held by outbound policy or unconfirmed, the push remains `observed-success`.
+Run `changes observe` with the push's operation ID to confirm the branch head
+and request the status again under the current actor's outbound policy. This
+can write a commit status on the host.
 Standalone push intents stay held under the Software Domain Pack policy.
 
 List-form declarations default to `settings.hostStatus: required` and include
 `vericairn/checked-push` in `requiredChecks`. An ordinary target's host rules
-require the same context. A declaration may set `hostStatus: none` with a
-matching relaxation naming the reason and recorded operator decision. The
-runtime records the relaxation on the operations it affects. Existing
-single-form declarations opt in by naming the status in `requiredChecks`.
+require the same context. With CODE-99's reader support, the operator can
+sign a product revision carrying `settings.requiresReader: true` and
+`hostStatus: none`. The matching relaxation names the reason and the operator's
+earlier decision. Historical declarations with `hostStatus: none` and no
+activation marker keep the default. Existing single-form declarations opt in
+by naming the status in `requiredChecks`.
 
 #### Queue job contract
 

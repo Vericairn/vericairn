@@ -32,10 +32,11 @@ internal static class PushCoverage
     /// The complete recorded pushes of a repository's branch at a destination against a target, newest first, one for each head, at most
     /// <see cref="Limit"/>: the candidates a push's base is chosen from.
     /// </summary>
-    internal static IReadOnlyList<Covered> Covering(EstateModel model, string repository, string destination, string branch, string target)
+    internal static IReadOnlyList<Covered> Covering(EstateModel model, string repository, string destination, string branch, string target,
+        Func<RecordEnvelope, bool>? verifyHandoff = null)
     {
         ArgumentNullException.ThrowIfNull(model);
-        var judge = new Judge(model, Pushes(model, repository, destination, branch, target));
+        var judge = new Judge(model, Pushes(model, repository, destination, branch, target), verifyHandoff);
         return [.. judge.Pushes.Where(judge.Complete).OrderByDescending(p => p.AtTime).ThenByDescending(p => p.Id, StringComparer.Ordinal)
             .DistinctBy(p => Text(p, "head"), StringComparer.Ordinal).Take(Limit).Select(p => new Covered(p.Id, Text(p, "head")!))];
     }
@@ -44,26 +45,40 @@ internal static class PushCoverage
     /// Whether a recorded push is complete against the target the declaration names now. Anything other than a current, observed checked
     /// push scanned against that target is not.
     /// </summary>
-    internal static bool Complete(EstateModel model, RecordEnvelope push, string target)
+    internal static bool Complete(EstateModel model, RecordEnvelope push, string target, Func<RecordEnvelope, bool>? verifyHandoff = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(push);
-        return EstateModel.BodyString(push, "status") == "observed-success" && CompleteWhenObserved(model, push, target);
+        return EstateModel.BodyString(push, "status") == "observed-success" && CompleteWhenObserved(model, push, target, verifyHandoff);
     }
 
     // Used before settling an exact remote observation, so the resulting push includes the status request in its evidence.
-    internal static bool CompleteWhenObserved(EstateModel model, RecordEnvelope push, string target)
+    internal static bool CompleteWhenObserved(EstateModel model, RecordEnvelope push, string target, Func<RecordEnvelope, bool>? verifyHandoff = null)
     {
         if (!model.IsCurrent(push) || !Scanned(push) || Text(push, "repository") is not string repository || Text(push, "destination") is not string destination
             || Text(push, "branch") is not string branch || Text(push, "target") != target) return false;
-        return new Judge(model, Pushes(model, repository, destination, branch, target)).Complete(push);
+        return new Judge(model, Pushes(model, repository, destination, branch, target), verifyHandoff).Complete(push);
     }
 
-    // A scan performed before a refused handoff does not authorize a host status.
-    internal static bool DispatchedRange(EstateModel model, RecordEnvelope push) => model.Chain(push)
-        .Select(id => model.ById[id]).Any(revision => EstateModel.BodyString(revision, "status") == "dispatched"
-            && Scanned(revision) && Text(revision, "head") == Text(push, "head")
-            && Text(revision, "base") == Text(push, "base") && Text(revision, "basis") == Text(push, "basis"));
+    // A dispatch revision precedes transport. Only its exact handoff receipt attests that the runtime passed that boundary.
+    internal static bool HandedOffRange(EstateModel model, RecordEnvelope push, Func<RecordEnvelope, bool> hasHandoff)
+    {
+        foreach (string id in model.Chain(push).Reverse())
+        {
+            RecordEnvelope revision = model.ById[id];
+            string? status = EstateModel.BodyString(revision, "status");
+            // A provider can refuse to start after the runtime hands the request to it.
+            // Later observation of the same head does not turn that refusal into a send.
+            if (status is "known-failure" or "canceled") return false;
+            if (status != "dispatched") continue;
+            return Scanned(revision)
+                && EstateModel.BodyString(revision, "dispatchedAt") == EstateModel.BodyString(push, "dispatchedAt")
+                && Text(revision, "head") == Text(push, "head") && Text(revision, "base") == Text(push, "base")
+                && Text(revision, "basis") == Text(push, "basis") && Text(revision, "targetHead") == Text(push, "targetHead")
+                && Text(revision, "remoteHead") == Text(push, "remoteHead") && hasHandoff(revision);
+        }
+        return false;
+    }
 
     // The current, observed checked pushes of a branch, scanned against the target.
     private static List<RecordEnvelope> Pushes(EstateModel model, string repository, string destination, string branch, string target) =>
@@ -80,7 +95,7 @@ internal static class PushCoverage
         && Field(scan, "verdict") == "passed" && Field(scan, "range") == basis + ".." + head
         && scan.TryGetProperty("findingCount", out JsonElement count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int n) && n == 0;
 
-    private sealed class Judge(EstateModel model, List<RecordEnvelope> pushes)
+    private sealed class Judge(EstateModel model, List<RecordEnvelope> pushes, Func<RecordEnvelope, bool>? verifyHandoff)
     {
         private readonly Dictionary<string, bool> known = new(StringComparer.Ordinal);
         private readonly HashSet<string> open = new(StringComparer.Ordinal);
@@ -99,6 +114,8 @@ internal static class PushCoverage
 
         private bool Derive(RecordEnvelope push)
         {
+            // Historical scan coverage still counts for existing callers. A host status needs handoff evidence for every leg.
+            if (verifyHandoff is not null && !verifyHandoff(push)) return false;
             string basis = Text(push, "base")!;
             // From 0.9.4 a push records where its scan began: the merge base, or the complete push of the branch it continued, whose head
             // must be its base.

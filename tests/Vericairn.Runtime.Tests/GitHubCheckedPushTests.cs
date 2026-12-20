@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Providers.GitHub;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
@@ -23,14 +25,18 @@ public sealed class GitHubCheckedPushTests
     public void PostsOnlyTheFixedSuccessStatusToTheExactCommit()
     {
         int requests = 0;
+        string providerRemote = "";
         var provider = new GitHubPullRequestProvider(info =>
         {
             requests++;
+            info.Environment["GH_HOST"] = "other.example.invalid";
             Assert.Equal(new[] { "api", Route + "/statuses/" + Head, "--method", "POST", "--raw-field", "state=success",
-                "--raw-field", "context=vericairn/checked-push", "--raw-field", "description=Complete Vericairn checked push." }, info.ArgumentList);
+                "--raw-field", "context=vericairn/checked-push", "--raw-field", "description=Complete Vericairn checked push.",
+                "--hostname", new Uri(providerRemote).Host }, info.ArgumentList);
             return Reply(new { });
         });
 
+        providerRemote = provider.PushRemote(Repository);
         provider.SetCheckedPushStatus(Repository, Head);
         Assert.Throws<ProviderRefusedException>(() => provider.SetCheckedPushStatus(Repository, "main"));
         Assert.Equal(1, requests);
@@ -81,10 +87,11 @@ public sealed class GitHubCheckedPushTests
             _ => throw new ArgumentException("Unexpected provider request."),
         });
 
-        TargetObservation observed = provider.ObserveQueuedTarget(Repository, "main", Head, requireCheckedPushJob: true);
+        CheckedPushQueueObservation observed = provider.ObserveCheckedPushQueueTarget(Repository, "main", Head);
 
-        Assert.True(observed.Complete);
-        Assert.Equal(expectedWorkflow ? 1 : 0, observed.Checks.Count(check => check.Name == CheckedPushStatus.QueueCheck));
+        Assert.True(observed.Observation.Complete);
+        Assert.Equal(2, observed.Observation.Checks.Count(check => check.Name == CheckedPushStatus.QueueCheck));
+        Assert.Equal(expectedWorkflow ? 1 : 0, observed.QualifiedChecks.Count);
     }
 
     [Fact]
@@ -129,23 +136,55 @@ public sealed class GitHubCheckedPushTests
             _ => throw new ArgumentException("Unexpected provider request."),
         });
 
-        TargetObservation observed = provider.ObserveQueuedTarget(Repository, "main", Head, requireCheckedPushJob: true);
+        CheckedPushQueueObservation observed = provider.ObserveCheckedPushQueueTarget(Repository, "main", Head);
 
-        Assert.True(observed.Complete);
-        Assert.Equal((Head, group), (observed.Head, observed.Group));
-        Assert.All(observed.Checks, check => Assert.Equal(group, check.Head));
-        ChangeCheck job = Assert.Single(observed.Checks, check => check.Name == CheckedPushStatus.QueueCheck);
-        Assert.Equal("success", job.Conclusion);
+        Assert.True(observed.Observation.Complete);
+        Assert.Equal((Head, group), (observed.Observation.Head, observed.Observation.Group));
+        Assert.All(observed.Observation.Checks, check => Assert.Equal(group, check.Head));
+        ChangeCheck job = Assert.Single(observed.QualifiedChecks);
+        Assert.Equal((CheckedPushStatus.QueueCheck, group, "success"), (job.Name, job.Head, job.Conclusion));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnUnrelatedFailureWithTheReservedNameStillFailsTheLandedQueueRun(bool pushFailure)
+    {
+        const string unrelatedWorkflow = ".github/workflows/ordinary.yml";
+        const string groupBranch = "gh-readonly-queue/main/one";
+        var provider = new GitHubPullRequestProvider(info => info.ArgumentList[1] switch
+        {
+            var route when route == Route + $"/actions/runs?head_sha={Head}&branch=main&event=push&per_page=100" =>
+                QueueWorkflowRun(1, Head, "push", "main", unrelatedWorkflow),
+            var route when route == Route + $"/actions/runs?head_sha={Head}&event=merge_group&per_page=100" =>
+                QueueWorkflowRuns(Workflow(2, Head, "merge_group", groupBranch, GitHubPullRequestProvider.CheckedPushQueueWorkflow),
+                    Workflow(3, Head, "merge_group", groupBranch, unrelatedWorkflow)),
+            Route + "/actions/runs/1/jobs?filter=latest&per_page=100" => QueueJob(CheckedPushStatus.QueueCheck, Head, pushFailure ? "failure" : "success"),
+            Route + "/actions/runs/2/jobs?filter=latest&per_page=100" => QueueJob(CheckedPushStatus.QueueCheck, Head),
+            Route + "/actions/runs/3/jobs?filter=latest&per_page=100" => QueueJob(CheckedPushStatus.QueueCheck, Head, pushFailure ? "success" : "failure"),
+            _ => throw new ArgumentException("Unexpected provider request."),
+        });
+
+        CheckedPushQueueObservation observed = provider.ObserveCheckedPushQueueTarget(Repository, "main", Head);
+
+        Assert.True(observed.Observation.Complete);
+        Assert.Contains($"Check '{CheckedPushStatus.QueueCheck}' has not completed successfully.",
+            ChangeGate.QueuedRefusals(Head, [CheckedPushStatus.QueueCheck], observed.Observation.Checks, observed.Observation.Complete));
+        Assert.Single(observed.Observation.Checks, check => check.Name == CheckedPushStatus.QueueCheck && check.Conclusion == "failure");
+        Assert.Equal("success", Assert.Single(observed.QualifiedChecks).Conclusion);
     }
 
     private static ProcessResult QueueWorkflowRun(long id, string head, string @event, string branch, string path) =>
-        Reply(new[]
-        {
-            new { total_count = 1, workflow_runs = new[] { new { id, @event, head_branch = branch, head_sha = head, path, name = "Workflow", status = "completed", conclusion = "success" } } },
-        });
+        QueueWorkflowRuns(Workflow(id, head, @event, branch, path));
 
-    private static ProcessResult QueueJob(string name, string head) =>
-        Reply(new[] { new { total_count = 1, jobs = new[] { new { name, head_sha = head, status = "completed", conclusion = "success" } } } });
+    private static object Workflow(long id, string head, string @event, string branch, string path) =>
+        new { id, @event, head_branch = branch, head_sha = head, path, name = "Workflow", status = "completed", conclusion = "success" };
+
+    private static ProcessResult QueueWorkflowRuns(params object[] workflows) =>
+        Reply(new[] { new { total_count = workflows.Length, workflow_runs = workflows } });
+
+    private static ProcessResult QueueJob(string name, string head, string conclusion = "success") =>
+        Reply(new[] { new { total_count = 1, jobs = new[] { new { name, head_sha = head, status = "completed", conclusion } } } });
 
     [Fact]
     public void ObservesClassicContextsAndAllPagesOfActiveRules()
@@ -158,7 +197,7 @@ public sealed class GitHubCheckedPushTests
                     name = "release/one", commit = new { sha = Head },
                     protection = new { enabled = true, required_status_checks = new { contexts = ClassicContexts } },
                 });
-            Assert.Equal(new[] { "api", Route + "/rules/branches/release%2Fone?per_page=100", "--paginate", "--slurp" }, info.ArgumentList);
+            Assert.Equal(new[] { "api", Route + "/rules/branches/release%2Fone?per_page=100", "--paginate", "--slurp", "--hostname", "github.com" }, info.ArgumentList);
             return Reply(new object[][]
             {
                 [new { type = "merge_queue" }],
@@ -217,7 +256,7 @@ public sealed class GitHubCheckedPushTests
             };
         });
 
-        Assert.Equal(expected, provider.ObserveQueueWorkflowChange(Repository, "1", Head));
+        Assert.Equal(expected, provider.ObserveQueueWorkflowChange(Repository, "1", Head, "main", Older));
         Assert.Contains(Route + "/git/commits/" + Baseline, requests);
         Assert.DoesNotContain(Route + "/git/commits/" + Older, requests);
     }
@@ -231,7 +270,37 @@ public sealed class GitHubCheckedPushTests
             return PullRequest(Older);
         });
 
-        Assert.Null(provider.ObserveQueueWorkflowChange(Repository, "1", Head));
+        Assert.Null(provider.ObserveQueueWorkflowChange(Repository, "1", Head, "main", Older));
+    }
+
+    [Theory]
+    [InlineData("release", false)]
+    [InlineData("main", true)]
+    public void AChangedPullRequestTargetOrBaseDoesNotConfirmItsWorkflowDiff(string newTarget, bool moveBase)
+    {
+        string newTargetHead = moveBase ? OldWorkflow : Older;
+        int pullReads = 0;
+        List<string> requests = [];
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            string route = info.ArgumentList[1];
+            requests.Add(route);
+            return route switch
+            {
+                "view" => ++pullReads == 1 ? PullRequest(Head) : PullRequest(Head, newTarget, newTargetHead),
+                var compare when compare == Route + $"/compare/{Older}...{Head}?per_page=1"
+                    => Reply(new { base_commit = new { sha = Older }, merge_base_commit = new { sha = Baseline } }),
+                var compare when compare == Route + $"/compare/{newTargetHead}...{Head}?per_page=1"
+                    => Reply(new { base_commit = new { sha = newTargetHead }, merge_base_commit = new { sha = Baseline } }),
+                var read when read == Route + "/git/commits/" + Head => GitCommit(Head, OldRoot),
+                _ => WorkflowReply(route),
+            };
+        });
+        PullRequestObservation admitted = provider.ObserveOutcome(Repository, "1");
+        Assert.Equal(("main", Older), (admitted.Target, admitted.TargetHead));
+
+        Assert.Null(provider.ObserveQueueWorkflowChange(Repository, admitted.Number, admitted.Head, admitted.Target, admitted.TargetHead));
+        Assert.Collection(requests, route => Assert.Equal("view", route), route => Assert.Equal("view", route));
     }
 
     private static ProcessResult WorkflowReply(string route) => route switch
@@ -253,9 +322,9 @@ public sealed class GitHubCheckedPushTests
     private static ProcessResult Tree(string sha, string path, string type, string entrySha) =>
         Reply(new { sha, truncated = false, tree = new[] { new { path, type, sha = entrySha, mode = type == "tree" ? "040000" : "100644" } } });
 
-    private static ProcessResult PullRequest(string head) => Reply(new
+    private static ProcessResult PullRequest(string head, string target = "main", string? targetHead = null) => Reply(new
     {
-        number = 1, headRefOid = head, headRefName = "feature", baseRefName = "main", baseRefOid = Older,
+        number = 1, headRefOid = head, headRefName = "feature", baseRefName = target, baseRefOid = targetHead ?? Older,
         state = "OPEN", isCrossRepository = false,
     });
 

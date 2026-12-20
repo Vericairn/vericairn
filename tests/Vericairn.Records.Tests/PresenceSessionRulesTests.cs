@@ -23,6 +23,82 @@ namespace Vericairn.Records.Tests;
 /// </summary>
 public sealed class PresenceSessionRulesTests
 {
+    [Theory]
+    [InlineData("Vericairn.Records", "Signing/PresenceSessionRules.cs")]
+    [InlineData("Vericairn.Enclave", "vericairn-enclave.swift")]
+    [InlineData("Vericairn.Runtime", "Service/EstateService.PresencePlans.cs")]
+    [InlineData("Vericairn.Sdk", "PresenceNoticeReader.cs")]
+    public void SharedPresenceCodeLeavesTheHostStatusRuleAndLabelToThePack(string project, string file)
+    {
+        string source = File.ReadAllText(Path.Combine(RecordCompanionTests.FindRepository(), "src", project, file));
+        const string bindingsStart = "// BEGIN PACK OBSERVATION BINDINGS";
+        const string bindingsEnd = "// END PACK OBSERVATION BINDINGS";
+        int start = source.IndexOf(bindingsStart, StringComparison.Ordinal);
+        int end = source.IndexOf(bindingsEnd, StringComparison.Ordinal);
+        if (project == "Vericairn.Enclave" && start >= 0 && end > start)
+            source = source.Remove(start, end + bindingsEnd.Length - start);
+
+        Assert.DoesNotContain("\"push-status\"", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("the checked-push status on the exact head", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheHelperTableMatchesTheCompiledPackObservationBindings()
+    {
+        string[] rows = [.. PresenceSessionProtocol.PackObservations.OrderBy(binding => binding.Key, StringComparer.Ordinal)
+            .Select(binding => $"    \"{binding.Key}\": \"{binding.Value.ObservedAction}\",")];
+        string[] lines = [
+            "// BEGIN PACK OBSERVATION BINDINGS",
+            "let packObservationBindings: [String: String] = [",
+            .. rows,
+            "]",
+            "// END PACK OBSERVATION BINDINGS",
+        ];
+        string source = File.ReadAllText(EnclaveSessionBuild.Source).ReplaceLineEndings("\n");
+
+        Assert.Contains(string.Join('\n', lines), source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("another-operation-action")]
+    [InlineData("another-subject")]
+    [InlineData("another-head")]
+    public void ABoundObservationKeepsItsAuthorizedOperationSubjectAndHead(string scenario)
+    {
+        SessionVectors vectors = SessionVectors.Load();
+        string publicKey = DeviceKey.PublicKey;
+        byte[] operationBytes = vectors.RecordBytes(scenario == "another-operation-action" ? "openSucceeded" : "pushSucceeded", publicKey);
+        PresenceRecord operation = PresenceRecord.Read(operationBytes, "record.form");
+        PresenceListEntry[] entries = [new()
+        {
+            Type = "operation", Action = "change-observe", Count = 1, Statuses = ["not-started"],
+            Observation = "push-status", ObservesReference = operation.Id,
+        }];
+        PresenceListReference[] references = [new(operation.Id, operation.Type, operation.Hash, operationBytes)];
+        byte[] terms = PresenceTermsWriter.Write("changes observe", PresenceText.Hash("changes observe:fixture"u8), operation.By,
+            "01J9Z3K4M5N6P7Q8R9S0T1V2W4", publicKey, "01J9Z3K4M5N6P7Q8R9S0T1V2W5", 300, entries, references);
+        PresenceSessionRules session = PresenceSessionRules.Open(terms, PresenceTermsWriter.Bytes(entries, references), vectors.Now);
+
+        JsonObject receipt = JsonNode.Parse(vectors.RecordBytes("observeIntent", publicKey))!.AsObject();
+        JsonObject body = receipt["body"]!.AsObject();
+        body["identity"] = operation.Field("identity") + ":observe:01M7H300000000000000007000";
+        JsonObject target = body["target"]!.AsObject();
+        target["observation"] = "push-status";
+        target["operation"] = operation.Id;
+        target["head"] = scenario == "another-head" ? new string('a', 40) : operation.Target("head");
+        receipt["subject"] = new JsonObject
+        {
+            ["type"] = "operation",
+            ["id"] = scenario == "another-subject" ? "01M7H300000000000000000900" : operation.Id,
+            ["hash"] = operation.Hash,
+        };
+        byte[] receiptBytes = CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(receipt));
+
+        if (scenario == "exact") Assert.Equal(0, session.Match(receiptBytes, vectors.Now, 0, out _));
+        else Assert.Equal("record.reference", Assert.Throws<PresenceSessionRefusal>(() => session.Match(receiptBytes, vectors.Now, 0, out _)).Code);
+    }
+
     // Helper-only vectors: the self-check, a simulated check or screen, protocol messages the runtime never composes, another blob.
     private static readonly string[] ShellOwnVariables = ["PWD", "SHLVL", "_", "OLDPWD"];
 

@@ -856,6 +856,34 @@ public sealed class OperatorRecordTests
         Assert.DoesNotContain(notices, n => n.Kind is "revised" or "renewed");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOperatorPlanIncludesTheStatusObservationWhenItsPackSuppliesIt(bool packInstalled)
+    {
+        using var fixture = new Fixture(multipleRepositories: true);
+        if (!packInstalled) fixture.Service.Providers.CheckedChanges = null;
+        var helpers = new List<PresenceHelperStandIn>();
+        fixture.Service.KeyStores = [new RecordingCustody(VericairnHome.Path())];
+        fixture.Service.PresenceRequired = device => device == fixture.Device;
+        fixture.Service.HostsEmbedded = true;
+        fixture.Service.PresenceHost = StandInSessions.Host(helpers);
+
+        fixture.Run();
+
+        Assert.NotEmpty(helpers);
+        PresenceSessionRules terms = PresenceSessionRules.ReadTerms(Assert.Single(helpers[0].Terms));
+        PresenceTermsEntry[] status = [.. terms.Entries.Where(entry => entry.Observation == "push-status")];
+        if (packInstalled)
+        {
+            PresenceTermsEntry binding = Assert.Single(status);
+            Assert.Equal("change-push", terms.Entries[binding.Observes!.Value].Action);
+            Assert.Equal(3, binding.Count);
+            Assert.True(binding.AtMost);
+        }
+        else Assert.Empty(status);
+    }
+
     [Fact]
     [Trait("Journey", "J132")]
     public void TheDefaultWaitInEachCheckPhaseRenewsWithTheRemainingSignatures()
@@ -1618,7 +1646,7 @@ public sealed class OperatorRecordTests
             RepositoryClones.Register(Estate.Estate.Id, Repository, Estate.Root);
             Local = new(this);
             Remote = new(this);
-            if (multipleRepositories) Remote.Memory.CheckedPushRules = new(true, [CheckedPushStatus.Context], false);
+            if (multipleRepositories) Remote.CheckedPushRules = new(true, [CheckedPushStatus.Context], false);
             Service = Open();
             if (device)
             {
@@ -1754,7 +1782,7 @@ public sealed class OperatorRecordTests
         private void Clean() { if (Dirty) throw new ProviderRefusedException("Other changes remain."); }
     }
 
-    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, IPullRequestProvider
+    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, ICheckedPushProvider
     {
         private readonly Fixture fixture;
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = Checks(Head) };
@@ -1771,8 +1799,9 @@ public sealed class OperatorRecordTests
             Operations = [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
         };
         public string PushRemote(string destination) => Memory.PushRemote(destination);
-        public void SetCheckedPushStatus(string destination, string head) => Memory.SetCheckedPushStatus(destination, head);
-        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => Memory.ObserveCheckedPushRules(destination, branch);
+        internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
+        public void SetCheckedPushStatus(string destination, string head) => Memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => CheckedPushRules ?? new(false, [], false);
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         // The records' heads each preparation was given (FIX-154).

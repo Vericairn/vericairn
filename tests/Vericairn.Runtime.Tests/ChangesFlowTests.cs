@@ -1580,10 +1580,11 @@ public sealed class ChangesFlowTests
         }
     }
 
-    internal sealed class ControlledProvider : IPullRequestProvider
+    internal sealed class ControlledProvider : ICheckedPushProvider
     {
         internal bool? QueueWorkflowChanged { get; set; }
-        public bool? ObserveQueueWorkflowChange(string destination, string number, string head) => QueueWorkflowChanged;
+        public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead) =>
+            targetHead is null ? null : QueueWorkflowChanged;
 
         internal MemoryPullRequestProvider Memory { get; } = new();
         internal Action<string>? BeforeEffect { get; set; }
@@ -1679,8 +1680,11 @@ public sealed class ChangesFlowTests
         public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
         { Read(); ObservedTarget = commit; ObservedQueuedTarget = commit; return Memory.ObserveQueuedTarget(destination, branch, commit); }
 
-        public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob) =>
-            ObserveQueuedTarget(destination, branch, commit);
+        public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit)
+        {
+            TargetObservation target = ObserveQueuedTarget(destination, branch, commit);
+            return new(target, [.. target.Checks.Where(check => check.Name == CheckedPushStatus.QueueCheck)]);
+        }
         private void Effect(string action) { BeforeEffect?.Invoke(action); Calls++; if (Uncertain) throw new ProviderUncertainException("Unconfirmed request."); }
         private void Read() { BeforeRead?.Invoke(); if (ReadUnavailable) throw new ProviderRefusedException("Observation unavailable."); }
     }

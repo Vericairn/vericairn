@@ -3,6 +3,8 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Packs.Software;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
@@ -74,16 +76,17 @@ public sealed partial class GitHubPullRequestProvider
     }
 
     /// <inheritdoc />
-    public bool? ObserveQueueWorkflowChange(string destination, string number, string head)
+    public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead)
     {
         Destination(destination);
         Commit(head);
         long pullNumber = Number(number);
+        if (targetHead is null || !Patterns.Commit.IsMatch(targetHead)) return null;
         try
         {
             PullRequestObservation pull = ObserveOutcome(destination, number);
             if (!pull.Complete || pull.Head != head || pull.Number != pullNumber.ToString(CultureInfo.InvariantCulture)
-                || pull.TargetHead is not string targetHead) return null;
+                || pull.Target != target || pull.TargetHead != targetHead) return null;
             using JsonDocument comparison = Read("api", $"repos/{destination}/compare/{targetHead}...{head}?per_page=1");
             if (Text(comparison.RootElement.GetProperty("base_commit"), "sha") != targetHead) return null;
             string basis = Text(comparison.RootElement.GetProperty("merge_base_commit"), "sha");

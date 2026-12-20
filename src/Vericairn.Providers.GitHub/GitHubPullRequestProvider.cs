@@ -4,14 +4,16 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>Pull requests over bounded gh processes using the user's own login. No credential or diagnostic output is retained.</summary>
-public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
+public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
 {
+    private const string GitHubHost = "github.com";
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
     /// <summary>Each invocation has a two-minute deadline and bounded output.</summary>
@@ -60,7 +62,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     public string PushRemote(string destination)
     {
         Destination(destination);
-        return "https://github.com/" + destination + ".git";
+        return $"https://{GitHubHost}/{destination}.git";
     }
 
     /// <inheritdoc />
@@ -70,7 +72,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
         Commit(head);
         using JsonDocument resolved = Read("api", $"repos/{destination}/commits/{Uri.EscapeDataString(branch)}");
         if (Text(resolved.RootElement, "sha") != head) throw new ProviderRefusedException("The pushed branch is not at the expected head.");
-        Effect("pr", "create", "--repo", destination, "--head", branch, "--base", target, "--title", title, "--body", body);
+        Effect("pr", "create", "--repo", $"{GitHubHost}/{destination}", "--head", branch, "--base", target, "--title", title, "--body", body);
         try
         {
             PullRequestObservation? pull = Observe(destination, branch);
@@ -102,7 +104,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     public PullRequestObservation ObserveOutcome(string destination, string numberOrBranch)
     {
         Destination(destination);
-        using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", destination, "--json",
+        using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", $"{GitHubHost}/{destination}", "--json",
             "number,headRefOid,headRefName,baseRefName,baseRefOid,state,mergeCommit,isCrossRepository,title,body");
         try
         {
@@ -265,30 +267,32 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit) =>
-        ObserveQueuedTarget(destination, branch, commit, requireCheckedPushJob: false);
+        ReadQueuedTarget(destination, branch, commit, requireCheckedPushJob: false).Observation;
 
     /// <inheritdoc />
-    public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob)
+    public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit) =>
+        ReadQueuedTarget(destination, branch, commit, requireCheckedPushJob: true);
+
+    private CheckedPushQueueObservation ReadQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
-        TargetObservation exact = QueuedRuns(destination, branch, commit, requireCheckedPushJob);
-        if (!exact.Complete) return exact;
-        bool hasRun = requireCheckedPushJob
-            ? exact.Checks.Any(check => check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
-            : exact.Checks.Count > 0;
+        CheckedPushQueueObservation exact = QueuedRuns(destination, branch, commit, requireCheckedPushJob);
+        if (!exact.Observation.Complete) return exact;
+        bool hasRun = requireCheckedPushJob ? exact.QualifiedChecks.Count > 0 : exact.Observation.Checks.Count > 0;
         if (hasRun) return exact;
         // An interior commit can have a push run while the required queue job is still on the group's head.
         // If the landing cannot be established, the exact commit's own observations remain the only evidence.
         if (LandingGroup(destination, branch, commit) is not string group || group == commit) return exact;
-        TargetObservation landed = QueuedRuns(destination, branch, group, requireCheckedPushJob);
-        return new(branch, commit, landed.Checks, landed.Complete) { Group = group };
+        CheckedPushQueueObservation landed = QueuedRuns(destination, branch, group, requireCheckedPushJob);
+        return new(new(branch, commit, landed.Observation.Checks, landed.Observation.Complete) { Group = group }, landed.QualifiedChecks);
     }
 
     // The branch's push runs and the queue's merge_group runs of exactly one commit, with their jobs.
-    private TargetObservation QueuedRuns(string destination, string branch, string commit, bool requireCheckedPushJob)
+    private CheckedPushQueueObservation QueuedRuns(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
         TargetObservation pushed = ObserveTarget(destination, branch, commit);
-        if (!pushed.Complete) return pushed;
-        List<ChangeCheck> checks = [.. pushed.Checks.Where(check => !requireCheckedPushJob || check.Name != CheckedPushStatus.QueueCheck)];
+        if (!pushed.Complete) return new(pushed, []);
+        List<ChangeCheck> checks = [.. pushed.Checks];
+        List<ChangeCheck> qualified = [];
         string queuePrefix = "gh-readonly-queue/" + branch + "/";
         using JsonDocument pages = Pages($"repos/{destination}/actions/runs?head_sha={commit}&event=merge_group&per_page=100");
         try
@@ -299,18 +303,21 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 string groupBranch = Text(workflow, "head_branch");
                 if (Text(workflow, "event") != "merge_group" || !groupBranch.StartsWith(queuePrefix, StringComparison.Ordinal)
                     || groupBranch.Length == queuePrefix.Length || groupBranch.AsSpan(queuePrefix.Length).Contains('/'))
-                    return new(branch, commit, checks, false);
-                checks.Add(Check("workflow:" + Text(workflow, "name"), Text(workflow, "head_sha"), Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                    return new(new(branch, commit, checks, Complete: false), []);
+                string workflowHead = Text(workflow, "head_sha");
+                checks.Add(Check("workflow:" + Text(workflow, "name"), workflowHead, Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                bool qualifiedWorkflow = requireCheckedPushJob && workflowHead == commit && Text(workflow, "path") == CheckedPushQueueWorkflow;
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
                 {
-                    string name = Text(job, "name");
-                    if (requireCheckedPushJob && name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushQueueWorkflow) continue;
-                    checks.Add(Check(name, Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                    ChangeCheck check = Check(Text(job, "name"), Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion")));
+                    checks.Add(check);
+                    if (qualifiedWorkflow && check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
+                        qualified.Add(check);
                 }
             }
-            return new(branch, commit, checks);
+            return new(new(branch, commit, checks), qualified);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -462,6 +469,11 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     {
         var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
+        if (arguments[0] == "api")
+        {
+            info.ArgumentList.Add("--hostname");
+            info.ArgumentList.Add(GitHubHost);
+        }
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         return run(info);
     }
