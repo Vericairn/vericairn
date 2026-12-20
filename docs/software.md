@@ -409,8 +409,10 @@ Before submitting, preview the whole admission gate without dispatching a releas
 vericairn release submit --check --product <id> --version X --by <id> --commit <exact-commit> --expected <product-hash>
 ```
 
-Use the same provider, settings and reconciliation options as the intended submission. The check
-reports every objection together with its next action, including document comparisons at their own
+Use the intended provider, destination and reconciliation options. The GitHub check at the exact
+commit uses local evidence and makes no GitHub API or storage request. You can run it before supplying
+the protected dispatch tag or configuring diagnostic-safe startup for the sending process. The check
+reports admission objections together with their next actions, including document comparisons at their own
 repository commits, policy holds, authority and signing-device availability, unresolved identities,
 and the measured size of the basis and source objects a submission would retain. It creates no intent,
 signs nothing, retains nothing, dispatches nothing and asks for no presence. It does not recover or

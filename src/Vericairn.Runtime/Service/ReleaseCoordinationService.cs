@@ -347,7 +347,7 @@ internal sealed partial class ReleaseCoordinationService(
 
     private ReleaseResponse Submit(ReleaseSubmitRequest request, bool checkOnly,
         System.Runtime.CompilerServices.StrongBox<TriggeredCheckpoint?>? checkpoint = null, Func<EstateModel, string, EstateModel>? readView = null,
-        ResumeRelease? resume = null)
+        ResumeRelease? resume = null, bool includeDispatchSettings = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         request = request with { Product = request.Product ?? "", By = request.By ?? "", Version = request.Version ?? "" };
@@ -386,7 +386,10 @@ internal sealed partial class ReleaseCoordinationService(
         IReadOnlyDictionary<string, string> settings = profile.Settings(descriptor, providerId, requested);
         if (settings.Keys.Any(key => ReleaseMetadataKeys.Contains(key, StringComparer.Ordinal) || RecoveryPins.Contains(key, StringComparer.Ordinal)))
             setup.Add(new("error", "release.metadata-setting", "release", "Release line metadata belongs in the release fields, not provider settings."));
-        foreach (string missing in descriptor.DeclaredSettings.Where(s => s.Required && (!settings.TryGetValue(s.Name, out string? value) || string.IsNullOrWhiteSpace(value))).Select(s => s.Name)
+        bool requireDispatchSettings = !checkOnly || includeDispatchSettings;
+        foreach (string missing in descriptor.DeclaredSettings
+            .Where(s => s.Required && (requireDispatchSettings || !s.DispatchOnly) &&
+                (!settings.TryGetValue(s.Name, out string? value) || string.IsNullOrWhiteSpace(value))).Select(s => s.Name)
             .Concat(descriptor.Destination is { } key && (!settings.TryGetValue(key, out string? value) || string.IsNullOrWhiteSpace(value)) ? [key] : []).Distinct(StringComparer.Ordinal))
             setup.Add(new("error", "release.setting", "release:" + missing, $"The provider '{providerId}' needs the settings {missing}. Supply it on the request or product destination."));
         string destination = descriptor.Destination is { } destinationKey ? settings.GetValueOrDefault(destinationKey) ?? "unavailable" : providerId;
@@ -397,7 +400,7 @@ internal sealed partial class ReleaseCoordinationService(
         // check reads, which signs, records and dispatches nothing.
         if (!checkOnly && ActingRefusal.BeforeActing(prepared, "submitting release " + request.Version) is Problem invalid)
         {
-            ReleaseResponse check = Submit(request, checkOnly: true);
+            ReleaseResponse check = Submit(request, checkOnly: true, includeDispatchSettings: true);
             IReadOnlyList<FindingDto> objections = check.Problem?.Findings ?? [];
             return ReleaseProblem(identity, "not-started", new Problem(invalid.Code, check.Ok || check.Problem is null ? invalid.Message : invalid.Message + " " + check.Message,
                 [.. objections, .. invalid.Findings.Where(e => !objections.Any(o => o.Code == e.Code && o.Location == e.Location))]));
