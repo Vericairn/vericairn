@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
-using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
@@ -31,42 +30,13 @@ public sealed partial class EstateService
             && (EstateModel.BodyString(previous, "visibility") != "public" || EstateModel.BodyString(previous, "kind") != "repository"))
         {
             if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous) || !RepositoryPublication.SameLocation(previous, record)
-                || PublicationDestination(current, previous) is not { } destination
-                || Providers.PushAdapter is not IRepositoryHistoryAdapter history)
+                || PublicationDestination(current, previous) is not { } destination)
                 return Unscanned();
 
-            IReadOnlyList<string> lineage = current.Chain(previous);
-            var passing = new HashSet<string>(StringComparer.Ordinal);
-            foreach (RecordEnvelope scan in current.Current("operation"))
-            {
-                if (EstateModel.BodyString(scan, "action") != ChangeOperationRules.HistoryScan
-                    || EstateModel.BodyString(scan, "status") != "observed-success"
-                    || EstateModel.BodyString(scan, "provider") != destination.Provider.Provider
-                    || !scan.Body.TryGetProperty("target", out JsonElement target)
-                    || ChangeText(target, "destination") != destination.Name
-                    || ChangeText(target, "repository") is not string repository || !lineage.Contains(repository)
-                    || !current.ById.TryGetValue(repository, out RecordEnvelope? observed)
-                    || ChangeText(target, "repositoryHash") != observed.ComputedHash
-                    || !RepositoryPublication.SameLocation(observed, previous)
-                    || !scan.Body.TryGetProperty("scan", out JsonElement evidence) || evidence.ValueKind != JsonValueKind.Object
-                    || ChangeText(evidence, "verdict") != "passed" || !evidence.TryGetProperty("findingCount", out JsonElement count)
-                    || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int findings) || findings != 0
-                    || ChangeText(evidence, "refsDigest") is not string digest || !ContentHash.IsValid(digest)
-                    || !SignatureChecks.IsAuthentic(current, scan)) continue;
-                passing.Add(digest);
-            }
-
-            if (passing.Count == 0) return Unscanned();
-            try
-            {
-                string remote = destination.Provider.PushRemote(destination.Name);
-                if (!passing.Contains(history.ObserveHistory(remote))) return Unscanned();
-            }
-            catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException
-                or IOException or UnauthorizedAccessException)
-            {
+            IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(current, ChangeCloneResources(current, previous),
+                destination.Provider.Provider, destination.Name);
+            if (ObserveMatchingHistoryReceipt(passing, () => destination.Provider.PushRemote(destination.Name)) is null)
                 return Unscanned();
-            }
         }
 
         if (record.Type == "operator-request-close"

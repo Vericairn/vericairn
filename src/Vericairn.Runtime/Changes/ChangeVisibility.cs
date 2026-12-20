@@ -14,15 +14,16 @@ internal readonly record struct ChangeVisibility(bool RecordedPublic, Repository
     // An unauthenticated guard can still apply the hold. The checked push refuses incomplete observations separately.
     internal bool ApplyPublicHold => RecordedPublic || Host is RepositoryVisibility.Public or RepositoryVisibility.Unavailable;
 
-    // The audit uses the same finding to raise the operator's ask. A public record may precede the host transition.
+    // A public record may precede the host transition.
     internal Problem? Mismatch => !RecordedPublic && Host == RepositoryVisibility.Public
         ? new(MismatchCode, "The host reports a public repository and its resource does not. Scan the history and record the repository as public.", [])
         : null;
 
-    internal static ChangeVisibility Observe(IPullRequestProvider provider, string destination, bool recordedPublic)
+    internal static ChangeVisibility Observe(IPullRequestProvider provider, string destination, bool recordedPublic,
+        CancellationToken cancellationToken = default)
     {
         RepositoryVisibility host;
-        try { host = provider.ObserveRepositoryVisibility(destination); }
+        try { host = provider.ObserveRepositoryVisibility(destination, cancellationToken); }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException)
         {
             host = RepositoryVisibility.Unavailable;

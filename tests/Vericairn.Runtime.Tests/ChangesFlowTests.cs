@@ -1478,6 +1478,7 @@ public sealed class ChangesFlowTests
     {
         internal RepositoryHistoryScan? HistorySnapshot { get; set; }
         internal string? ObservedHistory { get; set; }
+        internal Action? BeforeHistoryObservation { get; set; }
         internal List<string> HistoryScans { get; } = [];
         internal List<string> HistoryObservations { get; } = [];
 
@@ -1490,6 +1491,7 @@ public sealed class ChangesFlowTests
         public string ObserveHistory(string remote)
         {
             HistoryObservations.Add(remote);
+            BeforeHistoryObservation?.Invoke();
             return ObservedHistory ?? throw new ProviderRefusedException("The remote advertisement is unavailable.");
         }
 
@@ -1601,12 +1603,10 @@ public sealed class ChangesFlowTests
     {
         internal Func<string, string?, TargetHistoryObservation>? TargetHistory { get; set; }
         internal bool SupportsTargetAudit { get; set; }
-        internal string? TargetAuditVisibility { get; set; } = "private";
         internal bool? QueueWorkflowChanged { get; set; }
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
             CancellationToken cancellationToken = default) =>
             TargetHistory?.Invoke(baseline, through) ?? new(through ?? baseline, [], false);
-        public string? ObserveVisibility(string destination) => TargetAuditVisibility;
         public bool? ObserveQueueWorkflowChange(string destination, string number, string head) => QueueWorkflowChanged;
 
         internal MemoryPullRequestProvider Memory { get; } = new();
@@ -1661,11 +1661,11 @@ public sealed class ChangesFlowTests
             CheckedPushRules ?? new(false, [], false);
         internal List<string> VisibilityReads { get; } = [];
         internal bool VisibilityReadFails { get; set; }
-        public RepositoryVisibility ObserveRepositoryVisibility(string destination)
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
         {
             VisibilityReads.Add(destination);
             if (VisibilityReadFails) throw new ProviderRefusedException("Visibility observation unavailable.");
-            return Memory.ObserveRepositoryVisibility(destination);
+            return Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         }
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }

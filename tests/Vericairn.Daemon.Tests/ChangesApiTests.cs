@@ -224,7 +224,7 @@ public sealed class ChangesApiTests
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
         provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = head });
-        provider.Visibility = "private";
+        provider.HostVisibility = RepositoryVisibility.Private;
         provider.SetTargetHistory("Example/widget", "main", head, new(Merged, [new(Merged, false)]), through: Merged);
         ChangeResponse merged = api.ChangesMerge(new(product.Id, opened.PullRequest!, head, estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");

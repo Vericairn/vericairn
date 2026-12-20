@@ -5,6 +5,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -18,6 +20,8 @@ namespace Vericairn.Runtime.Tests;
 public sealed class GuardJudgmentTests
 {
     private static readonly string Zero = new('0', 40);
+    private static readonly string AdvertisedRefs = "sha256:" + new string('a', 64);
+    private static readonly string MovedRefs = "sha256:" + new string('b', 64);
     private const string Trailer = "Signed-off-by: Estate Builder <builder@example.invalid>";
 
     [Fact]
@@ -100,6 +104,236 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void AGitHubGuardReadsVisibilityOnlyForTheBoundDestination()
+    {
+        using var f = new Fixture();
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        int count = f.Estate.Load().Records.Count;
+
+        Assert.Equal("guard.remote", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("work/change"), remote: f.Provider.PushRemote("Example/tools"))).Code);
+        Assert.Empty(f.Provider.VisibilityReads);
+
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change")));
+        Assert.Equal("change.visibility-mismatch", refusal.Code);
+        Assert.Equal("Example/widget", Assert.Single(f.Provider.VisibilityReads));
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void AnUndeclaredGitHubUrlGuardObservesItsBoundHostRepository()
+    {
+        using var f = new Fixture();
+        const string remote = "https://github.com/Example/cover.git";
+        string repository = f.Estate.Add("resource", f.Estate.OperatorId, """
+            {"kind":"repository","name":"Book cover","role":"Source","location":{"url":"https://github.com/Example/cover.git"},"visibility":"private"}
+            """).Id;
+        int reads = 0;
+        f.Service.Providers.Register(new GitHubPullRequestProvider(info =>
+        {
+            Assert.Contains("github.com/Example/cover", info.ArgumentList);
+            reads++;
+            return new(ProcessOutcome.Exited, true, 0, """{"nameWithOwner":"Example/cover","visibility":"PUBLIC"}""", "");
+        }));
+
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), repository, remote));
+        Assert.Equal("change.visibility-mismatch", refusal.Code);
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public void AGuardAppliesThePublicHoldWhenItCannotReadHostVisibility()
+    {
+        using var f = new Fixture();
+        AddGuardDisclosureHold(f.Estate);
+        f.Provider.VisibilityReadFails = true;
+        f.Adapter.Text = "Implements FIX-90.";
+
+        Assert.Equal("guard.disclosure", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"))).Code);
+        Assert.Equal("Example/widget", Assert.Single(f.Provider.VisibilityReads));
+
+        f.Adapter.Text = "An unrelated change.";
+        Assert.Empty(Judge(f, Update("work/change")));
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void AnInstalledGuardUsesTheSameLocationPublicRevisionAndKeepsItsCoveragePin()
+    {
+        using var f = new Fixture();
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
+        string repositoryId = f.Entry("code")["repository"]!.GetValue<string>();
+        RecordPassingHistory(f);
+        RecordPublicRevision(f, repositoryId);
+        AddGuardDisclosureHold(f.Estate);
+        string next = new('d', 40);
+        f.Adapter.ChooseBase = recorded => Assert.Single(recorded);
+        f.Scanner.Result = new("scanner", "1.2.3", Head + ".." + next, "passed", 0);
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Provider.VisibilityReads.Clear();
+        f.Adapter.Text = "Implements FIX-90.";
+        int count = f.Estate.Load().Records.Count;
+
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change", next, Head), repositoryId));
+        Assert.Equal("guard.disclosure", refusal.Code);
+        Assert.Equal("Example/widget", Assert.Single(f.Provider.VisibilityReads));
+        Assert.Equal(Head, Assert.Single(f.Adapter.Recorded.Last()));
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void AnAlreadyPublicRepositoryNeedsAHistoryScanBeforeItsFirstGuardedPush()
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+
+        AssertFirstPublicPushRefused(f, Update("work/change"));
+        Assert.Empty(f.Estate.Load().OfType("operation"));
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void AnAlreadyPublicGitHubGuardStillRequiresAReceiptWithoutTheVisibilityProvider()
+    {
+        using var f = new Fixture(visibility: "public");
+        JsonObject entry = f.Entry("code");
+        entry["provider"] = "github-pull-requests";
+        f.Declare(f.Product, entry);
+        Assert.Null(f.Service.Providers.PullRequests("github-pull-requests"));
+
+        Assert.Equal("guard.remote", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("work/change"), remote: "https://github.com/Example/other.git")).Code);
+        AssertFirstPublicPushRefused(f, Update("work/change"), "https://github.com/Example/widget.git");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGuardsFirstPublicPushRequiresAReceiptMatchingTheCurrentAdvertisement(bool moved)
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        RecordPassingHistory(f);
+        if (moved) f.Adapter.ObservedHistory = MovedRefs;
+        int count = f.Estate.Load().Records.Count;
+        int scans = 0;
+        f.Scanner.BeforeScan = () => scans++;
+
+        if (moved) AssertFirstPublicPushRefused(f, Update("work/change"));
+        else Assert.Empty(Judge(f, Update("work/change")));
+
+        Assert.Equal(f.Provider.PushRemote("Example/widget"), Assert.Single(f.Adapter.HistoryObservations));
+        if (!moved) Assert.Equal(1, scans);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void AGuardScansOnlyTheOutgoingRangeAfterTheFirstCheckedPublicPush()
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        RecordPassingHistory(f);
+        ChangeResponse checkedPush = f.Service.ExerciseCheckedPush(f.Push);
+        Assert.True(checkedPush.Ok, checkedPush.Message);
+        Assert.NotNull(checkedPush.Observation);
+        Assert.Single(f.Adapter.HistoryObservations);
+        f.Adapter.ObservedHistory = MovedRefs;
+        string next = new('d', 40);
+        f.Adapter.ChooseBase = recorded => Assert.Single(recorded);
+        f.Scanner.Result = new("scanner", "1.2.3", Head + ".." + next, "passed", 0);
+        int scans = 0;
+        f.Scanner.BeforeScan = () => scans++;
+
+        Assert.Empty(Judge(f, Update("work/change", next, Head)));
+
+        Assert.Equal(1, scans);
+        Assert.Single(f.Adapter.HistoryObservations);
+        Assert.Equal(Head, Assert.Single(f.Adapter.Recorded.Last()));
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGuardCannotEstablishTheFirstPublicPushFromPlainTransportOrAnOutsideUpdate(bool plainSucceeded)
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        RecordPassingHistory(f);
+        int count = f.Estate.Load().Records.Count;
+        Assert.Empty(Judge(f, Update("work/change")));
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+
+        // The guard returned before transport. Both paths leave the same branch head and advertised refs.
+        var plan = new PushPlan("work/change", "main", Head, Basis, null, Basis);
+        SecretScan scan = f.Scanner.Scan(f.Estate.Root, plan);
+        if (plainSucceeded) PlainTransport();
+        else
+        {
+            f.Adapter.BeforePush = () => throw new ProviderRefusedException("Plain transport failed.");
+            Assert.Throws<ProviderRefusedException>(PlainTransport);
+            Assert.Null(f.Adapter.RemoteHead);
+            f.Adapter.RemoteHead = Head;
+        }
+        Assert.Equal(Head, f.Adapter.RemoteHead);
+        f.Adapter.ObservedHistory = MovedRefs;
+        AssertFirstPublicPushRefused(f, Update("work/change", new string('d', 40), Head));
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+        Assert.DoesNotContain(f.Estate.Load().OfType("operation"), operation => EstateModel.BodyString(operation, "action") == "change-push");
+
+        void PlainTransport() => f.Adapter.Push(f.Estate.Root, f.Provider.PushRemote("Example/widget"), plan, scan, []);
+    }
+
+    [Fact]
+    public void AGuardDoesNotTreatAnUnpinnedPushOutcomeAsTheFirstCheckedPublicPush()
+    {
+        using var f = new Fixture();
+        string repository = f.Entry("code")["repository"]!.GetValue<string>();
+        ChangeResponse legacy = f.Service.ExerciseCheckedPush(f.Push);
+        Assert.True(legacy.Ok, legacy.Message);
+        Assert.NotNull(legacy.Observation);
+        Assert.Equal("observed-success", f.Current("change-push").Body.GetProperty("status").GetString());
+        Assert.Empty(f.Adapter.HistoryObservations);
+        RecordPassingHistory(f);
+        RecordPublicRevision(f, repository);
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Adapter.ObservedHistory = MovedRefs;
+
+        AssertFirstPublicPushRefused(f, Update("work/change", new string('d', 40), Head));
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
+    private static void AssertFirstPublicPushRefused(Fixture f, string update, string? remote = null)
+    {
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, update, remote: remote));
+        Assert.Equal("change.public-unscanned", refusal.Code);
+        Assert.Contains("receipt", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("vericairn changes scan --history", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("checked push", refusal.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void RecordPassingHistory(Fixture f)
+    {
+        f.Estate.AdmitFileSigner();
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        f.Adapter.ObservedHistory = AdvertisedRefs;
+        ChangeResponse scanned = f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+    }
+
+    private static void RecordPublicRevision(Fixture f, string repository)
+    {
+        JsonObject revision = JsonNode.Parse(f.Estate.Load().ById[repository].Body.GetRawText())!.AsObject();
+        revision["visibility"] = "public";
+        WriteOutcome published = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(revision), Supersedes: repository));
+        Assert.True(published.Ok, published.Problem?.Message);
+        f.Adapter.HistoryObservations.Clear();
+    }
+
+    [Fact]
     public void ADeclaredBookEditionUsesItsTargetThroughAnAliasWithoutAPullRequestProvider()
     {
         using var estate = new TestEstate(recordFormat: 3);
@@ -119,7 +353,8 @@ public sealed class GuardJudgmentTests
                                          "provider":"book-editions","target":"release","requiredChecks":[]}]}
             }
             """);
-        var adapter = new TestPushAdapter { GuardDefaultBranch = "unrelated" };
+        AddGuardDisclosureHold(estate);
+        var adapter = new TestPushAdapter { GuardDefaultBranch = "unrelated", Text = "Implements FIX-90." };
         var scanner = new TestScanner();
         int scans = 0;
         scanner.BeforeScan = () => scans++;
@@ -232,22 +467,24 @@ public sealed class GuardJudgmentTests
     }
 
     [Theory]
-    [InlineData("public", "Implements FIX-90.", false)]
-    [InlineData("public", null, false)]
-    [InlineData("public", "An unrelated change.", true)]
-    [InlineData("private", "Implements FIX-90.", true)]
-    public void TheGuardUsesTheCheckedPushDisclosureHold(string visibility, string? text, bool pass)
+    [InlineData("public", "Implements FIX-90.", "guard.disclosure")]
+    [InlineData("public", null, "guard.disclosure")]
+    [InlineData("public", "An unrelated change.", "change.public-unscanned")]
+    [InlineData("private", "Implements FIX-90.", null)]
+    public void TheGuardUsesTheCheckedPushDisclosureHold(string visibility, string? text, string? problem)
     {
         using var f = new Fixture(visibility: visibility);
-        f.Estate.Add("work-order", f.Estate.OperatorId, """
-            {"key":"FIX-90","kind":"ordinary","title":"Widget cache fix","intent":"Repair the widget cache.","scope":["Repair the cache."],"exitQuestion":"Is it closed?","inputs":[],"deliverables":["The fix"],"disclosure":"held"}
-            """);
+        AddGuardDisclosureHold(f.Estate);
         f.Adapter.Text = text;
 
-        if (pass) Assert.Empty(Judge(f, Update("work/change")));
-        else Assert.Equal("guard.disclosure", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"))).Code);
+        if (problem is null) Assert.Empty(Judge(f, Update("work/change")));
+        else Assert.Equal(problem, Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"))).Code);
         Assert.Equal(0, f.Adapter.Pushes);
     }
+
+    private static void AddGuardDisclosureHold(TestEstate estate) => estate.Add("work-order", estate.OperatorId, """
+        {"key":"FIX-90","kind":"ordinary","title":"Widget cache fix","intent":"Repair the widget cache.","scope":["Repair the cache."],"exitQuestion":"Is it closed?","inputs":[],"deliverables":["The fix"],"disclosure":"held"}
+        """);
 
     private static string Update(string branch, string? head = null, string? remoteHead = null) =>
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";

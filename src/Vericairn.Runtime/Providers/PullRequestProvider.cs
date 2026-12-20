@@ -126,8 +126,8 @@ public interface IPullRequestProvider
     /// <summary>The credential-free git transport address for the declared destination.</summary>
     string PushRemote(string destination);
 
-    /// <summary>Reads the host's visibility. An unsupported or incomplete observation never permits a checked push.</summary>
-    RepositoryVisibility ObserveRepositoryVisibility(string destination) => RepositoryVisibility.Unavailable;
+    /// <summary>Reads the host's visibility for the exact destination. An unsupported or incomplete observation never permits a checked push.</summary>
+    RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) => RepositoryVisibility.Unavailable;
 
     /// <summary>Opens a pull request from an already pushed branch at the expected head.</summary>
     ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body);
@@ -187,9 +187,6 @@ public interface IPullRequestProvider
     /// <summary>Observes the host's relevant required checks and queue rule on the exact target branch.</summary>
     CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(false, [], false);
 
-    /// <summary>Observes the repository's own public, private or internal visibility, or null if unavailable.</summary>
-    string? ObserveVisibility(string destination) => null;
-
     /// <summary>Observes whether the given pull request at its exact head changes the queue workflow. Null means unavailable.</summary>
     bool? ObserveQueueWorkflowChange(string destination, string number, string head) => null;
 
@@ -247,9 +244,6 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <summary>The target rules supplied by the fixture, or null when they are unavailable.</summary>
     public CheckedPushRulesObservation? CheckedPushRules { get; set; }
 
-    /// <summary>The visibility supplied by the fixture, or null when it is unavailable.</summary>
-    public string? Visibility { get; set; }
-
     /// <summary>Whether the fixture reports a queue workflow change at the observed pull request's exact head.</summary>
     public bool? QueueWorkflowChanged { get; set; }
 
@@ -257,7 +251,11 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     public string PushRemote(string destination) => "https://example.invalid/" + destination;
 
     /// <inheritdoc />
-    public RepositoryVisibility ObserveRepositoryVisibility(string destination) => HostVisibility;
+    public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return HostVisibility;
+    }
 
     /// <inheritdoc />
     public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
@@ -434,9 +432,6 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <inheritdoc />
     public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
         CheckedPushRules ?? new(false, [], false);
-
-    /// <inheritdoc />
-    public string? ObserveVisibility(string destination) => Visibility;
 
     /// <inheritdoc />
     public bool? ObserveQueueWorkflowChange(string destination, string number, string head) =>

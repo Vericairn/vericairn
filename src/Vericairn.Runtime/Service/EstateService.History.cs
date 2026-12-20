@@ -371,13 +371,13 @@ public sealed partial class EstateService
     /// blocks the record: the record is judged and stored alone, and the outcome says why no checkpoint was written. Caller holds the gate
     /// and the write lock.
     /// </summary>
-    private WriteOutcome StoreWithCheckpointLocked(AuthoredRecord record, EstateModel current, string trigger, string by, bool permitHistoryScan)
+    private WriteOutcome StoreWithCheckpointLocked(AuthoredRecord record, EstateModel current, string trigger, string by)
     {
         // A copy whose newest verified checkpoint is gone may have been rewritten back to its birth: adopting it would witness and
         // anchor what the rewrite left, so the first authority is written alone and says why (design/signed-history.md § 7).
         if (trigger == Adoption && RolledBackRefusal(current, "The admission was written without the adoption checkpoint.") is string rolledBack)
         {
-            WriteOutcome first = StoreAuthoredLocked(record, current, permitHistoryScan: permitHistoryScan);
+            WriteOutcome first = StoreAuthoredLocked(record, current);
             return first.Written is null ? first : first with { Checkpoint = new TriggeredCheckpoint(trigger, null, rolledBack) };
         }
 
@@ -391,16 +391,16 @@ public sealed partial class EstateService
         (PreparedCheckpoint? checkpoint, Problem? checkpointProblem) = CheckpointLocked(withRecord, trigger, by, anchored);
         if (checkpoint is null)
         {
-            WriteOutcome alone = StoreAuthoredLocked(record, current, permitHistoryScan: permitHistoryScan);
+            WriteOutcome alone = StoreAuthoredLocked(record, current);
             return checkpointProblem is null || alone.Written is null ? alone : alone with { Checkpoint = new TriggeredCheckpoint(trigger, null, CheckpointSkip(checkpointProblem)) };
         }
 
         (IReadOnlyList<RecordWritten> written, Problem? problem) = StoreTogetherUnderLock([record, checkpoint.Record],
-            $"Store the record and the history checkpoint its {trigger} trigger writes with it.", null, null, null, permitHistoryScan: permitHistoryScan);
+            $"Store the record and the history checkpoint its {trigger} trigger writes with it.", null, null, null);
         if (written.Count == 0)
         {
             RemoveObjects(checkpoint);
-            WriteOutcome alone = StoreAuthoredLocked(record, current, permitHistoryScan: permitHistoryScan);
+            WriteOutcome alone = StoreAuthoredLocked(record, current);
             return alone.Written is null ? alone : alone with { Checkpoint = new TriggeredCheckpoint(trigger, null, "The history checkpoint was refused, so the record was written alone: " + Describe(problem)) };
         }
 

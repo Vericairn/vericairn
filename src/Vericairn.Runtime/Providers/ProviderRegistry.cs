@@ -39,6 +39,13 @@ public sealed class ProviderRegistry
 
     internal CheckedChangeFacade? CheckedChanges { get; set; }
 
+    // Built-in record contracts apply even when a host registers no effect providers.
+    internal IReadOnlyList<RecordWriteRequirement> RuntimeWrites { get; } =
+        [Service.EstateService.HistoryScanWrite, Service.EstateService.CheckedPushReceiptWrite];
+
+    internal IReadOnlyList<RecordWriteJudgment> WriteJudgments { get; } =
+        [Service.EstateService.RepositoryPublicationWrite];
+
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
     {

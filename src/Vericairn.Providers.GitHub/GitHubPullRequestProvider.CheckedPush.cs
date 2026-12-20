@@ -25,24 +25,6 @@ public sealed partial class GitHubPullRequestProvider
     }
 
     /// <inheritdoc />
-    public string? ObserveVisibility(string destination)
-    {
-        Destination(destination);
-        try
-        {
-            using JsonDocument document = Read("api", $"repos/{destination}");
-            JsonElement repository = document.RootElement;
-            string visibility = Text(repository, "visibility");
-            return string.Equals(Text(repository, "full_name"), destination, StringComparison.OrdinalIgnoreCase)
-                && visibility is "public" or "private" or "internal" ? visibility : null;
-        }
-        catch (Exception exception) when (IncompleteCheckedPushRead(exception))
-        {
-            return null;
-        }
-    }
-
-    /// <inheritdoc />
     public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch)
     {
         Destination(destination);

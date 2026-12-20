@@ -198,8 +198,9 @@ describes the other required request fields.
    The runtime returns `change.public-unscanned` unless a passing signed scan
    matches a fresh read of the advertised refs. If a ref changed since the scan,
    scan again before retrying the resource write. For an initial registration,
-   record the repository's existing visibility. When it is already public, run
-   the scan after registration to record its evidence.
+   record the repository's existing visibility. An already-public repository can
+   register before scanning. Its [first push](#first-push-to-an-already-public-repository-097)
+   requires a passing receipt.
 
 3. Change the host's visibility to public, then close the operator request with
    `operator done <request-id> --by <operator-id> --expected <request-hash>`.
@@ -284,12 +285,32 @@ anything is recorded, with the code `change.target-push`, and nothing relaxes it
 a target takes commits only through a checked merge.
 
 From 0.9.7 (CODE-100), a checked push reads current repository visibility from
-its provider before dispatch. GitHub supplies the observation through
-`gh repo view --json visibility`. If the host reports public while the resource
+its provider before dispatch. GitHub supplies the repository identity and
+visibility through `gh repo view`. If the host reports public while the resource
 records a different visibility, the push refuses with
 `change.visibility-mismatch`. A failed or incomplete host read refuses with
 `change.visibility-unavailable`. A resource recorded as public remains subject
 to the public disclosure hold while the host transition is pending.
+
+### First push to an already-public repository (0.9.7)
+
+A declared repository already public at registration or when the runtime
+upgraded to this rule needs a passing signed `change-scan` receipt that matches
+every ref the host currently advertises. The guard and checked dispatch refuse
+with `change.public-unscanned` if the receipt is missing or stale. The finding
+names the required receipt and the command to produce it.
+
+```sh
+vericairn changes scan --history --product <product-id> --repository <key> --by <principal-id>
+```
+
+The receipt is required until checked dispatch records a successful push
+made after registration or that upgrade. The checked push records the observed
+remote head and settles as `observed-success`. A plain guarded push can
+proceed with a current receipt. If the advertised refs then change before
+that first checked success, run the scan again. After the recorded success,
+each push still needs its outgoing-range scan. The [target audit](#audit-a-declared-target-097)
+reports outside changes to the declared target.
 
 ### Coverage (0.9.4)
 
@@ -570,7 +591,8 @@ file, and every message under a clone that set its log output encoding to UTF-16
 The hold ends when the release that carries the work order (its placement) is recorded as published; what that release
 discloses stays the operator's choice. If a hold is in force and the push adapter cannot read the push's text, the push is refused.
 From 0.9.7 (CODE-100), the hold treats the repository as public when the resource records public visibility or the host
-reports it. Checked pushes to a host-public repository whose record differs are refused with `change.visibility-mismatch`.
+reports it. The guard also applies the public hold if it cannot read host visibility. Both the guard and checked dispatch
+refuse with `change.visibility-mismatch` when the host reports public and the resource records a different visibility.
 
 From 0.9.4 (FIX-137), one push may carry the held text before then: the carrying release's documentation set, with the held
 fixes it carries, once the operator has approved that release's Security section for the held work order, as the release
@@ -749,8 +771,11 @@ declared target or, for an undeclared repository, the remote's default branch.
 It refuses tag and non-branch updates and non-fast-forward pushes. Deleting a
 branch other than the target is allowed. For a branch update it uses the checked
 push's recorded coverage, commit-message checks, secret scanner and disclosure
-hold. Missing inputs, failed reads and timeouts stop the push. The guard writes
-no operation record. From 0.9.7 (CODE-177), `changes push` records a held push and
+hold. Missing inputs, failed range reads and timeouts stop the push. For a
+declared repository, the guard reads visibility from the provider for the
+bound destination and checks the [first-push receipt](#first-push-to-an-already-public-repository-097)
+when required. The guard writes no operation record.
+From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
 only `operator record` makes one, for the record it commits ([Push and open](#push-and-open)).
 

@@ -5,7 +5,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -23,7 +25,7 @@ public sealed class TargetAuditTests
         using var fixture = new Fixture();
         fixture.SeedPull();
         Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
-        fixture.Provider.TargetAuditVisibility = "public";
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
         fixture.Provider.TargetHistory = (baseline, through) =>
         {
             Assert.Equal(Basis, baseline);
@@ -54,6 +56,76 @@ public sealed class TargetAuditTests
         Assert.Contains(OutsideMerge, question, StringComparison.Ordinal);
         Assert.Contains("queue workflow", question, StringComparison.Ordinal);
         Assert.Contains("public visibility", question, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(RepositoryVisibility.Public, false, true, true)]
+    [InlineData(RepositoryVisibility.Unavailable, false, false, false)]
+    [InlineData(RepositoryVisibility.Private, true, false, false)]
+    public void OnDemandAuditUsesTheTypedVisibilityObservation(RepositoryVisibility visibility, bool fails, bool complete, bool raisesAsk)
+    {
+        using var fixture = new Fixture();
+        fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
+        fixture.Provider.Memory.HostVisibility = visibility;
+        fixture.Provider.VisibilityReadFails = fails;
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.Equal(complete, result.Ok);
+        Assert.Equal(complete ? "observed-success" : "uncertain", result.Status);
+        Assert.Equal("Example/widget", Assert.Single(fixture.Provider.VisibilityReads));
+        RecordWritten observation = Assert.IsType<RecordWritten>(result.Observation);
+        JsonElement target = AuditTarget(fixture, observation);
+        Assert.Equal(Basis, Value(target, "observedHead"));
+        Assert.Equal("0", Value(target, "commits"));
+        Assert.Equal("0", Value(target, "unmatched"));
+        Assert.Equal("private", Value(target, "recordedVisibility"));
+        if (raisesAsk)
+        {
+            Assert.Equal("public", Value(target, "hostVisibility"));
+            RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().Current("ask"));
+            Assert.Equal(ask.Id, Assert.IsType<RecordWritten>(result.Ask).Id);
+            Assert.Equal(new RecordReference("operation", observation.Id, observation.Hash), ask.Subject);
+            Assert.Equal(fixture.Estate.OperatorId, EstateModel.BodyString(ask, "to"));
+            Assert.Contains("public visibility", EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.False(target.TryGetProperty("hostVisibility", out _));
+            Assert.Null(result.Ask);
+            Assert.Empty(fixture.Service.Session.Load().Current("ask"));
+        }
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void OnDemandAuditUsesTheCurrentSameLocationRepository()
+    {
+        using var fixture = new Fixture();
+        fixture.Estate.AdmitFileSigner();
+        RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        string refs = ContentHash.Sha256("fixture advertised refs"u8);
+        fixture.Adapter.HistorySnapshot = new(refs, new("fixture-scanner", "1.2.3", refs, "passed", 0), []);
+        fixture.Adapter.ObservedHistory = refs;
+        ChangeResponse scanned = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+        JsonObject revised = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
+        revised["visibility"] = "public";
+        WriteOutcome publication = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(revised), Supersedes: repository.Id));
+        Assert.True(publication.Ok, publication.Problem?.Message);
+        fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(result.Ok, result.Message);
+        JsonElement target = AuditTarget(fixture, Assert.IsType<RecordWritten>(result.Observation));
+        Assert.Equal(repository.Id, Value(target, "repository"));
+        Assert.Equal("public", Value(target, "recordedVisibility"));
+        Assert.Equal("public", Value(target, "hostVisibility"));
+        Assert.Null(result.Ask);
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

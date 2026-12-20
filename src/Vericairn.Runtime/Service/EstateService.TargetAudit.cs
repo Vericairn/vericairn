@@ -178,9 +178,14 @@ public sealed partial class EstateService
         ChangeConfiguration configuration = audit.Configuration;
         using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(CancellationToken.None);
         TargetHistoryObservation? history = TryObserveChangeFact(() => configuration.Provider.ObserveTargetHistory(configuration.Destination, configuration.Target, baseline, through, cooperating.Token));
-        string? visibility = TryObserveChangeFact(() => configuration.Provider.ObserveVisibility(configuration.Destination));
-        if (visibility is not ("public" or "private" or "internal")) visibility = null;
-        string? recordedVisibility = EstateModel.BodyString(configuration.Repository, "visibility");
+        string? visibility = TryObserveChangeFact(() => configuration.Provider.ObserveRepositoryVisibility(configuration.Destination, cooperating.Token)) switch
+        {
+            RepositoryVisibility.Public => "public",
+            RepositoryVisibility.Private => "private",
+            RepositoryVisibility.Internal => "internal",
+            _ => null,
+        };
+        string? recordedVisibility = EstateModel.BodyString(configuration.EffectiveRepository, "visibility");
         bool requiresStatus = RequiresCheckedPushStatus(configuration);
         CheckedPushRulesObservation? rules = requiresStatus
             ? TryObserveChangeFact(() => configuration.Provider.ObserveCheckedPushRules(configuration.Destination, configuration.Target)) : null;

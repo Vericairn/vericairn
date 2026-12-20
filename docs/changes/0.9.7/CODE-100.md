@@ -15,7 +15,16 @@
 > public visibility. A checked push refuses if host visibility is unavailable
 > or the host reports public before the record does. The public disclosure hold
 > applies when the resource records public visibility or the host reports it.
-> See [Make a repository public](changes.md#make-a-repository-public-097).
+> The guard refuses the same host-public mismatch and applies the public hold
+> if it cannot read host visibility. Registration of an already-public repository
+> can precede the scan. The guard and checked dispatch require a passing signed
+> `change-scan` receipt matching the current advertised refs for a repository
+> already public at registration or at upgrade. If the receipt is missing or
+> stale, `change.public-unscanned` names the receipt and the scan command above.
+> Only a successful checked push made after registration or upgrade, with its
+> own observed remote head, establishes the first push. Until then a plain
+> guarded push also needs a matching receipt. Later pushes still scan their
+> outgoing range. See [Make a repository public](changes.md#make-a-repository-public-097).
 
 ## docs/limitations-and-platforms.md
 
@@ -25,8 +34,8 @@
 > advertised refs. Review objects unreachable from those refs, pull-request,
 > issue and discussion text, release assets, Actions logs and artifacts, and
 > the wiki on the host. The runtime can refuse the public resource revision and
-> detect a host-first change during a checked push. The operator controls the
-> host visibility setting.
+> detect a host-first change during a guarded push, a checked push or a target
+> audit. The operator controls the host visibility setting.
 
 ## docs/api-v1.md
 
@@ -50,4 +59,10 @@
 > advertised refs. Completed repository publication requests record the public
 > revision and hash in `repositoryVisibility`. A checked push observes host
 > visibility before dispatch and can return `change.visibility-mismatch` or
-> `change.visibility-unavailable`.
+> `change.visibility-unavailable`. A missing or stale first-push receipt for a
+> repository already public at registration or upgrade also returns
+> `change.public-unscanned`.
+
+## Design
+
+Checked changes § 9, “Push safety.”

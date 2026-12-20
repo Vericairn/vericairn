@@ -3033,7 +3033,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
     /// <summary>Signs and judges the proposed state before publishing; no rejected record needs rollback. Caller holds the gate.</summary>
     private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null,
-        bool fenceHeldIntent = false, bool permitHistoryScan = false)
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3057,12 +3057,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
-        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent, permitHistoryScan);
+        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent);
     }
 
     /// <summary>Authors with the signers given, or this machine's for the author, then judges and stores. Caller holds the gate.</summary>
     private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers,
-        bool fenceHeldIntent = false, bool permitHistoryScan = false)
+        bool fenceHeldIntent = false)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3087,7 +3087,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return UnderWriteLock(() => StoreRemovalLocked(draft, signers), WriteOutcome.Fail);
         }
 
-        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, current, signers, permitHistoryScan: permitHistoryScan);
+        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, current, signers);
         if (record is null)
         {
             return WriteOutcome.Fail(problem!);
@@ -3105,10 +3105,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         // A write that sets off a history checkpoint stores it in the same batch (design/signed-history.md § 9; OPS-07).
         if (TriggerOf(draft, current, signers) is string trigger)
         {
-            return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreWithCheckpointLocked(record, current, trigger, draft.By, permitHistoryScan)), WriteOutcome.Fail);
+            return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreWithCheckpointLocked(record, current, trigger, draft.By)), WriteOutcome.Fail);
         }
 
-        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current, fenceHeldIntent, permitHistoryScan)), WriteOutcome.Fail);
+        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current, fenceHeldIntent)), WriteOutcome.Fail);
     }
 
     /// <summary>
@@ -3182,7 +3182,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <summary>Judges an authored record against the tree's current files and stores it with its companions. Caller holds the gate and the write lock.</summary>
-    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current, bool fenceHeldIntent = false, bool permitHistoryScan = false)
+    private WriteOutcome StoreAuthoredLocked(AuthoredRecord record, EstateModel current, bool fenceHeldIntent = false)
     {
         if (renderedCuts.TryGetValue(record.Envelope, out _) || GuardedEffectRevision(current, record.Envelope) is not null)
             current = session.Load();
@@ -3201,7 +3201,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
             return WriteOutcome.Fail(listed);
 
-        if (JudgeProposedLocked([record], permitHistoryScan: permitHistoryScan) is Problem rejected)
+        if (JudgeProposedLocked([record]) is Problem rejected)
         {
             return WriteOutcome.Fail(rejected);
         }
@@ -3246,10 +3246,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         bool permitCheckedChangeInventory = false) => AuthorCheckedLocked(draft, current, signers, scanContent, permitCheckedChangeInventory: permitCheckedChangeInventory);
 
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
-        bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null,
-        bool permitHistoryScan = false)
+        bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null)
     {
-        if (!permitHistoryScan && IsHistoryScan(draft.Type, draft.Body)) return (null, HistoryScanAuthoringRefusal());
+        RecordWriteRequirement? required = WriteRequirement(draft.Type, draft.Body);
+        if (required is not null &&
+            (!admittedDrafts.TryGetValue(draft, out RecordWriteRequirement? admitted) || !ReferenceEquals(required, admitted)))
+            return (null, required.DedicatedActionRequired);
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
@@ -3397,8 +3399,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
-        if (permitHistoryScan && signers.Count == 0)
-            return (null, new Problem("change.history-scan", "A history scan requires an admitted signing device held by this runtime.", []));
+        if (required is not null && signers.Count == 0) return (null, required.SigningDeviceRequired);
         if (signers.Count == 0) return (unsigned, null);
         if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
             return (null, listed);
@@ -3439,6 +3440,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, InstructionInventoryPresenceRefusal());
 
             if (reviewed is not null) renderedCuts.Add(authored.Envelope, reviewed);
+            if (required is not null) admittedWrites.Add(authored, required);
             return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
@@ -3526,7 +3528,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
         Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false,
-        bool permitCheckedChangeInventory = false, bool permitHistoryScan = false)
+        bool permitCheckedChangeInventory = false)
     {
         EstateModel current = session.Load();
         if (RequestDeviceRefusal(current) is Problem denied)
@@ -3541,7 +3543,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return ([], listed);
         }
 
-        if (JudgeProposedLocked(records, permitCheckedChangeForks, permitCheckedChangeInventory, permitHistoryScan) is Problem rejected)
+        if (JudgeProposedLocked(records, permitCheckedChangeForks, permitCheckedChangeInventory) is Problem rejected)
         {
             return ([], rejected);
         }
@@ -3781,9 +3783,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
     private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false,
-        bool permitCheckedChangeInventory = false, bool permitHistoryScan = false)
+        bool permitCheckedChangeInventory = false)
     {
-        if (!permitHistoryScan && records.Any(r => IsHistoryScan(r.Envelope.Type, r.Envelope.Body))) return HistoryScanAuthoringRefusal();
+        if (RuntimeRecordStoreRefusal(records) is Problem runtimeOnly) return runtimeOnly;
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
         {
@@ -3853,9 +3855,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             {
                 foreach (AuthoredRecord record in records)
                 {
-                    if (record.Envelope.Type is "resource" or "operator-request" or "operator-request-close"
-                        && RepositoryPublicationProblem(current ??= session.Load(), proposed, record.Envelope) is { } publication)
-                        return publication;
+                    foreach (RecordWriteJudgment judgment in Providers.WriteJudgments)
+                    {
+                        if (judgment.Applies(record.Envelope)
+                            && judgment.Judge(this, current ??= session.Load(), proposed, record.Envelope) is Problem denied)
+                            return denied;
+                    }
                     if (CutBasisProblem(proposed, record.Envelope) is { } invalidCutBasis) return invalidCutBasis;
                     if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
                         && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)

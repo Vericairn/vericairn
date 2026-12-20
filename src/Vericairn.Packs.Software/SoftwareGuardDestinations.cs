@@ -45,6 +45,8 @@ public static class SoftwareGuardDestinations
     {
         public string Provider => "git";
 
+        public bool UsesHostVisibility => true;
+
         public GuardDestination? Resolve(JsonElement location) => Text(location, "github") is null
             && Text(location, "url") is { } address && IsHttps(address) && GitHubGuardDestination.RepositoryName(address) is null
                 ? new(address, null) : null;

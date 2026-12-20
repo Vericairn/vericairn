@@ -1773,7 +1773,8 @@ public sealed class OperatorRecordTests
         public string PushRemote(string destination) => Memory.PushRemote(destination);
         public void SetCheckedPushStatus(string destination, string head) => Memory.SetCheckedPushStatus(destination, head);
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => Memory.ObserveCheckedPushRules(destination, branch);
-        public RepositoryVisibility ObserveRepositoryVisibility(string destination) => Memory.ObserveRepositoryVisibility(destination);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         // The records' heads each preparation was given (FIX-154).

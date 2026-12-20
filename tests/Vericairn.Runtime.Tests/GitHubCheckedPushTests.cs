@@ -197,23 +197,6 @@ public sealed class GitHubCheckedPushTests
         Assert.Empty(rules.RequiredChecks);
     }
 
-    [Theory]
-    [InlineData("example/WIDGET", "public", "public")]
-    [InlineData("Example/widget", "private", "private")]
-    [InlineData("Example/widget", "internal", "internal")]
-    [InlineData("Example/widget", "unreadable", null)]
-    [InlineData("Example/other", "public", null)]
-    public void VisibilityBelongsToTheDeclaredRepository(string observedRepository, string visibility, string? expected)
-    {
-        var provider = new GitHubPullRequestProvider(info =>
-        {
-            Assert.Equal(new[] { "api", Route }, info.ArgumentList);
-            return Reply(new { full_name = observedRepository, visibility });
-        });
-
-        Assert.Equal(expected, provider.ObserveVisibility(Repository));
-    }
-
     [Fact]
     public void ReadsOnlyThePinnedFirstParentsAndDetectsLandedWorkflowChanges()
     {

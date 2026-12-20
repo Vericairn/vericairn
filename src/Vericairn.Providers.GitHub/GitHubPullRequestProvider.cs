@@ -67,12 +67,15 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     }
 
     /// <inheritdoc />
-    public RepositoryVisibility ObserveRepositoryVisibility(string destination)
+    public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
     {
         Destination(destination);
-        using JsonDocument document = Read("repo", "view", destination, "--json", "visibility");
+        using JsonDocument document = Read(cancellationToken, "repo", "view", "github.com/" + destination, "--json", "nameWithOwner,visibility");
         JsonElement repository = document.RootElement;
-        if (repository.ValueKind != JsonValueKind.Object || repository.EnumerateObject().Count(property => property.NameEquals("visibility")) != 1)
+        if (repository.ValueKind != JsonValueKind.Object
+            || repository.EnumerateObject().Count(property => property.NameEquals("nameWithOwner")) != 1
+            || repository.EnumerateObject().Count(property => property.NameEquals("visibility")) != 1
+            || !string.Equals(Text(repository, "nameWithOwner"), destination, StringComparison.OrdinalIgnoreCase))
             throw new ProviderRefusedException("GitHub returned an incomplete repository visibility observation.");
         return Text(repository, "visibility") switch
         {

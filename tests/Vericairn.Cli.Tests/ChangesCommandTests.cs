@@ -155,7 +155,7 @@ public sealed class ChangesCommandTests
         string target = new('b', 40);
         var provider = new MemoryPullRequestProvider
         {
-            Visibility = "private",
+            HostVisibility = RepositoryVisibility.Private,
             CheckedPushRules = new(true, [CheckedPushStatus.Context], false),
         };
         provider.SetTargetHistory("Example/widget", "main", baseline, new(target, [new(target, false)]));

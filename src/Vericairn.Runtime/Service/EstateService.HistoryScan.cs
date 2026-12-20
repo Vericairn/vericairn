@@ -121,8 +121,8 @@ public sealed partial class EstateService
             ["observed"] = new JsonObject { ["summary"] = message, ["at"] = Now() },
         };
 
-        WriteOutcome saved = WriteLocked(new RecordDraft("operation", by, EstateServiceValues.Element(body),
-            configuration.Product.Reference), model, permitHistoryScan: true);
+        WriteOutcome saved = WriteRuntimeRecordLocked(new RecordDraft("operation", by, EstateServiceValues.Element(body),
+            configuration.Product.Reference), model, HistoryScanWrite);
         if (!saved.Ok)
             return new(identity, "not-started", saved.Problem!.Message + " " + HistoryScanGaps, false, saved.Written, Problem: saved.Problem);
         return new(identity, status, message, passed, saved.Written);
@@ -152,9 +152,17 @@ public sealed partial class EstateService
 
     private static ChangeResponse HistoryScanFailure(string message) => ChangeProblem("change.history-scan", message + " " + HistoryScanGaps);
 
-    private static bool IsHistoryScan(string type, JsonElement body) =>
-        type == "operation" && ChangeText(body, "action") == ChangeOperationRules.HistoryScan;
+    internal static RecordWriteRequirement HistoryScanWrite { get; } = new(
+        (type, body) => type == "operation" && ChangeText(body, "action") == ChangeOperationRules.HistoryScan,
+        new("change.history-scan", "Record a repository history scan with vericairn changes scan --history.", []),
+        new("change.history-scan", "A history scan requires an admitted signing device held by this runtime.", []));
 
-    private static Problem HistoryScanAuthoringRefusal() =>
-        new("change.history-scan", "Record a repository history scan with vericairn changes scan --history.", []);
+    internal static RecordWriteRequirement CheckedPushReceiptWrite { get; } = new(
+        (type, body) => type == "operation" && ChangeText(body, "action") == "change-push" && HasFirstPushReceiptEvidence(body),
+        new("change.history-scan", "Only checked dispatch can record the first push's whole-history receipt.", []),
+        new("change.history-scan", "The first checked push requires an admitted signing device held by this runtime.", []));
+
+    internal static RecordWriteJudgment RepositoryPublicationWrite { get; } = new(
+        record => record.Type is "resource" or "operator-request" or "operator-request-close",
+        (runtime, current, proposed, record) => runtime.RepositoryPublicationProblem(current, proposed, record));
 }

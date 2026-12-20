@@ -72,7 +72,7 @@ public sealed partial class EstateService
         internal ChangeResponse Response { get; } = response;
     }
 
-    private sealed class ChangeVisibilityException(Problem problem) : Exception(problem.Message)
+    private sealed class PushSafetyException(Problem problem) : Exception(problem.Message)
     {
         internal Problem Problem { get; } = problem;
     }
@@ -163,9 +163,9 @@ public sealed partial class EstateService
             ChangeVisibility visibility = ChangeVisibility.Observe(claim.Configuration.Provider, claim.Configuration.Destination,
                 EstateModel.BodyString(claim.Configuration.EffectiveRepository, "visibility") == "public");
             if (visibility.Host == RepositoryVisibility.Unavailable)
-                throw new ChangeVisibilityException(new(ChangeVisibility.UnavailableCode,
+                throw new PushSafetyException(new(ChangeVisibility.UnavailableCode,
                     "The repository's visibility could not be observed completely. Nothing was pushed.", []));
-            if (visibility.Mismatch is { } mismatch) throw new ChangeVisibilityException(mismatch);
+            if (visibility.Mismatch is { } mismatch) throw new PushSafetyException(mismatch);
             EstateModel disclosures;
             lock (gate) disclosures = session.Load();
             RefuseHeldDisclosure(disclosures, claim.Configuration.EffectiveRepository, claim.Configuration.Product.Id, adapter, directory,
@@ -199,6 +199,7 @@ public sealed partial class EstateService
                 return head;
             }, out RecordWritten receipt);
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
+            RecordFirstPublicPushObservation(claim, receipt);
             RecordCheckedPushRequest(claim);
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             string? statusWarning = SetObservedCheckedPushStatus(claim);
@@ -218,6 +219,14 @@ public sealed partial class EstateService
                         throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
+                    if (FirstPublicPushProblem(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
+                        claim.Configuration.Destination, claim.Configuration.Declaration.Key, remote, out RecordEnvelope? historyReceipt) is { } problem)
+                        throw new PushSafetyException(problem);
+                    if (historyReceipt is not null)
+                    {
+                        BeforeDispatch(claim, "checking the advertised refs for the first public push");
+                        AddPublicPushEvidence(claim, FirstPushReceiptSummary, historyReceipt.Id, historyReceipt.ComputedHash);
+                    }
                 });
                 claim.EffectMayHaveStarted = true;
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
@@ -1019,6 +1028,7 @@ public sealed partial class EstateService
                 if (action == "change-merge") RestorePriorMergeEvidence(claim);
                 if (action == "change-push")
                 {
+                    RecordFirstPublicPushObservation(claim, observation);
                     RecordCheckedPushRelaxation(claim);
                     RecordCheckedPushRequest(claim);
                 }
@@ -1177,7 +1187,7 @@ public sealed partial class EstateService
         }
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
         catch (ChangeDeadlineException stop) { return DeadlineStop(claim!, stop.Stage); }
-        catch (ChangeVisibilityException exception)
+        catch (PushSafetyException exception)
         {
             if (claim is null) return ChangeProblem(exception.Problem.Code, exception.Message);
             ChangeResponse refusal = TryFinishChange(claim, "known-failure", exception.Message);
@@ -1751,7 +1761,11 @@ public sealed partial class EstateService
         next["status"] = status;
         string subject = claim.Action == "change-observe" && claim.Body["target"]!["operation"] is JsonNode observed
             ? $"operation:{observed.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
-        WriteOutcome saved = NewRecord(new("operation", claim.By, EstateServiceValues.Element(next), subject, claim.Written.Id));
+        JsonElement body = EstateServiceValues.Element(next);
+        WriteOutcome saved = claim.Action == "change-push" && HasFirstPushReceiptEvidence(body)
+            ? WriteRuntimeRecord(new("operation", claim.By, body, new("product", claim.Configuration.Product.Id, null),
+                claim.Written.Id), CheckedPushReceiptWrite)
+            : NewRecord(new("operation", claim.By, body, subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;
         claim.Written = saved.Written!;
