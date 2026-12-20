@@ -370,6 +370,10 @@ internal static partial class DocumentationCommits
         CommitPublications[] speaking = [.. (others ?? []).Where(o => Speaks(o, publications))];
         string tail = suffix is null ? string.Empty : " " + suffix;
         string elsewhere = speaking.Length == 0 ? string.Empty : " or of " + othersName;
+        string attributionHint = Repository(publications.Origin) is null
+            ? " The clone's origin has no hosted repository identity, so the check cannot distinguish links to other repositories' commits " +
+                "from links to this repository's commits. Set the clone's origin to the repository's hosted URL so the check can attribute those links."
+            : string.Empty;
         var findings = new List<FindingDto>();
         foreach (IGrouping<(string File, string Commit), Occurrence> named in occurrences.Where(o => Judged(o, publications.Origin))
             .GroupBy(o => (o.File, o.Commit)).OrderBy(g => g.Key.File, StringComparer.Ordinal).ThenBy(g => g.Min(o => o.Line)))
@@ -391,7 +395,7 @@ internal static partial class DocumentationCommits
             else if (own == CommitPublication.Unknown)
                 findings.Add(new(unknownSeverity, code, location, $"{lines} {verb} a forty-digit id that {repository}, a shallow clone, lacks, so whether a branch or tag reaches it cannot be judged here; fetch the full history and check again.{tail}"));
             else
-                findings.Add(new(severity, code, location, $"{lines} {verb} a forty-digit id that is no commit of {repository}{elsewhere}, so no branch or tag reaches it; the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; {hint}.{tail}"));
+                findings.Add(new(severity, code, location, $"{lines} {verb} a forty-digit id that is no commit of {repository}{elsewhere}, so no branch or tag reaches it; the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; {hint}.{attributionHint}{tail}"));
         }
 
         return findings;

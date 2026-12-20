@@ -186,6 +186,84 @@ public sealed class DocumentationCommitTests
         Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", $"https://git.example.org/team/widget/commit/{Fabricated}")), SelfHosted));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DocsCheckAttributesForeignCommitLinksOnlyWithAHostedOrigin(bool hostedOrigin)
+    {
+        string root = CliHarness.TempDirectory("docs-foreign-commit-origin");
+        try
+        {
+            string set = CloneWithCommitLink(root, "estate", Elsewhere);
+            if (hostedOrigin)
+            {
+                Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", "https://github.com/example/widget.git");
+                CliHarness.Outcome accepted = CliHarness.Run("--json", "docs", "check", set);
+                Assert.True(accepted.Code == 0, accepted.Out + accepted.Err);
+                Assert.Empty(accepted.Json.GetProperty("findings").EnumerateArray());
+            }
+            else
+            {
+                AssertMissingCommitFinding(set, hostedOrigin: false);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DocsCheckRefusesOwnMissingCommitWithEitherOrigin()
+    {
+        string root = CliHarness.TempDirectory("docs-own-commit-origin");
+        try
+        {
+            string set = CloneWithCommitLink(root, "widget", Fabricated);
+            Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", "https://github.com/example/widget.git");
+            AssertMissingCommitFinding(set, hostedOrigin: true);
+
+            Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", Path.Combine(root, "source"));
+            AssertMissingCommitFinding(set, hostedOrigin: false);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string CloneWithCommitLink(string root, string repository, string commit)
+    {
+        History source = History.Create(Path.Combine(root, "source"));
+        string clone = Path.Combine(root, "clone");
+        Git(root, "clone", "--quiet", "--no-hardlinks", source.Root, clone);
+        string set = Path.Combine(clone, "docs", "releases", "0.7.0");
+        Directory.CreateDirectory(set);
+        File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+        {
+            format = "vericairn.docs/1", version = "0.7.0", commit = source.Pushed, documents = ReadmeOnly,
+        }));
+        File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\n[Source commit](https://github.com/example/{repository}/commit/{commit}).\n");
+        return set;
+    }
+
+    private static void AssertMissingCommitFinding(string set, bool hostedOrigin)
+    {
+        CliHarness.Outcome refused = CliHarness.Run("--json", "docs", "check", set);
+        Assert.True(refused.Code == 1, refused.Out + refused.Err);
+        JsonElement finding = Assert.Single(refused.Json.GetProperty("findings").EnumerateArray());
+        Assert.Equal("docs.commit", finding.GetProperty("Code").GetString());
+        Assert.Equal("error", finding.GetProperty("severity").GetString());
+        Assert.Equal("README.md", finding.GetProperty("Location").GetString());
+        const string Existing = "Line 3 names a forty-digit id that is no commit of the repository, so no branch or tag reaches it; " +
+            "the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; " +
+            "another repository's commit passes when a link names that repository, or when its clone is named with --also.";
+        const string HostedOriginHint = " The clone's origin has no hosted repository identity, so the check cannot distinguish " +
+            "links to other repositories' commits from links to this repository's commits. Set the clone's origin to the repository's " +
+            "hosted URL so the check can attribute those links.";
+        Assert.Equal(hostedOrigin ? Existing : Existing + HostedOriginHint, finding.GetProperty("Message").GetString());
+    }
+
     [Fact]
     public void DocsCheckRefusesEveryCommitIdNoBranchOrTagOfItsRepositoryReaches()
     {
