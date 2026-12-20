@@ -61,6 +61,14 @@ public class PolicyGoldenFixtureTests
             ["kind"] = "repository", ["name"] = "Advisories fixture", ["role"] = "Where reports are filed.",
             ["location"] = new JsonObject { ["github"] = "Example/advisories" }, ["visibility"] = "public",
         });
+        lines.Add("verification", new JsonObject
+        {
+            ["method"] = "command", ["commit"] = new string('a', 40), ["command"] = "dotnet test",
+            ["commandArguments"] = new JsonArray("dotnet", "test"), ["environment"] = new JsonObject(),
+            ["role"] = "automation", ["outcome"] = "passed", ["summary"] = "Recorded the fixture command.",
+            ["evidenceClass"] = "observation", ["observer"] = "automation", ["exitCode"] = 0,
+            ["evidence"] = new JsonArray(), ["limitations"] = new JsonArray(),
+        }, subject: advisories.Reference);
         // From 0.9.5 (CODE-88) the operator reviews a repository's exact Git configuration by its hashes.
         lines.Add("review", new JsonObject
         {

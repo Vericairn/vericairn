@@ -8,6 +8,9 @@ using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Estate;
 
+/// <summary>A runtime's match for a record's evidence, or the reason that it could not make the match.</summary>
+internal readonly record struct EvidenceMatch(DateTimeOffset? ObservedAt, string? Reason = null, bool BudgetExpired = false);
+
 /// <summary>All records of an estate, indexed, with the findings produced while loading them.</summary>
 public sealed class EstateModel
 {
@@ -133,6 +136,9 @@ public sealed class EstateModel
     internal bool HasCloseBlockingErrors => Findings.Any(finding => finding.Severity == Severity.Error && !ExcludedClosureFindings.Contains(finding));
 
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
+
+    // The runtime supplies an opaque judgment when a pack asks it to confirm evidence outside the ledger.
+    internal Func<string, RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? MatchExternalEvidence { get; set; }
 
     // A runtime can project a locally verified hold without giving portable records provider authority.
     internal Func<EstateModel, RecordEnvelope, OperatorRequests.Disposition?>? DescribeHeldOperatorRequest { get; set; }

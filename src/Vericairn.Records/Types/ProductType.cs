@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using Vericairn.Records.Templates;
 
 namespace Vericairn.Records.Types;
 
@@ -119,6 +120,7 @@ public sealed class ProductType : IRecordType
                 artifact.NoOtherKeys();
             }
 
+            SoftwareReleaseVerification.Validate(context, release);
             release.NoOtherKeys();
         }
 
@@ -151,6 +153,7 @@ public sealed class ProductType : IRecordType
         if (body.Since(3, "changes") && Changed(context, "changes") && !context.HasRole(context.Record.By, Roles.Operator) && !context.HasScope(context.Record.By, Scopes.Administer))
             context.Error("product.changes-author", "A product's checked-changes declaration is declared, changed or removed only by the operator or a principal with the 'administer' scope.");
 
+        SoftwareReleaseVerification.ValidateAuthor(context);
         Estate.CheckedChangeUpgrade.ValidateProduct(context);
         ReleaseLines.ValidateProduct(context);
         SecurityReportRules.Product(context);
