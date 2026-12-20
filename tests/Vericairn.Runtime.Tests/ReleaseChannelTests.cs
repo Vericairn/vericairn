@@ -9,6 +9,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -65,6 +66,125 @@ public class ReleaseChannelTests
         Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(recorded, publication));
         Assert.Equal(channel, EstateModel.BodyString(publication, "channel"));
         Assert.Equal(0, f.Api.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("tag")]
+    [InlineData("commit")]
+    [InlineData("digest")]
+    [InlineData("size")]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("duplicate")]
+    [InlineData("unattached checksum entry")]
+    public void PublicationRequiresTheAcceptedBuildAndItsExactAssets(string difference)
+    {
+        using var f = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(f);
+        f.Provider.Publish(observe.Repository!, "v" + observe.Version);
+        f.Api.Providers.Register(new LegacyProvider(f.Provider, release =>
+        {
+            ReleaseAsset first = release.Assets.First(asset => asset.Hash is not null);
+            return difference switch
+            {
+                "tag" => release with { Tag = "v1.1.1" },
+                "commit" => release with { TargetCommit = new string('f', 40) },
+                "digest" => release with { Assets = ChangedAsset(first with { Hash = "sha256:" + new string('e', 64) }) },
+                "size" => release with { Assets = ChangedAsset(first with { Bytes = first.Bytes + 1 }) },
+                "missing" => release with { Assets = [.. release.Assets.Where(asset => asset != first)] },
+                "extra" => release with { Assets = [.. release.Assets, first with { Name = "extra.zip", Hash = null }] },
+                "duplicate" => release with { Assets = [.. release.Assets, first] },
+                "unattached checksum entry" => release with { ChecksumNames = [.. release.ChecksumNames!, "unattached.zip"] },
+                _ => throw new ArgumentOutOfRangeException(nameof(difference)),
+            };
+
+            List<ReleaseAsset> ChangedAsset(ReleaseAsset changed) => [.. release.Assets.Select(asset => asset == first ? changed : asset)];
+        }));
+
+        AssertPublicationRefused(f, observe, candidate);
+        f.Api.Providers.Register(f.Provider);
+        ReleaseResponse exact = f.Api.ReleaseObserve(observe);
+        Assert.True(exact.Ok, exact.Message);
+        Assert.Equal("published", exact.Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherProviderDestinationCannotPublishTheAcceptedCandidate(bool changeProvider)
+    {
+        using var f = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(f);
+        string destination = changeProvider ? observe.Repository! : "Other/widget";
+        var other = changeProvider ? new FakeReleaseProvider("other-releases") : f.Provider;
+        f.Api.Providers.Register(other);
+        f.Records.Estate.SetClock(DateTimeOffset.UtcNow.AddSeconds(1));
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { ["repository"] = destination, ["ref"] = other.HeadSha };
+        JsonObject intentBody = ReleaseFlow.IntentBody(other.Provider, destination, settings, observe.Version, f.Product.Id);
+        RecordEnvelope intent = f.Records.Add("operation", intentBody, subject: f.Product.Reference);
+        DispatchReceipt receipt = other.Dispatch(new(destination, settings, new Dictionary<string, string>(), other.HeadSha));
+        RecordEnvelope dispatched = f.Records.Add("operation", ReleaseFlow.AfterDispatch(intent.Body, receipt with { At = intent.At }), subject: f.Product.Reference, supersedes: intent.Id);
+        other.CompleteRun(destination, receipt.RunId!, true, observe.Version);
+        string tag = "v" + observe.Version;
+        RunObservation run = other.ObserveRun(destination, receipt.RunId!)!;
+        ReleaseObservation draft = other.ObserveRelease(destination, tag, settings)!;
+        f.Records.Add("operation", ReleaseFlow.AfterObservation(dispatched.Body, run, draft, observe.Version, ReleaseProfile.None, "SHA256SUMS"),
+            subject: f.Product.Reference, supersedes: dispatched.Id);
+        other.Publish(destination, tag);
+
+        AssertPublicationRefused(f, observe with { Provider = other.Provider, Repository = destination }, candidate);
+    }
+
+    [Fact]
+    public void APreviouslyRecordedCandidateCanUseItsSignedOriginalObservation()
+    {
+        using var f = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(f, legacyEvidence: true);
+        f.Provider.Publish(observe.Repository!, "v" + observe.Version);
+        ReleaseResponse published = f.Api.ReleaseObserve(observe);
+        Assert.True(published.Ok, published.Message);
+        Assert.Equal(candidate.Id, published.ReleaseId);
+        RecordEnvelope publication = f.Api.Session.Load().ById[published.Release!.Id];
+        Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(candidate, publication));
+    }
+
+    private static (ReleaseObserveRequest Observe, RecordEnvelope Candidate) RecordAcceptedCandidate(Fixture fixture, bool legacyEvidence = false)
+    {
+        ReleaseSubmitRequest request = fixture.Request;
+        ReleaseResponse submitted = fixture.Api.ReleaseSubmit(request);
+        Assert.True(submitted.Ok, submitted.Message);
+        fixture.Provider.CompleteRun(request.Repository!, submitted.Run!, true, request.Version);
+        var observe = new ReleaseObserveRequest(request.Version, request.Repository, request.By, Provider: fixture.Provider.Provider);
+        ReleaseResponse result = fixture.Api.ReleaseObserve(observe);
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope candidate = fixture.Api.Session.Load().ById[result.Candidate!.Id];
+        if (legacyEvidence)
+        {
+            JsonObject legacy = PolicyFixture.Body(candidate);
+            var evidence = legacy["evidence"]!.AsArray();
+            foreach (JsonNode? item in evidence.Where(item => item?["location"]?.GetValue<string>() == "operation:" + result.Operation!.Id).ToList())
+                evidence.Remove(item);
+            WriteOutcome previous = fixture.Api.NewRecord(new("release", request.By, PolicyFixture.Element(legacy),
+                $"product:{fixture.Product.Id}", candidate.Id, Expected: candidate.ComputedHash));
+            Assert.True(previous.Ok, previous.Problem?.Message);
+            candidate = fixture.Api.Session.Load().ById[previous.Written!.Id];
+        }
+        WriteOutcome accepted = fixture.Api.NewRecord(new("acceptance", request.By,
+            PolicyFixture.Element(new JsonObject { ["statement"] = "Accept the exact build.", ["basis"] = new JsonArray(), ["self"] = true }),
+            $"release:{candidate.Id}:{candidate.ComputedHash}"));
+        Assert.True(accepted.Ok, accepted.Problem?.Message);
+        return (observe, candidate);
+    }
+
+    private static void AssertPublicationRefused(Fixture fixture, ReleaseObserveRequest observe, RecordEnvelope candidate)
+    {
+        int before = fixture.Api.Session.Load().Records.Count;
+        ReleaseResponse result = fixture.Api.ReleaseObserve(observe);
+        Assert.False(result.Ok, result.Message);
+        Assert.Null(result.Release);
+        EstateModel model = fixture.Api.Session.Load();
+        Assert.Equal(before, model.Records.Count);
+        Assert.Equal(candidate.ComputedHash, model.Latest(candidate).ComputedHash);
     }
 
     [Theory]
@@ -192,13 +312,17 @@ public class ReleaseChannelTests
         Assert.False(fields.GetProperty("backportOf").GetProperty("additionalProperties").GetBoolean());
     }
 
-    private sealed class LegacyProvider(FakeReleaseProvider? inner = null) : IReleaseProvider
+    private sealed class LegacyProvider(FakeReleaseProvider? inner = null, Func<ReleaseObservation, ReleaseObservation>? transform = null) : IReleaseProvider
     {
         public string Provider => inner?.Provider ?? "fixture-releases";
         public ProviderDescriptor Descriptor => inner?.Descriptor ?? new FakeReleaseProvider(Provider).Descriptor;
         public DispatchReceipt Dispatch(DispatchRequest request) => inner?.Dispatch(request) ?? throw new InvalidOperationException("No dispatch expected.");
         public RunObservation? ObserveRun(string destination, string runId) => inner?.ObserveRun(destination, runId);
-        public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings) => inner?.ObserveRelease(destination, tag, settings);
+        public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings)
+        {
+            ReleaseObservation? release = inner?.ObserveRelease(destination, tag, settings);
+            return release is not null && transform is not null ? transform(release) : release;
+        }
         public string ManualPublicationCommand(string destination, string tag) => inner?.ManualPublicationCommand(destination, tag) ?? "Publish the stable fixture.";
         public byte[]? ReadAsset(string destination, string tag, string name) => inner?.ReadAsset(destination, tag, name);
     }

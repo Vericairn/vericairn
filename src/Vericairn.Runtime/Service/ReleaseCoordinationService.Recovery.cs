@@ -85,7 +85,7 @@ internal sealed partial class ReleaseCoordinationService
 
     private static RecordWritten OperationPin(RecordEnvelope record) => new(record.ExpectedPath, record.Id, record.ComputedHash);
 
-    private static ReleaseRow? RecordedRecoveredRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
+    private static RecordEnvelope? RecordedRecoveredRelease(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
     {
         if (EstateModel.BodyString(current, "status") != "observed-success" || !model.IsCurrent(current)
             || !model.Counts(current) || !SignatureChecks.IsAuthentic(model, current))
@@ -104,10 +104,7 @@ internal sealed partial class ReleaseCoordinationService
             && model.Counts(release) && SignatureChecks.IsAuthentic(model, release)
             && RunExposure.Items(RunExposure.Child(release.Body, "evidence")).Any(evidence =>
                 ReleasePin(evidence, "location") == observation && ReleasePin(evidence, "hash") == current.ComputedHash)).Take(2)];
-        if (matching.Length != 1) return null;
-
-        RecordEnvelope recorded = matching[0];
-        return new(version, EstateModel.BodyString(recorded, "status"), commit, recorded.Id, recorded.ComputedHash, EstateModel.BodyString(recorded, "signing"));
+        return matching.Length == 1 ? matching[0] : null;
     }
 
     private ReleaseRecovery Recovery(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity, string? by)
