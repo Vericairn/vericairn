@@ -27,6 +27,7 @@ internal static class DocumentationLinkCases
         yield return ("HTML block boundary", $"See the list [\n<!-- {close} -->", 2);
         yield return ("heading inside a quoted list item", $"- > # Heading [\n  {close}", 2);
         yield return ("link reference definition boundary", $"[ref]: /example \"Title [\"\n{close}", 2);
+        yield return ("reference definition with title on next line", $"[ref]: /example\n\"Title [\"\n{close}", 3);
         yield return ("standalone HTML block", $"<span>\nSee the list [\n{close}", 3);
 
         yield return ("invalid owner", $"[x](<https://github.com/other owner/repo/commit/{commit}>)", 1);

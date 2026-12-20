@@ -168,10 +168,8 @@ internal static class MarkdownCode
             }
             else if (completeBarriers && outerIndent <= 3 && newParagraph && IsLinkReference(text.AsSpan(line.First, to - line.First)))
             {
-                Mark(code, start, end);
-                paragraph = false;
+                MarkReference(line.First, outerColumn);
                 blank = false;
-                single = true;
             }
             else
             {
@@ -231,9 +229,7 @@ internal static class MarkdownCode
                         }
                         else if (completeBarriers && IsLinkReference(text.AsSpan(item, to - item)))
                         {
-                            Mark(code, start, end);
-                            paragraph = false;
-                            single = true;
+                            MarkReference(item, content);
                         }
                     }
                 }
@@ -255,6 +251,23 @@ internal static class MarkdownCode
                 else if (end < text.Length) barrier[end] = true;
                 paragraph = false;
                 blank = false;
+            }
+
+            void MarkReference(int first, int column)
+            {
+                // A definition without a same-line title can take one from the next line in the same container.
+                if (end < text.Length && ReferenceWithoutTitle.IsMatch(text.AsSpan(first, to - first)))
+                {
+                    int nextStart = end + 1, nextEnd = text.IndexOf('\n', nextStart);
+                    if (nextEnd < 0) nextEnd = text.Length;
+                    int nextTo = nextEnd > nextStart && text[nextEnd - 1] == '\r' ? nextEnd - 1 : nextEnd;
+                    Line next = Read(text, nextStart, nextTo, quoteDepth);
+                    if (next.Depth == quoteDepth && next.FirstColumn >= column
+                        && StandaloneLinkTitle.IsMatch(text.AsSpan(next.First, nextTo - next.First))) end = nextEnd;
+                }
+                Mark(code, start, end);
+                paragraph = false;
+                single = true;
             }
 
             start = end + 1;
@@ -289,8 +302,13 @@ internal static class MarkdownCode
     // CommonMark 0.31.2 § 4.7. A complete stand-alone definition has no inline Markdown, even in a link title.
     private static bool IsLinkReference(ReadOnlySpan<char> text) => !text.IsEmpty && text[0] == '[' && CompleteLinkReference.IsMatch(text);
 
-    private static readonly Regex CompleteLinkReference = new(
-        """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*\z""",
+    private const string ReferenceDestination = """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)""";
+    private const string LinkTitle = """(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))""";
+    private static readonly Regex CompleteLinkReference = new(ReferenceDestination + """(?:[ \t]+""" + LinkTitle + """)?[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex ReferenceWithoutTitle = new(ReferenceDestination + """[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex StandaloneLinkTitle = new("""\A""" + LinkTitle + """[ \t]*\z""",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static bool CanInterruptParagraph(string text, int marker, int item, int end)
