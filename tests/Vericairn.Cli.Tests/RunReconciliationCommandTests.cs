@@ -138,6 +138,33 @@ public sealed class RunReconciliationCommandTests
         return api;
     }
 
+    [Fact]
+    public void ARefusedReconciliationReportsEveryFinding()
+    {
+        using var estate = new TestEstate(3);
+        var preview = new RunReconcileResponse(estate.OperatorId,
+            [new("run", "observed-success", "settlement", null, null)]);
+        IEstateApi api = Api(preview);
+        FindingDto[] findings =
+        [
+            new("error", "batch.unreadable", "journal/first.json", "The journal cannot be read."),
+            new("warning", "batch.review", "journal/second.json", "Inspect the earlier receipt."),
+        ];
+        ((ReconciliationApi)api).Settled = preview with { Problem = new("reconcile-required", "Reconciliation was refused.", findings) };
+
+        CliHarness.Outcome json = Run("--json");
+        Assert.Equal(CommandContext.HasErrors, json.Code);
+        Assert.Equal(findings, json.Json.GetProperty("problem").GetProperty("findings").Deserialize<FindingDto[]>(ProtocolJson.Options));
+        CliHarness.Outcome text = Run();
+        Assert.Equal(json.Code, text.Code);
+        Assert.Contains("Reconciliation was refused.", text.Err, StringComparison.Ordinal);
+        Assert.All(findings, finding => Assert.Contains(
+            $"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}", text.Out, StringComparison.Ordinal));
+
+        CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(api, null,
+            ["--estate", estate.Root, "run", "reconcile", "--settled", .. args]);
+    }
+
     public class ReconciliationApi : DispatchProxy
     {
         internal RunReconcileResponse Response { get; set; } = null!;

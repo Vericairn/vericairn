@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Vericairn.Records.Templates;
 
@@ -21,16 +22,22 @@ public static class SoftwareFlows
     /// <summary>The upgrade flow's identity.</summary>
     public const string Upgrade = "vericairn.software/upgrade";
 
-    /// <summary>The version both ship at.</summary>
+    /// <summary>The version of the original release and upgrade flows.</summary>
     public const string Version = "1.0.0";
 
     private const string UpgradeHash = "{upgrade-hash}";
 
-    /// <summary>The two flows: the upgrade flow first, since the release flow's upgrade-estate step pins it by hash.</summary>
+    /// <summary>The release flow version that requires verification of its exact commit.</summary>
+    public const string ReleaseVerificationVersion = "1.0.1";
+
+    /// <summary>The installed versions, with upgrade first since the release flow pins it by hash.</summary>
     public static IReadOnlyList<TemplateDefinition> Definitions { get; } = Read();
 
-    /// <summary>The release flow as shipped.</summary>
-    public static TemplateDefinition ReleaseFlow => Definitions.Single(d => d.Id == Release);
+    /// <summary>The original release flow.</summary>
+    public static TemplateDefinition ReleaseFlow => Definitions.Single(d => d.Id == Release && d.Version == Version);
+
+    /// <summary>The release flow that waits for verification of the release commit.</summary>
+    public static TemplateDefinition ReleaseFlowWithVerification => Definitions.Single(d => d.Id == Release && d.Version == ReleaseVerificationVersion);
 
     /// <summary>The upgrade flow as shipped.</summary>
     public static TemplateDefinition UpgradeFlow => Definitions.Single(d => d.Id == Upgrade);
@@ -39,7 +46,35 @@ public static class SoftwareFlows
     {
         TemplateDefinition upgrade = Parse(UpgradeContent);
         TemplateDefinition release = Parse(ReleaseContent.Replace(UpgradeHash, upgrade.Hash, StringComparison.Ordinal));
-        return [upgrade, release];
+        return [upgrade, release, WithReleaseVerification(release)];
+    }
+
+    private static TemplateDefinition WithReleaseVerification(TemplateDefinition original)
+    {
+        JsonObject content = JsonNode.Parse(original.Content.GetRawText())!.AsObject();
+        content["version"] = ReleaseVerificationVersion;
+        JsonObject step = content["steps"]!.AsArray().OfType<JsonObject>().Single(s => (string?)s["key"] == "release-commit");
+        step["action"] = "Merge the set's pull request once its checks pass. Hand on the frozen index by hash in the completed result and name the release commit in change.head. Use check observe to record a pass from the declared CI. The step requires the runtime to confirm the run, exact commit, reviewed workflow inputs, and required jobs with the provider. Use check run for a declared local check to keep its verification and receipt.";
+        step["done"] = JsonNode.Parse("""
+            [
+              {
+                "type": "verification",
+                "bindings": "vericairn.software/release-verification",
+                "subject": "{value.repository}",
+                "subjectHash": "{value.revision}",
+                "fields": {
+                  "commit": "{value.commit}",
+                  "method": "{value.method}",
+                  "environment.repository": "{value.origin}",
+                  "environment.checkSource": "{value.source}",
+                  "outcome": "passed"
+                }
+              }
+            ]
+            """);
+        step["outputs"]!.AsArray().Add(new JsonObject { ["name"] = "check", ["kind"] = "verification", ["required"] = true });
+        step["recovery"] = "Restore access to the declared CI provider and use check observe to record a current verification of the exact release commit. With a declared local check only, wait for the enrolled observer (CODE-217, 0.9.8) or declare supported CI. Fix a failing check in a follow-up change and record the new release commit with its frozen index and verification. A merged commit is never rewritten.";
+        return TemplateDefinition.Read(JsonSerializer.SerializeToElement(content));
     }
 
     private static TemplateDefinition Parse(string text)

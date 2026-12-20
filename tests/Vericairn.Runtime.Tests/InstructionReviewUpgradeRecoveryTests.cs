@@ -184,7 +184,7 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         WriteOutcome closed = run.Service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash));
         Assert.False(closed.Ok);
         Assert.Contains("disagrees with the committed repository instruction inventory", closed.Problem!.Message, StringComparison.Ordinal);
-        Assert.Empty(OperatorRequests.Closures(run.Estate.Load(), request));
+        Assert.Empty(OperatorRequests.Closures(run.Service.Session.Load(), request));
 
         var (refused, problem) = run.Service.Upgrade(upgrade);
         Assert.Null(refused);
@@ -204,7 +204,7 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.Equal(revised, current.Id);
         RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", path, commit, hash);
         RunEstate.Ok(run.Service.OperatorRequestDone(current.Id, new(run.Estate.OperatorId, current.ComputedHash)));
-        Assert.Single(OperatorRequests.Closures(run.Estate.Load(), current));
+        Assert.Single(OperatorRequests.Closures(run.Service.Session.Load(), current));
     }
 
     [Theory]
@@ -234,7 +234,7 @@ public sealed class InstructionReviewUpgradeRecoveryTests
 
         var queue = OperatorRequests.WaitingOf(run.Estate.Load(), run.Estate.OperatorId, DateTimeOffset.UtcNow);
         RunEstate.Ok(run.Service.OperatorRequestDone(request.Id, new(run.Estate.OperatorId, request.ComputedHash)));
-        Assert.Single(OperatorRequests.Closures(run.Estate.Load(), request));
+        Assert.Single(OperatorRequests.Closures(run.Service.Session.Load(), request));
         Assert.Contains("same paths and bytes", Assert.Single(queue.Withdrawn).Reason, StringComparison.Ordinal);
     }
 
@@ -277,7 +277,7 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.DoesNotContain("\"GEMINI.md\"", closed.Problem.Message, StringComparison.Ordinal);
         Assert.Contains("presence-signed revision", closed.Problem.Message, StringComparison.Ordinal);
         Assert.Contains("new reviews of exactly the changed or new files", closed.Problem.Message, StringComparison.Ordinal);
-        Assert.Empty(OperatorRequests.Closures(run.Estate.Load(), request));
+        Assert.Empty(OperatorRequests.Closures(run.Service.Session.Load(), request));
 
         string newHash = RepositoryInstructionAdmissionTests.Hash(replacement);
         var pins = new List<string>
@@ -292,7 +292,7 @@ public sealed class InstructionReviewUpgradeRecoveryTests
         Assert.False(run.Service.OperatorRequestDone(revised.Id, new(run.Estate.OperatorId, revised.ComputedHash)).Ok);
         RepositoryInstructionAdmissionTests.WriteReview(run, run.Estate.OperatorId, "self", changedPath, head, newHash);
         RunEstate.Ok(run.Service.OperatorRequestDone(revised.Id, new(run.Estate.OperatorId, revised.ComputedHash)));
-        Assert.Single(OperatorRequests.Closures(run.Estate.Load(), revised));
+        Assert.Single(OperatorRequests.Closures(run.Service.Session.Load(), revised));
     }
 
     private static RecordEnvelope InterruptBeforeInstructionRequest(RunEstate run, PublishedReleaseFixture published, HttpClient client,

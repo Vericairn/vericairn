@@ -89,9 +89,10 @@ internal sealed class OperatorCloseCommand : Command
                                 context.Output.WriteLine(Guidance(api, live: candidates).TrimStart('\n'));
                         }
 
-                        if (candidates.Problem is not null)
+                        if (candidates.Problem is { } listingProblem)
                         {
-                            context.Error.WriteLine(candidates.Problem.Message);
+                            if (json) context.Error.WriteLine(listingProblem.Message);
+                            else context.ReportRuntimeProblem(listingProblem);
                             WriteGuidance(Guidance(api, live: candidates));
                         }
                         return candidates.Ok ? CommandContext.Clean : CommandContext.HasErrors;
@@ -133,7 +134,7 @@ internal sealed class OperatorCloseCommand : Command
                     {
                         foreach (RecordWritten receipt in response.Written) context.Output.WriteLine($"Accepted: {receipt.Id} at {receipt.Hash}");
                         // From 0.9.4 (CODE-80) the runtime's problem is shown as its own words, marked and escaped.
-                        if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
+                        if (response.Problem is { } writeProblem) context.ReportRuntimeProblem(writeProblem);
                     }
                     // From 0.9.7 (FIX-202): a step that changed since the listing was read is read again; the refusal says exactly how.
                     if (response.Written.Count == 0 && response.Problem is { } problem)
@@ -146,7 +147,7 @@ internal sealed class OperatorCloseCommand : Command
                 int Refused(Problem problem, bool fromRuntime = false, string guidance = "")
                 {
                     if (json) WriteJson(new OperatorCloseResponse([], problem));
-                    else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
+                    else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
                     WriteGuidance(guidance);
                     return CommandContext.HasErrors;

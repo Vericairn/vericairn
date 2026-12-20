@@ -105,7 +105,13 @@ public static partial class FlowPosition
     /// <summary>A record predicate of a step, bound to the run, with its verdict.</summary>
     /// <param name="Predicate">The bound predicate.</param>
     /// <param name="Verdict">Its verdict now.</param>
-    public sealed record Check(JsonElement Predicate, GoalPredicates.Verdict Verdict);
+    public sealed record Check(JsonElement Predicate, GoalPredicates.Verdict Verdict)
+    {
+        internal bool Bound { get; init; } = true;
+        internal string? BindingReason { get; init; }
+        internal IReadOnlyList<RecordEnvelope>? Selected { get; init; }
+        internal IReadOnlyList<GoalPredicates.PlacedWorkBlocker> WaitingWork { get; init; } = [];
+    }
 
     internal sealed record WaitingWorkOrder(string Key, string Title, string State, string? WaitsOn, string? WaitsOnName, string Action)
     {
@@ -408,6 +414,13 @@ public static partial class FlowPosition
     /// </summary>
     internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver, bool includeTransitionInputs = false)
     {
+        using var confirmation = new EvidenceConfirmation();
+        return Derive(model, goal, at, deliver, confirmation, includeTransitionInputs);
+    }
+
+    internal static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at, bool deliver,
+        EvidenceConfirmation confirmation, bool includeTransitionInputs = false)
+    {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
         RecordEnvelope current = model.Latest(goal);
@@ -419,7 +432,8 @@ public static partial class FlowPosition
         }
 
         FlowRuns.Configuration configuration = FlowRuns.Configure(model, current, flow);
-        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null);
+        var evidence = new Dictionary<(string Binding, string? Result, string Record), EvidenceMatch>();
+        var deriving = new Deriving(model, current, flow, configuration, work, at, [], null, evidence, confirmation);
         deriving.All();
 
         // From 0.9.4 (PROC-19) a decision that took a path back returns the run to that step, but only one that counts in its round, which
@@ -429,7 +443,7 @@ public static partial class FlowPosition
         IReadOnlySet<string> discounted = deriving.Discounted;
         if (deriving.Returning)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted);
+            deriving = new Deriving(model, current, flow, configuration, work, at, [], discounted, evidence, confirmation);
             deriving.All();
         }
 
@@ -437,7 +451,7 @@ public static partial class FlowPosition
         // derivation can tell: the position is derived once more with those returns.
         if (deriving.BranchReturns() is { Count: > 0 } returns)
         {
-            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted);
+            deriving = new Deriving(model, current, flow, configuration, work, at, returns, discounted, evidence, confirmation);
             deriving.All();
         }
 
@@ -461,7 +475,7 @@ public static partial class FlowPosition
             return position;
         }
 
-        (IReadOnlyList<FlowStops.RunStop> stops, IReadOnlyDictionary<string, int> reaching) = FlowStops.Deliver(model, position, at);
+        (IReadOnlyList<FlowStops.RunStop> stops, IReadOnlyDictionary<string, int> reaching) = FlowStops.Deliver(model, position, at, confirmation);
         return position with { Stops = stops, Reaching = reaching };
     }
 
@@ -638,15 +652,20 @@ public static partial class FlowPosition
         private HashSet<string>? answerablePlacedWorkAsks;
         private readonly Dictionary<string, List<FlowDecisions.Recorded>> decisions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<(FlowDecisions.Recorded Decision, string Why)>> ignored = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence;
+        private readonly EvidenceConfirmation confirmationReads;
 
         public Deriving(EstateModel model, RecordEnvelope goal, FlowDefinition flow, FlowRuns.Configuration configuration, RecordEnvelope? work, DateTimeOffset at, IReadOnlyList<Return> branchReturns,
-            IReadOnlySet<string>? discounted)
+            IReadOnlySet<string>? discounted, Dictionary<(string Binding, string? Result, string Record), EvidenceMatch> evidence,
+            EvidenceConfirmation confirmationReads)
         {
             this.model = model;
             this.goal = goal;
             this.flow = flow;
             this.configuration = configuration;
             this.at = at;
+            this.evidence = evidence;
+            this.confirmationReads = confirmationReads;
             judging = discounted is null;
             List<(FlowRuns.StepRef Ref, RecordEnvelope Assignment)> stepped = work is null ? []
                 : Routing.Assignments(model, work).Where(a => FlowRuns.StepOf(a) is not null).Select(a => (FlowRuns.StepOf(a)!, a)).ToList();
@@ -1018,14 +1037,7 @@ public static partial class FlowPosition
             RecordEnvelope? result = holder is null ? null : LatestResult(holder);
             // A reserved act's done predicates count only the records of a principal who holds it, the operator (design/flow.md § 8).
             Func<RecordEnvelope, bool>? admit = Admit(step);
-            var done = new List<Check>();
-            var waitingWork = new List<GoalPredicates.PlacedWorkBlocker>();
-            foreach (JsonElement predicate in step.Done.Select(p => FlowRuns.Bind(p, bindings)))
-            {
-                (GoalPredicates.Verdict verdict, IReadOnlyList<GoalPredicates.PlacedWorkBlocker> waiting) = GoalPredicates.EvaluateDone(model, predicate, admit);
-                done.Add(new Check(predicate, verdict));
-                waitingWork.AddRange(waiting);
-            }
+            List<Check> done = DoneChecks(step, result, bindings, admit, includeWaitingWork: true);
             string? outcome = result is null ? null : EstateModel.BodyString(result, "outcome");
             Closing completion = Completion(step, item, assignments, reviews, result, done);
             (bool complete, List<Output> outputs, List<ItemState> items, RecordEnvelope? review, RecordEnvelope? findings, string? pending) =
@@ -1038,7 +1050,7 @@ public static partial class FlowPosition
             complete &= !vacuous;
             bool doneMet = done.All(d => d.Verdict.Value == "met");
             // From 0.9.4 (FIX-146) the reviews and verifications that satisfy its items count too: it is done only once the last of them is.
-            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => GoalPredicates.Matching(model, d.Predicate, admit)))
+            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => Matches(d, admit)))
                 .Concat(items.Where(i => i.Satisfied).SelectMany(i => i.Evidence.Prepend(i.Review)))
                 .OfType<RecordEnvelope>().Select(r => (DateTimeOffset?)r.AtTime).Max() : null;
             List<Input> inputs = Inputs(step, item, holder, complete && holder is null ? doneAt : null);
@@ -1051,15 +1063,29 @@ public static partial class FlowPosition
             FlowTiming timing = TimingOf(step);
             List<StepInstance> waits = Dependencies(step, item).ToList();
             StepDue? due = DueOf(step, item, timing, waits, bindings, holder);
+            List<string> bindingReasons = outcome == "completed"
+                ? done.Where(d => d.Verdict.Value != "met").Select(d => d.BindingReason).OfType<string>().ToList()
+                : [];
             StepInstance Shaped(StepInstance instance) => instance with
             {
                 Attempts = attempts, AttemptsUsed = used, AttemptsAllowed = ledger.AttemptsPerStep, AskedSince = asked,
-                WaitingWork = instance.State is "done" or "off" ? [] : PlacedWorkRows(waitingWork),
+                WaitingWork = instance.State is "done" or "off" ? [] : PlacedWorkRows(done.SelectMany(check => check.WaitingWork)),
                 Due = instance.State is "done" or "off" ? null : due,
                 ReminderDue = due?.ReminderEnd is not null ? due : null,
-                Reasons = !decides && instance.State is not ("done" or "off") && due is { Missed: not null, Deadline: DateTimeOffset missedAt } && (due.Missed is "late" or "skip" || due.Answered || step.Reserved is not null)
-                    ? [.. instance.Reasons, Late(due, missedAt)] : instance.Reasons,
+                Reasons = instance.State is "done" or "off" ? instance.Reasons : OpenReasons(instance.Reasons),
             };
+
+            IReadOnlyList<string> OpenReasons(IReadOnlyList<string> reasons)
+            {
+                if (bindingReasons.Count > 0)
+                {
+                    reasons = [.. reasons, .. bindingReasons];
+                }
+
+                return !decides && due is { Missed: not null, Deadline: DateTimeOffset missedAt }
+                    && (due.Missed is "late" or "skip" || due.Answered || step.Reserved is not null)
+                    ? [.. reasons, Late(due, missedAt)] : reasons;
+            }
 
             // A review step's own review names the exact result it judged, so a review of the current result is never stale.
             // A decision step's round moves with what it waits on, so its decision, not its inputs, says when it decides again.
@@ -1090,7 +1116,7 @@ public static partial class FlowPosition
                     return Shaped(new StepInstance(step, item, "done", reasons, Who(holder), holder, result, review, outputs, items, inputs, done, doneAt));
                 }
 
-                List<RecordEnvelope> acts = done.SelectMany(d => GoalPredicates.Matching(model, d.Predicate, admit)).DistinctBy(r => r.Id).ToList();
+                List<RecordEnvelope> acts = done.SelectMany(d => Matches(d, admit)).DistinctBy(r => r.Id).ToList();
                 if (dueAt > at)
                 {
                     return Shaped(new StepInstance(step, item, "blocked", [$"armed: the operator's act, recorded at {Time(doneAt ?? at)}, counts from {Time(dueAt)}, when the step is due ({due.Reason}), while its author still holds the act then"],
@@ -2041,7 +2067,7 @@ public static partial class FlowPosition
             Func<RecordEnvelope, bool> judges = Judges(step, item);
             var subjects = new List<IReadOnlyList<string>> { model.Chain(model.Latest(result)) };
             IReadOnlyDictionary<string, string> bindings = FlowRuns.Bindings(model, goal, flow, step, item, input => Carrier(input, item));
-            List<Check> done = step.Done.Select(p => FlowRuns.Bind(p, bindings)).Select(p => new Check(p, GoalPredicates.EvaluatePredicate(model, p))).ToList();
+            List<Check> done = DoneChecks(step, result, bindings, null);
             foreach (FlowOutput output in step.Outputs.Where(o => o.Kind != "file"))
             {
                 if (Resolve(step, output, result, done).Output is Output value)
@@ -2155,7 +2181,7 @@ public static partial class FlowPosition
                 return null;
             }
 
-            foreach (Check check in done.Where(d => TJson.Text(d.Predicate, "type") == "operation"))
+            foreach (Check check in done.Where(d => d.Bound && TJson.Text(d.Predicate, "type") == "operation"))
             {
                 JsonNode relaxed = JsonNode.Parse(check.Predicate.GetRawText())!;
                 relaxed.AsObject().Remove("state");
@@ -2399,7 +2425,7 @@ public static partial class FlowPosition
         {
             List<RecordEnvelope> records = new[] { instance.Result, instance.Review }.Concat(instance.Outputs.Select(o => o.Carrier))
                 .Concat(instance.Items.Where(i => i.Satisfied).SelectMany(i => i.Evidence.Prepend(i.Review)))
-                .Concat(instance.Done.SelectMany(d => GoalPredicates.Matching(model, d.Predicate, Admit(instance.Step))))
+                .Concat(instance.Done.SelectMany(d => Matches(d, Admit(instance.Step))))
                 .OfType<RecordEnvelope>().ToList();
             return records.FirstOrDefault(r => r.AtTime == instance.DoneAt) ?? records.MaxBy(r => r.AtTime) ?? ActivationRecord() ?? goal;
         }
@@ -2451,6 +2477,110 @@ public static partial class FlowPosition
             string reason = EstateModel.BodyString(dismissal, "reason") is string said ? SafeText(said, 300) : "no reason given";
             return $"skipped: the operator dismissed its request {request} at {Time(dismissal.AtTime)} ({reason}), and an optional step whose request the operator dismisses settles as skipped, without a revision of the goal";
         }
+
+        private List<Check> DoneChecks(FlowStep step, RecordEnvelope? result, IReadOnlyDictionary<string, string> bindings,
+            Func<RecordEnvelope, bool>? admit, bool includeWaitingWork = false)
+        {
+            return step.Done.Select(predicate =>
+            {
+                string? provider = TJson.Text(predicate, "bindings");
+                if (provider is null)
+                {
+                    JsonElement bound = FlowRuns.Bind(predicate, bindings);
+                    var count = GoalPredicates.Count(model, bound, admit, includeWaitingWork: includeWaitingWork);
+                    return new Check(bound, count.Verdict) { WaitingWork = count.WaitingWork };
+                }
+
+                FlowDoneBindings.Values values = FlowDoneBindings.Find(provider)?.Read(model, goal, flow, result)
+                    ?? new(null, $"The predicate's binding provider {provider} is unavailable.");
+                if (values.Fields is null)
+                {
+                    return new Check(FlowRuns.Bind(predicate, bindings), new GoalPredicates.Verdict("not-met", values.Reason, []))
+                    {
+                        Bound = false, BindingReason = values.Reason,
+                    };
+                }
+
+                var combined = new Dictionary<string, string>(bindings, StringComparer.Ordinal);
+                foreach ((string name, string value) in values.Fields)
+                {
+                    combined[name] = value;
+                }
+
+                JsonElement resolved = FlowRuns.Bind(predicate, combined);
+                string evaluatedAt = Time(at);
+                bool CurrentMatch(RecordEnvelope record) =>
+                    (EstateModel.BodyString(record, "expires") is not string expires || string.CompareOrdinal(expires, evaluatedAt) > 0)
+                    && (values.Matches is null || values.Matches(record));
+
+                var unconfirmed = new List<(RecordEnvelope Record, string Reason)>();
+                var timedOut = new List<RecordEnvelope>();
+                bool Filter(RecordEnvelope record)
+                {
+                    if (!CurrentMatch(record))
+                    {
+                        return false;
+                    }
+
+                    if (values.Confirm is null)
+                    {
+                        return true;
+                    }
+
+                    // Failure routing and the step can read the same evidence in one derivation.
+                    var key = (provider, result?.ComputedHash, record.ComputedHash);
+                    if (!evidence.TryGetValue(key, out EvidenceMatch confirmation))
+                    {
+                        confirmation = values.Confirm(record, confirmationReads);
+                        evidence.Add(key, confirmation);
+                    }
+                    if (confirmation.ObservedAt is DateTimeOffset observedAt && observedAt <= at)
+                    {
+                        return true;
+                    }
+
+                    if (confirmation.BudgetExpired)
+                    {
+                        timedOut.Add(record);
+                    }
+                    else if (confirmation.Reason is string detail)
+                    {
+                        unconfirmed.Add((record, detail));
+                    }
+                    return false;
+                }
+
+                var (verdict, selected, waiting) = GoalPredicates.Count(model, resolved, admit, at,
+                    filter: Filter, includeWaitingWork: includeWaitingWork);
+                string reason = values.Reason;
+                if (verdict.Value != "met" && unconfirmed.Count != 0)
+                {
+                    string? detail = unconfirmed.Where(entry => admit is null || admit(entry.Record))
+                        .OrderBy(entry => entry.Record.At, StringComparer.Ordinal).ThenBy(entry => entry.Record.Id, StringComparer.Ordinal)
+                        .Select(entry => entry.Reason).LastOrDefault();
+                    if (detail is not null) reason = detail;
+                }
+
+                if (verdict.Value != "met" && timedOut.Count != 0)
+                {
+                    string[] ids = timedOut.Where(record => admit is null || admit(record))
+                        .Select(record => record.Id).Order(StringComparer.Ordinal).ToArray();
+                    if (ids.Length != 0)
+                        reason += $" The provider did not answer in time to confirm verification records {string.Join(", ", ids)}. Check provider access and retry goal next.";
+                }
+
+                // The predicate and its output share one evidence judgment even if the source changes during this read.
+                return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = reason })
+                {
+                    BindingReason = reason,
+                    Selected = selected,
+                    WaitingWork = waiting,
+                };
+            }).ToList();
+        }
+
+        private IEnumerable<RecordEnvelope> Matches(Check check, Func<RecordEnvelope, bool>? admit) =>
+            check.Bound ? check.Selected ?? GoalPredicates.Count(model, check.Predicate, admit).Matches : [];
 
         /// <summary>The records a step's done predicates count: for a reserved act only those of a principal who holds it; every record otherwise.</summary>
         private Func<RecordEnvelope, bool>? Admit(FlowStep step) => step.Reserved is null ? null : record => IsReservedAct(model, record);
@@ -2869,7 +2999,7 @@ public static partial class FlowPosition
             }
 
             string[] types = (output.Counts ?? string.Empty).Split('|');
-            RecordEnvelope? record = done.SelectMany(d => GoalPredicates.Matching(model, d.Predicate, Admit(step)))
+            RecordEnvelope? record = done.SelectMany(d => Matches(d, Admit(step)))
                 .Where(r => types.Contains(r.Type, StringComparer.Ordinal) && (output.RecordKind is null || EstateModel.BodyString(r, "kind") == output.RecordKind))
                 .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
             if (record is not null && output.Kind == "verification" && EstateModel.BodyString(record, "outcome") != "passed")
@@ -2882,7 +3012,7 @@ public static partial class FlowPosition
                 return (null, $"operation {record.Id} is {EstateModel.BodyString(record, "status")}, not observed to succeed");
             }
 
-            if (record is null && step.Reserved is not null && done.SelectMany(d => GoalPredicates.Matching(model, d.Predicate))
+            if (record is null && step.Reserved is not null && done.SelectMany(d => Matches(d, null))
                 .Where(r => types.Contains(r.Type, StringComparer.Ordinal)).Select(r => r.Id).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } refused)
             {
                 return (null, $"no {string.Join(" or ", types)} record of the operator's act its done predicates count is its item {output.Name}; {string.Join(", ", refused)}, recorded by a principal who does not hold the act, does not count");

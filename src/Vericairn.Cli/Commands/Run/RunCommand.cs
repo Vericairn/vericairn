@@ -78,7 +78,7 @@ internal sealed class RunCommand : Command
             {
                 if (printRuns) PrintRuns(context.Output, result.Runs);
                 if (result.Written is { } written) context.Output.WriteLine($"Reconciled {result.Runs.Count} runs in {written.Id}.");
-                if (result.Problem is { } problem) CommandContext.WriteRuntime(context.Error, problem.Message);
+                if (result.Problem is { } problem) context.ReportRuntimeProblem(problem);
                 else if (result.Runs.Count == 0)
                     context.Output.WriteLine(result.OpenRuns == 0
                         ? "No open unconfined runs need reconciliation."

@@ -6,23 +6,26 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub provider for releases, over the GitHub CLI on the PATH, logged in by the user; Vericairn never sees or stores the token.</summary>
-public sealed class GitHubReleaseProvider : IReleaseProvider
+public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
+    private readonly HttpClient verificationClient;
 
     /// <summary>Runs the GitHub CLI with a two-minute deadline and bounded output for each command.</summary>
     public GitHubReleaseProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)))
     {
     }
 
-    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run)
+    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run, HttpClient? verificationClient = null)
     {
         this.run = run;
+        this.verificationClient = verificationClient ?? VerificationClient;
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>
@@ -124,15 +127,34 @@ public sealed class GitHubReleaseProvider : IReleaseProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
-        if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url") != 0)
+        if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url,workflowDatabaseId") != 0)
         {
             return null;
         }
 
         using JsonDocument document = JsonDocument.Parse(output);
         JsonElement root = document.RootElement;
+        if (!root.TryGetProperty("databaseId", out JsonElement id) || id.ValueKind != JsonValueKind.Number
+            || !id.TryGetInt64(out long databaseId) || databaseId.ToString(CultureInfo.InvariantCulture) != runId
+            || !SoftwareVerificationSource.IsGitHubId(runId))
+        {
+            return null;
+        }
+
         string? conclusion = root.TryGetProperty("conclusion", out JsonElement c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Length > 0 ? c.GetString() : null;
-        return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty, root.GetProperty("url").GetString() ?? string.Empty, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
+        string url = root.GetProperty("url").GetString() ?? string.Empty;
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" };
+        if (root.TryGetProperty("workflowDatabaseId", out JsonElement workflow) && workflow.ValueKind == JsonValueKind.Number
+            && workflow.TryGetInt64(out long workflowId) && workflowId > 0
+            && SoftwareVerificationSource.GitHubRunRepository(url, runId) is string repository)
+        {
+            string observedWorkflow = workflowId.ToString(CultureInfo.InvariantCulture);
+            environment["runWorkflow"] = observedWorkflow;
+            environment["checkSource"] = observedWorkflow;
+            environment["repository"] = repository;
+        }
+        return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty,
+            url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
     }
 
     /// <inheritdoc />

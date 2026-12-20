@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Providers.GitHub;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -22,6 +23,43 @@ public sealed class ProviderProcessTests
             return new(ProcessOutcome.Exited, true, 0, commit + "\n", string.Empty);
         });
         Assert.Equal(commit, provider.ResolveCommit("Example/widget", new Dictionary<string, string> { ["ref"] = reference }));
+    }
+
+    [Fact]
+    public void GitHubVerificationUsesTheReportedWorkflowAndRepository()
+    {
+        const string commit = "0123456789abcdef0123456789abcdef01234567";
+        var provider = new GitHubReleaseProvider(info =>
+        {
+            Assert.Contains("workflowDatabaseId", info.ArgumentList[^1], StringComparison.Ordinal);
+            return new(ProcessOutcome.Exited, true, 0, $$"""
+                {"databaseId":42,"status":"completed","conclusion":"success","headSha":"{{commit}}","url":"https://github.com/Example/Other/actions/runs/42","workflowDatabaseId":98}
+                """, string.Empty);
+        });
+
+        var verification = Checks.VerificationOfRun(provider.ObserveRun("Example/Widget", "42")!, "declared-workflow.yml");
+        Assert.Equal(commit, verification["commit"]!.GetValue<string>());
+        Assert.Equal("passed", verification["outcome"]!.GetValue<string>());
+        Assert.Equal("98", verification["environment"]!["checkSource"]!.GetValue<string>());
+        Assert.Equal("https://github.com/example/other", verification["environment"]!["repository"]!.GetValue<string>());
+        Assert.Equal("98", verification["environment"]!["runWorkflow"]!.GetValue<string>());
+        Assert.Equal("42", verification["environment"]!["runId"]!.GetValue<string>());
+        Assert.Equal(commit, verification["environment"]!["runHead"]!.GetValue<string>());
+        Assert.Equal("completed", verification["environment"]!["runStatus"]!.GetValue<string>());
+        Assert.Equal("success", verification["environment"]!["runConclusion"]!.GetValue<string>());
+        const string runUrl = "https://github.com/Example/Other/actions/runs/42";
+        Assert.Equal(runUrl, verification["environment"]!["runUrl"]!.GetValue<string>());
+        Assert.Equal(runUrl, verification["evidence"]![0]!["location"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void GitHubRefusesAReportForADifferentRunId()
+    {
+        var provider = new GitHubReleaseProvider(_ => new(ProcessOutcome.Exited, true, 0,
+            """{"databaseId":43,"status":"completed","conclusion":"success","url":"https://github.com/Example/Widget/actions/runs/43","workflowDatabaseId":98}""",
+            string.Empty));
+
+        Assert.Null(provider.ObserveRun("Example/Widget", "42"));
     }
 
     [Theory]

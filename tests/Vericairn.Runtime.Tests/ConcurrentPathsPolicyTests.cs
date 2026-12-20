@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -127,6 +128,38 @@ public class ConcurrentPathsPolicyTests
 
         WriteOutcome Assign(string key, JsonElement brief) =>
             run.Service.Assign(new AssignRequest(key, run.Estate.BuilderId, run.Estate.OperatorId, brief) { Repository = run.Resource });
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{")]
+    public void AnUnreadableCloneRegistryKeepsEarlierBatchFindings(string registry)
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        Order(run, "W-3");
+        Declare(run, "held-widget", ["widget/**"], "refuse");
+        EstateModel current = run.Service.Session.Load();
+        RecordEnvelope order = current.Current("work-order").Single(record => EstateModel.BodyString(record, "key") == "W-3");
+        JsonObject assignmentBody = PolicyFixture.Body(current.ById[run.Assignment]);
+        AuthoredRecord assignment = BatchValidationTests.Author(run, new("assignment", run.Estate.OperatorId,
+            PolicyFixture.Element(assignmentBody), order.Reference));
+        var (invalid, contentError) = BatchValidationTests.InvalidPerson(run);
+        string path = EstateLocations.ClonesPath(run.Service.Session.Manifest.Estate);
+        string registered = File.ReadAllText(path);
+        try
+        {
+            File.WriteAllText(path, registry);
+            Problem problem = BatchValidationTests.Refusal(run.Service, assignment, invalid);
+            Assert.Equal("refused", problem.Code);
+            Assert.Contains(contentError, problem.Findings);
+            Assert.Contains(problem.Findings, finding => finding.Code == "validation.interrupted"
+                && finding.Severity == "error" && finding.Location == assignment.RelativePath + "#body.brief"
+                && finding.Message.Contains("concurrent paths", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            File.WriteAllText(path, registered);
+        }
     }
 
     [Fact]

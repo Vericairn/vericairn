@@ -3,6 +3,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -22,6 +23,7 @@ internal sealed class ContainedProcess
 
     internal Func<int[], (int Count, int Error)>? ProcessInventory { get; set; }
     internal Func<IEnumerable<string>>? ProcfsDirectories { get; set; }
+    internal Func<int, int>? LinuxNamedDescriptorOpen { get; set; }
     internal Func<int, int, int>? UnixSignal { get; set; }
     internal Func<uint>? WindowsJobInventory { get; set; }
     private bool exited;
@@ -163,15 +165,15 @@ internal sealed class ContainedProcess
         return UnixMembersExited();
     }
 
-    // A reparented descendant can remain a zombie until its new parent reaps it. Its kernel exit state is an observed exit,
-    // whereas kill(group, 0) alone still reports that group present. Require two stable exited-member inventories so a child
+    // A reparented descendant can remain present until reaped. Require two stable inventories with observed exits so a child
     // created while its parent exits cannot disappear between enumeration and exit inspection. Unreadable is never exited.
-    private bool UnixMembersExited() => ExitedMembers(out HashSet<int> first) && ExitedMembers(out HashSet<int> second) && first.SetEquals(second);
+    internal bool UnixMembersExited(string? procfs = null) =>
+        ExitedMembers(out HashSet<int> first, procfs) && ExitedMembers(out HashSet<int> second, procfs) && first.SetEquals(second);
 
-    private bool ExitedMembers(out HashSet<int> members)
+    private bool ExitedMembers(out HashSet<int> members, string? procfs)
     {
         members = [];
-        if (OperatingSystem.IsMacOS())
+        if (procfs is null && OperatingSystem.IsMacOS())
         {
             int[] ids = new int[256];
             int count;
@@ -231,14 +233,19 @@ internal sealed class ContainedProcess
             return true;
         }
 
-        if (!ProcfsInventoryVisible(File.ReadAllText("/proc/mounts")))
+        // The procfs inventory and the pidfds used to check member exit must name the same PIDs.
+        procfs ??= "/proc";
+        bool pidNamespaceUnavailable = RunProcesses.ReadLinuxPidNamespace(procfs) is null;
+        if (!(pidNamespaceUnavailable
+            ? HasSingleLinuxPidView(procfs)
+            : ProcfsInventoryVisible(File.ReadAllText(Path.Combine(procfs, "mounts")))))
         {
             return false;
         }
 
-        foreach (string directory in ProcfsDirectories?.Invoke() ?? Directory.EnumerateDirectories("/proc"))
+        foreach (string directory in ProcfsDirectories?.Invoke() ?? Directory.EnumerateDirectories(procfs))
         {
-            if (!int.TryParse(Path.GetFileName(directory), out _))
+            if (!int.TryParse(Path.GetFileName(directory), out int member))
             {
                 continue;
             }
@@ -254,20 +261,27 @@ internal sealed class ContainedProcess
 
                 if (group == Id)
                 {
-                    members.Add(int.Parse(Path.GetFileName(directory), System.Globalization.CultureInfo.InvariantCulture));
-                    if (fields[0] is not ("Z" or "X"))
+                    members.Add(member);
+                    // The owned root's wait already proves exit. Other leader states need whole-process evidence.
+                    if (!(member == Id && exited)
+                        && (fields[0] is not ("Z" or "X" or "x") || !LinuxProcessDescriptor.HasExited(member, LinuxNamedDescriptorOpen,
+                            procfsGroupExited: RunProcesses.ParseLinuxStat(stat) is { WholeGroupExited: true })))
                     {
                         return false;
                     }
                 }
             }
-            catch (FileNotFoundException)
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
-                // It exited while the directory was being enumerated.
+                // In the single PID view, corroborate a missing stat with kernel absence before skipping it.
+                if (pidNamespaceUnavailable && !UnixProcessGone(member))
+                {
+                    return false;
+                }
             }
-            catch (DirectoryNotFoundException)
+            catch (Exception error) when (pidNamespaceUnavailable && error is (IOException or UnauthorizedAccessException))
             {
-                // It exited while the directory was being enumerated.
+                return false;
             }
         }
 
@@ -277,14 +291,95 @@ internal sealed class ContainedProcess
 
     // A run whose worker died has no owner to inventory its group. Only ESRCH, no process left in the group, is an absence;
     // a member owned by another user (EPERM) or a zombie not yet reaped by its new parent still counts as present.
-    internal static bool UnixGroupGone(int group) => group > 0 && kill(-group, 0) != 0 && Marshal.GetLastPInvokeError() == 3;
+    internal static bool UnixGroupGone(int group) => group > 0 && UnixIdGone(-group);
+
+    internal static bool UnixProcessGone(int process) => process > 0 && UnixIdGone(process);
+
+    private static bool UnixIdGone(int id) => kill(id, 0) != 0 && Marshal.GetLastPInvokeError() == 3;
 
     internal static bool ProcfsInventoryVisible(string mounts)
     {
         string[]? mounted = mounts.Split('\n').Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             .LastOrDefault(fields => fields.Length >= 4 && fields[1] == "/proc");
         return mounted is not null && mounted[2] == "proc"
-            && !mounted[3].Split(',').Any(option => option.StartsWith("hidepid=", StringComparison.Ordinal) && option is not ("hidepid=0" or "hidepid=off"));
+            && ProcfsShowsAllPids(mounted[3]);
+    }
+
+    private static bool ProcfsShowsAllPids(string options) =>
+        !options.Split(',').Any(option => option.StartsWith("hidepid=", StringComparison.Ordinal) && option is not ("hidepid=0" or "hidepid=off"));
+
+    private static bool HasSingleLinuxPidView(string procfs)
+    {
+        try
+        {
+            string self = Path.Combine(procfs, "self");
+            if (!HasUnobscuredProcfsMount(File.ReadLines(Path.Combine(procfs, "thread-self", "mountinfo"))))
+            {
+                return false;
+            }
+
+            // Linux includes mnt in this directory and lists pid and pid_for_children whenever CONFIG_PID_NS is enabled,
+            // even when the links cannot be read. A complete inventory of the original directory distinguishes absence from denial.
+            string[] namespaces = Directory.GetFileSystemEntries(Path.Combine(self, "ns"));
+            if (!namespaces.Any(path => Path.GetFileName(path) == "mnt")
+                || namespaces.Any(path => Path.GetFileName(path) is "pid" or "pid_for_children"))
+            {
+                return false;
+            }
+
+            string[] status = File.ReadAllLines(Path.Combine(self, "status"));
+            string pid = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+            return status.Any(line => line.StartsWith("Pid:", StringComparison.Ordinal) && line.AsSpan(4).Trim().SequenceEqual(pid))
+                && !status.Any(line => line.StartsWith("NStgid:", StringComparison.Ordinal)
+                    || line.StartsWith("NSpid:", StringComparison.Ordinal)
+                    || line.StartsWith("NSpgid:", StringComparison.Ordinal)
+                    || line.StartsWith("NSsid:", StringComparison.Ordinal));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasUnobscuredProcfsMount(IEnumerable<string> mountInfo)
+    {
+        bool found = false;
+        foreach (string line in mountInfo)
+        {
+            string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            int separator = Array.IndexOf(fields, "-");
+            if (separator < 6 || separator + 3 >= fields.Length)
+            {
+                return false;
+            }
+
+            string mountPoint = fields[4];
+            if (mountPoint == "/proc")
+            {
+                // mountinfo fields 4 and 5 give the filesystem root and mount point. The options after the
+                // separator include procfs's visibility flags. A bound subtree cannot inventory the whole group.
+                string options = fields[separator + 3];
+                if (found || fields[3] != "/" || fields[separator + 1] != "proc"
+                    || !ProcfsShowsAllPids(options) || options.Split(',').Contains("subset=pid"))
+                {
+                    return false;
+                }
+
+                found = true;
+            }
+            else if (mountPoint.StartsWith("/proc/", StringComparison.Ordinal))
+            {
+                // A covering mount can hide the namespace evidence or an individual process. Static
+                // procfs paths such as /proc/sys are unrelated to the inventory.
+                string entry = mountPoint.Split('/')[2];
+                if (entry is "self" or "thread-self" || int.TryParse(entry, out _))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return found;
     }
 
     public void Signal(bool force)

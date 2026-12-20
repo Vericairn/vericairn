@@ -324,6 +324,9 @@ destination is the one named, else the location's value. Continuous integration 
 result is observed and recorded by the CLI, under the user's own login with the host; the logs are not
 inspected by this command and the record says so.
 
+Both commands take the current repository resource record ID in `--resource` and pin
+that ID and hash in the verification's subject.
+
 In an estate at record format 2 or 3, `check run` records its verification as an observation by automation
 (`evidenceClass: observation`, `observer: automation`), and `check observe` records its verification as the
 provider's report (`evidenceClass: report`, `observer: provider`).
@@ -560,10 +563,14 @@ The progress report uses the same classification for each published release.
 ## The release and upgrade flows (0.9.2)
 
 From 0.9.2 (PROC-07) the software pack declares a release and an estate's upgrade as flows, built-in template versions every
-estate has without copying files: `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0. A release runs as a
-goal on the release flow, from its placed work to its closed carrier; each step's state is read from the records, so a step
-done by hand outside the run counts once its record exists, and a restored clone derives the same position. The
-[operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) has every step, its owner and its traps.
+estate has without copying files. It ships `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0.
+From 0.9.7 (FIX-224), the release flow also has version 1.0.1. A release runs as a goal on the release flow, from its placed
+work to its closed carrier. Records of work done outside the run can satisfy the pinned flow's steps. On 1.0.1, the recorded
+verification only names the CI run for the gate. Each evaluation of `release-commit` requires live confirmation with the
+declared CI provider. A restored clone that holds the signed verification can complete the step when its runtime confirms
+the run. The step stays open while confirmation is unavailable or when the product declares only a local check. See the
+[release check procedure](#verifying-the-release-commit-in-101) and the
+[operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) for the steps, their owners and their traps.
 
 The release flow's steps are `placed-work`, `docs-before-freeze`, `docs-set`, `release-commit`, `reviews-at-commit`, `gate`,
 `submit`, `candidate`, `review`, `accept` (reserved `accept-release`), `publish` (reserved `publish`), `observe`,
@@ -592,11 +599,178 @@ it. Both supersede their earlier verification of the same check and version, so 
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
 complete it.
 
+### Verifying the release commit in 1.0.1
+
+Declare the release repository and its check in the format-3 product record's
+`release.verification`. An operator or a principal with the `administer` scope records
+the declaration. Set `repository` to the original ID of the repository resource.
+
+In 0.9.7, the supported CI contract is the reviewed Vericairn GitHub Actions dispatch.
+Set `ci.method` to `github-actions`, `ci.event` to `workflow_dispatch` and
+`ci.requiredJobs` to `["ci-gate"]`. Set `ci.workflow` to the numeric ID of
+`.github/workflows/ci.yml` as a string. The command
+`gh api repos/owner/name/actions/workflows/ci.yml --jq .id` displays the ID.
+The runtime requires the exact reviewed bytes of `.github/workflows/ci.yml` and
+its same-commit reusable `.github/workflows/package.yml`. Jobs that check out
+repository files use the dispatch commit, and `ci-gate` requires the full checks
+and all shards in that commit's platform plan. Once the release result is recorded,
+both `goal next` and `goal next --json` flag an unsupported required-job list and
+point to this procedure, even before a verification is recorded.
+
+Set `ci.workflowHash` to the SHA-256 of a canonical JSON manifest. The manifest
+maps the entry workflow and each same-commit reusable workflow's repository-relative
+path to the SHA-256 of its bytes. Its `checkoutTree` entry is the Git root tree ID
+of the reviewed commit, binding the full checkout including scripts, configuration
+and local actions. Each distinct release tree needs its own pin. Review changes
+to the checked-in inputs before updating it. Changes to either workflow need
+runtime support for the new reviewed bytes. Calculate the pin by passing the
+reviewed commit and both workflow paths to this command.
+
+```sh
+python3 - "$reviewed_commit" .github/workflows/ci.yml .github/workflows/package.yml <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+
+commit, *paths = sys.argv[1:]
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+manifest = {path: sha256(subprocess.check_output(["git", "show", f"{commit}:{path}"]))
+            for path in paths}
+manifest["checkoutTree"] = subprocess.check_output(
+    ["git", "rev-parse", "--verify", f"{commit}^{{tree}}"], text=True).strip()
+print(sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()))
+PY
+```
+
+For a product without declared CI, set `local.command` to the program and its arguments
+as an array. A local declaration lets you run and record the check while the step waits.
+If both are present, the flow requires a pass from the declared CI.
+
+```json
+{
+  "repository": "<original repository resource ID>",
+  "ci": {
+    "method": "github-actions",
+    "workflow": "12345",
+    "event": "workflow_dispatch",
+    "workflowHash": "sha256:cfad839b34b1ebcab18fc447a3b2a2f65c74325573d7e7e13cb33e6cb84a0582",
+    "requiredJobs": ["ci-gate"]
+  },
+  "local": { "command": ["dotnet", "test"] }
+}
+```
+
+After the merge, record the frozen index from the release checkout as the `frozen-index`
+output with its SHA-256 and media type `application/json`. In the same result, name
+the original repository resource ID from the declaration, the full base commit before
+the release change, the full merged release commit and the target branch that received it.
+
+Use this result body with the repository ID, commits, branch and index digest from
+your release. Record it against the exact ID and hash of the `release-commit` attempt.
+
+```json
+{
+  "outcome": "completed",
+  "summary": "Froze the index at the merged release commit.",
+  "outputs": [
+    {
+      "name": "frozen-index",
+      "hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "mediaType": "application/json"
+    }
+  ],
+  "evidence": [],
+  "checks": [],
+  "limitations": [],
+  "unresolvedEffects": [],
+  "nextStep": "Record the passing release check.",
+  "change": {
+    "repository": "<original repository resource ID>",
+    "base": "0123456789abcdef0123456789abcdef01234567",
+    "head": "89abcdef0123456789abcdef0123456789abcdef",
+    "target": "main"
+  }
+}
+```
+
+Give both verification commands the ID of the **current** resource record in that
+repository's revision history. Use `check observe` with the workflow **run** ID to
+record the CI verification. For a product with only a local check, use `check run` with
+the root of a clean checkout of the release commit and the declared program and arguments
+in order. The checkout must be clean at the same commit when the check finishes.
+
+```sh
+vericairn check observe --resource <current repository resource ID> --run <workflow run ID> --by <principal>
+vericairn check run --resource <current repository resource ID> --in <release checkout> --by <principal> -- dotnet test
+```
+
+The verification must have outcome `passed`, pin the current resource revision by
+ID and hash as its subject, and give the exact release commit in `body.commit`.
+The gate matches the method, `environment.checkSource` and the observed repository
+in `environment.repository`. That repository is identified by its canonical origin
+or, for a local repository with no remote, by its declared root commit.
+
+- `check observe` records the GitHub Actions workflow, run, attempt, outcome,
+  commit and run URL. For an exact dispatch it also records the manifest hash.
+  Dispatch the reviewed workflow at a ref pointing to the exact merged release
+  commit. Pull request runs may check out a synthetic merge and are ineligible.
+- Local evidence is an automated observation with exit code 0 and
+  `body.commandArguments` containing the executed program and each argument in
+  order. The local source ID is the SHA-256 of the canonical JSON argument array.
+  The runtime retains the verification and its receipt for a passing declared
+  check in its private state outside the estate checkout and run workspaces.
+
+The verification's signature identifies its author. For CI evidence, the record
+only names the run and attempt. Each time the runtime evaluates `release-commit`,
+it confirms directly over HTTPS with GitHub that the exact attempt completed
+successfully by the record time, ran the declared workflow for the full release
+commit in the declared repository, used the reviewed workflow bytes, and passed
+`ci-gate` under that checkout contract. It recomputes the manifest from that
+commit's tree and workflow bytes and compares it with the declared pin. The
+runtime needs a fresh provider response even if an earlier evaluation passed.
+A restored clone can use the same signed verification when its runtime confirms
+the run, even if that machine has never run `check observe`.
+
+All provider confirmations in one evaluation share an eight-second budget that
+starts with the first provider read. Pointers to the same run and attempt under
+the same confirmation criteria share one live confirmation within that evaluation.
+Each record still has to meet its own eligibility checks. If the provider does
+not answer in time and no passing verification has been confirmed, the step
+stays open. Both `goal next` and `goal next --json` name the verifications still
+awaiting confirmation and ask you to check provider access and retry.
+
+The live check uses GitHub's public API. The step stays open if GitHub cannot
+be reached, rate-limits the request, requires authentication for the run, or
+cannot confirm the run or required job. Restore provider access or supply a run
+that the runtime can confirm. An unsupported CI method, workflow definition, or
+job declaration also leaves the step open. Use the supported GitHub Actions
+dispatch, job and tree pin described above for 0.9.7.
+
+A local check can run and record its pass while the step waits. A check uses the
+caller's checkout, and processes under the same OS account can write local
+receipt state. In 0.9.7 the step waits for the enrolled observer (CODE-217, 0.9.8)
+or a declared CI. CODE-217 takes the fixed snapshot of the exact commit and an
+observer-only receipt write boundary.
+
+At the optional `expires` time, the verification stops counting. A current
+passing verification can satisfy the step again after live confirmation. While
+the step waits, `goal next` and `goal next --json` name the full commit and
+declared source. Both forms also name a matching verification when one is
+recorded and explain why the step is waiting.
+
+Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
+[extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned
+to release flow 1.0.0 still completes this step on the frozen index alone. The tally example
+uses 1.0.0.
+
 ### Worked example of releasing tally 0.2.0
 
 Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its public estate records `tally` 0.1.0 and
-its later upgrade. The example uses an estate snapshot from 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
-[Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
+its later upgrade. The example uses an estate snapshot from 0.9.6. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
+[Public example estate on Vericairn 0.9.6](https://github.com/Vericairn/vericairn-example-estate/tree/a9c128630b4b52f237c04c4eb54077e9e6a5be9e)
 
 Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
 and admitted principals for the operator, maintainer, reviewer, evaluator and sponsor. In the agents variant,
@@ -1442,18 +1616,48 @@ from intent.
 
 An unconfined reading run stays open for exposure after settlement. Signatures from its listed devices count as
 outside-derived during that interval. Use `vericairn run reconcile --settled --check` to preview eligible runs, who wrote each
-recorded exit observation and the result of the runtime's process-liveness check. The runtime checks on this machine
-that the worker's recorded processes are gone. It compares process identities and start times when the state file
-records both. A state file from before RUN-06 has no recorded start time, so only the process ID is matched,
-with a launch-time window to check for reuse. A settlement is eligible regardless of who wrote it if the runtime
-can observe that the recorded processes are gone. An unconfined agent runs as the same user and can alter the
-tracking record in the run's `state.json`. The check protects against a crashed or honest worker. A hostile agent
-or a process that escaped the worker's tracking is outside that protection.
+recorded exit observation and the result of the runtime's process-liveness check. An eligible settlement
+enters the batch when the runtime can establish that the recorded boundary is gone on the worker's machine.
+
+From 0.9.7 on Linux, the worker records each kernel start tick, the boot ID, the PID namespace, and
+the reader's boot-time offset. While it owns the unreaped harness child, it keeps a verified pidfs
+inode even without a readable stat. It keeps a valid tick if a repeat process descriptor lookup fails
+and leaves the inode unset in that case. On 64-bit Linux it retains a stable pidfs inode when it can
+verify one.
+A verified inode that matches the retained inode on the same boot in a verified common PID view
+establishes that the original process is alive when paired with a valid live `/proc/<pid>/stat`
+reading. Inode lookups before and after the stat must agree. Comparable start ticks must match.
+The paired inode and live stat suffice if the retained tick is missing or the boot-time offsets
+differ or are unavailable. Different verified inodes in that boot and PID view prove reuse even
+without readable stat, at equal ticks, or with incomparable offsets. Different ticks can establish
+reuse when both boot IDs are known and the boot-time offsets match. An equal tick with an
+unavailable discriminator or a conflicting boot ID leaves identity unresolved, as do conflicting
+comparable ticks for the same verified inode.
+macOS and Windows reconciliation still uses the exact retained UTC start when recorded, the
+launch-time check when unrecorded, and the native group or job rules.
+
+On Linux, proven PID reuse in the same PID view establishes that the old group is gone even if a
+replacement leads a new group with the same number. Reconciliation also accepts independently
+established reuse with a valid retained boundary exit. For a present leader marked exited, the
+runtime uses the whole-thread-group exit check shared with ordinary supervision. If the process
+descriptor opens, it must be ready to confirm exit. If the open fails, a readable stat for that
+process must show a terminal leader state and exactly one thread in field 20 in the same reading.
+With no usable stat, the ready descriptor itself must carry the retained verified pidfs inode on
+the same boot and in the verified PID view. A whole-process exit or absence alone still requires
+a group check for the harness boundary.
+A legacy Linux snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time
+therefore cannot establish reuse. Process or group absence or exit requires proof that the retained PID
+numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved.
+
+An unconfined agent runs as the same user and can alter the tracking record in the run's `state.json`.
+The check protects against a crashed or honest worker. A hostile agent or a process that escaped the
+worker's tracking is outside that protection.
 
 Review the exit observations and use `vericairn run reconcile --settled` to reconcile the batch under one verified
-presence check. The runtime checks liveness again when signing. The signing device must be unlisted by every open
-unconfined run. The command defaults to the estate's root operator, and `--by <person>` selects another
-person. The signed observation pins each exact settlement and closes those runs for every reader. A later run
+presence check. The runtime excludes live and unresolved boundaries and checks eligibility again when preparing,
+signing, and storing the batch. The signing device must be unlisted by every open unconfined run. The command
+defaults to the estate's root operator, and `--by <person>` selects another person. The signed observation pins
+each exact settlement and closes those runs for every reader. A later run
 that lists the signing device pins the earlier reconciliation when its runtime has seen it. Readers without
 that pin or trustworthy write order treat the two records as possibly overlapping.
 
@@ -1467,11 +1671,13 @@ device for the same person and sign with that locally enrolled presence device t
 cannot create a presence device. Reading runs stay open until a batch is signed or the runs are reconciled
 individually.
 
-To reconcile a run outside the batch, confirm that its harness ended and explain how you confirmed it in `reconciliation`.
-Keep the original subject and recorded facts, and supersede the current operation revision. Authenticate as a
-paired request device for the same person and use `DeviceSignedRecords.WriteWithPresenceAsync` to sign with an
-admitted presence device created on the runtime's Mac with the Secure Enclave helper after the runs started.
-Create it with `vericairn devices create` and make sure it is unlisted by every open unconfined run.
+To reconcile a run outside the batch, independently confirm that its whole boundary ended and explain how you
+confirmed it in `reconciliation`. Keep the original subject and recorded facts, and supersede the current
+operation with a terminal revision. Authenticate as a paired request device for the same person and use
+`DeviceSignedRecords.WriteWithPresenceAsync` to sign with an admitted presence device created on the runtime's Mac
+with the Secure Enclave helper after the runs started. Create it with `vericairn devices create` and make sure it
+is unlisted by every open unconfined run. The individual decision preserves any extra local presence checks
+that apply while a local observation remains unresolved.
 
 The runtime accepts verified Android presence signatures through the SDK for instruction-file reviews and
 for batch and individual run reconciliation. Use the SDK or the desktop command line for these operations.
@@ -1595,8 +1801,13 @@ settle such a run as exited without observation, on all of this evidence from th
 that ran it: no worker there supervises it; nothing, neither its last heartbeat nor later output or event, was observed
 for longer than its stall limit (the `stallSeconds` its intent pinned, and at least the freshness window); the recorded
 worker process is gone; and the harness's whole boundary is gone. On Linux and macOS no member of its process group may
-remain; on Windows its Job Object closed with the worker's last handle, which ended every member. A process that exists
-and started by the launch, or that cannot be inspected, counts as running, so a reused process id never settles a run.
+remain from that run. On Windows its Job Object closed with the worker's last handle, which ended every member.
+From 0.9.7 the Linux lost-worker check uses the recorded process evidence to judge the
+supervisor and harness boundary. Proven reuse of the leader's PID in the same process view also proves
+the original group is gone. An absent or exited leader still requires a group check. On macOS and
+Windows, the supervisor and harness still use the five-second launch-time check for reuse. macOS also
+requires group absence, and Windows checks the supervisor before relying on job closure. A live or
+unresolved supervisor or harness boundary keeps the run in flight, charged at its cap, with its branch reserved.
 
 The settlement is `known-failure`. Its observed summary and evidence say that the exit was not observed; its scope and
 attempt audits are unverified, with an `audit-unverified` warning; a stop asked of the run is recorded with the facts
@@ -1607,9 +1818,15 @@ no launcher reads a price. The settlement releases the branch and leaves the wor
 uncommitted files, for the next attempt; no branch is fetched into the registered clone. It is recorded once, like any
 settlement; a later stop, settle or start finds it settled.
 
-Anything less keeps the earlier answer: the run stays in flight, charged at its cap, and the stop or settle reply says
-what is missing. On Linux and macOS a harness can outlive its worker, and no worker then transmits a stop to it; its run
-settles once its process group has exited, so end it yourself if it must stop sooner.
+The stop or settle reply says what evidence is missing. On Linux, the local presence guard keeps its
+extra checks while either process check remains alive or unresolved. On macOS and Windows, the guard
+still checks the harness against launch and the supervisor by numeric PID. If the launch time is missing
+or unparseable or the harness PID is missing, it checks the supervisor alone. On Linux and macOS a harness
+can outlive its worker. A stop request in that case can remain queued without a worker to transmit it.
+Retry `worker settle` with a valid retained whole-boundary exit or once the supervisor and whole boundary are
+proven gone. On Linux, absence in the current PID view leaves the run unresolved when the original PID view
+is unproven. The individually signed reconciliation procedure is available after a person independently
+verifies that the whole boundary ended.
 
 The same principals who may stop a run may request settlement. Startup uses the original run author's current
 standing; record validation and signing still apply. A run still being observed, or already settled, is refused
@@ -1738,10 +1955,17 @@ only under the existing record and chronology rules, without granting a new stat
 first settlement's usage, so a revision cannot return spent allowance to the goal.
 
 Harnesses enter a containment boundary before executing: a Windows Job Object with no breakaway, or a new POSIX process
-group on Linux and macOS. Escalation terminates that boundary. Root exit alone does not establish containment: a
-successful inventory must show every remaining member exited, including kernel zombie exit state. Failed job or
-process queries, unavailable or filtered Linux procfs, and macOS inventory errors leave the run uncontained and
-reserved, and are retried. A failed escalation is retained as evidence and retried without claiming a kill.
+group on Linux and macOS. Escalation terminates that boundary. After the root exits, a successful
+inventory must show every remaining member exited. On Linux a zombie leader can still have live
+threads. The worker can confirm its owned root's exit through the child wait. For other present
+group members whose leaders show exit, the worker uses the whole-thread-group exit check shared
+with lost-supervisor observation. On Linux x64 and arm64 the check can call the kernel through
+libc's generic system call entry point when the named `pidfd_open` wrapper is unavailable. If the
+descriptor open fails, a readable member stat must show a terminal leader state and exactly one
+thread in field 20 in the same reading. An open descriptor must be ready to confirm exit. Failed
+job or process queries without exit proof, unavailable or filtered Linux procfs, and macOS inventory
+errors leave the run uncontained and reserved, and are retried.
+A failed escalation is retained as evidence and retried without claiming a kill.
 
 After root exit, the worker allows one shutdown grace for the boundary to empty naturally, keeping its reservation and
 retrying inventory throughout. This includes a Windows console host finishing after its client. A boundary still not
