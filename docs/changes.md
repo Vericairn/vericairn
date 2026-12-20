@@ -265,9 +265,11 @@ refuses the push. The checked send in `operator record` reports
 The Vericairn product's CI and the push check apply the same offline rules on the
 same committed tree. For the product, each repository pin must record
 `owner=<id> repository=<id>`, and entries for the same owner or repository must
-agree on its ID. Pull-request CI judges the branch merged with its target.
-The push check covers only the proposed branch head. CI also
-verifies repository identities and commits with GitHub.
+agree on its ID. Both checks read the allow list as UTF-8, ignore an initial
+byte order mark and trim whitespace at the edges of entries. Use spaces or tabs
+between the pin and ID fields. Pull-request CI judges the branch merged with its
+target. The push check covers only the proposed branch head. CI also verifies
+repository identities and commits with GitHub.
 
 ### Coverage (0.9.4)
 

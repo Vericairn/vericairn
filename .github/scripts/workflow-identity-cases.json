@@ -15,5 +15,21 @@
     "actions/Checkout@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb owner=44036562 repository=197814629",
     "actions/cache@cccccccccccccccccccccccccccccccccccccccc owner=44036562 repository=8",
     "actions/checkout/subaction@dddddddddddddddddddddddddddddddddddddddd owner=44036562 repository=197814629"
+  ],
+  "UTF-8 byte order mark": [
+    "\ufeffactions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629"
+  ],
+  "leading nonbreaking space": [
+    "\u00a0actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629"
+  ],
+  "CR and CRLF line endings": [
+    "# First line\ractions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629\r",
+    "actions/cache@cccccccccccccccccccccccccccccccccccccccc owner=44036562 repository=8"
+  ],
+  "vertical tab between identity fields": [
+    "actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562\u000brepository=197814629"
+  ],
+  "NUL before a pin": [
+    "\u0000actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa owner=44036562 repository=197814629"
   ]
 }

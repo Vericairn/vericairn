@@ -87,13 +87,27 @@ Dir.mktmpdir('workflow-actions') do |directory|
 
   # Use the same allow-list contents as the committed-tree and push fixture.
   cases = JSON.parse(File.read(File.join(__dir__, 'workflow-identity-cases.json')))
+  passing_pins = {
+    'consistent IDs' => 4,
+    'UTF-8 byte order mark' => 1,
+    'leading nonbreaking space' => 1,
+    'CR and CRLF line endings' => 2,
+  }
+  failures = []
   cases.each do |name, lines|
-    File.write(list_path, lines.join("\n") + "\n")
-    passes = name == 'consistent IDs'
-    errors = WorkflowActions.check_identities(directory, passes ? fetch : no_fetch)
-    raise "#{name}: unexpected CI identity verdict: #{errors.inspect}" unless errors.empty? == passes
-    puts "PASS recorded identity parity: #{name}"
+    File.binwrite(list_path, lines.join("\n") + "\n")
+    pins = passing_pins.fetch(name, 0)
+    requests = []
+    observe = lambda do |path|
+      requests << path
+      fetch.call(path)
+    end
+    errors = WorkflowActions.check_identities(directory, observe)
+    expected = errors.empty? == pins.positive? && requests.size == pins * 2
+    puts "#{expected ? 'PASS' : 'FAIL'} recorded identity parity: #{name}"
+    failures << "#{name}: #{errors.inspect}, #{requests.size} host reads" unless expected
   end
+  raise failures.join("\n") unless failures.empty?
 
   File.delete(list_path)
   raise 'Missing allow-list passed' if WorkflowActions.check_identities(directory, no_fetch).empty?

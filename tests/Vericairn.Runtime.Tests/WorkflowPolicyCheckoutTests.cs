@@ -64,7 +64,12 @@ public sealed class WorkflowPolicyCheckoutTests
     [InlineData("conflicting repository IDs", "records inconsistent IDs")]
     [InlineData("conflicting owner IDs", "records inconsistent IDs")]
     [InlineData("consistent IDs", null)]
-    public void ProductPushAndCiCheckTheSameRecordedActionIdentities(string scenario, string? diagnostic)
+    [InlineData("UTF-8 byte order mark", null)]
+    [InlineData("leading nonbreaking space", null)]
+    [InlineData("CR and CRLF line endings", null)]
+    [InlineData("vertical tab between identity fields", "invalid or duplicate pin", false)]
+    [InlineData("NUL before a pin", "invalid or duplicate pin", false)]
+    public void ProductPushAndCiCheckTheSameRecordedActionIdentities(string scenario, string? diagnostic, bool otherDestinationPasses = true)
     {
         string path = Path.Combine(FindCheckout(), ".github", "scripts", "workflow-identity-cases.json");
         using JsonDocument cases = JsonDocument.Parse(File.ReadAllText(path));
@@ -79,7 +84,8 @@ public sealed class WorkflowPolicyCheckoutTests
         string product = WorkflowPolicy.ProductDestination;
         string? checkedPush = repo.PushTo(0, 1, product);
         string? ciTree = repo.Tree(1, destination: product);
-        Assert.Null(repo.PushTo(0, 1, "https://github.com/example/other"));
+        string? otherPush = repo.PushTo(0, 1, "https://github.com/example/other");
+        Assert.Equal(otherDestinationPasses ? null : checkedPush, otherPush);
         Assert.Equal(checkedPush, ciTree);
         if (diagnostic is null)
             Assert.Null(checkedPush);

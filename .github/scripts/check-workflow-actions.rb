@@ -13,7 +13,7 @@ require 'uri'
 module WorkflowActions
   DOCKER = /\Adocker:\/\/[A-Za-z0-9][A-Za-z0-9.\/:_-]*@sha256:[0-9a-fA-F]{64}\z/
   OWNER = /\A(?:actions\/|github\/|NuGet\/login@)/
-  ENTRY = /\A(?<action>[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@(?<commit>[0-9a-fA-F]{40}))\s+owner=(?<owner_id>[1-9][0-9]{0,18})\s+repository=(?<repository_id>[1-9][0-9]{0,18})\z/
+  ENTRY = /\A(?<action>[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@(?<commit>[0-9a-fA-F]{40}))[ \t]+owner=(?<owner_id>[1-9][0-9]{0,18})[ \t]+repository=(?<repository_id>[1-9][0-9]{0,18})\z/
   LOCAL_WORKFLOW = /\A\.\/\.github\/workflows\/([A-Za-z0-9_.-]*\.ya?ml)\z/
   LOCAL_ACTION = /\A\.\/\.github\/actions\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\z/
 
@@ -23,8 +23,17 @@ module WorkflowActions
     owners = {}
     repositories = {}
     entries = []
-    File.readlines(list).each_with_index do |line, index|
-      text = line.split('#', 2).first.to_s.strip
+    source = File.binread(list).force_encoding(Encoding::UTF_8)
+    unless source.valid_encoding?
+      errors << 'actions.allow: expected UTF-8.'
+      return [allowed, entries]
+    end
+
+    # Match the committed-tree reader: remove initial BOMs, recognize CRLF, CR and LF, and trim
+    # the same Unicode whitespace as .NET at entry edges. Only spaces and tabs separate the IDs.
+    edge_space = /[\u0009-\u000D\u0085\p{Z}]/
+    source.sub(/\A\uFEFF+/, '').split(/\r\n|\r|\n/).each_with_index do |line, index|
+      text = line.partition('#').first.gsub(/\A#{edge_space}+|#{edge_space}+\z/, '')
       next if text.empty?
       entry = ENTRY.match(text)
       action = DOCKER.match?(text) ? text : entry&.[](:action)

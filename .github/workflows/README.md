@@ -25,8 +25,10 @@ the update until the builder regenerates them as the software guide describes.
 Each GitHub entry also records its owner's and repository's ids after the action, as
 `owner=<id> repository=<id>` (CI-08), read from `https://api.github.com/repos/<owner>/<repository>`
 when the entry is added. The shared offline policy requires both IDs and checks that
-entries for the same owner or repository agree on its ID. CI's
-`--identities` run asks GitHub for the repository under each action's name, with the
+entries for the same owner or repository agree on its ID. The offline policy and
+CI's identity check read the allow list as UTF-8, ignore an initial byte order mark
+and trim whitespace at entry edges. Use spaces or tabs between the pin and ID
+fields. CI's `--identities` run asks GitHub for the repository under each action's name, with the
 workflow's read token, and fails when its ids differ, when GitHub serves it only under
 another name (a rename or transfer), or when the pinned commit is not in it, so a
 repository deleted and re-created under the same name by another account fails.

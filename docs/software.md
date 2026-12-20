@@ -1070,8 +1070,10 @@ the exact accepted draft. Changing both assets and their checksum file would not
 CI has required full commit pins for external actions and reusable workflows since 0.7.2. From 0.9.7
 (CODE-101), the product's `workflow-policy` job applies the same offline policy as the checked push and
 pre-push guard on the same committed tree. That policy includes the product's restrictions on owners of
-repository pins. A covered push checks its proposed branch head. Pull-request CI judges the branch merged
-with its target, so the tree it checks can differ from the pushed head.
+repository pins. The offline policy and CI's GitHub identity check read the allow list as UTF-8,
+ignore an initial byte order mark and trim whitespace at the edges of entries. A covered push checks its
+proposed branch head. Pull-request CI judges the branch merged with its target, so the tree it checks can
+differ from the pushed head.
 
 The product's `.github/workflows/actions.allow` lists each external action or reusable workflow by exact
 commit. Container actions use listed `docker://image@sha256:digest` references. The policy checks local
