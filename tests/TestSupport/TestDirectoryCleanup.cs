@@ -5,21 +5,25 @@ namespace Vericairn.TestSupport;
 
 internal static class TestDirectoryCleanup
 {
-    internal static void Delete(string path)
+    // Opt in only for owned files, since hard links share attributes.
+    internal static void Delete(string path, bool clearReadOnlyFiles = false)
     {
         var directory = new DirectoryInfo(path);
         if (RemoveReparsePoint(directory)) return;
 
-        RemoveReparsePoints(directory);
+        PrepareForDeletion(directory, clearReadOnlyFiles);
         directory.Delete(recursive: true);
     }
 
-    private static void RemoveReparsePoints(DirectoryInfo directory)
+    private static void PrepareForDeletion(DirectoryInfo directory, bool clearReadOnlyFiles)
     {
         foreach (FileSystemInfo entry in directory.GetFileSystemInfos())
         {
-            if (!RemoveReparsePoint(entry) && entry is DirectoryInfo child)
-                RemoveReparsePoints(child);
+            if (RemoveReparsePoint(entry)) continue;
+            if (entry is DirectoryInfo child)
+                PrepareForDeletion(child, clearReadOnlyFiles);
+            else if (clearReadOnlyFiles && (entry.Attributes & FileAttributes.ReadOnly) != 0)
+                entry.Attributes &= ~FileAttributes.ReadOnly;
         }
     }
 

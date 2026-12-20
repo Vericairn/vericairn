@@ -515,6 +515,17 @@ public sealed class WorkflowPolicyCheckoutTests
         internal string? Push(int start, int head, string allowList = AllowList) =>
             adapter.CheckWorkflowPolicy(Root, new("fixture", "target", Commits[head], Commits[start], null, Commits[start]), allowList);
 
-        public void Dispose() => TestDirectoryCleanup.Delete(Root);
+        public void Dispose()
+        {
+            try
+            {
+                // Git writes read-only objects, which Windows refuses to delete.
+                TestDirectoryCleanup.Delete(Root, clearReadOnlyFiles: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Keep teardown failures from replacing the fixture's error or the test result.
+            }
+        }
     }
 }
