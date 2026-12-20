@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
-using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Service;
@@ -16,67 +14,27 @@ public sealed partial class EstateService
 {
     private const string PublicUnscanned = "change.public-unscanned";
 
-    private Problem? RepositoryPublicationProblem(EstateModel current, EstateModel proposed, RecordEnvelope record)
+    internal RecordEnvelope? MatchingPublicationHistoryReceipt(EstateModel model, RecordEnvelope repository,
+        IPullRequestProvider provider, string destination)
     {
-        if (RepositoryPublication.IsRequest(record) && record.Supersedes is null
-            && (!current.ById.TryGetValue(record.Subject!.Id, out RecordEnvelope? requested) || !current.IsCurrent(requested)
-                || PublicationDestination(current, requested) is not { } intended
-                || intended.Name != EstateModel.BodyString(record, "destination")))
-            return new("operator-request.repository-publication", "Request publication of the current repository resource at its declared host destination.", []);
-
-        if (record.Type == "resource" && EstateModel.BodyString(record, "kind") == "repository"
-            && EstateModel.BodyString(record, "visibility") == "public"
-            && record.Supersedes is { } supersedes && proposed.ById.GetValueOrDefault(supersedes) is { } previous
-            && (EstateModel.BodyString(previous, "visibility") != "public" || EstateModel.BodyString(previous, "kind") != "repository"))
-        {
-            if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous) || !RepositoryPublication.SameLocation(previous, record)
-                || PublicationDestination(current, previous) is not { } destination)
-                return Unscanned();
-
-            IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(current, ChangeCloneResources(current, previous),
-                destination.Provider.Provider, destination.Name);
-            if (ObserveMatchingHistoryReceipt(passing, () => destination.Provider.PushRemote(destination.Name)) is null)
-                return Unscanned();
-        }
-
-        if (record.Type == "operator-request-close"
-            && current.ById.GetValueOrDefault(record.Subject?.Id ?? "") is { } request && RepositoryPublication.IsRequest(request))
-        {
-            if (!SignatureChecks.IsAuthentic(proposed, record))
-                return new("operator-request.repository-publication", "An admitted signing device must sign the repository publication outcome.", []);
-            if (EstateModel.BodyString(record, "outcome") != "done") return null;
-            RecordEnvelope? resource = RepositoryPublication.PublicResource(proposed, request);
-            if (resource is null || !current.ById.ContainsKey(resource.Id) || !current.IsCurrent(resource)
-                || !record.Body.TryGetProperty(RepositoryPublication.ProofField, out JsonElement proof)
-                || ChangeText(proof, "repository") != resource.Id || ChangeText(proof, "repositoryHash") != resource.ComputedHash
-                || PublicationDestination(current, resource) is not { } destination
-                || destination.Name != EstateModel.BodyString(request, "destination")
-                || ChangeVisibility.Observe(destination.Provider, destination.Name, recordedPublic: true).Host != RepositoryVisibility.Public)
-            {
-                return new("change.visibility-mismatch",
-                    "Keep the request open until the repository is recorded public and its provider confirms public visibility at the requested destination.", []);
-            }
-        }
-
-        return null;
-
-        static Problem Unscanned() => new(PublicUnscanned,
-            "The repository needs a passing signed history scan of its current advertised refs. Run changes scan --history for this repository before recording public visibility.", []);
+        IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(model, ChangeCloneResources(model, repository),
+            provider.Provider, destination);
+        return ObserveMatchingHistoryReceipt(passing, () => provider.PushRemote(destination));
     }
 
-    private (IPullRequestProvider Provider, string Name)? PublicationDestination(EstateModel model, RecordEnvelope repository)
+    private static Problem? PublicationWriteCustody(EstateModel proposed, RecordEnvelope record, bool hasHostJudgment)
     {
-        if (!repository.Body.TryGetProperty("location", out JsonElement location)) return null;
-        IReadOnlyList<string> lineage = model.Chain(repository);
-        ProductChangeDeclaration[] entries = [.. model.Current("product")
-            .SelectMany(product => ProductChanges.Read(product.Body) ?? [])
-            .Where(entry => lineage.Contains(entry.Repository))];
-        if (entries.Length != 1 || Providers.PullRequests(entries[0].Provider) is not { } provider
-            || !model.ById.TryGetValue(entries[0].Repository, out RecordEnvelope? declared)
-            || !RepositoryPublication.SameLocation(declared, repository)) return null;
-        string[] names = [.. provider.Descriptor.ServedLocations.Select(key => ChangeText(location, key))
-            .OfType<string>().Distinct(StringComparer.Ordinal)];
-        return names.Length == 1 ? (provider, names[0]) : null;
+        if (RepositoryPublication.RequestForClose(proposed, record) is not null && !SignatureChecks.IsAuthentic(proposed, record))
+            return new("operator-request.repository-publication", "An admitted signing device must sign the repository publication outcome.", []);
+        if (hasHostJudgment || !RepositoryPublication.NeedsHostWriteJudgment(proposed, record)) return null;
+
+        string code = record.Type switch
+        {
+            "operator-request" => "operator-request.repository-publication",
+            "operator-request-close" => "change.visibility-mismatch",
+            _ => PublicUnscanned,
+        };
+        return new(code, "No installed policy can verify this repository publication.", []);
     }
 
     private static Problem? AddRepositoryPublicationProof(EstateModel model, RecordEnvelope request, JsonObject close)

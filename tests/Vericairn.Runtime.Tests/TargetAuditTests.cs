@@ -99,8 +99,10 @@ public sealed class TargetAuditTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
-    [Fact]
-    public void OnDemandAuditUsesTheCurrentSameLocationRepository()
+    [Theory]
+    [InlineData(RepositoryVisibility.Public, "public", false)]
+    [InlineData(RepositoryVisibility.Private, "private", true)]
+    public void OnDemandAuditPinsTheCurrentSameLocationRepository(RepositoryVisibility visibility, string hostVisibility, bool raisesAsk)
     {
         using var fixture = new Fixture();
         fixture.Estate.AdmitFileSigner();
@@ -115,18 +117,84 @@ public sealed class TargetAuditTests
         WriteOutcome publication = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId,
             JsonSerializer.SerializeToElement(revised), Supersedes: repository.Id));
         Assert.True(publication.Ok, publication.Problem?.Message);
+        RecordWritten effective = Assert.IsType<RecordWritten>(publication.Written);
         fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
-        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        fixture.Provider.Memory.HostVisibility = visibility;
 
         ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
 
         Assert.True(result.Ok, result.Message);
-        JsonElement target = AuditTarget(fixture, Assert.IsType<RecordWritten>(result.Observation));
+        RecordWritten observation = Assert.IsType<RecordWritten>(result.Observation);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope audit = model.ById[observation.Id];
+        Assert.Equal(observation.Hash, audit.ComputedHash);
+        Assert.True(SignatureChecks.IsAuthentic(model, audit));
+        if (raisesAsk)
+        {
+            RecordEnvelope ask = model.ById[Assert.IsType<RecordWritten>(result.Ask).Id];
+            Assert.Equal(audit.Reference, ask.Subject);
+            Assert.True(SignatureChecks.IsAuthentic(model, ask));
+            Assert.Contains("The repository resource records public.", EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        }
+        else Assert.Null(result.Ask);
+
+        JsonElement target = audit.Body.GetProperty("target");
         Assert.Equal(repository.Id, Value(target, "repository"));
-        Assert.Equal("public", Value(target, "recordedVisibility"));
-        Assert.Equal("public", Value(target, "hostVisibility"));
-        Assert.Null(result.Ask);
+        Assert.Equal(repository.ComputedHash, Value(target, "repositoryHash"));
+        Assert.Equal(effective.Id, Value(target, "visibilityRepository"));
+        Assert.Equal(effective.Hash, Value(target, "visibilityRepositoryHash"));
+        Assert.Equal(EstateModel.BodyString(model.ById[effective.Id], "visibility"), Value(target, "recordedVisibility"));
+        Assert.Equal(hostVisibility, Value(target, "hostVisibility"));
         Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false, true, "private")]
+    [InlineData(true, false, "private")]
+    [InlineData(true, true, "public")]
+    public void ATargetAuditWithAnInvalidVisibilityPinIsRefused(bool includeRepository, bool matchingHash, string recordedVisibility)
+    {
+        using var fixture = new Fixture();
+        fixture.Estate.AdmitFileSigner();
+        RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        fixture.Provider.TargetHistory = (baseline, _) => new(baseline, []);
+        RecordEnvelope? settlement = null;
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            foreach (RecordEnvelope record in records.Select(item => item.Envelope))
+            {
+                string? status = EstateModel.BodyString(record, "status");
+                if (status is not ("observed-success" or "uncertain")
+                    || !record.Body.TryGetProperty("target", out JsonElement target)
+                    || !target.TryGetProperty("observation", out JsonElement kind) || !kind.ValueEquals("target-history")) continue;
+                if (status == "observed-success") settlement = record;
+                throw new IOException("The audit settlement write was interrupted.");
+            }
+        };
+        fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+        fixture.Service.BeforeValidatingRecords = null;
+
+        RecordEnvelope expected = Assert.IsType<RecordEnvelope>(settlement);
+        JsonObject body = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
+        JsonObject facts = body["target"]!.AsObject();
+        if (includeRepository) facts["visibilityRepository"] = repository.Id;
+        else facts.Remove("visibilityRepository");
+        facts["visibilityRepositoryHash"] = matchingHash ? repository.ComputedHash : expected.ComputedHash;
+        facts["recordedVisibility"] = recordedVisibility;
+
+        WriteOutcome refused = RecordSettlement();
+
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operation.target-history");
+        facts.Remove("visibilityRepository");
+        facts.Remove("visibilityRepositoryHash");
+        facts["recordedVisibility"] = "private";
+        WriteOutcome historical = RecordSettlement();
+        Assert.True(historical.Ok, historical.Problem?.Message);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+
+        WriteOutcome RecordSettlement() => fixture.Service.NewRecord(new("operation", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(body), $"product:{fixture.Product}", expected.Supersedes));
     }
 
     [Fact]

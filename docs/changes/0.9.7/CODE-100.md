@@ -24,7 +24,13 @@
 > Only a successful checked push made after registration or upgrade, with its
 > own observed remote head, establishes the first push. Until then a plain
 > guarded push also needs a matching receipt. Later pushes still scan their
-> outgoing range. See [Make a repository public](changes.md#make-a-repository-public-097).
+> outgoing range. A repository first made public through the publication write
+> check proceeds with the outgoing-range scan even if refs moved after publication.
+> For a bound SSH remote, the guard reads the first-push advertisement from
+> that same remote. A target audit pins the ID and hash of the resource revision
+> used for the visibility comparison alongside its original declaration pin.
+> An operator ask about visibility drift cites that exact signed audit.
+> See [Make a repository public](changes.md#make-a-repository-public-097).
 
 ## docs/limitations-and-platforms.md
 
@@ -47,7 +53,9 @@
 > `ChangesScan` and `ChangesScanAsync`. The shared `ChangeResponse` returns the
 > signed `change-scan` operation when the runtime records an observation. The
 > receipt's aggregate scan evidence includes `tool`, `version`, `verdict`,
-> `refsDigest` and `findingCount` when available.
+> `refsDigest` and `findingCount` when available. A passing scan made while
+> the repository is recorded nonpublic also pins that exact resource
+> revision in its target.
 
 ## docs/api-compatibility-0.9.7.md
 

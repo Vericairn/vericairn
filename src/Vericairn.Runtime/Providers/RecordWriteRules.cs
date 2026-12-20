@@ -17,5 +17,6 @@ internal sealed record RecordWriteRequirement(
 
 // A record contract that needs an external judgment once the proposed estate passes record validation.
 internal sealed record RecordWriteJudgment(
+    string Contract,
     Func<RecordEnvelope, bool> Applies,
     Func<EstateService, EstateModel, EstateModel, RecordEnvelope, Problem?> Judge);

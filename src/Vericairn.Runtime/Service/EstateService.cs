@@ -3853,9 +3853,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
             if (!relevant.HasErrors)
             {
+                IReadOnlyList<RecordWriteJudgment> judgments = Providers.WriteJudgments;
+                bool hasPublicationJudgment = judgments.Any(judgment => judgment.Contract == RepositoryPublication.HostWriteContract);
                 foreach (AuthoredRecord record in records)
                 {
-                    foreach (RecordWriteJudgment judgment in Providers.WriteJudgments)
+                    if (PublicationWriteCustody(proposed, record.Envelope, hasPublicationJudgment) is { } custody)
+                        return custody;
+                    foreach (RecordWriteJudgment judgment in judgments)
                     {
                         if (judgment.Applies(record.Envelope)
                             && judgment.Judge(this, current ??= session.Load(), proposed, record.Envelope) is Problem denied)

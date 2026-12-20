@@ -1382,14 +1382,18 @@ public sealed class ChangesFlowTests
 
         internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
             bool renderAndHold = false, long recordFormat = 3, bool checkedCompatibility = true,
-            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null)
+            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null,
+            (string Key, string Value)? repositoryLocation = null)
         {
             Estate = new(recordFormat);
             this.rangeEvidence = rangeEvidence;
             this.renderAndHold = renderAndHold;
             this.checkedCompatibility = checkedCompatibility;
             this.pushReview = pushReview;
-            RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
+            (string locationKey, string destination) = repositoryLocation ?? ("github", "Example/widget");
+            Provider.Locations = [locationKey];
+            var location = new JsonObject { [locationKey] = destination };
+            RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{{location.ToJsonString()}},"visibility":"{{visibility}}"}""");
             JsonObject product = JsonNode.Parse($$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
                  "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} } }
@@ -1399,7 +1403,7 @@ public sealed class ChangesFlowTests
             RepositoryClones.Register(Estate.Estate.Id, repository.Id, clone ?? Estate.Root);
             Service = OpenService();
             Provider.Memory.Checks = Checks(Head);
-            Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
+            Provider.Memory.SetTarget(destination, new("main", Merged, Checks(Merged)));
         }
 
         internal JsonObject Entry(string key)
@@ -1627,6 +1631,7 @@ public sealed class ChangesFlowTests
         internal string? ObservedTarget { get; private set; }
         public string Provider => Memory.Provider;
         internal Action? BeforeDescriptor { get; set; }
+        internal IReadOnlyList<string>? Locations { get; set; }
         public ProviderDescriptor Descriptor
         {
             get
@@ -1634,6 +1639,7 @@ public sealed class ChangesFlowTests
                 BeforeDescriptor?.Invoke();
                 return Memory.Descriptor with
                 {
+                    Locations = Locations ?? Memory.Descriptor.Locations,
                     Operations = SupportsTargetAudit ? [.. Memory.Descriptor.Operations.Union(["observe-target-history"], StringComparer.Ordinal)]
                         : [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
                 };

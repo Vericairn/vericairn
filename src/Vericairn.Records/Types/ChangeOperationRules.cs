@@ -13,6 +13,8 @@ internal static class ChangeOperationRules
 {
     private static readonly string[] AuditMergePins = ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head"];
     internal const string HistoryScan = "change-scan";
+    internal const string ScanRepository = "scanRepository";
+    internal const string ScanRepositoryHash = "scanRepositoryHash";
 
     internal static bool IsChange(RecordEnvelope record) => IsChangeAction(EstateModel.BodyString(record, "action"));
 
@@ -95,7 +97,7 @@ internal static class ChangeOperationRules
             return;
         }
 
-        if (Text(target, "observation") == "target-history") TargetAudit(context, target, action, status);
+        if (Text(target, "observation") == "target-history") TargetAudit(context, target, repository, action, status);
         if (target.ValueKind == JsonValueKind.Object && target.TryGetProperty("basis", out _))
             Basis(context, action, target);
         if (status == "canceled" && (!context.HasRole(context.Record.By, Roles.Operator)
@@ -143,10 +145,21 @@ internal static class ChangeOperationRules
         if (context.Record.Supersedes is not null || status is not ("observed-success" or "known-failure")
             || target.ValueKind != JsonValueKind.Object || Text(target, "declaration") is null
             || target.EnumerateObject().Any(p => p.Name is not ("product" or "productHash" or "repository" or "repositoryHash"
-                or "destination" or "target" or "declaration" or "declarationHash"))
+                or "destination" or "target" or "declaration" or "declarationHash" or ScanRepository or ScanRepositoryHash))
             || checks is not null || context.Record.Body.TryGetProperty("dispatchedAt", out _)
             || context.Record.Body.TryGetProperty("evidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Array && evidence.GetArrayLength() != 0)
             context.BodyError("operation.history-scan", "A history scan is one settled observation of a pinned repository declaration.");
+
+        if (target.ValueKind == JsonValueKind.Object
+            && (target.TryGetProperty(ScanRepository, out _) || target.TryGetProperty(ScanRepositoryHash, out _))
+            && (status != "observed-success" || context.Find(Text(target, ScanRepository)) is not { Type: "resource" } effective
+                || effective.ComputedHash != Text(target, ScanRepositoryHash)
+                || EstateModel.BodyString(effective, "kind") != "repository"
+                || EstateModel.BodyString(effective, "visibility") == "public"
+                || context.Find(Text(target, "repository")) is not { Type: "resource" } declared
+                || !context.Model.Chain(effective).Contains(declared.Id)
+                || !RepositoryPublication.SameLocation(declared, effective)))
+            context.Error("operation.history-scan", "A publication scan pins the exact nonpublic revision of the declared repository at the same location.");
 
         if (scan is null)
         {
@@ -202,7 +215,7 @@ internal static class ChangeOperationRules
         return group;
     }
 
-    private static void TargetAudit(ValidationContext context, JsonElement target, string? action, string? status)
+    private static void TargetAudit(ValidationContext context, JsonElement target, RecordEnvelope? repository, string? action, string? status)
     {
         const string code = "operation.target-history";
         string? operation = Text(target, "operation");
@@ -234,8 +247,22 @@ internal static class ChangeOperationRules
             || !Count("queueWorkflowChanges", out int workflows) || total - matched != unmatched || workflows > total))
             context.BodyError(code, "A complete target audit records the exact observed range and consistent counts.");
 
+        // Audits recorded before visibility revisions were pinned can omit both fields.
+        if ((target.TryGetProperty("visibilityRepository", out _) || target.TryGetProperty("visibilityRepositoryHash", out _))
+            && !AuditVisibilityMatches(context, target, repository))
+            context.BodyError(code, "An audit's visibility comparison pins the exact resource revision that supplies its recorded visibility.");
+
         bool Count(string name, out int value) => int.TryParse(Text(target, name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
+
+    private static bool AuditVisibilityMatches(ValidationContext context, JsonElement target, RecordEnvelope? repository) =>
+        repository is { Type: "resource" }
+        && context.Find(Text(target, "visibilityRepository")) is { Type: "resource" } effective
+        && effective.ComputedHash == Text(target, "visibilityRepositoryHash")
+        && context.Model.Counts(effective)
+        && context.Model.Chain(effective).Contains(repository.Id) && RepositoryPublication.SameLocation(repository, effective)
+        && EstateModel.BodyString(effective, "kind") == EstateModel.BodyString(repository, "kind")
+        && EstateModel.BodyString(effective, "visibility") == Text(target, "recordedVisibility");
 
     private static bool AuditEndsAtLanding(ValidationContext context, JsonElement target, RecordEnvelope merge, JsonElement landed)
     {

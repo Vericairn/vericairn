@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -827,6 +828,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(new GitCommandAdapter(Run));
         service.Providers.Register((IPullRequestProvider)remote);
+        SoftwareRepositoryPublication.Register(service.Providers);
         ChangeResponse scanned = service.ChangesScan(new(product.Id, estate.OperatorId));
         Assert.True(scanned.Ok, scanned.Message);
         Git("add", ".");

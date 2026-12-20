@@ -13,6 +13,8 @@ public static class RepositoryPublication
     /// <summary>The close's pin to the public resource revision.</summary>
     public const string ProofField = "repositoryVisibility";
 
+    internal const string HostWriteContract = "repository-publication";
+
     /// <summary>Whether the request asks the operator to publish a repository.</summary>
     public static bool IsRequest(RecordEnvelope request) => request is { Type: "operator-request", Subject.Type: "resource" };
 
@@ -38,9 +40,33 @@ public static class RepositoryPublication
         if (resource is null || resource.Reference != request.Subject || EstateModel.BodyString(resource, "kind") != "repository"
             || EstateModel.BodyString(resource, "visibility") == "public" || EstateModel.BodyString(request, "kind") != "publication"
             || !resource.Body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object
-            || destination is null || !location.EnumerateObject().Any(field => field.Name is "github" or "url"
-                && field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() == destination))
+            || destination is null || !location.EnumerateObject().Any(field =>
+                field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() == destination))
             context.Error("operator-request.repository-publication", "Pin the exact repository revision before it is public and name its host destination in the publication request.");
+    }
+
+    internal static RecordEnvelope? PreviousToPublic(EstateModel model, RecordEnvelope record) =>
+        record.Type == "resource" && EstateModel.BodyString(record, "kind") == "repository"
+        && EstateModel.BodyString(record, "visibility") == "public"
+        && record.Supersedes is { } supersedes && model.ById.GetValueOrDefault(supersedes) is { } previous
+        && (EstateModel.BodyString(previous, "visibility") != "public" || EstateModel.BodyString(previous, "kind") != "repository")
+            ? previous : null;
+
+    internal static RecordEnvelope? RequestForClose(EstateModel model, RecordEnvelope record) =>
+        record.Type == "operator-request-close" && model.ById.GetValueOrDefault(record.Subject?.Id ?? "") is { } request
+        && IsRequest(request) ? request : null;
+
+    internal static bool NeedsHostWriteJudgment(EstateModel model, RecordEnvelope record)
+    {
+        if (IsRequest(record) && record.Supersedes is null
+            || EstateModel.BodyString(record, "outcome") == "done" && RequestForClose(model, record) is not null)
+            return true;
+
+        // A recorded checked-change declaration depends on its external publication policy.
+        if (PreviousToPublic(model, record) is not { } previous) return false;
+        IReadOnlyList<string> lineage = model.Chain(previous);
+        return model.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
+            .Any(entry => lineage.Contains(entry.Repository));
     }
 
     internal static void ValidateProof(ValidationContext context, BodyReader? proof, RecordEnvelope? request, string? outcome)

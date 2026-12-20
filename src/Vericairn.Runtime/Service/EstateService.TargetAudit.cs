@@ -185,7 +185,8 @@ public sealed partial class EstateService
             RepositoryVisibility.Internal => "internal",
             _ => null,
         };
-        string? recordedVisibility = EstateModel.BodyString(configuration.EffectiveRepository, "visibility");
+        RecordEnvelope visibilityRepository = configuration.EffectiveRepository;
+        string? recordedVisibility = EstateModel.BodyString(visibilityRepository, "visibility");
         bool requiresStatus = RequiresCheckedPushStatus(configuration);
         CheckedPushRulesObservation? rules = requiresStatus
             ? TryObserveChangeFact(() => configuration.Provider.ObserveCheckedPushRules(configuration.Destination, configuration.Target)) : null;
@@ -204,7 +205,7 @@ public sealed partial class EstateService
         string[] workflowChanges = commits.Where(commit => commit.QueueWorkflowChanged).Select(commit => commit.Commit).ToArray();
         var result = new TargetAuditResult(wholeHistory && visibility is not null && wholeRules, wholeHistory ? history!.Head : null,
             commits.Count, unmatched, workflowChanges, visibility, recordedVisibility, rulesDrift);
-        StoreTargetAudit(audit, baseline, through, result);
+        StoreTargetAudit(audit, baseline, through, visibilityRepository.Reference, result);
         return result;
     }
 
@@ -214,13 +215,16 @@ public sealed partial class EstateService
         && history.Commits.Select(commit => commit.Commit).Distinct(StringComparer.Ordinal).Count() == history.Commits.Count
         && (history.Commits.Count == 0 ? baseline : history.Commits[^1].Commit) == history.Head;
 
-    private static void StoreTargetAudit(ChangeClaim audit, string baseline, string? through, TargetAuditResult result)
+    private static void StoreTargetAudit(ChangeClaim audit, string baseline, string? through, RecordReference visibilityRepository,
+        TargetAuditResult result)
     {
         JsonObject target = audit.Body["target"]!.AsObject();
         target["baseline"] = baseline;
         if (through is not null) target["through"] = through;
         if (result.Head is not null) target["observedHead"] = result.Head;
         if (result.HostVisibility is not null) target["hostVisibility"] = result.HostVisibility;
+        target["visibilityRepository"] = visibilityRepository.Id;
+        target["visibilityRepositoryHash"] = visibilityRepository.Hash;
         if (result.RecordedVisibility is not null) target["recordedVisibility"] = result.RecordedVisibility;
         target["complete"] = result.Complete ? "true" : "false";
         target["attention"] = result.NeedsAsk ? "true" : "false";

@@ -16,8 +16,13 @@ public sealed partial class GitPushAdapter
     private const string HistoryError = "Git could not establish a complete snapshot of the remote's advertised history.";
 
     /// <inheritdoc />
-    public string ObserveHistory(string remote) => WithRemoteRepository(remote, (control, protocol, settings) =>
-        RefDigest(AdvertisedRefs(RunRemote(control, protocol, settings, ["ls-remote", "--", remote]))));
+    public string ObserveHistory(string remote) => ObserveHistory(remote, allowSsh: false);
+
+    /// <inheritdoc />
+    string IRepositoryHistoryAdapter.ObserveGuardHistory(string boundRemote) => ObserveHistory(boundRemote, allowSsh: true);
+
+    private string ObserveHistory(string remote, bool allowSsh) => WithRemoteRepository(remote, (control, protocol, settings) =>
+        RefDigest(AdvertisedRefs(RunRemote(control, protocol, settings, ["ls-remote", "--", remote]))), allowSsh);
 
     /// <inheritdoc />
     public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner)

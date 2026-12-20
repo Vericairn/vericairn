@@ -114,7 +114,8 @@ public sealed partial class EstateService
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (declaration is not null && usesHostVisibility
-            && FirstPublicPushProblem(model, effectiveRepository, provider.Provider, destination, declaration.Entry.Key, remote, out _) is { } historyProblem)
+            && FirstPublicPushProblem(model, effectiveRepository, provider.Provider, destination, declaration.Entry.Key, remote,
+                out _, guarded: true) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         return warnings;

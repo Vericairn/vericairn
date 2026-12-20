@@ -244,6 +244,32 @@ public sealed class RepositoryPublicationTests
     }
 
     [Fact]
+    public void ScanGatedPublicationNeedsOnlyAnOutgoingRangeScanAfterTheAdvertisementMoves()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        f.Estate.AdmitFileSigner();
+        RecordEnvelope repository = Repository(f);
+        Assert.Equal("change.public-unscanned", Publish(f, repository).Problem?.Code);
+        PassingScan(f);
+        WriteOutcome revised = Publish(f, repository);
+        Assert.True(revised.Ok, revised.Problem?.Message);
+        Assert.Single(f.Adapter.HistoryObservations);
+
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Adapter.ObservedHistory = MovedRefs;
+        int rangeScans = 0;
+        f.Scanner.BeforeScan = () => rangeScans++;
+        f.Reopen();
+
+        ChangeResponse push = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.True(push.Ok, push.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(1, rangeScans);
+        Assert.Single(f.Adapter.HistoryObservations);
+    }
+
+    [Fact]
     public void ARecordedFirstPublicCheckedPushAllowsLaterRangeScansAfterTheAdvertisementMoves()
     {
         using var f = new ChangesFlowTests.Fixture(visibility: "public");

@@ -231,6 +231,28 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void AGuardScansOnlyTheOutgoingRangeAfterScanGatedPublicationAndRefMovement()
+    {
+        using var f = new Fixture();
+        string repository = f.Entry("code")["repository"]!.GetValue<string>();
+        RecordPassingHistory(f);
+        RecordPublicRevision(f, repository);
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Adapter.ObservedHistory = MovedRefs;
+        int records = f.Estate.Load().Records.Count;
+        int scans = 0;
+        f.Scanner.BeforeScan = () => scans++;
+        f.Reopen();
+
+        Assert.Empty(Judge(f, Update("work/change")));
+
+        Assert.Equal(1, scans);
+        Assert.Empty(f.Adapter.HistoryObservations);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(records, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
     public void AGuardScansOnlyTheOutgoingRangeAfterTheFirstCheckedPublicPush()
     {
         using var f = new Fixture(visibility: "public");
@@ -297,8 +319,12 @@ public sealed class GuardJudgmentTests
         Assert.NotNull(legacy.Observation);
         Assert.Equal("observed-success", f.Current("change-push").Body.GetProperty("status").GetString());
         Assert.Empty(f.Adapter.HistoryObservations);
-        RecordPassingHistory(f);
-        RecordPublicRevision(f, repository);
+        // This signed revision precedes the protected scan, as it would for a repository public at upgrade.
+        JsonObject revision = JsonNode.Parse(f.Estate.Load().ById[repository].Body.GetRawText())!.AsObject();
+        revision["visibility"] = "public";
+        f.Estate.Add("resource", f.Estate.OperatorId, revision.ToJsonString(), supersedes: repository,
+            signer: f.Estate.AdmitFileSigner());
+        RecordPassingHistory(f, admitSigner: false);
         f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
         f.Adapter.ObservedHistory = MovedRefs;
 
@@ -315,9 +341,9 @@ public sealed class GuardJudgmentTests
         Assert.Contains("checked push", refusal.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void RecordPassingHistory(Fixture f)
+    private static void RecordPassingHistory(Fixture f, bool admitSigner = true)
     {
-        f.Estate.AdmitFileSigner();
+        if (admitSigner) f.Estate.AdmitFileSigner();
         f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
         f.Adapter.ObservedHistory = AdvertisedRefs;
         ChangeResponse scanned = f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId));

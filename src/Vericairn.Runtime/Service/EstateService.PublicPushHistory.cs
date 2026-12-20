@@ -22,17 +22,33 @@ public sealed partial class EstateService
     private sealed record HistoryReceipt(RecordEnvelope Operation, string Digest);
 
     private Problem? FirstPublicPushProblem(EstateModel model, RecordEnvelope repository, string provider, string destination,
-        string key, string remote, out RecordEnvelope? receipt)
+        string key, string remote, out RecordEnvelope? receipt, bool guarded = false)
     {
         receipt = null;
         if (EstateModel.BodyString(repository, "visibility") != "public") return null;
 
         IReadOnlyList<string> lineage = ChangeCloneResources(model, repository);
         IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(model, lineage, provider, destination);
-        if (HasObservedFirstPublicPush(model, lineage, provider, destination, passing)) return null;
-        receipt = ObserveMatchingHistoryReceipt(passing, () => remote);
+        if (WasScannedBeforeFirstPublication(model, lineage, passing)
+            || HasObservedFirstPublicPush(model, lineage, provider, destination, passing)) return null;
+        receipt = ObserveMatchingHistoryReceipt(passing, () => remote, guarded);
         return receipt is not null ? null : new(PublicUnscanned,
             $"A passing whole-history scan receipt matching the repository's current advertised refs is required. Run vericairn changes scan --history --repository {key} --product <product-id> --by <principal-id>. A checked push with a recorded observed success establishes the first push.", []);
+    }
+
+    // Only the protected scan operation pins a revision it observed while nonpublic. Once that lineage first
+    // became public through the write gate, ref movement does not bring it into the already-public cohort.
+    private static bool WasScannedBeforeFirstPublication(EstateModel model, IReadOnlyList<string> lineage, IReadOnlyList<HistoryReceipt> passing)
+    {
+        if (passing.Count == 0) return false;
+        HashSet<string> nonpublic = lineage.Reverse().TakeWhile(id => EstateModel.BodyString(model.ById[id], "visibility") != "public")
+            .ToHashSet(StringComparer.Ordinal);
+        return passing.Any(receipt =>
+        {
+            JsonElement target = receipt.Operation.Body.GetProperty("target");
+            return ChangeText(target, ChangeOperationRules.ScanRepository) is { } id && nonpublic.Contains(id)
+                && model.ById[id].ComputedHash == ChangeText(target, ChangeOperationRules.ScanRepositoryHash);
+        });
     }
 
     private static List<HistoryReceipt> PassingHistoryReceipts(EstateModel model, IReadOnlyList<string> lineage,
@@ -55,12 +71,13 @@ public sealed partial class EstateService
         return passing;
     }
 
-    private RecordEnvelope? ObserveMatchingHistoryReceipt(IReadOnlyList<HistoryReceipt> passing, Func<string> remote)
+    private RecordEnvelope? ObserveMatchingHistoryReceipt(IReadOnlyList<HistoryReceipt> passing, Func<string> remote, bool guarded = false)
     {
         if (passing.Count == 0 || Providers.PushAdapter is not IRepositoryHistoryAdapter history) return null;
         try
         {
-            string digest = history.ObserveHistory(remote());
+            string address = remote();
+            string digest = guarded ? history.ObserveGuardHistory(address) : history.ObserveHistory(address);
             return passing.LastOrDefault(receipt => receipt.Digest == digest)?.Operation;
         }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException

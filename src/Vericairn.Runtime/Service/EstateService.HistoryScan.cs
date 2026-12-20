@@ -16,14 +16,16 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private const string HistoryScanGaps = "The scan excludes objects unreachable from advertised refs, pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki. Review those on the host before changing its visibility.";
-
     /// <summary>Scans advertised repository history and records an aggregate observation signed on the runtime's machine.</summary>
     public ChangeResponse ChangesScan(ChangesScanRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (Providers.RepositoryHistory is not { } policy)
+            return ChangeProblem("change.history-scan", "No repository history policy is registered.");
+        ChangeResponse Fail(string message) => HistoryScanFailure(message, policy);
+
         if (requestDevice.Value is { Closed: false, Signing: not null })
-            return HistoryScanFailure("This operation requires the runtime's signer on its machine.");
+            return Fail("This operation requires the runtime's signer on its machine.");
 
         try
         {
@@ -35,7 +37,7 @@ public sealed partial class EstateService
             {
                 RequireChangeAuthority(request.By);
                 if (session.Manifest.RecordFormat < 3)
-                    return HistoryScanFailure("A repository history scan requires record format 3.");
+                    return Fail("A repository history scan requires record format 3.");
                 configuration = ChangeConfigurationFor(session.Load(), request.Product, request.Repository, currentDeclaration: true);
                 directory = ChangeClone(configuration);
                 adapter = Providers.PushAdapter as IRepositoryHistoryAdapter
@@ -44,40 +46,41 @@ public sealed partial class EstateService
             }
 
             if (ClientOperationActivity.StopRequested)
-                return HistoryScanFailure("The scan stopped before observing the remote.");
+                return Fail("The scan stopped before observing the remote.");
             ClientOperationActivity.Report("scanning the advertised remote history");
             string remote = configuration.Provider.PushRemote(configuration.Destination);
             RepositoryHistoryScan result = adapter.ScanHistory(directory, remote, scanner);
             if (!ContentHash.IsValid(result.RefsDigest) || result.Secrets.Range != result.RefsDigest
-                || result.Commits.Any(commit => !Patterns.GitObjectId.IsMatch(commit.Commit) || commit.Message is null))
-                return HistoryScanFailure("The repository adapter did not return complete evidence for the advertised refs.");
+                || result.Commits.Any(commit => string.IsNullOrWhiteSpace(commit.Commit) || commit.Message is null))
+                return Fail("The repository adapter did not return complete evidence for the advertised refs.");
 
             lock (gate)
             {
                 if (ClientOperationActivity.StopRequested)
-                    return HistoryScanFailure("The scan stopped before recording its observation.");
+                    return Fail("The scan stopped before recording its observation.");
                 RequireChangeAuthority(request.By);
                 EstateModel model = session.Load();
                 RequireCurrentChangeDeclaration(model, configuration);
-                return RecordHistoryScan(model, configuration, request.By, result);
+                return RecordHistoryScan(model, configuration, request.By, result, policy);
             }
         }
         catch (ProviderRefusedException exception)
         {
-            return HistoryScanFailure(exception.Message);
+            return Fail(exception.Message);
         }
         catch (ProviderUncertainException)
         {
-            return HistoryScanFailure("The repository provider could not complete the advertised history observation.");
+            return Fail("The repository provider could not complete the advertised history observation.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return HistoryScanFailure("The advertised history could not be read or its result could not be recorded.");
+            return Fail("The advertised history could not be read or its result could not be recorded.");
         }
     }
 
     // Each remote scan is an observation with its own identity. It never dispatches a change on the host.
-    private ChangeResponse RecordHistoryScan(EstateModel model, ChangeConfiguration configuration, string by, RepositoryHistoryScan result)
+    private ChangeResponse RecordHistoryScan(EstateModel model, ChangeConfiguration configuration, string by,
+        RepositoryHistoryScan result, RepositoryHistoryPolicy policy)
     {
         SecretScan evidence = result.Secrets;
         int? count = evidence.FindingCount;
@@ -86,8 +89,8 @@ public sealed partial class EstateService
         {
             if (verdict == "passed" && (count != 0 || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version))
                 || verdict == "findings" && count is not > 0)
-                return HistoryScanFailure("The scanner did not return complete evidence for the advertised refs.");
-            int messageFindings = HistoryMessageFindings(model, result.Commits);
+                return HistoryScanFailure("The scanner did not return complete evidence for the advertised refs.", policy);
+            int messageFindings = policy.MessageFindings(model, result.Commits);
             count = (int)Math.Min(int.MaxValue, (long)count!.Value + messageFindings);
             verdict = count > 0 ? "findings" : "passed";
         }
@@ -98,7 +101,7 @@ public sealed partial class EstateService
         string summary = passed ? "The advertised history scan passed."
             : verdict == "findings" ? "The advertised history scan found material requiring review."
             : "The advertised history scan could not complete.";
-        string message = summary + " " + HistoryScanGaps;
+        string message = summary + " " + policy.Gaps;
         var scan = new JsonObject
         {
             ["tool"] = evidence.Tool,
@@ -107,6 +110,13 @@ public sealed partial class EstateService
             ["verdict"] = verdict,
         };
         if (count is int total) scan["findingCount"] = total;
+        JsonObject target = ChangeTarget(configuration);
+        RecordEnvelope effective = configuration.EffectiveRepository;
+        if (passed && EstateModel.BodyString(effective, "visibility") != "public")
+        {
+            target[ChangeOperationRules.ScanRepository] = effective.Id;
+            target[ChangeOperationRules.ScanRepositoryHash] = effective.ComputedHash;
+        }
         var body = new JsonObject
         {
             ["provider"] = configuration.Provider.Provider,
@@ -114,7 +124,7 @@ public sealed partial class EstateService
             ["identity"] = identity,
             ["intent"] = "Scan the full history reachable from the repository's advertised refs.",
             ["status"] = status,
-            ["target"] = ChangeTarget(configuration),
+            ["target"] = target,
             ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()),
             ["evidence"] = new JsonArray(),
             ["scan"] = scan,
@@ -122,19 +132,10 @@ public sealed partial class EstateService
         };
 
         WriteOutcome saved = WriteRuntimeRecordLocked(new RecordDraft("operation", by, EstateServiceValues.Element(body),
-            configuration.Product.Reference), model, HistoryScanWrite);
+            configuration.Product.Reference), model);
         if (!saved.Ok)
-            return new(identity, "not-started", saved.Problem!.Message + " " + HistoryScanGaps, false, saved.Written, Problem: saved.Problem);
+            return new(identity, "not-started", saved.Problem!.Message + " " + policy.Gaps, false, saved.Written, Problem: saved.Problem);
         return new(identity, status, message, passed, saved.Written);
-    }
-
-    private static int HistoryMessageFindings(EstateModel model, IReadOnlyList<PushedCommit> commits)
-    {
-        // A publication scan checks all blocked terms, with no warnings or required-trailer exemptions, and the active holds' keys.
-        CommitMessages.Settings settings = CommitMessages.In(model, DateTimeOffset.UtcNow) with { Level = CommitMessages.Warn, Trailers = [] };
-        IReadOnlyList<DisclosureHolds.Hold> holds = [.. DisclosureHolds.Active(model).Select(hold => hold with { Phrases = [] })];
-        return commits.Count(commit => DisclosureHolds.Disclosed(holds, commit.Message) is not null
-            || CommitMessages.Check(settings, [(commit.Commit, commit.Message)], trailers: false).Warnings.Count > 0);
     }
 
     private static JsonObject ChangeTarget(ChangeConfiguration configuration, string? head = null)
@@ -150,19 +151,6 @@ public sealed partial class EstateService
         return target;
     }
 
-    private static ChangeResponse HistoryScanFailure(string message) => ChangeProblem("change.history-scan", message + " " + HistoryScanGaps);
-
-    internal static RecordWriteRequirement HistoryScanWrite { get; } = new(
-        (type, body) => type == "operation" && ChangeText(body, "action") == ChangeOperationRules.HistoryScan,
-        new("change.history-scan", "Record a repository history scan with vericairn changes scan --history.", []),
-        new("change.history-scan", "A history scan requires an admitted signing device held by this runtime.", []));
-
-    internal static RecordWriteRequirement CheckedPushReceiptWrite { get; } = new(
-        (type, body) => type == "operation" && ChangeText(body, "action") == "change-push" && HasFirstPushReceiptEvidence(body),
-        new("change.history-scan", "Only checked dispatch can record the first push's whole-history receipt.", []),
-        new("change.history-scan", "The first checked push requires an admitted signing device held by this runtime.", []));
-
-    internal static RecordWriteJudgment RepositoryPublicationWrite { get; } = new(
-        record => record.Type is "resource" or "operator-request" or "operator-request-close",
-        (runtime, current, proposed, record) => runtime.RepositoryPublicationProblem(current, proposed, record));
+    private static ChangeResponse HistoryScanFailure(string message, RepositoryHistoryPolicy policy) =>
+        ChangeProblem("change.history-scan", message + " " + policy.Gaps);
 }

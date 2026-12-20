@@ -1764,7 +1764,7 @@ public sealed partial class EstateService
         JsonElement body = EstateServiceValues.Element(next);
         WriteOutcome saved = claim.Action == "change-push" && HasFirstPushReceiptEvidence(body)
             ? WriteRuntimeRecord(new("operation", claim.By, body, new("product", claim.Configuration.Product.Id, null),
-                claim.Written.Id), CheckedPushReceiptWrite)
+                claim.Written.Id))
             : NewRecord(new("operation", claim.By, body, subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;

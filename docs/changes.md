@@ -181,8 +181,9 @@ describes the other required request fields.
    push scanner's rules and checks commit messages for blocked terms and active
    disclosure hold keys. The signed `change-scan` operation records the tool,
    version, verdict, finding count when available, and a digest of the advertised
-   refs. It carries only aggregate evidence. If the refs move during the scan,
-   run it again.
+   refs. A passing scan of a nonpublic repository also pins the exact effective
+   resource revision. The scan carries only aggregate findings. If the refs
+   move during the scan, run it again.
 
    ```sh
    vericairn changes scan --history --product <product-id> --repository code --by <principal-id>
@@ -311,6 +312,11 @@ proceed with a current receipt. If the advertised refs then change before
 that first checked success, run the scan again. After the recorded success,
 each push still needs its outgoing-range scan. The [target audit](#audit-a-declared-target-097)
 reports outside changes to the declared target.
+
+A repository that first becomes public through the [publication write check](#make-a-repository-public-097)
+can proceed with the outgoing-range scan even if refs move after publication.
+On a bound SSH remote, the guard compares the first-push receipt against the
+advertisement from that same remote.
 
 ### Coverage (0.9.4)
 
@@ -915,9 +921,10 @@ The signed `change-observe` operation of kind `target-history` records the
 range, its counts and its findings. When it finds discrepancies, one
 operator ask pins that observation by ID and hash. The observation names
 every unmatched target commit and landed queue workflow change, along
-with observed visibility or relevant host-rule drift. An incomplete read
-is recorded and can be run again. The audit reports target changes after
-they land.
+with observed visibility or relevant host-rule drift. It pins the ID and hash
+of the effective resource revision used to compare visibility, alongside the
+declaration's repository pin for audit coverage. An incomplete read is
+recorded and can be run again. The audit reports target changes after they land.
 
 ### Required merge queues (0.9.3)
 
