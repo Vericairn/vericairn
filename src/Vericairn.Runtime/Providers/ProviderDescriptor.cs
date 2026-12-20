@@ -39,6 +39,9 @@ public sealed class ProviderRefusedException : Exception
     // Qualification normally withholds provider errors because a subprocess can include credentials in them.
     internal bool SafeForQualification { get; init; }
 
+    /// <summary>The request crossed or attempted to cross the bounds of the recorded provider destination.</summary>
+    public bool DestinationDenied { get; init; }
+
     internal string? SharedSummary { get; }
 
     internal static ProviderRefusedException WithSharedReason(string summary) => new(summary, null, summary);

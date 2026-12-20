@@ -40,12 +40,13 @@ public sealed partial class GitHubReleaseProvider
             request.Inputs.Count != 1 || !request.Inputs.TryGetValue("version", out string? version) || !FileName(version))
             return null;
 
+        var requests = new Requests(this, request.Settings);
         try
         {
             string tag = ReleaseFlow.Tag(version);
-            if (Gh(out string selected, "release", "view", tag, "-R", repository, "--json", "databaseId") != 0 ||
-                Number(Parse(selected), "databaseId") is not { } releaseId ||
-                GitHubValue($"repos/{repository}/releases/{releaseId}") is not { } draft ||
+            if (FindRelease(requests, repository, tag) is not { } selected ||
+                Number(selected, "id") is not { } releaseId ||
+                requests.GetJson($"repos/{repository}/releases/{releaseId}") is not { } draft ||
                 Number(draft, "id") != releaseId || Field(draft, "draft").ValueKind != JsonValueKind.True ||
                 Text(draft, "target_commitish") != commit || Text(draft, "tag_name") != tag ||
                 RunFromDraftNotes(Text(draft, "body"), version, commit) is not { } runId)
@@ -53,21 +54,22 @@ public sealed partial class GitHubReleaseProvider
 
             string reference = request.Setting("ref", "main");
             string runPath = $"repos/{repository}/actions/runs/{runId}";
-            if (GitHubValue(runPath) is not { } run || !MatchesRun(run, runId, repository, workflow, reference, commit) ||
-                !HasVersionArtifact(runPath, version) ||
-                RunChecksums(runPath, repository, runId, commit) is not { } checksums)
+            if (requests.GetJson(runPath) is not { } run || !MatchesRun(run, runId, repository, workflow, reference, commit) ||
+                !HasVersionArtifact(requests, runPath, version) ||
+                RunChecksums(requests, runPath, repository, runId, commit) is not { } checksums)
                 return null;
 
             string checksumName = request.Setting("checksums", "SHA256SUMS");
-            ReleaseObservation? release = ExactDraft(repository, draft, tag, commit, checksumName, checksums);
-            if (release is null || Text(run, "html_url") is not { } runUrl) return null;
+            ReleaseObservation? release = ExactDraft(requests, repository, draft, tag, commit, checksumName, checksums);
+            if (release is null || ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runId}") is not { } runUrl)
+                return null;
 
             var observation = new RunObservation(runId.ToString(CultureInfo.InvariantCulture), "completed", "success", commit, runUrl,
                 RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions",
                 new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
-            return new(observation, release);
+            return new(observation, release with { Redirects = requests.Redirects });
         }
-        catch (Exception error) when (error is JsonException or ProviderRefusedException or ProviderUncertainException)
+        catch (JsonException)
         {
             // Unreadable or unavailable evidence cannot establish either an exact match or an absence of dispatch.
             return null;
@@ -120,23 +122,23 @@ public sealed partial class GitHubReleaseProvider
             resolvedRef == (reference.StartsWith("refs/", StringComparison.Ordinal) ? reference : "refs/heads/" + branch)) == 1;
     }
 
-    private bool HasVersionArtifact(string runPath, string version)
+    private static bool HasVersionArtifact(Requests requests, string runPath, string version)
     {
         // The pinned package workflow passes the checked version input through to this run's archive name.
         string name = "vericairn-" + version;
-        if (GitHubValue($"{runPath}/artifacts?name={Uri.EscapeDataString(name)}") is not { } result ||
-            Number(result, "total_count") != 1)
+        if (requests.Pages($"{runPath}/artifacts?name={Uri.EscapeDataString(name)}") is not { Count: > 0 } pages ||
+            pages.Any(result => Number(result, "total_count") != 1))
             return false;
-        JsonElement[] artifacts = [.. Items(result, "artifacts")];
+        JsonElement[] artifacts = [.. pages.SelectMany(result => Items(result, "artifacts"))];
         return artifacts.Length == 1 && Text(artifacts[0], "name") == name &&
             Field(artifacts[0], "expired").ValueKind == JsonValueKind.False;
     }
 
-    private Dictionary<string, string>? RunChecksums(string runPath, string repository, long runId, string commit)
+    private static Dictionary<string, string>? RunChecksums(Requests requests, string runPath, string repository, long runId, string commit)
     {
-        if (GitHubValue(runPath + "/attempts/1/jobs?per_page=100") is not { } response) return null;
-        JsonElement[] jobs = [.. Items(response, "jobs")];
-        if (jobs.Length != Number(response, "total_count")) return null;
+        if (requests.Pages(runPath + "/attempts/1/jobs?per_page=100") is not { Count: > 0 } pages) return null;
+        JsonElement[] jobs = [.. pages.SelectMany(response => Items(response, "jobs"))];
+        if (pages.Any(response => jobs.Length != Number(response, "total_count"))) return null;
         JsonElement[] package = [.. jobs.Where(job => Text(job, "name") == "package / package")];
         if (package.Length != 1 || Number(package[0], "id") is not { } jobId || Number(package[0], "run_id") != runId ||
             Text(package[0], "head_sha") != commit || Text(package[0], "conclusion") != "success")
@@ -144,11 +146,11 @@ public sealed partial class GitHubReleaseProvider
         JsonElement[] steps = [.. Items(package[0], "steps").Where(step => Text(step, "name") == ChecksumsStep)];
         if (steps.Length != 1 || Text(steps[0], "conclusion") != "success" ||
             Time(Text(steps[0], "started_at")) is not { } started || Time(Text(steps[0], "completed_at")) is not { } completed ||
-            Gh(out string log, "api", $"repos/{repository}/actions/jobs/{jobId}/logs") != 0)
+            requests.GetBytes($"repos/{repository}/actions/jobs/{jobId}/logs", MaximumJsonBytes, JsonMediaType) is not { } log)
             return null;
 
         // GitHub prefixes runner log lines with a timestamp. Read checksums only from the successful packaging step.
-        using var reader = new StringReader(log);
+        using var reader = new StringReader(Encoding.UTF8.GetString(log));
         var checksums = new Dictionary<string, string>(StringComparer.Ordinal);
         while (reader.ReadLine() is { } line)
         {
@@ -161,24 +163,18 @@ public sealed partial class GitHubReleaseProvider
         return checksums.Count > 0 ? checksums : null;
     }
 
-    private ReleaseObservation? ExactDraft(string repository, JsonElement draft, string tag, string commit, string checksumName, Dictionary<string, string> runChecksums)
+    private static ReleaseObservation? ExactDraft(Requests requests, string repository, JsonElement draft, string tag, string commit, string checksumName, Dictionary<string, string> runChecksums)
     {
         JsonElement[] assets = [.. Items(draft, "assets")];
         JsonElement[] manifests = [.. assets.Where(asset => Text(asset, "name") == checksumName)];
         if (manifests.Length != 1 || assets.Length != runChecksums.Count + 1 ||
-            Number(manifests[0], "size") is not (> 0 and <= MaximumChecksumBytes) ||
-            Number(manifests[0], "id") is not { } manifestId || Text(manifests[0], "state") != "uploaded" ||
-            Gh(out string manifest, "api", "-H", "Accept: application/octet-stream", $"repos/{repository}/releases/assets/{manifestId}") != 0)
+            Number(manifests[0], "size") is not > 0 ||
+            Download(requests, repository, manifests[0], MaximumChecksumBytes) is not { } bytes)
             return null;
 
-        byte[] bytes = Encoding.UTF8.GetBytes(manifest);
         string checksumHash = ContentHash.Sha256(bytes);
-        if (bytes.LongLength != Number(manifests[0], "size") ||
-            Text(manifests[0], "digest") is { } manifestHash && manifestHash != checksumHash)
-            return null;
-
         var verified = new Dictionary<string, string>(StringComparer.Ordinal);
-        using var reader = new StringReader(manifest);
+        using var reader = new StringReader(Encoding.UTF8.GetString(bytes));
         while (reader.ReadLine() is { } line)
         {
             if (!ChecksumEntry(line, out string name, out string hash) || !runChecksums.TryGetValue(name, out string? runHash) ||
@@ -198,7 +194,7 @@ public sealed partial class GitHubReleaseProvider
             observed.Add(new(name, size, name == checksumName ? null : hash));
         }
 
-        return new(tag, true, Text(draft, "html_url"), commit, null,
+        return new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,
             observed.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         {
             ChecksumNames = runChecksums.Keys.ToList(),
@@ -226,9 +222,7 @@ public sealed partial class GitHubReleaseProvider
     private static string RefName(string reference) => reference.StartsWith("refs/heads/", StringComparison.Ordinal) ? reference[11..]
         : reference.StartsWith("refs/tags/", StringComparison.Ordinal) ? reference[10..] : reference;
 
-    private JsonElement? GitHubValue(string path) => Gh(out string result, "api", path) == 0 ? Parse(result) : null;
-
-    private static JsonElement Parse(string json)
+    private static JsonElement Parse(byte[] json)
     {
         using JsonDocument document = JsonDocument.Parse(json);
         return document.RootElement.Clone();

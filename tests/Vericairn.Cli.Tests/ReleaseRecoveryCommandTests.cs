@@ -7,8 +7,10 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Vericairn.Cli;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Tests;
+using Vericairn.Runtime.Providers;
 using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
@@ -117,6 +119,54 @@ public sealed class ReleaseRecoveryCommandTests
         Assert.DoesNotContain("operator done", preview.Out, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ReleaseRedirectRefusalNamesTheHostWithoutCredentialsInHumanOrJsonOutput()
+    {
+        using var estate = new TestEstate(3);
+        string login = string.Concat("fixture", "-", Guid.NewGuid().ToString("N"));
+        string queryMarker = Guid.NewGuid().ToString("N");
+        const string host = "undeclared.invalid";
+        using var github = new RedirectTransport(login, host, queryMarker);
+        var provider = new GitHubReleaseProvider(_ => new(ProcessOutcome.Exited, true, 0, login, ""), github);
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() =>
+            provider.ObserveRelease("example/widget", "v" + Version, new Dictionary<string, string>()));
+
+        using var handler = new RecoveryTransport(estate.OperatorId, Ulid.NewUlid().Value, Ulid.NewUlid().Value)
+        {
+            ProviderRefusal = refusal.Message,
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        using var api = new VericairnClient(http);
+        string[] command = ["--estate", estate.Root, "release", "observe", "--version", Version, "--by", estate.OperatorId];
+
+        CliHarness.Outcome human = CliHarness.RunWithApi(api, null, command);
+        CliHarness.Outcome json = CliHarness.RunWithApi(api, null, ["--json", .. command]);
+        Assert.True((human.Out + human.Err).Contains(host, StringComparison.Ordinal), "Human output omitted the refused host.");
+        Assert.True(json.Out.Contains(host, StringComparison.Ordinal), "JSON output omitted the refused host.");
+        string surfaced = human.Out + human.Err + json.Out + json.Err + refusal;
+        Assert.False(surfaced.Contains(login, StringComparison.Ordinal), "A release refusal exposed the login.");
+        Assert.False(surfaced.Contains(queryMarker, StringComparison.Ordinal), "A release refusal exposed the redirect credential.");
+        Assert.Equal(1, github.Reads);
+    }
+
+    private sealed class RedirectTransport(string login, string host, string queryMarker) : HttpMessageHandler
+    {
+        public int Reads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal(GitHubReleaseProvider.ApiHost, request.RequestUri!.IdnHost);
+            Assert.True(StringComparer.Ordinal.Equals(request.Headers.Authorization?.Parameter, login), "Missing stand-in login.");
+            Reads++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect)
+            {
+                Headers = { Location = new Uri($"https://{host}/asset?signature={queryMarker}") },
+                Content = new StringContent(login),
+            });
+        }
+    }
+
     [Theory]
     [InlineData("--check", null)]
     [InlineData("--reconcile", null)]
@@ -138,6 +188,7 @@ public sealed class ReleaseRecoveryCommandTests
     {
         public List<ReleaseObserveRequest> Requests { get; } = [];
         public bool RenderingAvailable { get; init; } = true;
+        public string? ProviderRefusal { get; init; }
         public PendingOperation[] PendingOperations { get; init; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -156,6 +207,8 @@ public sealed class ReleaseRecoveryCommandTests
         private ReleaseResponse Observe(ReleaseObserveRequest request)
         {
             Requests.Add(request);
+            if (ProviderRefusal is { } refusal)
+                return new("fixture:widget:v" + Version, "held", refusal, false, Problem: new("provider", refusal, []));
             if (PendingOperations.Length > 0)
             {
                 PendingOperation[] matching = [.. PendingOperations.Where(operation => operation.Product == request.Product

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Diagnostics;
+using System.Text.Json;
 using Vericairn.Providers.GitHub;
 using Vericairn.Runtime.Providers;
 
@@ -25,7 +25,7 @@ public sealed class GitHubReleaseTagTests
     public void ARefWithoutVerifiedTagProtectionAtTheReviewedCommitHasNoEffects(string condition, string reason)
     {
         var host = new Host(condition);
-        var provider = new GitHubReleaseProvider(host.Run);
+        var provider = new GitHubReleaseStandIn(host.Run).Provider();
         Exception? refusal = Record.Exception(() => provider.Dispatch(Request(condition == "branch" ? "main" : Tag)));
 
         Assert.Multiple(
@@ -39,7 +39,7 @@ public sealed class GitHubReleaseTagTests
     public void AProtectedTagAtTheReviewedCommitIsTheOnlyDispatchedRef()
     {
         var host = new Host("protected");
-        var provider = new GitHubReleaseProvider(host.Run);
+        var provider = new GitHubReleaseStandIn(host.Run).Provider();
 
         DispatchReceipt receipt = provider.Dispatch(Request(Tag));
 
@@ -51,8 +51,7 @@ public sealed class GitHubReleaseTagTests
         Assert.True(host.ReadProtection);
     }
 
-    internal static ProcessResult? ApprovedTagRead(ProcessStartInfo info) =>
-        info.ArgumentList[0] == "workflow" ? null : new Host("protected").Run(info);
+    internal static HttpResponseMessage ApprovedTagRead(HttpRequestMessage request) => new Host("protected").Run(request);
 
     internal static DispatchRequest Request(string reference = Tag) => new(Repository,
         new Dictionary<string, string> { ["ref"] = reference },
@@ -66,47 +65,43 @@ public sealed class GitHubReleaseTagTests
         public bool ReadProtection { get; private set; }
         public string? ReadImmediatelyBeforeDispatch { get; private set; }
 
-        public ProcessResult Run(ProcessStartInfo info)
+        public HttpResponseMessage Run(HttpRequestMessage request)
         {
-            string[] args = [.. info.ArgumentList];
-            if (args[0] == "auth")
+            if (request.Method == HttpMethod.Post)
             {
-                ReadImmediatelyBeforeDispatch = "auth";
-                return Success("");
-            }
-
-            if (args[0] == "workflow")
-            {
-                string reference = args[Array.IndexOf(args, "--ref") + 1];
+                Assert.Equal($"repos/{Repository}/actions/workflows/release.yml/dispatches", GitHubReleaseStandIn.Path(request));
+                using JsonDocument payload = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                string reference = payload.RootElement.GetProperty("ref").GetString()!;
+                Assert.Equal("1.0.0", payload.RootElement.GetProperty("inputs").GetProperty("version").GetString());
                 DispatchedRefs.Add(reference);
                 DispatchedCommits.Add(condition is "mutable at handoff" or "different commit" or "branch" ? CommitB : CommitA);
                 Writes++;
-                return Success($"https://github.com/{Repository}/actions/runs/123\n");
+                return GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":123,"html_url":"https://github.com/{{Repository}}/actions/runs/123"}""");
             }
 
-            Assert.Equal("api", args[0]);
-            string endpoint = args.First(arg => arg.StartsWith("repos/", StringComparison.Ordinal));
+            Assert.Equal(HttpMethod.Get, request.Method);
+            string endpoint = GitHubReleaseStandIn.Path(request);
             if (endpoint.StartsWith($"repos/{Repository}/commits/", StringComparison.Ordinal))
             {
                 ReadImmediatelyBeforeDispatch = "commit";
-                return Success(CommitA + "\n");
+                return GitHubReleaseStandIn.Ok($$"""{"sha":"{{CommitA}}"}""");
             }
 
             if (endpoint.StartsWith($"repos/{Repository}/rulesets?", StringComparison.Ordinal))
             {
                 ReadImmediatelyBeforeDispatch = "rulesets";
-                return condition == "mutable at handoff" ? Success("[[]]") : Success("""[[{"id":17,"target":"tag","enforcement":"active"}]]""");
+                return condition == "mutable at handoff" ? GitHubReleaseStandIn.Ok("[]") : GitHubReleaseStandIn.Ok("""[{"id":17,"target":"tag","enforcement":"active"}]""");
             }
 
             if (endpoint == $"repos/{Repository}/rulesets/17")
             {
                 ReadProtection = true;
                 ReadImmediatelyBeforeDispatch = "protection";
-                if (condition == "unreadable protection") return Unavailable();
+                if (condition == "unreadable protection") return GitHubReleaseStandIn.Missing();
 
                 string bypass = condition == "bypass actor" ? """[{"actor_id":5,"actor_type":"Team","bypass_mode":"always"}]""" : "[]";
                 string deletion = condition == "no deletion rule" ? "" : """,{"type":"deletion"}""";
-                return Success(
+                return GitHubReleaseStandIn.Ok(
                     $$$"""
                     {"id":17,"target":"tag","source_type":"Repository","source":"{{{Repository}}}","enforcement":"active",
                      "bypass_actors":{{{bypass}}},"conditions":{"ref_name":{"include":["{{{Tag}}}"],"exclude":[]}},
@@ -117,16 +112,14 @@ public sealed class GitHubReleaseTagTests
             if (endpoint == $"repos/{Repository}/git/ref/tags/reviewed-1.0.0")
             {
                 ReadImmediatelyBeforeDispatch = "tag";
-                if (condition == "missing") return Unavailable();
+                if (condition == "missing") return GitHubReleaseStandIn.Missing();
                 string commit = condition == "different commit" ? CommitB : CommitA;
-                return Success($$$"""{"ref":"{{{Tag}}}","object":{"type":"commit","sha":"{{{commit}}}"}}""");
+                return GitHubReleaseStandIn.Ok($$$"""{"ref":"{{{Tag}}}","object":{"type":"commit","sha":"{{{commit}}}"}}""");
             }
 
             Writes++;
             throw new InvalidOperationException($"Unexpected provider endpoint {endpoint}.");
         }
 
-        private static ProcessResult Success(string value) => new(ProcessOutcome.Exited, true, 0, value, "");
-        private static ProcessResult Unavailable() => new(ProcessOutcome.Exited, true, 1, "", "HTTP 404");
     }
 }

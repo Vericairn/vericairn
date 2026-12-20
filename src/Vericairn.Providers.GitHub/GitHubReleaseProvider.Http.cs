@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Providers.GitHub;
+
+public sealed partial class GitHubReleaseProvider
+{
+    internal const string AuthoritiesSetting = "release-authorities";
+    internal const string ApiHost = "api.github.com";
+    internal const string AssetHost = "release-assets.githubusercontent.com";
+    internal const string LogHost = "results-receiver.actions.githubusercontent.com";
+    private const string JsonMediaType = "application/vnd.github+json";
+    private const string AssetMediaType = "application/octet-stream";
+    private const int MaximumJsonBytes = 4 * 1024 * 1024;
+    private const int MaximumHops = 8;
+    private const int MaximumPages = 100;
+
+    private static readonly Uri Api = new($"https://{ApiHost}/");
+    // This declaration is an exact finite set. Only this literal expands, and the expansion is pinned by the profile.
+    private const string JobLogAuthorities = "productionresultssa{0-19|30-49|100-199}.blob.core.windows.net";
+    internal const string DefaultAuthorities = ApiHost + "," + LogHost + "," + AssetHost + "," + JobLogAuthorities;
+    private static readonly string[] JobLogHosts = Enumerable.Range(0, 20).Concat(Enumerable.Range(30, 20))
+        .Concat(Enumerable.Range(100, 100)).Select(index =>
+            "productionresultssa" + index.ToString(CultureInfo.InvariantCulture) + ".blob.core.windows.net").ToArray();
+    private static readonly HashSet<string> FirstPartyAuthorities = new(
+        new[] { ApiHost, AssetHost, LogHost }.Concat(JobLogHosts), StringComparer.Ordinal);
+
+    private static readonly Regex LinkHeader = new(
+        """(?:^|,)\s*<([^<>]+)>\s*;\s*rel="([^"]+)"\s*(?=,|$)""",
+        RegexOptions.CultureInvariant);
+
+    private static readonly HttpClient DefaultClient = CreateClient();
+    private static readonly HttpClient DispatchClient = CreateClient(allowPoolReuse: false);
+
+    private static HttpClient CreateClient(bool allowPoolReuse = true) => new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseProxy = false,
+        ActivityHeadersPropagator = null,
+        // A dispatch must not benefit from the transport's recovery of a request on a stale pooled connection.
+        PooledConnectionLifetime = allowPoolReuse ? Timeout.InfiniteTimeSpan : TimeSpan.Zero,
+    });
+
+    private readonly Func<ProcessStartInfo, ProcessResult> login;
+    private readonly HttpClient client;
+    private readonly HttpClient dispatchClient;
+
+    private string ReadLogin()
+    {
+        var info = new ProcessStartInfo("gh")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (string argument in new[] { "auth", "token", "--hostname", Host }) info.ArgumentList.Add(argument);
+        // Keep the existing local login and platform/keyring discovery without inheriting an injected token.
+        var source = info.Environment;
+        string[] names = ["PATH", "HOME", "USER", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+            "SystemRoot", "WINDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR",
+            "DBUS_SESSION_BUS_ADDRESS", "TMPDIR", "TEMP", "TMP"];
+        var allowed = names.Where(source.ContainsKey).Select(name => KeyValuePair.Create(name, source[name])).ToArray();
+        source.Clear();
+        foreach ((string name, string? value) in allowed) source[name] = value;
+        source["GH_HOST"] = Host;
+        source["GH_PROMPT_DISABLED"] = "1";
+        source["NO_COLOR"] = "1";
+        ProcessResult result = login(info);
+        if (result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
+        {
+            string value = result.StandardOutput.Trim();
+            if (value.Length > 0 && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-'))
+                return value;
+        }
+
+        string description = result.Outcome == ProcessOutcome.NotStarted ? "could not be started" : result.Outcome == ProcessOutcome.Exited
+            ? "could not supply the existing login" : result.Description;
+        throw new ProviderRefusedException($"The GitHub CLI {description}; install it on the PATH and run 'gh auth login' yourself.");
+    }
+
+    private static ProviderRefusedException Denied(string message) => new(message) { DestinationDenied = true };
+
+    private sealed class Requests
+    {
+        private readonly GitHubReleaseProvider provider;
+        private readonly HashSet<string> authorities;
+        private readonly List<ProviderRedirect> redirects = [];
+        public IReadOnlyList<ProviderRedirect> Redirects => redirects.ToArray();
+
+        public Requests(GitHubReleaseProvider provider, IReadOnlyDictionary<string, string>? settings = null)
+        {
+            this.provider = provider;
+            // Older signed intents name the single API authority. They do not gain newly added redirect authority.
+            string declared = settings?.GetValueOrDefault(AuthoritiesSetting) ?? ApiHost;
+            authorities = new HashSet<string>(declared.Split(','), StringComparer.Ordinal);
+            if (authorities.Remove(JobLogAuthorities)) authorities.UnionWith(JobLogHosts);
+            if (!authorities.Contains(ApiHost) || !authorities.IsSubsetOf(FirstPartyAuthorities))
+                throw Denied($"The signed GitHub release authority must contain {ApiHost} and only exact hosts in the first-party profile.");
+        }
+
+        public JsonElement? GetJson(string path)
+        {
+            Hop response = Get(new Uri(Api, path), JsonMediaType, MaximumJsonBytes);
+            return response.Bytes is { } value ? ParseEvidence(value, response.Uri) : null;
+        }
+
+        public byte[]? GetBytes(string path, int limit, string accept = AssetMediaType)
+            => Get(new Uri(Api, path), accept, limit).Bytes;
+
+        public List<JsonElement>? Pages(string path)
+        {
+            var pages = new List<JsonElement>();
+            var seen = new HashSet<Uri>();
+            Uri? next = new Uri(Api, path);
+            while (next is not null)
+            {
+                RequireAuthority(next);
+                if (pages.Count == MaximumPages || !seen.Add(next))
+                    throw Denied($"GitHub release pagination for {next.IdnHost} looped or exceeded its page limit.");
+                Hop result = Get(next, JsonMediaType, MaximumJsonBytes);
+                if (result.Bytes is not { } value) return null;
+                pages.Add(ParseEvidence(value, result.Uri));
+                next = NextPage(result);
+            }
+            return pages;
+        }
+
+        public byte[]? Dispatch(string path, string json, Action handedOff)
+        {
+            Uri uri = new Uri(Api, path);
+            RequireAuthority(uri);
+            Hop hop = Send(uri, HttpMethod.Post, JsonMediaType, MaximumJsonBytes, json, handedOff);
+            if (IsRedirect(hop.Status))
+            {
+                try
+                {
+                    Uri destination = RedirectTarget(hop);
+                    RequireAuthority(destination);
+                    throw Denied($"GitHub redirected the dispatch to {destination.IdnHost} after handoff.");
+                }
+                catch (ProviderRefusedException failure)
+                {
+                    throw new ProviderUncertainException($"{failure.Message} The workflow request may have been sent; observe and reconcile before any retry.");
+                }
+            }
+            if (hop.Bytes is not { } result)
+                throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff; observe and reconcile before any retry.");
+            return result;
+        }
+
+        private Hop Get(Uri next, string accept, int limit)
+        {
+            var seen = new HashSet<Uri>();
+            for (int count = 0; ; count++)
+            {
+                RequireAuthority(next);
+                seen.Add(next);
+                Hop response = Send(next, HttpMethod.Get, accept, limit);
+                if (!IsRedirect(response.Status)) return response;
+
+                Uri target = RedirectTarget(response);
+                RequireAuthority(target);
+                if (count == MaximumHops || seen.Contains(target))
+                    throw Denied($"GitHub release redirect to {target.IdnHost} looped or exceeded its hop limit.");
+                redirects.Add(new(next.GetLeftPart(UriPartial.Authority), target.GetLeftPart(UriPartial.Authority), response.Status));
+                next = target;
+            }
+        }
+
+        private static JsonElement ParseEvidence(byte[] bytes, Uri source)
+        {
+            try
+            {
+                return Parse(bytes);
+            }
+            catch (JsonException)
+            {
+                throw new ProviderRefusedException($"GitHub returned unreadable release evidence from {source.IdnHost}.");
+            }
+        }
+
+        private void RequireAuthority(Uri uri)
+        {
+            if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                !authorities.Contains(uri.IdnHost))
+                throw Denied($"GitHub release request to {(uri.IsAbsoluteUri ? uri.IdnHost : ApiHost)} was refused. It must use HTTPS on a signed host and port with no user information.");
+        }
+
+        private static bool IsRedirect(int status) => status is 301 or 302 or 303 or 307 or 308;
+
+        private static Uri RedirectTarget(Hop response) =>
+            response.Location is not null && Uri.TryCreate(response.Uri, response.Location, out Uri? next)
+                ? next
+                : throw Denied($"GitHub returned a redirect with no usable destination from {response.Uri.IdnHost}.");
+
+        private static Uri? NextPage(Hop response)
+        {
+            Uri? next = null;
+            foreach (string header in response.Links)
+            {
+                int consumed = 0;
+                foreach (Match match in LinkHeader.Matches(header))
+                {
+                    if (match.Index != consumed)
+                        throw Denied($"GitHub returned an unreadable pagination link from {response.Uri.IdnHost}.");
+                    consumed += match.Length;
+                    if (match.Groups[2].Value != "next") continue;
+                    if (next is not null || !Uri.TryCreate(response.Uri, match.Groups[1].Value, out next))
+                        throw Denied($"GitHub returned an ambiguous pagination destination from {response.Uri.IdnHost}.");
+                }
+                if (consumed != header.Length)
+                    throw Denied($"GitHub returned an unreadable pagination link from {response.Uri.IdnHost}.");
+            }
+            return next;
+        }
+
+        private Hop Send(Uri uri, HttpMethod method, string accept, int limit, string? json = null, Action? handedOff = null)
+        {
+            using var request = new HttpRequestMessage(method, uri);
+            request.Headers.UserAgent.ParseAdd("Vericairn");
+            request.Headers.Accept.ParseAdd(accept);
+            if (uri.IdnHost == ApiHost)
+            {
+                request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ReadLogin());
+            }
+            if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            handedOff?.Invoke();
+            try
+            {
+                HttpClient sender = handedOff is null ? provider.client : provider.dispatchClient;
+                using HttpResponseMessage response = sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                    .GetAwaiter().GetResult();
+                int status = (int)response.StatusCode;
+                string[] links = response.Headers.TryGetValues("Link", out IEnumerable<string>? values) ? values.ToArray() : [];
+                Uri? location = IsRedirect(status) ? response.Headers.Location : null;
+                byte[]? contents = response.IsSuccessStatusCode ? Read(response.Content, limit, deadline.Token).GetAwaiter().GetResult() : null;
+                return new(uri, status, location, links, contents);
+            }
+            catch (Exception failure) when (failure is HttpRequestException or IOException or OperationCanceledException or FormatException)
+            {
+                // Transport errors can contain signed addresses or reflected headers.
+                if (handedOff is not null)
+                    throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} failed after handoff; observe and reconcile before any retry.");
+                throw new ProviderRefusedException($"The GitHub release request to {uri.IdnHost} failed or exceeded its read limit.");
+            }
+            finally
+            {
+                request.Headers.Authorization = null;
+            }
+        }
+
+        private static async Task<byte[]> Read(HttpContent content, int limit, CancellationToken cancellationToken)
+        {
+            if (content.Headers.ContentLength > limit) throw new IOException();
+            await using Stream stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var bytes = new MemoryStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) != 0)
+            {
+                if (bytes.Length + count > limit) throw new IOException();
+                bytes.Write(buffer, 0, count);
+            }
+            return bytes.ToArray();
+        }
+    }
+
+    private sealed record Hop(Uri Uri, int Status, Uri? Location, IReadOnlyList<string> Links, byte[]? Bytes);
+}

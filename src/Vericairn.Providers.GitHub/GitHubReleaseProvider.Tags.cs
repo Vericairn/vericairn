@@ -11,16 +11,16 @@ public sealed partial class GitHubReleaseProvider
 {
     private const string TagPrefix = "refs/tags/";
 
-    private void RequireProtectedTag(string repository, string reference, string expected)
+    private static void RequireProtectedTag(Requests requests, string repository, string reference, string expected)
     {
         try
         {
-            RequireTagCommit(repository, reference, expected);
-            if (!HasTagProtection(repository, reference))
+            RequireTagCommit(requests, repository, reference, expected);
+            if (!HasTagProtection(requests, repository, reference))
                 throw new ProviderRefusedException($"GitHub does not show {reference} protected against updates and deletion with no bypass. Verify its tag protection and ruleset readback access under PROC-25.");
             // Re-read the exact tag after checking the rules. If it changed before protection applied,
             // dispatch must still use the commit the operator reviewed.
-            RequireTagCommit(repository, reference, expected);
+            RequireTagCommit(requests, repository, reference, expected);
         }
         catch (JsonException)
         {
@@ -28,44 +28,46 @@ public sealed partial class GitHubReleaseProvider
         }
     }
 
-    private void RequireTagCommit(string repository, string reference, string expected)
+    private static void RequireTagCommit(Requests requests, string repository, string reference, string expected)
     {
-        if (GitHubValue($"repos/{repository}/git/ref/{reference[5..]}") is not { } tag ||
-            Text(tag, "ref") != reference)
+        string? commit = ResolveTagCommit(requests, repository, reference);
+        if (commit is null)
             throw new ProviderRefusedException($"The reviewed release tag {reference} is missing or unreadable on GitHub. Verify the protected tag under PROC-25.");
+        if (commit != expected)
+            throw new ProviderRefusedException($"The GitHub tag {reference} does not resolve to the reviewed commit {expected}. Reconcile the exact tag and release flow under PROC-25.");
+    }
+
+    private static string? ResolveTagCommit(Requests requests, string repository, string reference)
+    {
+        string path = string.Join("/", reference[5..].Split('/').Select(Uri.EscapeDataString));
+        if (requests.GetJson($"repos/{repository}/git/ref/{path}") is not { } tag || Text(tag, "ref") != reference)
+            return null;
 
         JsonElement target = Field(tag, "object");
         for (int depth = 0; depth < 8 && Text(target, "type") == "tag"; depth++)
         {
             if (Text(target, "sha") is not { } id || !Patterns.Commit.IsMatch(id) ||
-                GitHubValue($"repos/{repository}/git/tags/{id}") is not { } annotated || Text(annotated, "sha") != id)
+                requests.GetJson($"repos/{repository}/git/tags/{id}") is not { } annotated || Text(annotated, "sha") != id)
                 break;
             target = Field(annotated, "object");
         }
 
-        if (Text(target, "type") != "commit" || Text(target, "sha") != expected)
-            throw new ProviderRefusedException($"The GitHub tag {reference} does not resolve to the reviewed commit {expected}. Reconcile the exact tag and release flow under PROC-25.");
+        return Text(target, "type") == "commit" && Text(target, "sha") is { } commit && Patterns.Commit.IsMatch(commit)
+            ? commit : null;
     }
 
-    private bool HasTagProtection(string repository, string reference)
+    private static bool HasTagProtection(Requests requests, string repository, string reference)
     {
         string path = $"repos/{repository}/rulesets?includes_parents=false&targets=tag&per_page=100";
-        if (Gh(out string output, "api", path, "--paginate", "--slurp") != 0)
+        if (requests.Pages(path) is not { } pages || pages.Any(page => page.ValueKind != JsonValueKind.Array))
             return false;
-
-        JsonElement pages = Parse(output);
-        if (pages.ValueKind != JsonValueKind.Array) return false;
-        foreach (JsonElement page in pages.EnumerateArray())
+        foreach (JsonElement entry in pages.SelectMany(page => page.EnumerateArray()))
         {
-            if (page.ValueKind != JsonValueKind.Array) return false;
-            foreach (JsonElement entry in page.EnumerateArray())
-            {
-                if (Text(entry, "target") == "tag" && Text(entry, "enforcement") == "active" &&
-                    Number(entry, "id") is > 0 and { } id &&
-                    GitHubValue($"repos/{repository}/rulesets/{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}") is { } ruleset &&
-                    ProtectsTag(ruleset, id, repository, reference))
-                    return true;
-            }
+            if (Text(entry, "target") == "tag" && Text(entry, "enforcement") == "active" &&
+                Number(entry, "id") is > 0 and { } id &&
+                requests.GetJson($"repos/{repository}/rulesets/{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}") is { } ruleset &&
+                ProtectsTag(ruleset, id, repository, reference))
+                return true;
         }
 
         return false;

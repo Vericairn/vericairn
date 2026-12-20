@@ -5,36 +5,35 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 
 namespace Vericairn.Providers.GitHub;
 
-/// <summary>The GitHub provider for releases, over the GitHub CLI on the PATH, logged in by the user; Vericairn never sees or stores the token.</summary>
+/// <summary>The GitHub release provider over the REST API with the operator's existing GitHub CLI login.</summary>
 public sealed partial class GitHubReleaseProvider : IReleaseProvider
 {
     private const string Host = "github.com";
-    private readonly Func<ProcessStartInfo, Action?, ProcessResult> run;
+    private static readonly IReadOnlyDictionary<string, string> NoSettings = new Dictionary<string, string>();
 
-    /// <summary>Runs the GitHub CLI with a two-minute deadline and bounded output for each command.</summary>
-    public GitHubReleaseProvider() : this((info, started) => BoundedProcess.Run(info, TimeSpan.FromMinutes(2), launched: started))
+    /// <summary>Reads the existing GitHub CLI login for an authenticated request without storing it.</summary>
+    public GitHubReleaseProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromSeconds(15), outputLimit: 4096), DefaultClient, DispatchClient)
     {
     }
 
-    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run)
+    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpMessageHandler handler)
+        : this(login, new HttpClient(handler))
     {
-        this.run = (info, started) =>
-        {
-            ProcessResult result = run(info);
-            if (result.Started) started?.Invoke();
-            return result;
-        };
     }
 
-    private GitHubReleaseProvider(Func<ProcessStartInfo, Action?, ProcessResult> run)
+    private GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpClient client, HttpClient? dispatchClient = null)
     {
-        this.run = run;
+        this.login = login;
+        this.client = client;
+        this.dispatchClient = dispatchClient ?? client;
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>
@@ -49,13 +48,16 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         IReleaseProvider.Contract,
         "implemented",
         ["dispatch", "observe-run", "observe-release", "observe-dispatch"],
-        ["Requires the GitHub CLI on the PATH and a login of the user's own; agents hold no token.", "Uses the run URL returned by the dispatch. Missing receipts require exact run and draft evidence to reconcile.", "Never publishes; publication is the operator's manual step."],
+        ["Requires the GitHub CLI on the PATH and the operator's existing login for authenticated requests.",
+         "Uses the run receipt returned by dispatch. Missing receipts require exact run and draft evidence to reconcile.",
+         "Never publishes; publication is the operator's manual step."],
         [
             new ProviderSetting("repository", "GitHub.com owner/name of the repository whose workflow builds the release.", true),
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
             new ProviderSetting("ref", "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", false, "main"),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
             new ProviderSetting(ProofProfileSetting, "The hosted proof contract for matching the workflow run, packaging evidence and draft assets.", false, FirstPartyProofProfile),
+            new ProviderSetting(AuthoritiesSetting, "Exact HTTPS hosts for the GitHub API and its declared release evidence redirects.", false, DefaultAuthorities),
         ],
         "repository",
         ["github"]);
@@ -65,9 +67,9 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     {
         RequireRepository(destination);
         ArgumentNullException.ThrowIfNull(settings);
-        string reference = settings.TryGetValue("ref", out string? named) ? named : "main";
-        return Gh(out string output, "api", $"repos/{destination}/commits/{Uri.EscapeDataString(reference)}", "--jq", ".sha") == 0
-            ? output.Trim() : null;
+        string reference = settings.GetValueOrDefault("ref", "main");
+        return new Requests(this, settings).GetJson($"repos/{destination}/commits/{Uri.EscapeDataString(reference)}") is { } commit &&
+            Text(commit, "sha") is { } sha && Patterns.Commit.IsMatch(sha) ? sha : null;
     }
 
     /// <inheritdoc />
@@ -85,64 +87,71 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
             throw new ProviderRefusedException("Pin the operator-approved protected release tag as refs/tags/<name> in the reviewed release flow under PROC-25.");
         if (request.ExpectedCommit is not { } expected || !Patterns.Commit.IsMatch(expected))
             throw new ProviderRefusedException("Supply the exact reviewed commit for the protected release tag before dispatch.");
-        if (Gh(out _, "auth", "status", "--hostname", Host) != 0)
-        {
-            throw new ProviderRefusedException("The GitHub CLI is not logged in on this machine; run 'gh auth login' yourself. Vericairn stores no token.");
-        }
 
         string workflow = request.Setting("workflow", "release.yml");
-        List<string> arguments = ["workflow", "run", workflow, "-R", request.Destination, "--ref", reference];
-        foreach ((string key, string value) in request.Inputs.OrderBy(i => i.Key, StringComparer.Ordinal))
-        {
-            arguments.Add("-f");
-            arguments.Add($"{key}={value}");
-        }
+        if (workflow.StartsWith(WorkflowDirectory, StringComparison.Ordinal)) workflow = workflow[WorkflowDirectory.Length..];
+        if (!FileName(workflow)) throw new ProviderRefusedException("Supply the reviewed GitHub workflow file name before dispatch.");
 
-        RequireProtectedTag(request.Destination, reference, expected);
+        var requests = new Requests(this, request.Settings);
+        RequireProtectedTag(requests, request.Destination, reference, expected);
         DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
-        int code = Gh(out string output, mayHaveEffect: true, [.. arguments], handedOff);
-        if (code != 0)
+        string payload = JsonSerializer.Serialize(new { @ref = reference, inputs = request.Inputs });
+        byte[]? response = requests.Dispatch($"repos/{request.Destination}/actions/workflows/{workflow}/dispatches", payload, handedOff);
+        string? url = null;
+        long? id = null;
+        if (response is { Length: > 0 })
         {
-            string text = output.Trim();
-            if (text.Contains("could not find", StringComparison.OrdinalIgnoreCase) || text.Contains("HTTP 404", StringComparison.OrdinalIgnoreCase) || text.Contains("HTTP 403", StringComparison.OrdinalIgnoreCase) || text.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase) || text.Contains("HTTP 422", StringComparison.OrdinalIgnoreCase))
+            try
             {
-                throw new ProviderRefusedException($"GitHub refused the dispatch before any run started: {text}");
+                JsonElement run = Parse(response);
+                id = Number(run, "workflow_run_id");
+                if (id is > 0) url = ExactHtmlUrl(Text(run, "html_url"),
+                    $"/{request.Destination}/actions/runs/{id.Value.ToString(CultureInfo.InvariantCulture)}");
             }
-
-            throw new ProviderUncertainException($"The dispatch command failed after the request may have been sent: {text}");
+            catch (JsonException)
+            {
+                // A malformed success response may follow a dispatch. It is not a pre-dispatch refusal.
+            }
         }
 
-        // A recent run on this workflow and ref may belong to another dispatch. Use the receipt GitHub
-        // returned to this command. Older versions of gh may return no run URL.
-        string prefix = $"/{request.Destination}/actions/runs/";
-        if (Uri.TryCreate(output.Trim(), UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps &&
-            url.Host.Equals(Host, StringComparison.OrdinalIgnoreCase) && url.UserInfo.Length == 0 &&
-            url.Query.Length == 0 && url.Fragment.Length == 0 &&
-            url.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            long.TryParse(url.AbsolutePath.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long run) && run > 0)
-        {
-            return new DispatchReceipt(run.ToString(CultureInfo.InvariantCulture), url.AbsoluteUri,
-                $"Workflow {workflow} dispatched on {reference}; run {run} started.", RecordParser.FormatTimestamp(dispatchedAt));
-        }
-
-        return new DispatchReceipt(null, null, $"Workflow {workflow} was dispatched on {reference}, but GitHub returned no exact run receipt. Observe and reconcile before any retry.",
-            RecordParser.FormatTimestamp(dispatchedAt));
+        return (url is not null
+            ? new DispatchReceipt(id!.Value.ToString(CultureInfo.InvariantCulture), url,
+                $"Workflow {workflow} dispatched on {reference}; run {id} started.", RecordParser.FormatTimestamp(dispatchedAt))
+            : new DispatchReceipt(null, null,
+                $"Workflow {workflow} was dispatched on {reference}, but GitHub returned no exact run receipt. Observe and reconcile before any retry.",
+                RecordParser.FormatTimestamp(dispatchedAt))) with { Redirects = requests.Redirects };
     }
 
     /// <inheritdoc />
-    public RunObservation? ObserveRun(string destination, string runId)
+    public RunObservation? ObserveRun(string destination, string runId) => ObserveRun(destination, runId, NoSettings);
+
+    /// <inheritdoc />
+    public RunObservation? ObserveRun(string destination, string runId, IReadOnlyDictionary<string, string> settings)
     {
         RequireRepository(destination);
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
-        if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url") != 0)
-        {
+        if (!long.TryParse(runId, NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0)
             return null;
-        }
+        var requests = new Requests(this, settings);
+        if (requests.GetJson($"repos/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}") is not { } run ||
+            Number(run, "id") != id || Text(run, "head_sha") is not { } commit || !Patterns.Commit.IsMatch(commit) ||
+            ExactHtmlUrl(Text(run, "html_url"), $"/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}") is not { } url)
+            return null;
 
-        using JsonDocument document = JsonDocument.Parse(output);
-        JsonElement root = document.RootElement;
-        string? conclusion = root.TryGetProperty("conclusion", out JsonElement c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Length > 0 ? c.GetString() : null;
-        return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty, root.GetProperty("url").GetString() ?? string.Empty, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
+        string status = Text(run, "status") switch
+        {
+            "completed" => "completed", "queued" => "queued", "in_progress" => "in_progress",
+            "requested" => "requested", "waiting" => "waiting", "pending" => "pending", _ => "unknown",
+        };
+        string? conclusion = Text(run, "conclusion") switch
+        {
+            "success" => "success", "failure" => "failure", "cancelled" => "cancelled", "skipped" => "skipped",
+            "timed_out" => "timed_out", "action_required" => "action_required", "neutral" => "neutral",
+            "stale" => "stale", "startup_failure" => "startup_failure", _ => null,
+        };
+        if (status == "completed" && conclusion is null) return null;
+        return new RunObservation(runId, status, conclusion, commit, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+            "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" })
+        { Redirects = requests.Redirects };
     }
 
     /// <inheritdoc />
@@ -151,46 +160,81 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         RequireRepository(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         ArgumentNullException.ThrowIfNull(settings);
-        string checksums = settings.TryGetValue("checksums", out string? named) && !string.IsNullOrWhiteSpace(named) ? named : "SHA256SUMS";
-        string repository = destination;
-        if (Gh(out string output, "release", "view", tag, "-R", repository, "--json", "tagName,isDraft,url,targetCommitish,publishedAt,assets") != 0)
-        {
+        string checksums = settings.GetValueOrDefault("checksums", "SHA256SUMS");
+        var requests = new Requests(this, settings);
+        if (FindRelease(requests, destination, tag) is not { } release ||
+            Text(release, "tag_name") != tag || Field(release, "draft").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return null;
-        }
 
-        using JsonDocument document = JsonDocument.Parse(output);
-        JsonElement root = document.RootElement;
-        var sums = new Dictionary<string, string>(StringComparer.Ordinal);
+        JsonElement[] hosted = [.. Items(release, "assets")];
+        JsonElement[] manifests = [.. hosted.Where(asset => Text(asset, "name") == checksums)];
         List<string>? names = null;
-        if (ReadAsset(repository, tag, checksums) is byte[] listed)
+        var sums = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (manifests.Length == 1 && Download(requests, destination, manifests[0], MaximumChecksumBytes) is { } bytes)
         {
             names = [];
-            using var reader = new StreamReader(new MemoryStream(listed), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            while (reader.ReadLine() is string line)
+            using var reader = new StringReader(Encoding.UTF8.GetString(bytes));
+            while (reader.ReadLine() is { } line)
             {
-                string[] parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length == 2 && parts[0].Length == 64)
-                {
-                    string name = parts[1].TrimStart('*', ' ');
-                    if (!sums.ContainsKey(name)) names.Add(name);
-                    sums[name] = "sha256:" + parts[0].ToLowerInvariant();
-                }
+                if (!ChecksumEntry(line, out string name, out string hash) || !sums.TryAdd(name, hash))
+                    return null;
+                names.Add(name);
             }
         }
 
         var assets = new List<ReleaseAsset>();
-        foreach (JsonElement asset in root.GetProperty("assets").EnumerateArray())
+        foreach (JsonElement asset in hosted)
         {
-            string name = asset.GetProperty("name").GetString() ?? string.Empty;
-            assets.Add(new ReleaseAsset(name, asset.GetProperty("size").GetInt64(), sums.TryGetValue(name, out string? hash) ? hash : null));
+            if (Text(asset, "name") is not { } name || !FileName(name) || Number(asset, "size") is not (>= 0 and { } size))
+                return null;
+            string? hash = sums.GetValueOrDefault(name);
+            if (hash is not null && (Text(asset, "digest") is { } hostedHash
+                ? hostedHash != hash
+                : Download(requests, destination, asset, (int)ReleaseFlow.DocumentationLimit, hash) is null))
+                return null;
+            assets.Add(new(name, size, hash));
         }
 
-        string? publishedAt = root.TryGetProperty("publishedAt", out JsonElement p) && p.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(p.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset at) ? RecordParser.FormatTimestamp(at) : null;
-        string? target = root.TryGetProperty("targetCommitish", out JsonElement t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-        return new ReleaseObservation(root.GetProperty("tagName").GetString() ?? tag, root.GetProperty("isDraft").GetBoolean(), root.GetProperty("url").GetString(), target, publishedAt, assets.OrderBy(a => a.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+        string? target = Text(release, "target_commitish");
+        if (!Field(release, "draft").GetBoolean())
         {
-            ChecksumNames = names,
-        };
+            if (ResolveTagCommit(requests, destination, TagPrefix + tag) is not { } publishedCommit ||
+                target is not null && Patterns.Commit.IsMatch(target) && target != publishedCommit)
+                return null;
+            target = publishedCommit;
+        }
+        string? publishedAt = Time(Text(release, "published_at")) is { } at ? RecordParser.FormatTimestamp(at) : null;
+        return new ReleaseObservation(tag, Field(release, "draft").GetBoolean(),
+            ExactHtmlUrl(Text(release, "html_url"), $"/{destination}/releases/tag/{tag}"), target, publishedAt,
+            assets.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+        { ChecksumNames = names, Redirects = requests.Redirects };
+    }
+
+    /// <inheritdoc />
+    public ReleaseObservation? ObserveReleasePresence(string destination, string tag, IReadOnlyDictionary<string, string> settings)
+    {
+        RequireRepository(destination);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        var requests = new Requests(this, settings);
+        if (requests.GetJson($"repos/{destination}") is not { } repository ||
+            !StringComparer.OrdinalIgnoreCase.Equals(Text(repository, "full_name"), destination) ||
+            Field(Field(repository, "permissions"), "push").ValueKind != JsonValueKind.True)
+            throw new ProviderRefusedException($"GitHub did not verify push access at {ApiHost} to observe draft release presence.");
+        if (requests.Pages($"repos/{destination}/releases?per_page=100") is not { } pages ||
+            pages.Any(page => page.ValueKind != JsonValueKind.Array))
+            throw new ProviderRefusedException($"GitHub did not return a complete listing at {ApiHost} to establish release presence.");
+
+        JsonElement[] releases = [.. pages.SelectMany(page => page.EnumerateArray())];
+        if (releases.Any(release => Text(release, "tag_name") is null))
+            throw new ProviderRefusedException($"GitHub returned an unreadable release listing at {ApiHost}.");
+        JsonElement[] matches = [.. releases.Where(release => Text(release, "tag_name") == tag)];
+        if (matches.Length == 0) return null;
+        if (matches.Length != 1 || Field(matches[0], "draft").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new ProviderRefusedException($"GitHub returned ambiguous release presence at {ApiHost}.");
+        JsonElement found = matches[0];
+        return new ReleaseObservation(tag, Field(found, "draft").GetBoolean(),
+            ExactHtmlUrl(Text(found, "html_url"), $"/{destination}/releases/tag/{tag}"), null, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+        { Redirects = requests.Redirects };
     }
 
     /// <inheritdoc />
@@ -210,67 +254,59 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     }
 
     /// <inheritdoc />
-    public byte[]? ReadAsset(string destination, string tag, string name)
+    public byte[]? ReadAsset(string destination, string tag, string name) => ReadAsset(destination, tag, name, NoSettings, out _);
+
+    /// <inheritdoc />
+    public byte[]? ReadAsset(string destination, string tag, string name, IReadOnlyDictionary<string, string> settings,
+        out IReadOnlyList<ProviderRedirect> redirects)
     {
         RequireRepository(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (name.IndexOfAny(['/', '\\']) >= 0 || name is "." or "..")
-        {
-            return null;
-        }
+        redirects = [];
+        if (!FileName(name)) return null;
 
-        string directory = Path.Combine(Path.GetTempPath(), "vericairn-asset-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            Directory.CreateDirectory(directory);
-            string file = Path.Combine(directory, name);
-            return Gh(out _, "release", "download", tag, "-R", destination, "-p", name, "-D", directory, "--clobber") == 0 && File.Exists(file) ? File.ReadAllBytes(file) : null;
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
+        var requests = new Requests(this, settings);
+        if (FindRelease(requests, destination, tag) is not { } release || Text(release, "tag_name") != tag)
+            return null;
+        JsonElement[] assets = [.. Items(release, "assets").Where(asset => Text(asset, "name") == name)];
+        byte[]? result = assets.Length == 1 ? Download(requests, destination, assets[0], (int)ReleaseFlow.DocumentationLimit) : null;
+        redirects = requests.Redirects;
+        return result;
     }
+
+    private static JsonElement? FindRelease(Requests requests, string repository, string tag)
+    {
+        string path = $"repos/{repository}/releases";
+        JsonElement? published = requests.GetJson(path + "/tags/" + Uri.EscapeDataString(tag));
+        if (published is not null) return published;
+
+        // The tagged-release route serves published releases. Push access permits draft discovery on the authenticated list.
+        List<JsonElement>? pages = requests.Pages(path + "?per_page=100");
+        if (pages is null || pages.Any(page => page.ValueKind != JsonValueKind.Array)) return null;
+        JsonElement[] matches = [.. pages.SelectMany(page => page.EnumerateArray()).Where(release => Text(release, "tag_name") == tag)];
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private static byte[]? Download(Requests requests, string repository, JsonElement asset, int limit, string? expectedHash = null)
+    {
+        if (Number(asset, "id") is not (> 0 and { } id) || Number(asset, "size") is not (>= 0 and { } size) ||
+            size > limit || Text(asset, "state") != "uploaded")
+            return null;
+        byte[]? bytes = requests.GetBytes($"repos/{repository}/releases/assets/{id.ToString(CultureInfo.InvariantCulture)}", (int)size);
+        string? uploaded = Text(asset, "digest");
+        return bytes is not null && bytes.LongLength == size &&
+            ((expectedHash ?? uploaded) is not { } hash || ContentHash.Sha256(bytes) == hash) ? bytes : null;
+    }
+
+    private static string? ExactHtmlUrl(string? value, string path) =>
+        Uri.TryCreate(value, UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps && url.IdnHost == Host &&
+        url.IsDefaultPort && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 &&
+        url.AbsolutePath.Equals(path, StringComparison.OrdinalIgnoreCase) ? url.AbsoluteUri : null;
 
     private static void RequireRepository(string destination)
     {
         if (!RepositoryName(destination))
             throw new ProviderRefusedException("Use the declared GitHub.com owner/name as the release destination.");
-    }
-
-    private int Gh(out string output, params string[] arguments) => Gh(out output, mayHaveEffect: false, arguments);
-
-    private int Gh(out string output, bool mayHaveEffect, string[] arguments, Action? handedOff = null)
-    {
-        var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (string argument in arguments)
-        {
-            info.ArgumentList.Add(argument);
-        }
-
-        // This provider's signed owner/name destinations always name repositories on GitHub.com.
-        info.Environment["GH_HOST"] = Host;
-        info.Environment["GH_PROMPT_DISABLED"] = "1";
-        info.Environment["NO_COLOR"] = "1";
-        ProcessResult result = run(info, handedOff);
-        if (result.Outcome != ProcessOutcome.Exited)
-        {
-            string message = result.Outcome == ProcessOutcome.NotStarted
-                ? "The GitHub CLI (gh) could not be started; install it on the PATH and log in yourself."
-                : $"gh {result.Description}.";
-            if (mayHaveEffect && result.Started)
-            {
-                throw new ProviderUncertainException(message + " The workflow request may have been sent; observe and reconcile before any retry.");
-            }
-
-            throw new ProviderRefusedException(message);
-        }
-
-        output = result.ExitCode == 0 ? result.StandardOutput : result.StandardError + result.StandardOutput;
-        return result.ExitCode!.Value;
     }
 }

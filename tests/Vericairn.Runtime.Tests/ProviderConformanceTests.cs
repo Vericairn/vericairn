@@ -219,7 +219,7 @@ public class ReleaseProviderConformanceTests
             Assert.Contains(provider.Descriptor.Status, ProviderDescriptor.Statuses);
         }
 
-        Assert.Equal(github.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)), fake.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)));
+        Assert.Equal(github.Descriptor.DeclaredSettings.Where(s => s.Name != GitHubReleaseProvider.AuthoritiesSetting).Select(s => (s.Name, s.Required, s.Default)), fake.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)));
         Assert.NotEqual(github.Descriptor.Id, fake.Descriptor.Id);
     }
 
@@ -272,21 +272,25 @@ public class ReleaseProviderConformanceTests
     }
 
     [Fact]
-    public void TheGitHubCliProviderObservesAPublishedReleaseWhenALiveRunIsAskedFor()
+    public void TheGitHubProviderObservesAPublishedReleaseWhenALiveRunIsAskedFor()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("VERICAIRN_LIVE_GITHUB") == "1", "Set VERICAIRN_LIVE_GITHUB=1 with a logged-in GitHub CLI to observe Vericairn/vericairn v0.1.0 for real.");
         TestPrerequisites.RequireExecutable("gh", "--version");
         TestPrerequisites.RequireExecutable("gh", "auth", "status", "--hostname", "github.com");
         var provider = new GitHubReleaseProvider();
         Assert.Equal(IReleaseProvider.Contract, provider.Descriptor.Contract);
-        ReleaseObservation release = provider.ObserveRelease("Vericairn/vericairn", "v0.1.0", Settings)!;
+        var settings = new Dictionary<string, string>(Settings)
+        {
+            [GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities,
+        };
+        ReleaseObservation release = provider.ObserveRelease("Vericairn/vericairn", "v0.1.0", settings)!;
         Assert.False(release.Draft);
         Assert.NotNull(release.PublishedAt);
         Assert.Contains(release.Assets, a => a.Name == "vericairn-0.1.0-osx-arm64.tar.gz" && a.Hash is not null);
-        Assert.Null(provider.ObserveRelease("Vericairn/vericairn", "v0.0.0-nope", Settings));
+        Assert.Null(provider.ObserveRelease("Vericairn/vericairn", "v0.0.0-nope", settings));
         ReleaseAsset notices = release.Assets.Single(a => a.Name == "vericairn-0.1.0-THIRD-PARTY-NOTICES.md");
-        Assert.Equal(notices.Hash, ContentHash.Sha256(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", notices.Name)!));
-        Assert.Null(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", "no-such-asset.txt"));
+        Assert.Equal(notices.Hash, ContentHash.Sha256(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", notices.Name, settings, out _)!));
+        Assert.Null(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", "no-such-asset.txt", settings, out _));
     }
 }
 

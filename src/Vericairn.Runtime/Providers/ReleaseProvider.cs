@@ -14,12 +14,22 @@ public sealed record DispatchRequest(string Destination, IReadOnlyDictionary<str
     public string Setting(string name, string fallback) => Settings.TryGetValue(name, out string? value) && !string.IsNullOrWhiteSpace(value) ? value : fallback;
 }
 
+/// <summary>A followed provider redirect, with sanitized source and destination authorities.</summary>
+/// <param name="From">The source authority.</param>
+/// <param name="To">The destination authority.</param>
+/// <param name="Status">The redirect status.</param>
+public sealed record ProviderRedirect(string From, string To, int Status);
+
 /// <summary>What a dispatch returned: a run id when the run could be identified, otherwise the operation is uncertain.</summary>
 /// <param name="RunId">The run, or null.</param>
 /// <param name="Url">Where to see it.</param>
 /// <param name="Summary">What happened.</param>
 /// <param name="At">When.</param>
-public sealed record DispatchReceipt(string? RunId, string? Url, string Summary, string At);
+public sealed record DispatchReceipt(string? RunId, string? Url, string Summary, string At)
+{
+    /// <summary>The provider redirects followed while preparing this dispatch.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
+}
 
 /// <summary>A build run as observed at its host.</summary>
 /// <param name="RunId">Run id.</param>
@@ -30,7 +40,11 @@ public sealed record DispatchReceipt(string? RunId, string? Url, string Summary,
 /// <param name="At">When observed.</param>
 /// <param name="Method">How the host ran it, for a verification's method (for GitHub, github-actions).</param>
 /// <param name="Environment">Facts about where it ran that the host reports, never a path.</param>
-public sealed record RunObservation(string RunId, string Status, string? Conclusion, string HeadSha, string Url, string At, string Method = "workflow-run", IReadOnlyDictionary<string, string>? Environment = null);
+public sealed record RunObservation(string RunId, string Status, string? Conclusion, string HeadSha, string Url, string At, string Method = "workflow-run", IReadOnlyDictionary<string, string>? Environment = null)
+{
+    /// <summary>The provider redirects followed while observing this run.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
+}
 
 /// <summary>One asset of a release as observed, with its hash when the release's checksum file names it.</summary>
 /// <param name="Name">File name.</param>
@@ -54,6 +68,9 @@ public sealed record ReleaseObservation(string Tag, bool Draft, string? Url, str
     /// does not attach (<see cref="Vericairn.Runtime.Release.ReleaseProfile.Unattached"/>).
     /// </summary>
     public IReadOnlyList<string>? ChecksumNames { get; init; }
+
+    /// <summary>The provider redirects followed while observing this release.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
 }
 
 /// <summary>The provider-verified run and exact draft from the same reconciliation.</summary>
@@ -110,6 +127,10 @@ public interface IReleaseProvider
     /// <summary>Observes a run, or null when no such run exists.</summary>
     RunObservation? ObserveRun(string destination, string runId);
 
+    /// <summary>Observes the run using the originally recorded release settings.</summary>
+    RunObservation? ObserveRun(string destination, string runId, IReadOnlyDictionary<string, string> settings)
+        => ObserveRun(destination, runId);
+
     /// <summary>
     /// Finds the run of an exact recorded dispatch using provider evidence for the destination, workflow, ref, commit and inputs.
     /// Absence or ambiguity returns null and never proves non-dispatch. This call performs no provider write.
@@ -122,6 +143,10 @@ public interface IReleaseProvider
     /// not attach is seen.
     /// </summary>
     ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings);
+
+    /// <summary>Observes whether the exact release exists independently of whether its assets are readable.</summary>
+    ReleaseObservation? ObserveReleasePresence(string destination, string tag, IReadOnlyDictionary<string, string> settings)
+        => ObserveRelease(destination, tag, settings);
 
     /// <summary>The operator's manual publication command for a tag; the provider never runs it.</summary>
     string ManualPublicationCommand(string destination, string tag);
@@ -140,4 +165,12 @@ public interface IReleaseProvider
     /// this way, for the record formats the release states, and holds what it read to the hash the release's checksum file names.
     /// </summary>
     byte[]? ReadAsset(string destination, string tag, string name) => null;
+
+    /// <summary>Reads an asset with the originally recorded release settings and returns its provider redirect evidence.</summary>
+    byte[]? ReadAsset(string destination, string tag, string name, IReadOnlyDictionary<string, string> settings,
+        out IReadOnlyList<ProviderRedirect> redirects)
+    {
+        redirects = [];
+        return ReadAsset(destination, tag, name);
+    }
 }

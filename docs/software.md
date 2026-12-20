@@ -337,9 +337,13 @@ operator's own manual step, which `ManualPublicationCommand` names and no implem
 implementation serves a provider id that is recorded on every operation, declares its settings with their
 defaults, the setting that names the destination, and the resource locations it serves. The GitHub provider
 serves `github-releases` and declares `repository` (required, the destination), `workflow` (default
-`release.yml`), `ref` (default `main`) and `checksums` (default `SHA256SUMS`); it uses the GitHub CLI logged
-in by the user on the runtime's machine, and Vericairn never sees or stores the token. The internal
-`FakeReleaseProvider` in `tests/TestSupport/FakeReleaseProvider.cs` declares the same settings and simulates
+`release.yml`), `ref` (dispatch requires the exact reviewed protected tag), `checksums` (default `SHA256SUMS`),
+and the hosted proof profile and its exact HTTPS authorities. The runtime makes each HTTP request directly.
+For authenticated GitHub API requests, it reads the operator's existing GitHub CLI login and holds the token
+in memory for that request. Vericairn never stores or records it. Redirects are checked one hop at a time
+against the recorded hosts. Their evidence contains only the source authority, destination authority and
+HTTP status. The internal
+`FakeReleaseProvider` in `tests/TestSupport/FakeReleaseProvider.cs` declares the shared conformance settings and simulates
 GitHub in memory for the conformance suite and the journeys. The Runtime, CLI and Workbench test projects
 compile that shared test support; the fake is absent from the runtime assembly and packages. The replaying
 `RecordedSourceAdapter` remains beside its runtime contract as the offline conformance implementation. A

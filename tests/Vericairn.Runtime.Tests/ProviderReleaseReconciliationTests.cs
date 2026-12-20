@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Hashing;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -41,6 +43,166 @@ public sealed class ProviderReleaseReconciliationTests
         Assert.Equal(ArchiveHash, evidence.Draft.Assets.Single(asset => asset.Name == Archive).Hash);
     }
 
+    [Theory]
+    [InlineData("https", "release-assets.githubusercontent.com", true)]
+    [InlineData("https", "elsewhere.invalid", false)]
+    [InlineData("http", "release-assets.githubusercontent.com", false)]
+    public void ReleaseAssetRedirectsFollowOnlyTheSignedHttpsAuthority(string scheme, string host, bool allowed)
+    {
+        Dictionary<string, string> hosted = Hosted();
+        string queryMarker = Guid.NewGuid().ToString("N");
+        string location = $"{scheme}://{host}/asset?signature={queryMarker}";
+        int writes = 0;
+        int downloads = 0;
+        var hostedServer = new GitHubReleaseStandIn(request =>
+        {
+            if (request.Method != HttpMethod.Get) writes++;
+            if (request.RequestUri!.IdnHost != GitHubReleaseProvider.ApiHost)
+            {
+                downloads++;
+                Assert.True(request.RequestUri.Query.Contains(queryMarker, StringComparison.Ordinal));
+                return GitHubReleaseStandIn.Ok(ManifestText);
+            }
+            string path = GitHubReleaseStandIn.Path(request);
+            return path == Manifest ? GitHubReleaseStandIn.Redirect(location) : Read(hosted, path);
+        });
+        GitHubReleaseProvider provider = hostedServer.Provider();
+        if (allowed)
+        {
+            ReleaseDispatchObservation proof = Assert.IsType<ReleaseDispatchObservation>(provider.ObserveDispatch(Request()));
+            Assert.True(new ProviderRedirect($"https://{GitHubReleaseProvider.ApiHost}", $"https://{host}", 302)
+                == Assert.Single(proof.Draft.Redirects), "The redirect evidence did not show just both authorities and the status.");
+            Assert.Equal(ArchiveHash, proof.Draft.Assets.Single(asset => asset.Name == Archive).Hash);
+            string recorded = JsonSerializer.Serialize(proof);
+            Assert.False(recorded.Contains(queryMarker, StringComparison.Ordinal), "Proof contained the redirect credential.");
+            Assert.False(hostedServer.IncludesLogin(recorded), "Proof contained the login.");
+        }
+        else
+        {
+            ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => provider.ObserveDispatch(Request()));
+            Assert.True(refusal.DestinationDenied);
+            Assert.Contains(host, refusal.Message, StringComparison.Ordinal);
+            string surfaced = JsonSerializer.Serialize(new { code = "provider", refusal.Message }) + refusal;
+            Assert.False(surfaced.Contains(queryMarker, StringComparison.Ordinal), "Refusal contained the redirect credential.");
+            Assert.False(hostedServer.IncludesLogin(surfaced), "Refusal contained the login.");
+        }
+
+        Assert.Equal(allowed ? 1 : 0, downloads);
+        Assert.Equal(0, writes);
+    }
+
+    [Fact]
+    public void EvidenceLinksCannotExpandTheSignedAuthorityOrRepeatARequest()
+    {
+        const string foreign = "elsewhere.invalid";
+        string queryMarker = Guid.NewGuid().ToString("N");
+        Dictionary<string, string> hosted = Hosted();
+
+        void CheckRefusal(string link, string expectedHost)
+        {
+            int pageFetches = 0;
+            var standIn = new GitHubReleaseStandIn(request =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                string path = GitHubReleaseStandIn.Path(request);
+                if (path != Jobs) return Read(hosted, path);
+                pageFetches++;
+                HttpResponseMessage response = GitHubReleaseStandIn.Ok(hosted[Jobs]);
+                response.Headers.TryAddWithoutValidation("Link", $"<{link}>; rel=\"next\"");
+                return response;
+            });
+            ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => standIn.Provider().ObserveDispatch(Request()));
+            Assert.Contains(expectedHost, refusal.Message, StringComparison.Ordinal);
+            Assert.False(refusal.ToString().Contains(queryMarker, StringComparison.Ordinal));
+            Assert.Equal(1, pageFetches);
+        }
+
+        CheckRefusal($"https://{foreign}/jobs?signature={queryMarker}", foreign);
+        CheckRefusal("https://" + GitHubReleaseProvider.ApiHost + "/" + Jobs, GitHubReleaseProvider.ApiHost);
+    }
+
+    [Fact]
+    public void ReleaseRedirectLoopIsRefusedAtTheRepeatedHost()
+    {
+        Dictionary<string, string> hosted = Hosted();
+        int downloads = 0;
+        var standIn = new GitHubReleaseStandIn(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            if (request.RequestUri!.IdnHost == GitHubReleaseProvider.AssetHost)
+                return ++downloads == 1 ? GitHubReleaseStandIn.Redirect("/same-asset") : GitHubReleaseStandIn.Ok(ManifestText);
+            string path = GitHubReleaseStandIn.Path(request);
+            return path == Manifest ? GitHubReleaseStandIn.Redirect($"https://{GitHubReleaseProvider.AssetHost}/same-asset")
+                : Read(hosted, path);
+        });
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => standIn.Provider().ObserveDispatch(Request()));
+        Assert.Contains(GitHubReleaseProvider.AssetHost, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("loop", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(1, downloads);
+    }
+
+    [Fact]
+    public void ReleaseRedirectWithoutRecordedAuthorityIsRefusedForAHistoricalIntent()
+    {
+        Dictionary<string, string> hosted = Hosted();
+        var standIn = new GitHubReleaseStandIn(request =>
+        {
+            Assert.Equal(GitHubReleaseProvider.ApiHost, request.RequestUri!.IdnHost);
+            string path = GitHubReleaseStandIn.Path(request);
+            return path == Manifest ? GitHubReleaseStandIn.Redirect($"https://{GitHubReleaseProvider.AssetHost}/asset")
+                : Read(hosted, path);
+        });
+        DispatchRequest request = Request();
+        var settings = new Dictionary<string, string>(request.Settings);
+        Assert.True(settings.Remove(GitHubReleaseProvider.AuthoritiesSetting));
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => standIn.Provider().ObserveDispatch(request with { Settings = settings }));
+        Assert.Contains(GitHubReleaseProvider.AssetHost, refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void JobAndAssetRedirectsRetainOnlyAuthoritiesAndStatusInSignedEvidence(bool changedBytes)
+    {
+        Dictionary<string, string> hosted = Hosted();
+        string queryMarker = Guid.NewGuid().ToString("N");
+        var standIn = new GitHubReleaseStandIn(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            string path = GitHubReleaseStandIn.Path(request);
+            return request.RequestUri!.IdnHost switch
+            {
+                GitHubReleaseProvider.LogHost => GitHubReleaseStandIn.Ok(hosted[Log]),
+                GitHubReleaseProvider.AssetHost => GitHubReleaseStandIn.Ok(changedBytes ? (ManifestText[0] == '0' ? "1" : "0") + ManifestText[1..] : ManifestText),
+                _ when path == Log || path == Manifest => GitHubReleaseStandIn.Redirect(
+                    $"https://{(path == Log ? GitHubReleaseProvider.LogHost : GitHubReleaseProvider.AssetHost)}/artifact?signature={queryMarker}"),
+                _ => Read(hosted, path),
+            };
+        });
+        ReleaseDispatchObservation? proof = standIn.Provider().ObserveDispatch(Request());
+        if (changedBytes)
+        {
+            Assert.Null(proof);
+            return;
+        }
+        ReleaseDispatchObservation found = Assert.IsType<ReleaseDispatchObservation>(proof);
+        Assert.True(found.Draft.Redirects.SequenceEqual(
+        [
+            new($"https://{GitHubReleaseProvider.ApiHost}", $"https://{GitHubReleaseProvider.LogHost}", 302),
+            new($"https://{GitHubReleaseProvider.ApiHost}", $"https://{GitHubReleaseProvider.AssetHost}", 302),
+        ]), "Redirect evidence included values outside its two authorities and status.");
+        DispatchRequest request = Request();
+        var intent = ReleaseFlow.IntentBody(GitHubReleaseProvider.ProviderId, Repository, request.Settings, Version, "product");
+        var body = ReleaseFlow.AfterObservation(JsonSerializer.SerializeToElement(intent), found.Run, found.Draft, Version, ReleaseProfile.None, "SHA256SUMS");
+        string signedEvidence = body.ToJsonString();
+        Assert.Contains(GitHubReleaseProvider.LogHost, signedEvidence, StringComparison.Ordinal);
+        Assert.Contains(GitHubReleaseProvider.AssetHost, signedEvidence, StringComparison.Ordinal);
+        Assert.False(signedEvidence.Contains(queryMarker, StringComparison.Ordinal), "Record evidence contained the redirect credential.");
+        Assert.False(standIn.IncludesLogin(signedEvidence), "Record evidence contained the login.");
+    }
+
     [Fact]
     public void GitHubDeclaresTheFirstPartyPackagingProofProfile()
     {
@@ -51,21 +213,27 @@ public sealed class ProviderReleaseReconciliationTests
     }
 
     [Fact]
+    public void TheDefaultSignedReleaseAuthorityFitsAndPinsAllHostedReads()
+    {
+        var provider = Provider(Hosted());
+        IReadOnlyDictionary<string, string> settings = ReleaseProfile.None.Settings(provider.Descriptor, provider.Provider, null);
+        string declared = settings[GitHubReleaseProvider.AuthoritiesSetting];
+        Assert.InRange(declared.Length, 1, 500);
+        var body = ReleaseFlow.IntentBody(provider.Provider, Repository, settings, Version, "product");
+        Assert.Equal(declared, body["target"]![GitHubReleaseProvider.AuthoritiesSetting]!.GetValue<string>());
+        Assert.Contains(declared, body["intent"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnUnsupportedProofProfileRefusesBeforeTheProviderDispatches()
     {
         DispatchRequest request = WithProfile(GitHubReleaseTagTests.Request(), AlternateProfile);
         int writes = 0;
-        var provider = new GitHubReleaseProvider(info =>
+        var provider = new GitHubReleaseStandIn(http =>
         {
-            if (info.ArgumentList[0] == "workflow")
-            {
-                writes++;
-                return new(ProcessOutcome.Exited, true, 0, "https://github.com/example/widget/actions/runs/123", "");
-            }
-            if (info.ArgumentList.Any(argument => argument.Contains("/commits/", StringComparison.Ordinal)))
-                return new(ProcessOutcome.Exited, true, 0, request.ExpectedCommit!, "");
-            return GitHubReleaseTagTests.ApprovedTagRead(info)!;
-        });
+            if (http.Method == HttpMethod.Post) writes++;
+            return GitHubReleaseStandIn.Missing();
+        }).Provider();
 
         Exception? refused = Record.Exception(() => provider.Dispatch(request));
 
@@ -83,10 +251,6 @@ public sealed class ProviderReleaseReconciliationTests
         JsonObject jobs = JsonNode.Parse(hosted[Jobs])!.AsObject();
         jobs["jobs"]![0]!["name"] = "alternate / package";
         hosted[Jobs] = jobs.ToJsonString();
-        hosted["receipt-run"] = $$"""
-            {"databaseId":100,"status":"completed","conclusion":"success","headSha":"{{Commit}}",
-             "url":"https://github.com/{{Repository}}/actions/runs/100"}
-            """;
         GitHubReleaseProvider provider = Provider(hosted);
         var receipt = new DispatchReceipt("100", $"https://github.com/{Repository}/actions/runs/100", "A direct receipt identified the run.", "2026-12-14T19:31:24Z");
         RunObservation run = Assert.IsType<RunObservation>(provider.ObserveRun(Repository, receipt.RunId!));
@@ -159,7 +323,7 @@ public sealed class ProviderReleaseReconciliationTests
 
         var reads = new List<string>();
         Assert.Null(Provider(hosted, reads).ObserveDispatch(Request()));
-        Assert.Equal("databaseId", reads[0]);
+        Assert.Equal(Tagged, reads[0]);
         Assert.Equal(Draft, reads[1]);
 
         void Replace(string key, Action<JsonObject> change)
@@ -170,12 +334,13 @@ public sealed class ProviderReleaseReconciliationTests
         }
     }
 
+    private const string Tagged = "repos/Example/widget/releases/tags/v" + Version;
     private const string ArtifactList = Run + "/artifacts?name=vericairn-" + Version;
     private const string Jobs = Run + "/attempts/1/jobs?per_page=100";
 
     private static Dictionary<string, string> Hosted() => new(StringComparer.Ordinal)
     {
-        ["databaseId"] = """{"databaseId":250}""",
+        [Tagged] = $$"""{"id":250,"tag_name":"v{{Version}}"}""",
         [Draft] = $$"""
             {
               "id":250, "draft":true, "tag_name":"v{{Version}}", "target_commitish":"{{Commit}}",
@@ -207,36 +372,26 @@ public sealed class ProviderReleaseReconciliationTests
         [Manifest] = ManifestText,
     };
 
-    private static GitHubReleaseProvider Provider(Dictionary<string, string> hosted, List<string>? reads = null) => new(info =>
-    {
-        string path;
-        if (info.ArgumentList[0] == "release")
+    private static GitHubReleaseProvider Provider(Dictionary<string, string> hosted, List<string>? reads = null)
+        => new GitHubReleaseStandIn(http =>
         {
-            Assert.Equal(["release", "view", "v" + Version, "-R", Repository, "--json", "databaseId"], info.ArgumentList);
-            path = "databaseId";
-        }
-        else if (info.ArgumentList[0] == "run")
-        {
-            Assert.Equal(["run", "view", "100", "-R", Repository, "--json", "databaseId,status,conclusion,headSha,url"], info.ArgumentList);
-            path = "receipt-run";
-        }
-        else
-        {
-            Assert.Equal("api", info.ArgumentList[0]);
-            path = info.ArgumentList[^1];
+            Assert.Equal(HttpMethod.Get, http.Method);
+            string path = GitHubReleaseStandIn.Path(http);
+            reads?.Add(path);
             if (path == Manifest)
-                Assert.Equal(["api", "-H", "Accept: application/octet-stream", Manifest], info.ArgumentList);
-            else
-                Assert.Equal(["api", path], info.ArgumentList);
-        }
+                Assert.Equal("application/octet-stream", Assert.Single(http.Headers.Accept).MediaType);
+            return Read(hosted, path);
+        }).Provider();
 
-        reads?.Add(path);
-        return hosted.TryGetValue(path, out string? output)
-            ? new(ProcessOutcome.Exited, true, 0, output, string.Empty)
-            : new(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404");
-    });
+    private static HttpResponseMessage Read(Dictionary<string, string> hosted, string path) =>
+        hosted.TryGetValue(path, out string? output) ? GitHubReleaseStandIn.Ok(output) : GitHubReleaseStandIn.Missing();
 
-    private static DispatchRequest Request() => new(Repository, new Dictionary<string, string> { ["ref"] = "refs/heads/main" },
+    private static DispatchRequest Request() => new(Repository,
+        new Dictionary<string, string>
+        {
+            ["ref"] = "refs/heads/main",
+            [GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities,
+        },
         new Dictionary<string, string> { ["version"] = Version }, Commit);
 
     private static DispatchRequest WithProfile(DispatchRequest request, string profile) =>

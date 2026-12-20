@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net;
+using System.Text;
 using Vericairn.Adapters.Git;
 using Vericairn.Providers.GitHub;
 using Vericairn.Runtime.Providers;
@@ -16,11 +18,11 @@ public sealed class ProviderProcessTests
     public void GitHubResolvesTheBuildRefAtTheProvider(string reference)
     {
         const string commit = "0123456789abcdef0123456789abcdef01234567";
-        var provider = new GitHubReleaseProvider(info =>
+        var provider = new GitHubReleaseStandIn(http =>
         {
-            Assert.Equal(["api", $"repos/Example/widget/commits/{Uri.EscapeDataString(reference)}", "--jq", ".sha"], info.ArgumentList);
-            return new(ProcessOutcome.Exited, true, 0, commit + "\n", string.Empty);
-        });
+            Assert.Equal($"repos/Example/widget/commits/{Uri.EscapeDataString(reference)}", GitHubReleaseStandIn.Path(http));
+            return GitHubReleaseStandIn.Ok($$"""{"sha":"{{commit}}"}""");
+        }).Provider();
         Assert.Equal(commit, provider.ResolveCommit("Example/widget", new Dictionary<string, string> { ["ref"] = reference }));
     }
 
@@ -56,126 +58,92 @@ public sealed class ProviderProcessTests
     }
 
     [Theory]
-    [InlineData("NotStarted", false)]
-    [InlineData("Canceled", false)]
-    [InlineData("TimedOut", true)]
-    [InlineData("Canceled", true)]
-    [InlineData("OutputLimitExceeded", true)]
-    [InlineData("Failed", true)]
-    public void GhDistinguishesFailureToStartFromAnUnknownDispatch(string outcome, bool started)
+    [InlineData("NotStarted")]
+    [InlineData("TimedOut")]
+    [InlineData("Canceled")]
+    [InlineData("OutputLimitExceeded")]
+    [InlineData("Failed")]
+    public void AFailedLoginHasNoReleaseEffect(string outcome)
     {
         int calls = 0;
-        var provider = new GitHubReleaseProvider(info =>
-        {
-            Assert.Equal("gh", info.FileName);
-            Assert.Equal("1", info.Environment["GH_PROMPT_DISABLED"]);
-            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
-            calls++;
-            Assert.Equal("workflow", info.ArgumentList[0]);
-            return Failure(outcome, started);
-        });
-        if (started)
-        {
-            Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
-        }
-        else
-        {
-            Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(Request()));
-        }
-
-        Assert.Equal(1, calls);
-    }
-
-    [Fact]
-    public void APreflightTimeoutHasNoReleaseEffect()
-    {
-        int calls = 0;
-        var provider = new GitHubReleaseProvider(_ =>
+        var provider = new GitHubReleaseStandIn(_ =>
         {
             calls++;
-            return new(ProcessOutcome.TimedOut, true, null, string.Empty, string.Empty);
-        });
+            return GitHubReleaseStandIn.Missing();
+        }).Provider(_ => Failure(outcome, outcome != "NotStarted"));
         Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(Request()));
-        Assert.Equal(1, calls);
+        Assert.Equal(0, calls);
     }
 
     [Theory]
-    [InlineData("https://github.com/Example/widget/actions/runs/123\n", "123")]
+    [InlineData("https://github.com/Example/widget/actions/runs/123", "123")]
     [InlineData("", null)]
-    [InlineData("https://github.com/Example/other/actions/runs/123\n", null)]
+    [InlineData("https://github.com/Example/other/actions/runs/123", null)]
     public void GitHubUsesTheDirectDispatchReceiptAndNeverGuessesARun(string output, string? expected)
     {
         int calls = 0;
-        var provider = new GitHubReleaseProvider(info =>
+        var provider = new GitHubReleaseStandIn(http =>
         {
-            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            if (http.Method == HttpMethod.Get) return GitHubReleaseTagTests.ApprovedTagRead(http);
             calls++;
-            Assert.Equal(["workflow", "run", "release.yml", "-R", "example/widget", "--ref", GitHubReleaseTagTests.Tag, "-f", "version=1.0.0"], info.ArgumentList);
-            return new(ProcessOutcome.Exited, true, 0, output, string.Empty);
-        });
+            _ = GitHubReleaseTagTests.ApprovedTagRead(http); // Verify the unchanged workflow path, full ref and input.
+            return output.Length == 0 ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":123,"html_url":"{{output}}"}""");
+        }).Provider();
 
         Assert.Equal(expected, provider.Dispatch(Request()).RunId);
         Assert.Equal(1, calls);
     }
 
     [Theory]
-    [InlineData("HTTP 403", true)]
-    [InlineData("connection lost", false)]
-    public void ACompletedNonzeroGhExitKeepsItsRefusedOrUncertainMeaning(string error, bool refused)
+    [InlineData("HTTP error")]
+    [InlineData("transport error")]
+    [InlineData("deadline")]
+    [InlineData("redirect")]
+    public void AfterHandoffDispatchErrorsAreUncertainAndNeverSendAnotherRequest(string failure)
     {
         int calls = 0;
-        var provider = new GitHubReleaseProvider(info =>
+        int handedOff = 0;
+        string marker = Guid.NewGuid().ToString("N");
+        var provider = new GitHubReleaseStandIn(http =>
         {
-            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
+            if (http.Method == HttpMethod.Get) return GitHubReleaseTagTests.ApprovedTagRead(http);
             calls++;
-            return new(ProcessOutcome.Exited, true, 1, string.Empty, error);
-        });
-        if (refused)
-        {
-            Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(Request()));
-        }
-        else
-        {
-            Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
-        }
-
+            Assert.Equal(1, handedOff);
+            return failure switch
+            {
+                "HTTP error" => new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent(marker) },
+                "transport error" => throw new HttpRequestException(marker),
+                "deadline" => throw new OperationCanceledException(marker),
+                _ => GitHubReleaseStandIn.Redirect($"https://elsewhere.invalid/dispatch?signature={marker}"),
+            };
+        }).Provider();
+        ProviderUncertainException refusal = Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request(), () => handedOff++));
+        Assert.False(refusal.ToString().Contains(marker, StringComparison.Ordinal), "A dispatch refusal leaked unsanitized transport evidence.");
+        if (failure == "redirect") Assert.Contains("elsewhere.invalid", refusal.Message, StringComparison.Ordinal);
         Assert.Equal(1, calls);
-    }
-
-    [Fact]
-    public void ASilentDispatchUsesTheBoundedRunnerAndRemainsUncertain()
-    {
-        int calls = 0;
-        using var child = new ProcessHarness.Scenario("silent");
-        var clock = new WorkerClock();
-        var provider = new GitHubReleaseProvider(info =>
-        {
-            if (GitHubReleaseTagTests.ApprovedTagRead(info) is { } read) return read;
-            calls++;
-            return BoundedProcess.Run(child.Command, TimeSpan.FromMilliseconds(300), cancellationToken: TestContext.Current.CancellationToken,
-                clock: clock, launched: () => child.WhenReady(() => clock.Advance(TimeSpan.FromMilliseconds(300))));
-        });
-        ProviderUncertainException uncertain = Assert.Throws<ProviderUncertainException>(() => provider.Dispatch(Request()));
-        Assert.Contains("deadline", uncertain.Message, StringComparison.Ordinal);
-        Assert.Equal(1, calls);
+        Assert.Equal(1, handedOff);
     }
 
     [Fact]
     public void GitHubReportsEveryNameTheChecksumFileListsSoAnUnattachedOneIsSeen()
     {
         // FIX-140: 0.9.3's SHA256SUMS listed its companions archive, which the release did not attach.
-        const string view = """{"tagName":"v1.0.0","isDraft":true,"url":"https://github.com/Example/widget/releases/tag/v1.0.0","targetCommitish":"main","publishedAt":null,"assets":[{"name":"widget-1.0.0-linux-x64.zip","size":10},{"name":"SHA256SUMS","size":200}]}""";
-        string sums = new string('a', 64) + "  widget-1.0.0-linux-x64.zip\n" + new string('b', 64) + " *widget-1.0.0-companions.zip\n" + new string('b', 64) + "  widget-1.0.0-companions.zip\n";
+        string hash = "sha256:" + new string('a', 64);
+        string sums = hash[7..] + "  widget-1.0.0-linux-x64.zip\n" + new string('b', 64) + " *widget-1.0.0-companions.zip\n";
+        string view = $$"""
+            {"id":1,"tag_name":"v1.0.0","draft":true,"html_url":"https://github.com/Example/widget/releases/tag/v1.0.0",
+             "target_commitish":"main","published_at":null,"assets":[
+             {"id":2,"name":"widget-1.0.0-linux-x64.zip","size":10,"digest":"{{hash}}","state":"uploaded"},
+             {"id":3,"name":"SHA256SUMS","size":{{Encoding.UTF8.GetByteCount(sums)}},"state":"uploaded"}]}
+            """;
         bool readable = true;
-        var provider = new GitHubReleaseProvider(info =>
+        var provider = new GitHubReleaseStandIn(http => GitHubReleaseStandIn.Path(http) switch
         {
-            Assert.Equal("release", info.ArgumentList[0]);
-            if (info.ArgumentList[1] == "view") return new(ProcessOutcome.Exited, true, 0, view, string.Empty);
-            Assert.Equal(["release", "download", "v1.0.0", "-R", "Example/widget", "-p", "SHA256SUMS", "-D"], info.ArgumentList.Take(8));
-            if (!readable) return new(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404");
-            File.WriteAllText(Path.Combine(info.ArgumentList[8], "SHA256SUMS"), sums);
-            return Success();
-        });
+            "repos/Example/widget/releases/tags/v1.0.0" => GitHubReleaseStandIn.Ok(view),
+            "repos/Example/widget/releases/assets/3" when readable => GitHubReleaseStandIn.Ok(sums),
+            _ => GitHubReleaseStandIn.Missing(),
+        }).Provider();
         var settings = new Dictionary<string, string>(StringComparer.Ordinal) { ["checksums"] = "SHA256SUMS" };
         ReleaseObservation release = provider.ObserveRelease("Example/widget", "v1.0.0", settings)!;
         Assert.Equal(["widget-1.0.0-linux-x64.zip", "widget-1.0.0-companions.zip"], release.ChecksumNames);
@@ -187,7 +155,6 @@ public sealed class ProviderProcessTests
         Assert.Null(provider.ObserveRelease("Example/widget", "v1.0.0", settings)!.ChecksumNames);
     }
 
-    private static ProcessResult Success() => new(ProcessOutcome.Exited, true, 0, string.Empty, string.Empty);
     private static ProcessResult Failure(string outcome, bool started) => new(Enum.Parse<ProcessOutcome>(outcome), started, null, "partial output", "partial error");
     private static DispatchRequest Request() => GitHubReleaseTagTests.Request();
 }
