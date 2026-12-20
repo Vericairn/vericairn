@@ -186,6 +186,18 @@ public static class Checks
             ? $"Run {run.RunId} of {workflow} is {run.Status.Replace('_', ' ')}; its result is not yet known."
             : $"Run {run.RunId} of {workflow} completed with conclusion {run.Conclusion ?? "none"}.";
         var environment = new Dictionary<string, string>(run.Environment ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal) { ["workflow"] = workflow };
+        if (environment.ContainsKey("runWorkflow"))
+        {
+            environment["runId"] = run.RunId;
+            environment["runHead"] = run.HeadSha;
+            environment["runUrl"] = run.Url;
+            environment["runStatus"] = run.Status;
+            if (run.Conclusion is string conclusion)
+            {
+                environment["runConclusion"] = conclusion;
+            }
+        }
+
         return VerificationBody(
             run.Method,
             run.HeadSha,
