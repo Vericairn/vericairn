@@ -12,8 +12,9 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Updates;
-using Vericairn.Sdk;
+using Vericairn.Runtime;
 using Vericairn.Runtime.Workers;
+using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
 
 namespace Vericairn.Cli;
@@ -173,7 +174,7 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
 
         // The daemon gets streams of its own and writes to its log: it never inherits this command's output, which a caller
         // (Workbench, a script capturing the output) may be reading to the end while the daemon runs for as long as it serves.
-        ProcessStartInfo info = DaemonStart(ServiceInstaller.CurrentLauncher(), root, PresenceSessionBuild.Current);
+        ProcessStartInfo info = DaemonStart(ServiceInstaller.CurrentLauncher(), root);
 
         NativeMethods.KeepStandardHandlesFromChildren();
         using Process? process = ProgramPath.Start(info);
@@ -208,20 +209,18 @@ internal sealed class DaemonLifecycle(CommandContext context, Func<DaemonEndpoin
     }
 
     /// <summary>
-    /// How the daemon of an estate is started: this command line's launcher with runtime serve --detached, streams of its own, and, from
-    /// 0.9.4 (ID-16) in a release build, the .NET diagnostics channel off (DOTNET_EnableDiagnostics=0), read only from the environment.
+    /// Starts the existing detached daemon with its own streams, diagnostic attachment off, and startup file tracing off.
     /// </summary>
-    internal static ProcessStartInfo DaemonStart(IReadOnlyList<string> launcher, string root, PresenceSessionBuild build)
+    internal static ProcessStartInfo DaemonStart(IReadOnlyList<string> launcher, string root)
     {
         ArgumentNullException.ThrowIfNull(launcher);
-        ArgumentNullException.ThrowIfNull(build);
         var info = new ProcessStartInfo(launcher[0]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in launcher.Skip(1).Concat(["--estate", Path.GetFullPath(root), "runtime", "serve", "--detached"]))
         {
             info.ArgumentList.Add(argument);
         }
 
-        foreach ((string name, string value) in build.RuntimeEnvironment)
+        foreach ((string name, string value) in DiagnosticStartup.Disabled)
         {
             info.Environment[name] = value;
         }

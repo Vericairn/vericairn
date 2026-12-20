@@ -11,6 +11,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime;
 
 namespace Vericairn.Daemon;
 
@@ -86,13 +87,13 @@ public static class ServiceInstaller
 
         IReadOnlyList<string> launcher = CurrentLauncher();
         return createHome
-            ? PlanForInstall(platform, root, estateId, launcher, userHome, home, user, PresenceSessionBuild.Current.RuntimeEnvironment)
-            : Plan(platform, root, estateId, launcher, userHome, home, user, PresenceSessionBuild.Current.RuntimeEnvironment, legacy);
+            ? PlanForInstall(platform, root, estateId, launcher, userHome, home, user, DiagnosticStartup.Disabled)
+            : Plan(platform, root, estateId, launcher, userHome, home, user, DiagnosticStartup.Disabled, legacy);
     }
 
     internal static ServicePlan PlanForInstall(string platform, string root, string estateId, IReadOnlyList<string> launcher,
         string userHome, string home, uint? userId, IReadOnlyDictionary<string, string>? environment = null) =>
-        Plan(platform, root, estateId, launcher, userHome, home, userId, environment ?? PresenceSessionBuild.Current.RuntimeEnvironment,
+        Plan(platform, root, estateId, launcher, userHome, home, userId, environment ?? DiagnosticStartup.Disabled,
             legacy: false, invocation: Guid.NewGuid().ToString("N"));
 
     /// <summary>The plan for a platform. On this platform it resolves the home's identity. No files are written and no commands run.</summary>
@@ -100,9 +101,8 @@ public static class ServiceInstaller
         Plan(platform, root, estateId, launcher, userHome, vericairnHome, userId, new Dictionary<string, string>(StringComparer.Ordinal));
 
     /// <summary>
-    /// From 0.9.4 (ID-16): the plan for a platform with the environment the service's runtime starts with. A release build passes the
-    /// .NET diagnostics channel off (DOTNET_EnableDiagnostics=0), which .NET reads only from a process's environment at its start; launchd
-    /// and systemd carry it, and Windows, which opens no presence session, does not.
+    /// Plans the installed runtime's startup. launchd and systemd carry the supplied environment.
+    /// Windows Task Scheduler supplies the environment of its task engine.
     /// </summary>
     public static ServicePlan Plan(string platform, string root, string estateId, IReadOnlyList<string> launcher, string userHome, string vericairnHome, uint? userId,
         IReadOnlyDictionary<string, string> environment) => Plan(platform, root, estateId, launcher, userHome, vericairnHome, userId, environment, legacy: false);

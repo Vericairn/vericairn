@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Vericairn.Runtime;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
@@ -37,10 +38,10 @@ public sealed partial class GitHubReleaseProvider
         """(?:^|,)\s*<([^<>]+)>\s*;\s*rel="([^"]+)"\s*(?=,|$)""",
         RegexOptions.CultureInvariant);
 
-    private static readonly HttpClient DefaultClient = CreateClient();
-    private static readonly HttpClient DispatchClient = CreateClient(allowPoolReuse: false);
+    private static readonly HttpClient DefaultClient = new(CreateHandler());
+    private static readonly HttpClient DispatchClient = new(CreateHandler(allowPoolReuse: false));
 
-    private static HttpClient CreateClient(bool allowPoolReuse = true) => new(new SocketsHttpHandler
+    internal static SocketsHttpHandler CreateHandler(bool allowPoolReuse = true) => new()
     {
         AllowAutoRedirect = false,
         UseCookies = false,
@@ -48,11 +49,12 @@ public sealed partial class GitHubReleaseProvider
         ActivityHeadersPropagator = null,
         // A dispatch must not benefit from the transport's recovery of a request on a stale pooled connection.
         PooledConnectionLifetime = allowPoolReuse ? Timeout.InfiniteTimeSpan : TimeSpan.Zero,
-    });
+    };
 
     private readonly Func<ProcessStartInfo, ProcessResult> login;
     private readonly HttpClient client;
     private readonly HttpClient dispatchClient;
+    private readonly bool requireDiagnosticsOff;
 
     private string ReadLogin()
     {
@@ -248,39 +250,53 @@ public sealed partial class GitHubReleaseProvider
 
         private Hop Send(Uri uri, HttpMethod method, string accept, int limit, string? json = null, Action? handedOff = null)
         {
+            if (provider.requireDiagnosticsOff && !DiagnosticStartup.IsDisabledHere)
+                throw new ProviderRefusedException(
+                    $"GitHub release requests to {uri.IdnHost} require this process to start with .NET diagnostic attachment and startup file tracing off. Set DOTNET_EnableDiagnostics=0 and DOTNET_EnableEventPipe=0 before starting the process.");
+
             using var request = new HttpRequestMessage(method, uri);
             request.Headers.UserAgent.ParseAdd("Vericairn");
             request.Headers.Accept.ParseAdd(accept);
-            if (uri.IdnHost == ApiHost)
-            {
-                request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ReadLogin());
-            }
             if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            handedOff?.Invoke();
             try
             {
-                HttpClient sender = handedOff is null ? provider.client : provider.dispatchClient;
-                using HttpResponseMessage response = sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                if (uri.IdnHost == ApiHost)
+                {
+                    request.Headers.Add("X-GitHub-Api-Version", "2026-03-10");
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ReadLogin());
+                }
+
+                using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+                handedOff?.Invoke();
+                return Exchange(request, limit, handedOff is not null, deadline.Token);
+            }
+            finally
+            {
+                request.Headers.Authorization = null;
+            }
+        }
+
+        private Hop Exchange(HttpRequestMessage request, int limit, bool dispatch, CancellationToken deadline)
+        {
+            Uri uri = request.RequestUri!;
+            try
+            {
+                HttpClient sender = dispatch ? provider.dispatchClient : provider.client;
+                using HttpResponseMessage response = sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline)
                     .GetAwaiter().GetResult();
                 int status = (int)response.StatusCode;
                 string[] links = response.Headers.TryGetValues("Link", out IEnumerable<string>? values) ? values.ToArray() : [];
                 Uri? location = IsRedirect(status) ? response.Headers.Location : null;
-                byte[]? contents = response.IsSuccessStatusCode ? Read(response.Content, limit, deadline.Token).GetAwaiter().GetResult() : null;
+                byte[]? contents = response.IsSuccessStatusCode ? Read(response.Content, limit, deadline).GetAwaiter().GetResult() : null;
                 return new(uri, status, location, links, contents);
             }
             catch (Exception failure) when (failure is HttpRequestException or IOException or OperationCanceledException or FormatException)
             {
                 // Transport errors can contain signed addresses or reflected headers.
-                if (handedOff is not null)
+                if (dispatch)
                     throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} failed after handoff; observe and reconcile before any retry.");
                 throw new ProviderRefusedException($"The GitHub release request to {uri.IdnHost} failed or exceeded its read limit.");
-            }
-            finally
-            {
-                request.Headers.Authorization = null;
             }
         }
 

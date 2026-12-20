@@ -339,9 +339,18 @@ defaults, the setting that names the destination, and the resource locations it 
 serves `github-releases` and declares `repository` (required, the destination), `workflow` (default
 `release.yml`), `ref`, `checksums` (default `SHA256SUMS`), and the hosted proof profile and its exact HTTPS
 authorities. From 0.9.7, dispatch requires the full reviewed protected tag as `ref`, with no default. The
-runtime sends each HTTP request directly. For authenticated GitHub API requests, it reads the operator's
-existing GitHub CLI login before sending the request. API
-metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
+runtime sends each HTTP request directly. For each authenticated GitHub API request, the provider reads
+and uses the operator's existing GitHub CLI login in process. It keeps its own copy only for the request
+and never logs, stores, or records it. .NET's HTTP and TLS buffers can retain the login's bytes until
+.NET reuses them. The process sending requests must start with .NET diagnostic attachment and startup
+EventPipe file tracing off. `runtime start` and the installed launchd and systemd services set both off.
+Foreground `runtime serve`, direct `check observe` through this provider, and an embedded host require
+`DOTNET_EnableDiagnostics=0` (or `COMPlus_EnableDiagnostics=0` if `DOTNET_EnableDiagnostics` is absent) and
+`DOTNET_EnableEventPipe=0` or tracing left unset at process launch. The Windows logon task inherits these
+settings from the environment that starts it. The provider refuses before reading the login or making a
+connection if the process settings do not meet this requirement.
+
+API metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
 release asset download against the recorded hosts for that kind of download. Redirect evidence contains
 only the source authority, destination authority, and HTTP status. Redirected release assets must match
 a trusted digest of their exact bytes. The internal
@@ -361,14 +370,16 @@ and refuses with fetch guidance if it is absent. The actual
 run commit and the other repositories' commits are checked again before a candidate is recorded, since a branch can
 move after submission.
 
-The Git adapter and GitHub provider share a bounded command runner. Each git command has thirty seconds,
-and each gh command two minutes, covering launch, concurrent stdout and stderr reads, and exit. Each stream
-is limited to 4,194,304 characters; exceeding that limit fails the command instead of using partial output.
-Timeout or cancellation terminates the owned process group on POSIX or Job Object on Windows, including
-descendants retaining output pipes after their parent exits. Cleanup waits at most one additional second;
-if exit cannot yet be confirmed, native ownership is retained for later cleanup. A gh failure before the
-workflow command starts is refused. Once it starts, an interrupted command leaves an uncertain effect;
-a later failure to identify its run also stays uncertain and requires observation and reconciliation.
+The Git adapter and GitHub provider share a bounded command runner. Each git command has thirty seconds
+for launch, output capture, and exit, and a limit of 4,194,304 characters per stream. Through 0.9.6 the
+release workflow commands run through `gh` had a two-minute bound and the same stream limits. From
+0.9.7 the provider uses `gh` for the login lookup with its own shorter deadline and capture limit. A
+command that exceeds a limit fails without using partial output. Timeout or cancellation terminates the
+owned process group on POSIX or Job Object on Windows, including descendants retaining output pipes
+behind an exited parent. Cleanup waits at most one additional second and keeps native ownership for
+later cleanup if exit cannot be confirmed. For 0.9.7 requests, a failed login lookup before dispatch is
+a refusal. An interruption after the workflow request may have been sent leaves the release outcome
+uncertain and requires observing and reconciling the original dispatch.
 On POSIX, this uses the worker's exclusive child-ownership rule: run the runtime under an init process,
 not as PID 1, and without ignored SIGCHLD or automatic child reaping; an unsupported host is refused
 before launching a command.

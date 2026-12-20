@@ -20,20 +20,24 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
     private static readonly IReadOnlyDictionary<string, string> NoSettings = new Dictionary<string, string>();
 
     /// <summary>Reads the existing GitHub CLI login for an authenticated request without storing it.</summary>
-    public GitHubReleaseProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromSeconds(15), outputLimit: 4096), DefaultClient, DispatchClient)
+    public GitHubReleaseProvider() : this(
+        info => BoundedProcess.Run(info, TimeSpan.FromSeconds(15), outputLimit: 4096, sensitiveOutput: true),
+        DefaultClient, requireDiagnosticsOff: true, dispatchClient: DispatchClient)
     {
     }
 
     internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpMessageHandler handler)
-        : this(login, new HttpClient(handler))
+        : this(login, new HttpClient(handler), requireDiagnosticsOff: handler is SocketsHttpHandler)
     {
     }
 
-    private GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpClient client, HttpClient? dispatchClient = null)
+    private GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpClient client, bool requireDiagnosticsOff,
+        HttpClient? dispatchClient = null)
     {
         this.login = login;
         this.client = client;
         this.dispatchClient = dispatchClient ?? client;
+        this.requireDiagnosticsOff = requireDiagnosticsOff;
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>
