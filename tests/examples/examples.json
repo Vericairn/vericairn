@@ -45,22 +45,13 @@
       "repositories": [
         {
           "name": "Vericairn/vericairn-example-estate",
-          "commit": "35e1723760a8123ff37b955ecbd040818fd8571e",
+          "commit": "a9c128630b4b52f237c04c4eb54077e9e6a5be9e",
           "estate": true
         }
       ],
-      "release": "0.9.3",
+      "release": "0.9.6",
       "guidedSteps": null,
-      "expectedReadFindings": [
-        {
-          "repository": "Vericairn/vericairn-example-estate",
-          "commit": "35e1723760a8123ff37b955ecbd040818fd8571e",
-          "severity": "error",
-          "code": "readme.relative-link",
-          "location": "README.md:docs/registers/decisions/",
-          "reason": "This published pin links to a decisions register directory that the commit does not contain."
-        }
-      ],
+      "expectedReadFindings": [],
       "legs": ["read", "tier1", "tier2"],
       "variants": ["agents", "people"],
       "platforms": ["linux", "macos", "windows"],

@@ -5,8 +5,8 @@ The 0.9.6 workflow builds self-contained distributables per platform: no separat
 
 The archives install `vericairn`. Introduced in published 0.7.1, the NuGet tool installs `dotnet-vc`, canonically invoked as `dotnet vc`; the two command lines take the same estate arguments. Workbench is installed by direct download only (section 3). The SDK is a separate NuGet package (section 9). See [Remote build availability](limitations-and-platforms.md#archive-dependencies-and-remote-builds) for the phone companion.
 
-Use the published 0.9.6 archives from the release page. NuGet installs require the separate
-Trusted Publishing run to upload the published package assets. The `0.0.1-reserved` packages reserve names.
+0.9.6 was published on December 13, 2026; use its archives from the release page. Its Trusted Publishing
+workflow published all eight NuGet packages at 0.9.6. The `0.0.1-reserved` packages reserve names.
 The [release index](https://github.com/Vericairn/vericairn/blob/main/docs/releases/README.md) records published and withdrawn versions.
 
 0.9.6 is a patch release; it follows 0.9.5. A checked change or an operator action keeps going while it progresses and
@@ -162,7 +162,7 @@ Install the .NET SDK required by that clone's `global.json` and rerun the bootst
 
 ## 2. Route B: direct download of the command line
 
-1. After publication, open the 0.9.6 entry on the [release page](https://github.com/Vericairn/vericairn/releases) and download the distributable for your platform and `SHA256SUMS`.
+1. Open the 0.9.6 entry on the [release page](https://github.com/Vericairn/vericairn/releases) and download the distributable for your platform and `SHA256SUMS`.
 2. Verify the download. Linux: `sha256sum -c SHA256SUMS --ignore-missing`. macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`. Windows PowerShell: `(Get-FileHash .\vericairn-0.9.6-win-x64.zip).Hash` and compare with the line in `SHA256SUMS`. The expected hashes are in the estate's published release record, which is the authority: a tag can be moved, a record cannot.
 3. Unpack: `tar -xzf vericairn-0.9.6-<platform>.tar.gz -C <directory>` on Linux and macOS; `Expand-Archive` on Windows. The archive holds `bin/vericairn` (with `bin/vericairn-enclave` beside it on macOS), `LICENSE`, `NOTICE`, the third-party notices and `licenses/` with the license and notice texts of every component the command line bundles.
 4. Run `<directory>/bin/vericairn version` (`bin\vericairn.exe` on Windows). It prints `0.9.6+<commit>`, the source commit the archive was built from. Compare it with the release commit in the estate's published release record. The commit named in this documentation set's overview is the build that generated its references, and can differ. For a recovery offline or on an isolated network, run `vericairn updates configure --enabled false` before this step: `version`, `doctor` and `status` otherwise check GitHub for a newer release ([release check](#release-check-and-upgrades)).
@@ -691,7 +691,7 @@ the `mcp-registry` workflow ([MCP Registry publication](operator-actions.md#mcp-
 each release from 0.9.2 on when it was published. For each later release these are publication targets, not evidence that its
 listing is live.
 
-After the 0.9.6 tool package is published, a client with the .NET 10 or .NET 11 SDK can start the server without
+With the 0.9.6 tool package published, a client with the .NET 10 or .NET 11 SDK can start the server without
 installing a global tool:
 
 ```sh

@@ -9,6 +9,8 @@ namespace Vericairn.Records.Types;
 /// <summary>A check of an exact subject at an exact commit: method, environment, role, observed result and limitations.</summary>
 public sealed class VerificationType : IRecordType
 {
+    internal const string CommandArguments = "commandArguments";
+
     /// <summary>Observed outcomes; unknown stays unknown.</summary>
     public static readonly ImmutableArray<string> Outcomes = ["passed", "failed", "unknown"];
 
@@ -52,6 +54,7 @@ public sealed class VerificationType : IRecordType
         new("evidenceClass", string.Join('|', EvidenceClasses), false, "How the evidence was obtained: observed where it was recorded, reported by a host or provider, attested by a principal, or inferred from other evidence.", 2),
         new("observer", string.Join('|', Observers), false, "What kind of observer made the claim.", 2),
         new("expires", FieldKinds.Timestamp, false, "When the claim stops counting as current and needs observing again.", 2),
+        new(CommandArguments, "string[]", false, "The executed program and its arguments, in invocation order.", 3),
     ];
 
     /// <inheritdoc />
@@ -62,6 +65,11 @@ public sealed class VerificationType : IRecordType
         body.Text("method", true, 200);
         body.Text("commit", true, 40, Patterns.Commit, "a 40-character lower-case hex commit id");
         body.Text("command", false, 4000);
+        if (body.Since(3, CommandArguments))
+        {
+            body.StringArray(CommandArguments, false, allowEmpty: false);
+        }
+
         BodyReader? environment = body.Nested("environment", true);
         if (environment is not null)
         {

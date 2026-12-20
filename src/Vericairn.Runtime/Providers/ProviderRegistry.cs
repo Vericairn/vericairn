@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -29,6 +30,20 @@ public sealed class ProviderRegistry
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>> evidenceMatchers = new(StringComparer.Ordinal);
+
+    internal void RegisterEvidenceMatcher(string name, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch> match)
+    {
+        lock (gate) evidenceMatchers.TryAdd(name, match);
+    }
+
+    internal EvidenceMatch MatchExternalEvidence(string name, RecordEnvelope record, JsonElement criteria, EvidenceConfirmation reads)
+    {
+        Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? match;
+        lock (gate) match = evidenceMatchers.GetValueOrDefault(name);
+        return match is null ? new(null, "This runtime has no implementation to confirm the declared source.") : match(record, criteria, reads);
+    }
 
     private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IEffectReviewProvider> historicalEffectReviews = new(StringComparer.Ordinal);

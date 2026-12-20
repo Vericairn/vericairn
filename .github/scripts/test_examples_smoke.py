@@ -16,6 +16,8 @@ SPEC = importlib.util.spec_from_file_location("examples_smoke", ROOT / "tools/ex
 SMOKE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SMOKE)
 FIXTURE = ROOT / "tests/examples/read-fixture"
+FIXTURE_RELEASE = "0.9.3"
+FIXTURE_FINDING = ("error", "readme.relative-link", "README.md:docs/registers/decisions/")
 
 
 class ExamplesJourneyTests(unittest.TestCase):
@@ -76,7 +78,6 @@ class ExamplesReadTests(unittest.TestCase):
         self.repo = self.scratch / "fixture"
         self.repo.mkdir()
         SMOKE.git(self.repo, self.environment, "init", "--quiet", "--initial-branch=fixture-default")
-        self.example = SMOKE.examples()[0]
         for name in SMOKE.read_json(FIXTURE / "paths.json"):
             target = self.repo / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -91,11 +92,26 @@ class ExamplesReadTests(unittest.TestCase):
 
     def findings(self):
         self.commit_fixture()
-        return SMOKE.readme_findings(self.repo, self.environment, self.example["release"])
+        return SMOKE.readme_findings(self.repo, self.environment, FIXTURE_RELEASE)
 
     def fixture_pin(self):
         commit = SMOKE.git(self.repo, self.environment, "rev-parse", "HEAD").strip()
-        return dict(self.example["repositories"][0], commit=commit)
+        return {"name": "Vericairn/vericairn-example-fixture", "commit": commit, "estate": True}
+
+    @staticmethod
+    def fixture_entry(pin):
+        severity, code, location = FIXTURE_FINDING
+        return {
+            "key": "E1",
+            "release": FIXTURE_RELEASE,
+            "repositories": [pin],
+            "legs": ["read"],
+            "platforms": list(SMOKE.PLATFORM.values()),
+            "expectedReadFindings": [{
+                "repository": pin["name"], "commit": pin["commit"],
+                "severity": severity, "code": code, "location": location,
+            }],
+        }
 
     def test_checkout_accepts_an_ancestor_of_the_default_branch(self):
         self.commit_fixture()
@@ -130,14 +146,17 @@ class ExamplesReadTests(unittest.TestCase):
 
     def test_pinned_fixture(self):
         findings = self.findings()
-        self.assertEqual([("error", "readme.relative-link", "README.md:docs/registers/decisions/")], findings)
-        SMOKE.check_findings(self.example, self.example["repositories"][0], findings)
+        pin = self.fixture_pin()
+        self.assertEqual([FIXTURE_FINDING], findings)
+        SMOKE.check_findings(self.fixture_entry(pin), pin, findings)
 
     def test_wrong_readme_release(self):
         readme = self.repo / "README.md"
-        readme.write_text(readme.read_text().replace("pins [Vericairn 0.9.3]", "pins [Vericairn 0.0.1]"))
+        readme.write_text(readme.read_text().replace(f"pins [Vericairn {FIXTURE_RELEASE}]", "pins [Vericairn 0.0.1]"))
+        findings = self.findings()
+        pin = self.fixture_pin()
         with self.assertRaisesRegex(SMOKE.SmokeFailure, "readme.release-pin"):
-            SMOKE.check_findings(self.example, self.example["repositories"][0], self.findings())
+            SMOKE.check_findings(self.fixture_entry(pin), pin, findings)
 
     def test_dead_relative_link_at_commit(self):
         # The file exists by the time the checker runs, in a working tree not containing it at the pin.
@@ -145,9 +164,10 @@ class ExamplesReadTests(unittest.TestCase):
         link.unlink()
         self.commit_fixture()
         link.touch()
-        findings = SMOKE.readme_findings(self.repo, self.environment, self.example["release"])
+        findings = SMOKE.readme_findings(self.repo, self.environment, FIXTURE_RELEASE)
+        pin = self.fixture_pin()
         with self.assertRaisesRegex(SMOKE.SmokeFailure, "README.md:.github/workflows/check.yml"):
-            SMOKE.check_findings(self.example, self.example["repositories"][0], findings)
+            SMOKE.check_findings(self.fixture_entry(pin), pin, findings)
 
     def test_link_forms(self):
         content = """[relative](./a%20b)
@@ -167,7 +187,7 @@ class ExamplesReadTests(unittest.TestCase):
 
     def test_each_release_on_the_pin_line_is_checked(self):
         readme = self.repo / "README.md"
-        good = "[Vericairn 0.9.3](https://github.com/Vericairn/vericairn/releases/tag/v0.9.3)"
+        good = f"[Vericairn {FIXTURE_RELEASE}]({SMOKE.RELEASE_TAG}{FIXTURE_RELEASE})"
         bad = "[Vericairn 0.0.1](https://github.com/Vericairn/vericairn/releases/tag/v0.0.1)"
         original = readme.read_text(encoding="utf-8")
         for pins in (f"pins {bad} and pins {good}", f"pins {good} and {bad}", f"pins {good} while it pins Vericairn 0.0.1"):
@@ -219,11 +239,10 @@ class ExamplesReadTests(unittest.TestCase):
         self.assertEqual([1, 1, 0], [step["exitCode"] for step in report])
 
     def test_check_findings_refuses_an_expected_finding_that_is_absent(self):
-        pin = self.example["repositories"][0]
-        finding = {"repository": pin["name"], "commit": pin["commit"], "severity": "error",
-                   "code": "fixture.finding", "location": "fixture.json"}
-        with self.assertRaisesRegex(SMOKE.SmokeFailure, "expected but absent: .*fixture.finding"):
-            SMOKE.check_findings({"expectedReadFindings": [finding]}, pin, set())
+        self.commit_fixture()
+        pin = self.fixture_pin()
+        with self.assertRaisesRegex(SMOKE.SmokeFailure, r"expected but absent: .*readme\.relative-link"):
+            SMOKE.check_findings(self.fixture_entry(pin), pin, set())
 
     def test_read_estate_refuses_failed_commands(self):
         finding = {"severity": "error", "code": "fixture.finding", "location": "fixture.json"}
@@ -250,8 +269,7 @@ class ExamplesReadTests(unittest.TestCase):
         (self.repo / ".gitignore").write_text("candidate-cache/\n", encoding="utf-8")
         self.commit_fixture()
         pin = self.fixture_pin()
-        expected = [dict(finding, commit=pin["commit"]) for finding in self.example["expectedReadFindings"]]
-        entry = dict(self.example, repositories=[pin], legs=["read"], expectedReadFindings=expected)
+        entry = self.fixture_entry(pin)
         execute = SMOKE.execute
 
         def write_cache(cli, clone, environment, args):

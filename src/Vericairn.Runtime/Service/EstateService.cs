@@ -66,6 +66,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
+        session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,

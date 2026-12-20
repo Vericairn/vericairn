@@ -324,6 +324,9 @@ destination is the one named, else the location's value. Continuous integration 
 result is observed and recorded by the CLI, under the user's own login with the host; the logs are not
 inspected by this command and the record says so.
 
+Both commands take the current repository resource record ID in `--resource` and pin
+that ID and hash in the verification's subject.
+
 In an estate at record format 2 or 3, `check run` records its verification as an observation by automation
 (`evidenceClass: observation`, `observer: automation`), and `check observe` records its verification as the
 provider's report (`evidenceClass: report`, `observer: provider`).
@@ -560,10 +563,14 @@ The progress report uses the same classification for each published release.
 ## The release and upgrade flows (0.9.2)
 
 From 0.9.2 (PROC-07) the software pack declares a release and an estate's upgrade as flows, built-in template versions every
-estate has without copying files: `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0. A release runs as a
-goal on the release flow, from its placed work to its closed carrier; each step's state is read from the records, so a step
-done by hand outside the run counts once its record exists, and a restored clone derives the same position. The
-[operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) has every step, its owner and its traps.
+estate has without copying files. It ships `vericairn.software/release` 1.0.0 and `vericairn.software/upgrade` 1.0.0.
+From 0.9.7 (FIX-224), the release flow also has version 1.0.1. A release runs as a goal on the release flow, from its placed
+work to its closed carrier. Records of work done outside the run can satisfy the pinned flow's steps. On 1.0.1, the recorded
+verification only names the CI run for the gate. Each evaluation of `release-commit` requires live confirmation with the
+declared CI provider. A restored clone that holds the signed verification can complete the step when its runtime confirms
+the run. The step stays open while confirmation is unavailable or when the product declares only a local check. See the
+[release check procedure](#verifying-the-release-commit-in-101) and the
+[operator guide](operator-guide.md#the-software-release-and-upgrade-flows-092) for the steps, their owners and their traps.
 
 The release flow's steps are `placed-work`, `docs-before-freeze`, `docs-set`, `release-commit`, `reviews-at-commit`, `gate`,
 `submit`, `candidate`, `review`, `accept` (reserved `accept-release`), `publish` (reserved `publish`), `observe`,
@@ -592,11 +599,178 @@ it. Both supersede their earlier verification of the same check and version, so 
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
 complete it.
 
+### Verifying the release commit in 1.0.1
+
+Declare the release repository and its check in the format-3 product record's
+`release.verification`. An operator or a principal with the `administer` scope records
+the declaration. Set `repository` to the original ID of the repository resource.
+
+In 0.9.7, the supported CI contract is the reviewed Vericairn GitHub Actions dispatch.
+Set `ci.method` to `github-actions`, `ci.event` to `workflow_dispatch` and
+`ci.requiredJobs` to `["ci-gate"]`. Set `ci.workflow` to the numeric ID of
+`.github/workflows/ci.yml` as a string. The command
+`gh api repos/owner/name/actions/workflows/ci.yml --jq .id` displays the ID.
+The runtime requires the exact reviewed bytes of `.github/workflows/ci.yml` and
+its same-commit reusable `.github/workflows/package.yml`. Jobs that check out
+repository files use the dispatch commit, and `ci-gate` requires the full checks
+and all shards in that commit's platform plan. Once the release result is recorded,
+both `goal next` and `goal next --json` flag an unsupported required-job list and
+point to this procedure, even before a verification is recorded.
+
+Set `ci.workflowHash` to the SHA-256 of a canonical JSON manifest. The manifest
+maps the entry workflow and each same-commit reusable workflow's repository-relative
+path to the SHA-256 of its bytes. Its `checkoutTree` entry is the Git root tree ID
+of the reviewed commit, binding the full checkout including scripts, configuration
+and local actions. Each distinct release tree needs its own pin. Review changes
+to the checked-in inputs before updating it. Changes to either workflow need
+runtime support for the new reviewed bytes. Calculate the pin by passing the
+reviewed commit and both workflow paths to this command.
+
+```sh
+python3 - "$reviewed_commit" .github/workflows/ci.yml .github/workflows/package.yml <<'PY'
+import hashlib
+import json
+import subprocess
+import sys
+
+commit, *paths = sys.argv[1:]
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+manifest = {path: sha256(subprocess.check_output(["git", "show", f"{commit}:{path}"]))
+            for path in paths}
+manifest["checkoutTree"] = subprocess.check_output(
+    ["git", "rev-parse", "--verify", f"{commit}^{{tree}}"], text=True).strip()
+print(sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()))
+PY
+```
+
+For a product without declared CI, set `local.command` to the program and its arguments
+as an array. A local declaration lets you run and record the check while the step waits.
+If both are present, the flow requires a pass from the declared CI.
+
+```json
+{
+  "repository": "<original repository resource ID>",
+  "ci": {
+    "method": "github-actions",
+    "workflow": "12345",
+    "event": "workflow_dispatch",
+    "workflowHash": "sha256:cfad839b34b1ebcab18fc447a3b2a2f65c74325573d7e7e13cb33e6cb84a0582",
+    "requiredJobs": ["ci-gate"]
+  },
+  "local": { "command": ["dotnet", "test"] }
+}
+```
+
+After the merge, record the frozen index from the release checkout as the `frozen-index`
+output with its SHA-256 and media type `application/json`. In the same result, name
+the original repository resource ID from the declaration, the full base commit before
+the release change, the full merged release commit and the target branch that received it.
+
+Use this result body with the repository ID, commits, branch and index digest from
+your release. Record it against the exact ID and hash of the `release-commit` attempt.
+
+```json
+{
+  "outcome": "completed",
+  "summary": "Froze the index at the merged release commit.",
+  "outputs": [
+    {
+      "name": "frozen-index",
+      "hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "mediaType": "application/json"
+    }
+  ],
+  "evidence": [],
+  "checks": [],
+  "limitations": [],
+  "unresolvedEffects": [],
+  "nextStep": "Record the passing release check.",
+  "change": {
+    "repository": "<original repository resource ID>",
+    "base": "0123456789abcdef0123456789abcdef01234567",
+    "head": "89abcdef0123456789abcdef0123456789abcdef",
+    "target": "main"
+  }
+}
+```
+
+Give both verification commands the ID of the **current** resource record in that
+repository's revision history. Use `check observe` with the workflow **run** ID to
+record the CI verification. For a product with only a local check, use `check run` with
+the root of a clean checkout of the release commit and the declared program and arguments
+in order. The checkout must be clean at the same commit when the check finishes.
+
+```sh
+vericairn check observe --resource <current repository resource ID> --run <workflow run ID> --by <principal>
+vericairn check run --resource <current repository resource ID> --in <release checkout> --by <principal> -- dotnet test
+```
+
+The verification must have outcome `passed`, pin the current resource revision by
+ID and hash as its subject, and give the exact release commit in `body.commit`.
+The gate matches the method, `environment.checkSource` and the observed repository
+in `environment.repository`. That repository is identified by its canonical origin
+or, for a local repository with no remote, by its declared root commit.
+
+- `check observe` records the GitHub Actions workflow, run, attempt, outcome,
+  commit and run URL. For an exact dispatch it also records the manifest hash.
+  Dispatch the reviewed workflow at a ref pointing to the exact merged release
+  commit. Pull request runs may check out a synthetic merge and are ineligible.
+- Local evidence is an automated observation with exit code 0 and
+  `body.commandArguments` containing the executed program and each argument in
+  order. The local source ID is the SHA-256 of the canonical JSON argument array.
+  The runtime retains the verification and its receipt for a passing declared
+  check in its private state outside the estate checkout and run workspaces.
+
+The verification's signature identifies its author. For CI evidence, the record
+only names the run and attempt. Each time the runtime evaluates `release-commit`,
+it confirms directly over HTTPS with GitHub that the exact attempt completed
+successfully by the record time, ran the declared workflow for the full release
+commit in the declared repository, used the reviewed workflow bytes, and passed
+`ci-gate` under that checkout contract. It recomputes the manifest from that
+commit's tree and workflow bytes and compares it with the declared pin. The
+runtime needs a fresh provider response even if an earlier evaluation passed.
+A restored clone can use the same signed verification when its runtime confirms
+the run, even if that machine has never run `check observe`.
+
+All provider confirmations in one evaluation share an eight-second budget that
+starts with the first provider read. Pointers to the same run and attempt under
+the same confirmation criteria share one live confirmation within that evaluation.
+Each record still has to meet its own eligibility checks. If the provider does
+not answer in time and no passing verification has been confirmed, the step
+stays open. Both `goal next` and `goal next --json` name the verifications still
+awaiting confirmation and ask you to check provider access and retry.
+
+The live check uses GitHub's public API. The step stays open if GitHub cannot
+be reached, rate-limits the request, requires authentication for the run, or
+cannot confirm the run or required job. Restore provider access or supply a run
+that the runtime can confirm. An unsupported CI method, workflow definition, or
+job declaration also leaves the step open. Use the supported GitHub Actions
+dispatch, job and tree pin described above for 0.9.7.
+
+A local check can run and record its pass while the step waits. A check uses the
+caller's checkout, and processes under the same OS account can write local
+receipt state. In 0.9.7 the step waits for the enrolled observer (CODE-217, 0.9.8)
+or a declared CI. CODE-217 takes the fixed snapshot of the exact commit and an
+observer-only receipt write boundary.
+
+At the optional `expires` time, the verification stops counting. A current
+passing verification can satisfy the step again after live confirmation. While
+the step waits, `goal next` and `goal next --json` name the full commit and
+declared source. Both forms also name a matching verification when one is
+recorded and explain why the step is waiting.
+
+Adopt this rule with `--flow vericairn.software/release@1.0.1` or with a new pin to an
+[extension of that exact base](templates.md#the-software-packs-flows-092). A goal pinned
+to release flow 1.0.0 still completes this step on the frozen index alone. The tally example
+uses 1.0.0.
+
 ### Worked example of releasing tally 0.2.0
 
 Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its public estate records `tally` 0.1.0 and
-its later upgrade. The example uses an estate snapshot from 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
-[Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
+its later upgrade. The example uses an estate snapshot from 0.9.6. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
+[Public example estate on Vericairn 0.9.6](https://github.com/Vericairn/vericairn-example-estate/tree/a9c128630b4b52f237c04c4eb54077e9e6a5be9e)
 
 Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
 and admitted principals for the operator, maintainer, reviewer, evaluator and sponsor. In the agents variant,

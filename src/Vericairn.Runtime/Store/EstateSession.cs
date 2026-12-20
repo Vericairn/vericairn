@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -57,11 +58,14 @@ public sealed class EstateSession : IDisposable
 
     internal Func<EstateModel, string?, IReadOnlyList<OperatorRequests.PendingEffect>>? DescribePendingEffects { get; set; }
 
-    private EstateModel AttachLocalVerification(EstateModel model)
+    internal Func<string, RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? MatchExternalEvidence { get; set; }
+
+    private EstateModel AttachRuntimeJudgments(EstateModel model)
     {
         if (VerifyStoppedChangeCancellation is { } cancel) model.VerifyStoppedChangeCancellation = record => cancel(model, record);
         model.DescribeHeldOperatorRequest = DescribeHeldOperatorRequest;
         model.DescribePendingEffects = DescribePendingEffects;
+        model.MatchExternalEvidence = MatchExternalEvidence;
         return model;
     }
 
@@ -358,7 +362,7 @@ public sealed class EstateSession : IDisposable
         EstateModel model = EstateLoader.Load(Root, files, cache, manifestBytes, ObjectReader, authorityAtRecordTime: authorityAtRecordTime, context: Judgments,
             projectedListMigration: projectedListMigration, projectedUpgradeDependency: projectedUpgradeDependency,
             verifyRecordedCut: verify, proposedRecords: proposals?.Keys.ToHashSet());
-        return AttachLocalVerification(model);
+        return AttachRuntimeJudgments(model);
     }
 
     /// <summary>Judges proposed records against current files, reusing the original bytes and their parsed envelopes.</summary>
