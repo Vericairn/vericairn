@@ -12,7 +12,7 @@ namespace Vericairn.Cli;
 internal sealed class ReleaseObserveCommand : Command
 {
     public ReleaseObserveCommand(CommandContext context)
-        : base("observe", "Observe the original provider and release identity, inspect a held release, or explicitly resume an approved stop.")
+        : base("observe", "The current operator observes the original release or explicitly resumes an approved stop. Use --check to preview recovery or --withdrawal to observe a draft deletion.")
     {
         var byOption = new Option<string>("--by") { Description = "Principal id recording the operation (ULID).", Required = true };
         var versionOption = new Option<string>("--version") { Description = "The version to release, for example 0.4.0.", Required = true };
@@ -25,9 +25,9 @@ internal sealed class ReleaseObserveCommand : Command
         var cancelOption = new Option<string?>("--cancel") { Description = "Settle an intent that was never dispatched, or an outcome reconciled as having had no effect, with this reason." };
         var previewOption = new Option<bool>("--check") { Description = "Show a held release's recovery status without recording or dispatching." };
         var deviceOption = new Option<string?>("--device") { Description = "Addressed operator's admitted device id (ULID), used with --check to read the exact release approval from the local daemon." };
-        var resumeOption = new Option<string?>("--resume") { Description = "Exact held operation id. Resume only after a rendered, presence-signed operator approval and verified non-dispatch." };
-        var reconcileOption = new Option<bool>("--reconcile") { Description = "Fence resume and observe the original provider identity when a release may already have been dispatched." };
-        var withdrawalOption = new Option<string?>("--withdrawal") { Description = "Draft-deletion intent id; observe after the operator records dispatch." };
+        var resumeOption = new Option<string?>("--resume") { Description = "Exact held operation id. Resume once on the dispatching runtime after current rendered operator approval with verified presence and proof of non-dispatch." };
+        var reconcileOption = new Option<bool>("--reconcile") { Description = "Fence local resume and observe the held release under its original provider and identity. If there is no exposure stop, observe the original release normally." };
+        var withdrawalOption = new Option<string?>("--withdrawal") { Description = "Draft-deletion intent id. After the operator records dispatch or uncertainty, observe under the deletion intent's authority." };
         Options.Add(withdrawalOption);
         Options.Add(versionOption);
         Options.Add(byOption);

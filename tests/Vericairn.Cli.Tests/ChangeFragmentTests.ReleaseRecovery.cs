@@ -56,6 +56,51 @@ public sealed partial class ChangeFragmentTests
             ? Unquote(section) : AppliedReleaseRecoveryGuide(root, guide);
     }
 
+    [Fact]
+    public void ReleaseObservationPresenceDistinguishesAnOrdinaryIntentFromAStop()
+    {
+        string root = RepositoryRoot();
+        const string guide = "docs/operator-guide.md";
+        const string rowStart = "| `release observe` of a finished build (`candidate`) |";
+        string guidance;
+        if (ReleaseRecoveryFragment(root, guide) is { } section)
+        {
+            string placement = Assert.Single(section.Split("\n### ").Skip(1), placement =>
+                placement.Split('\n', 2)[0].Contains($"replace the row beginning \"{rowStart}\"", StringComparison.Ordinal));
+            guidance = Unquote(placement);
+        }
+        else
+        {
+            guidance = File.ReadAllText(Path.Combine(root, "docs", Frozen(root).Contains("0.9.7")
+                ? "releases/0.9.7/operator-guide.md" : "operator-guide.md"));
+        }
+
+        Assert.Contains("ordinary intent without a receipt", guidance, StringComparison.Ordinal);
+        Assert.Contains("A verified non-dispatch stop stays held", guidance, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("docs/operator-guide.md", "`release observe --withdrawal`")]
+    [InlineData("docs/api-v1.md", "`withdrawal` mode")]
+    public void ReleaseObservationKeepsTheSeparateDraftDeletionAuthority(string guide, string mode)
+    {
+        string root = RepositoryRoot();
+        string guidance = ReleaseRecoveryFragment(root, guide) is { } section
+            ? Unquote(section) : AppliedReleaseRecoveryGuide(root, guide);
+        Assert.Contains(mode, guidance, StringComparison.Ordinal);
+        Assert.Contains("deletion intent's record authority", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorkbenchGuideNamesTheProviderReadsAndRecoveryActions()
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "workbench.md")).ReplaceLineEndings(" ");
+        Assert.DoesNotContain("A refusal causes no build or provider call.", guide, StringComparison.Ordinal);
+        Assert.Contains("Tag and ruleset reads can precede a protected-tag refusal.", guide, StringComparison.Ordinal);
+        Assert.Contains("Open exact release recovery", guide, StringComparison.Ordinal);
+        Assert.Contains("Reconcile the original release", guide, StringComparison.Ordinal);
+    }
+
     private static string? ReleaseRecoveryFragment(string root, string guide)
     {
         string path = Path.Combine(root, "docs", "changes", "0.9.7", "CODE-179.md");

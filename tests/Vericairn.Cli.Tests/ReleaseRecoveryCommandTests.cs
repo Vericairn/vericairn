@@ -19,6 +19,20 @@ public sealed class ReleaseRecoveryCommandTests
     private const string Version = "0.9.7";
     private static readonly string RequestHash = "sha256:" + new string('a', 64);
 
+    [Theory]
+    [InlineData("submit", "--ref", "protected refs/tags/<name>")]
+    [InlineData("submit", "--reconciliation", "verified non-dispatch")]
+    [InlineData("observe", "--resume", "once on the dispatching runtime")]
+    [InlineData("observe", "--withdrawal", "deletion intent's authority")]
+    public void ReleaseOptionHelpDescribesItsDispatchOrRecoveryChecks(string action, string option, string expected)
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command release = Assert.Single(root.Subcommands, command => command.Name == "release");
+        Command route = Assert.Single(release.Subcommands, command => command.Name == action);
+        Option setting = Assert.Single(route.Options, candidate => candidate.Name == option);
+        Assert.Contains(expected, setting.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PreviewAndResumeSendDifferentIntentAndShowTheRuntimeDecision()
     {

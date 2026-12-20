@@ -10,7 +10,7 @@ namespace Vericairn.Cli;
 internal sealed class ReleaseSubmitCommand : Command
 {
     public ReleaseSubmitCommand(CommandContext context)
-        : base("submit", "Record the intent, then dispatch the build through the provider; the run id and outcome are recorded as they are observed. Never publishes.")
+        : base("submit", "The current operator records the release intent and dispatches through the provider when admission allows it. Use --check to preview admission. Publication is a separate operator action.")
     {
         var checkOption = new Option<bool>("--check") { Description = "Report every submission objection and its next action at the exact commit; signs, records, retains and dispatches nothing, and needs no presence." };
         var byOption = new Option<string>("--by") { Description = "Principal id recording the operation (ULID).", Required = true };
@@ -18,12 +18,12 @@ internal sealed class ReleaseSubmitCommand : Command
         var productOption = new Option<string>("--product") { Description = "Product record id the release belongs to; its declared release destination supplies the provider and settings the request does not name.", Required = true };
         var providerOption = new Option<string?>("--provider") { Description = "The provider id, for example github-releases; the product's declared provider when omitted." };
         var repositoryOption = new Option<string?>("--repository") { Description = "The setting repository (for GitHub, owner/name of the repository whose workflow builds the release)." };
-        var refOption = new Option<string?>("--ref") { Description = "The setting ref (the branch or tag to build from); the provider's default when omitted." };
+        var refOption = new Option<string?>("--ref") { Description = "Provider's build ref. GitHub Actions dispatch requires the reviewed protected refs/tags/<name> from the product or request." };
         var commitOption = new Option<string?>("--commit") { Description = "Prepared exact commit for every source check; required in format 3 or for release-repository document checks." };
         var expectedOption = new Option<string?>("--expected") { Description = "Expected current product hash; required in format 3." };
         var workflowOption = new Option<string?>("--workflow") { Description = "The setting workflow (the release workflow file); the provider's default when omitted." };
         var settingOption = new Option<string[]>("--setting") { Description = "Any declared setting as name=value; repeatable.", AllowMultipleArgumentsPerToken = true };
-        var reconciliationOption = new Option<string?>("--reconciliation") { Description = "How an earlier failed, canceled or uncertain attempt under the same identity was settled; required for a retry." };
+        var reconciliationOption = new Option<string?>("--reconciliation") { Description = "Describe how an earlier attempt was settled. A retry under the same release identity also requires verified non-dispatch." };
         var lineOption = new Option<string?>("--line") { Description = "Release line; defaults to current." };
         var channelOption = new Option<string?>("--channel") { Description = "stable (default), lts, prerelease or nightly; determines the manual publication command." };
         var endOption = new Option<string?>("--end-of-support") { Description = "RFC 3339 end of support; required only for lts." };
