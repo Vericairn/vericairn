@@ -51,6 +51,23 @@ public sealed class GitHubReleaseTagTests
         Assert.True(host.ReadProtection);
     }
 
+    [Fact]
+    public void ATagThatMovesAfterTheRulesetReadIsRefusedBeforeDispatch()
+    {
+        var host = new Host("moves after protection read");
+        GitHubReleaseProvider provider = new GitHubReleaseStandIn(host.Run).Provider();
+
+        Exception? refusal = Record.Exception(() => provider.Dispatch(Request()));
+
+        Assert.Multiple(
+            () => Assert.IsType<ProviderRefusedException>(refusal),
+            () => Assert.Contains("does not resolve to the reviewed commit", refusal?.Message ?? "", StringComparison.OrdinalIgnoreCase),
+            () => Assert.Equal([CommitA, CommitB], host.ReadTagCommits),
+            () => Assert.True(host.ReadProtection),
+            () => Assert.Empty(host.DispatchedCommits),
+            () => Assert.Equal(0, host.Writes));
+    }
+
     internal static HttpResponseMessage ApprovedTagRead(HttpRequestMessage request) => new Host("protected").Run(request);
 
     internal static DispatchRequest Request(string reference = Tag) => new(Repository,
@@ -61,9 +78,13 @@ public sealed class GitHubReleaseTagTests
     {
         public List<string> DispatchedRefs { get; } = [];
         public List<string> DispatchedCommits { get; } = [];
+        public List<string> ReadTagCommits { get; } = [];
         public int Writes { get; private set; }
         public bool ReadProtection { get; private set; }
         public string? ReadImmediatelyBeforeDispatch { get; private set; }
+
+        private string CurrentCommit => condition is "different commit" or "branch"
+            || condition == "moves after protection read" && ReadProtection ? CommitB : CommitA;
 
         public HttpResponseMessage Run(HttpRequestMessage request)
         {
@@ -74,7 +95,7 @@ public sealed class GitHubReleaseTagTests
                 string reference = payload.RootElement.GetProperty("ref").GetString()!;
                 Assert.Equal("1.0.0", payload.RootElement.GetProperty("inputs").GetProperty("version").GetString());
                 DispatchedRefs.Add(reference);
-                DispatchedCommits.Add(condition is "mutable at handoff" or "different commit" or "branch" ? CommitB : CommitA);
+                DispatchedCommits.Add(condition == "mutable at handoff" ? CommitB : CurrentCommit);
                 Writes++;
                 return GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":123,"html_url":"https://github.com/{{Repository}}/actions/runs/123"}""");
             }
@@ -113,7 +134,8 @@ public sealed class GitHubReleaseTagTests
             {
                 ReadImmediatelyBeforeDispatch = "tag";
                 if (condition == "missing") return GitHubReleaseStandIn.Missing();
-                string commit = condition == "different commit" ? CommitB : CommitA;
+                string commit = CurrentCommit;
+                ReadTagCommits.Add(commit);
                 return GitHubReleaseStandIn.Ok($$$"""{"ref":"{{{Tag}}}","object":{"type":"commit","sha":"{{{commit}}}"}}""");
             }
 
