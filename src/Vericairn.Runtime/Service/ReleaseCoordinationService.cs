@@ -757,10 +757,10 @@ internal sealed partial class ReleaseCoordinationService(
                     });
                     body = ReleaseFlow.AfterDispatch(previousBody, receipt);
                 }
-                catch (ProviderRefusedException exception)
+                catch (ProviderRefusedException exception) when (!handedOff)
                 {
                     providerRefusal = new("provider", $"Nothing was dispatched. {exception.Message}", []);
-                    if (resume is not null && !handedOff)
+                    if (resume is not null)
                     {
                         if (withPresence)
                             Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
@@ -778,8 +778,9 @@ internal sealed partial class ReleaseCoordinationService(
                     }
                     body = ReleaseFlow.AfterRefusal(previousBody, exception.Message);
                 }
-                catch (ProviderUncertainException exception)
+                catch (Exception exception) when (exception is ProviderUncertainException or ProviderRefusedException)
                 {
+                    // After handoff, even an apparent provider refusal leaves the effect unresolved.
                     body = ReleaseFlow.AfterUncertainty(previousBody, exception.Message);
                 }
             }

@@ -39,8 +39,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
 
     internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior)
     {
+        if (BlocksDispatch(identity)) return false;
         if (prior is null) return !Exists("ordinary", identity);
-        return Matches("refused", prior) && !Exists("retry", prior.Id);
+        return ProvesOrdinaryRefusal(prior) && !Exists("retry", prior.Id);
     }
 
     internal bool ClaimOrdinary(string identity, RecordEnvelope? prior, RecordEnvelope attempt)
@@ -53,9 +54,12 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         });
     }
 
-    internal bool RecordOrdinaryRefusal(RecordEnvelope rejected) => Create("refused", rejected.Id, rejected.ComputedHash);
+    // Older refusal markers could have been written after a possible handoff. Only the new proof can release a retry.
+    private const string PreHandoffRefusal = "refused-before-handoff";
 
-    internal bool ProvesOrdinaryRefusal(RecordEnvelope operation) => Matches("refused", operation);
+    internal bool RecordOrdinaryRefusal(RecordEnvelope rejected) => Create(PreHandoffRefusal, rejected.Id, rejected.ComputedHash);
+
+    internal bool ProvesOrdinaryRefusal(RecordEnvelope operation) => Matches(PreHandoffRefusal, operation);
 
     private bool Matches(string kind, RecordEnvelope operation)
     {
