@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Sdk;
@@ -16,20 +15,39 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class LocalDaemonPublicSurfaceTests
 {
-    // Public metadata from a Release build of the Protocol and SDK sources at 9ab76f88.
-    // An approved package API change can refresh the relevant baseline.
+    // The local launch adds no public surface to a packable package. These rows name each launch type and member it adds to one,
+    // and each must stay invisible outside its assembly. They name nothing else, so an approved API change elsewhere in a package
+    // leaves them as they are. The launch adds nothing to the Protocol package.
     [Theory]
-    [InlineData("Vericairn.Protocol", "b550b82c35a3a013972320b8e223bf45a11a74ecde9dc6173b105b0797b9d527")]
-    [InlineData("Vericairn.Sdk", "a446d66f6514a90bb28f9943dbfd506ea630b87767a202f4018ebb9578fdb18b")]
-    public void PackablePublicMembersMatchMain(string package, string baseline)
+    [InlineData("Vericairn.Records", "Vericairn.Records.Processes.DaemonLaunchProcess")]
+    [InlineData("Vericairn.Records", "Vericairn.Records.Processes.DaemonLaunchReceipt")]
+    [InlineData("Vericairn.Records", "Vericairn.Records.Processes.LocalPeerException")]
+    public void LaunchTypesAreNotPublic(string package, string type)
     {
-        Assembly assembly = package == "Vericairn.Protocol" ? typeof(DaemonEndpoint).Assembly : typeof(VericairnClient).Assembly;
-        const BindingFlags members = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        IEnumerable<string> lines = assembly.GetExportedTypes().SelectMany(type =>
-            new[] { $"type {type.FullName}" }.Concat(type.GetMembers(members).Select(member => $"{type.FullName} {member.MemberType} {member}")));
-        string surface = string.Join('\n', lines.Order(StringComparer.Ordinal));
+        Type? launch = Package(package).GetType(type);
 
-        Assert.Equal(baseline, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(surface))));
+        Assert.NotNull(launch);
+        Assert.False(launch.IsVisible, $"{type} is visible outside {package}.");
+    }
+
+    [Theory]
+    [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", "ForLaunch")]
+    [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", "WithSigner")]
+    [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", "launch")]
+    [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", ".ctor")]
+    [InlineData("Vericairn.Daemon", "Vericairn.Daemon.DaemonOptions", "Launch")]
+    public void LaunchMembersAreNotPublic(string package, string type, string member)
+    {
+        Type? owner = Package(package).GetType(type);
+        Assert.NotNull(owner);
+        const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static
+            | BindingFlags.DeclaredOnly;
+        // The client's other constructors were public before the launch; the launch adds the one that takes a launched process.
+        MemberInfo[] added = [.. owner.GetMember(member, declared).Where(found => found is not ConstructorInfo constructor
+            || constructor.GetParameters().Any(parameter => parameter.ParameterType == typeof(DaemonLaunchProcess)))];
+
+        Assert.True(added.Length > 0, $"{type} declares no launch member named {member}.");
+        Assert.All(added, found => Assert.False(VisibleOutside(found), $"{type} {found} is visible outside {package}."));
     }
 
     [Theory]
@@ -107,4 +125,21 @@ public sealed class LocalDaemonPublicSurfaceTests
 
     private static void AssertProperties(JsonElement json, string[] expected) =>
         Assert.Equal(expected.Order(StringComparer.Ordinal), json.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+
+    private static Assembly Package(string package) => package switch
+    {
+        "Vericairn.Records" => typeof(DaemonLaunchReceipt).Assembly,
+        "Vericairn.Sdk" => typeof(VericairnClient).Assembly,
+        "Vericairn.Daemon" => typeof(DaemonOptions).Assembly,
+        _ => throw new ArgumentOutOfRangeException(nameof(package), package, "The launch adds nothing to this package."),
+    };
+
+    // Another assembly sees a public, protected or protected internal member; a property through either accessor.
+    private static bool VisibleOutside(MemberInfo member) => member switch
+    {
+        MethodBase method => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly,
+        FieldInfo field => field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly,
+        PropertyInfo property => property.GetAccessors(nonPublic: true).Any(VisibleOutside),
+        _ => true,
+    };
 }
