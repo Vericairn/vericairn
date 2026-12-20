@@ -149,10 +149,18 @@ internal sealed class EstateOperations(CommandContext context)
         return context.WithApi(root, api =>
         {
             (HistoryCheckpointResponse? response, Problem? problem) = api.HistoryCheckpoint(new HistoryCheckpointRequest(by, adopt, check, expectPlan));
-            if (response is null) return context.Fail(problem?.Message ?? "refused");
+            if (response is null)
+            {
+                if (json && problem is { Findings.Count: > 0 })
+                    context.Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
+                else if (!json) context.ReportRuntimeFindings(problem);
+                return context.Fail(problem?.Message ?? "refused");
+            }
             if (json)
             {
-                context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
+                JsonObject receipt = JsonSerializer.SerializeToNode(response, ProtocolJson.Options)!.AsObject();
+                if (problem is { Findings.Count: > 0 }) receipt["problem"] = JsonSerializer.SerializeToNode(problem, ProtocolJson.Options);
+                context.Output.WriteLine(receipt.ToJsonString(ProtocolJson.Options));
                 return problem is null ? Clean : context.Fail(problem.Message);
             }
 
@@ -178,6 +186,7 @@ internal sealed class EstateOperations(CommandContext context)
 
             if (response.Unavailable is { } unavailable) context.Output.WriteLine("unavailable: " + unavailable);
             if (response.Written is { } written) context.Output.WriteLine($"{written.Path}  {written.Id}  {written.Hash}");
+            context.ReportRuntimeFindings(problem);
             return problem is null ? Clean : context.Fail(problem.Message);
         }, readOnly: check);
 

@@ -58,6 +58,7 @@ internal sealed partial class WorkOperations(CommandContext context)
 
         context.Output.WriteLine($"{taken.Assignment!.Path}  {taken.Assignment.Id}  {taken.Assignment.Hash}");
         context.Output.WriteLine("  " + taken.Message);
+        context.ReportRunStopFindings(taken.Stops);
         return Clean;
     });
 

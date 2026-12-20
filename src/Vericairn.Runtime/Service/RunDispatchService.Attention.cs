@@ -67,24 +67,23 @@ internal sealed partial class RunDispatchService
             {
                 // A partial settlement or cleanup already reserved its withdrawal identities. Its journal does not identify
                 // their predecessors, so do not create competing revisions while any journal still has an unwritten ask.
-                BatchJournal.ReadResult journals = BatchJournal.All(session);
-                if (journals.Unreadable.Count > 0 || journals.Journals.Any(j => j.Records.Any(r => r.Type == "ask" && !model.ById.ContainsKey(r.Id))))
+                if (EstateService.AttentionWithdrawalBatchRefusal(model, BatchJournal.All(session)) is { } blocked)
                 {
-                    Unresolved();
+                    Unresolved(blocked);
                     return;
                 }
                 foreach (var (run, ask) in pending)
                 {
-                    (AuthoredRecord? withdrawal, _) = recordAccess.AuthorLocked(AttentionWithdrawal(run, run.Latest, ask), model);
+                    (AuthoredRecord? withdrawal, Problem? authoringProblem) = recordAccess.AuthorLocked(AttentionWithdrawal(run, run.Latest, ask), model);
                     if (withdrawal is null)
                     {
-                        Unresolved();
+                        Unresolved(authoringProblem);
                         return;
                     }
                     records.Add(withdrawal);
                 }
                 (_, Problem? problem) = recordAccess.StoreTogetherLocked(records, "Withdraw outstanding process attention asks of settled runs.", null);
-                if (problem is not null) Unresolved();
+                if (problem is not null) Unresolved(problem);
                 else foreach (string run in pending.Select(p => p.Run.Id).Distinct(StringComparer.Ordinal)) settlementProblems.Remove(run);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -92,10 +91,11 @@ internal sealed partial class RunDispatchService
                 Unresolved();
             }
 
-            void Unresolved()
+            void Unresolved(Problem? problem = null)
             {
+                const string summary = "The run is settled, but its outstanding process attention asks could not be withdrawn. Reconcile the records and the original asker's signing authority before reopening the estate.";
                 foreach (string run in pending.Select(p => p.Run.Id).Distinct(StringComparer.Ordinal))
-                    settlementProblems[run] = "The run is settled, but its outstanding process attention asks could not be withdrawn. Reconcile the records and the original asker's signing authority before reopening the estate.";
+                    settlementProblems[run] = (summary, problem);
             }
         }
     }

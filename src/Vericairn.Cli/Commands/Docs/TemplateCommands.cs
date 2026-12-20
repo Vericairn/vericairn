@@ -126,7 +126,7 @@ internal sealed class DocsNewCommand : Command
                 else if (response.Ok) context.Output.WriteLine($"Created {response.Path}; declaration {response.Declaration!.Id}; content {response.ContentHash}.");
                 else
                 {
-                    context.Error.WriteLine(response.Problem?.Message);
+                    if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     if (response.Declaration is { } stored) context.Output.WriteLine($"Stored declaration {stored.Id} at {stored.Hash}; reconcile its original batch before retrying.");
                 }
                 return response.Ok ? Clean : Failed;

@@ -370,12 +370,15 @@ public sealed class RunSupervisor
     }
 
     /// <summary>Records in the run's state on this machine that its settlement was recorded, or why it was not.</summary>
-    public void Settled(string? status, string? problem)
+    public void Settled(string? status, string? problem) => Settled(status, problem, null);
+
+    internal void Settled(string? status, string? problem, Problem? settlementProblem)
     {
         lock (gate)
         {
             state.Settled = status;
             state.Problem = problem;
+            state.SettlementProblem = settlementProblem is { Findings.Count: > 0 } ? settlementProblem : null;
             Save();
         }
     }

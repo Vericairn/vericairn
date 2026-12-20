@@ -472,7 +472,8 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or KeyNotFoundException or System.Data.Common.DbException or System.Security.Cryptography.CryptographicException)
         {
             string message = exception is ProviderRefusedException ? exception.Message : "The " + stage + " step could not be completed; the original action is retained.";
-            return Answer("stopped", message, false, "Resolve this failure and " + resume, change);
+            return Answer("stopped", message, false, "Resolve this failure and " + resume, change)
+                with { Problem = (exception as ProviderRefusedException)?.Problem };
         }
         finally { lock (gate) operatorRecordRunning = false; }
 
@@ -649,7 +650,8 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or KeyNotFoundException or System.Data.Common.DbException or System.Security.Cryptography.CryptographicException)
         {
             return new(identity, "stopped", exception is ProviderRefusedException ? exception.Message : "The action could not be finished; it is retained as it was.", false,
-                "Resolve this failure, then finish again.");
+                "Resolve this failure, then finish again.")
+                { Problem = (exception as ProviderRefusedException)?.Problem };
         }
         finally { lock (gate) operatorRecordRunning = false; }
     }
@@ -879,10 +881,10 @@ public sealed partial class EstateService
         if (session.Profile != "repository-synced" || session.Manifest.RecordFormat < 3)
             throw new ProviderRefusedException("An operator record command requires a repository-synced estate at record format 3.");
         // From 0.9.4 (FIX-159): the shared acting refusal names the estate's error before anything is signed, committed or pushed.
-        if (ActingRefusal.BeforeActing(model, "recording and merging the operator's record") is Problem invalid) throw new ProviderRefusedException(invalid.Message);
+        if (ActingRefusal.BeforeActing(model, "recording and merging the operator's record") is Problem invalid) throw new ProviderRefusedException(invalid);
         RequireChangeAuthority(by);
         if (!model.HasRole(by, Roles.Operator)) throw new ProviderRefusedException("Only an operator can record an operator action.");
-        if (RequestDeviceRefusal(model) is Problem denied) throw new ProviderRefusedException(denied.Message);
+        if (RequestDeviceRefusal(model) is Problem denied) throw new ProviderRefusedException(denied);
         if (requestDevice.Value is { Closed: false } request && Standing(model, request.Device)?.Principal != by)
             throw new ProviderRefusedException("An operator command can act only for the requesting device's own principal.");
         if (!requiresLocalSigner) return model;

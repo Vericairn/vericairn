@@ -135,10 +135,12 @@ public class FlowStopRoutingTests
         JsonElement noticed = Assert.Single(status.Json.GetProperty("attention").EnumerateArray(), a => a.TryGetProperty("record", out JsonElement id) && id.GetString() == request.Id);
         Assert.StartsWith("A run's reserved step; its command, checked against the records: " + accept + "\n  The requester's words, not checked:\n", noticed.GetProperty("text").GetString(), StringComparison.Ordinal);
 
-        // A client that cannot read the runtime's queue cannot check a step's request against the records, so it never shows one open.
+        // A client without the runtime's queue keeps the request visible with unknown closure and no unchecked command.
         EstateService api = run.Service;
         var fallback = new AttentionDerivation(api.Records, api.Record, () => api.Progress(), api.Asks, api.Goals, () => api.Runs());
-        Assert.DoesNotContain(fallback.AskItems(null), a => a.Record == request.Id);
+        CommunicationAttention unknown = Assert.Single(fallback.AskItems(null), a => a.Record == request.Id);
+        Assert.Equal(("unknown-check", "unknown"), (unknown.Kind, unknown.State));
+        Assert.DoesNotContain(accept, unknown.Text, StringComparison.Ordinal);
         AssertTheSameStops(run, goal);
         GoalStepResponse again = run.Service.GoalStep(goal, new GoalStepRequest(op, run.Resource));
         Assert.Equal("none", again.Outcome);
