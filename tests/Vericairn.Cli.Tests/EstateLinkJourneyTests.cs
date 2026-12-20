@@ -274,16 +274,27 @@ public sealed class EstateLinkJourneyTests
             return;
         }
 
-        var start = new ProcessStartInfo("cmd.exe") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string arg in new[] { "/d", "/c", "mklink", "/J", path, target }) start.ArgumentList.Add(arg);
-        using Process process = Process.Start(start)!;
-        string diagnostic = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0 && (diagnostic.Contains("privilege", StringComparison.OrdinalIgnoreCase)
-            || diagnostic.Contains("access is denied", StringComparison.OrdinalIgnoreCase)))
+        // Junctions require no symbolic-link privilege. Expand the paths inside quotes so spaces
+        // and shell metacharacters in fixture directories stay literal.
+        var start = new ProcessStartInfo("cmd.exe")
         {
-            Assert.Skip("This Windows account lacks the permission to create a directory junction.");
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            Arguments = "/d /v:off /c mklink /J \"%VERICAIRN_TEST_JUNCTION%\" \"%VERICAIRN_TEST_TARGET%\"",
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        start.Environment["VERICAIRN_TEST_JUNCTION"] = path;
+        start.Environment["VERICAIRN_TEST_TARGET"] = target;
+        // cmd.exe consumes the raw command line. The contained runner takes an ordinary argument list.
+        using Process process = Process.Start(start)!;
+        bool exited = process.WaitForExit(TestTiming.HangTimeoutMilliseconds);
+        if (!exited)
+        {
+            process.Kill(entireProcessTree: true);
+            Assert.True(process.WaitForExit(TestTiming.HangTimeoutMilliseconds), "The junction fixture could not be stopped.");
         }
-        Assert.True(process.ExitCode == 0, diagnostic);
+        Assert.True(exited, "The junction fixture did not finish.");
+        Assert.True(process.ExitCode == 0, "The junction fixture could not create its directory link.");
     }
 }

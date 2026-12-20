@@ -290,7 +290,7 @@ public sealed class ActingRefusalTests
         RecordEnvelope copy = Duplicate(f.Estate);
         f.Provider.BeforeRead = () => Assert.Fail("No provider observation is admitted.");
 
-        ChangeResponse refused = f.Service.ChangesPush(f.Push);
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push);
         Assert.False(refused.Ok);
         Assert.StartsWith("Refused before the repository operation: the estate reports ", refused.Message, StringComparison.Ordinal);
         Assert.Contains("record.duplicate-id", refused.Message, StringComparison.Ordinal);
@@ -300,7 +300,7 @@ public sealed class ActingRefusalTests
         // Removing the copy: the push goes, as before.
         File.Delete(PathOf(f.Estate, copy));
         f.Provider.BeforeRead = null;
-        ChangeResponse pushed = f.Service.ChangesPush(f.Push);
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(1, f.Adapter.Pushes);
     }

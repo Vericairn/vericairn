@@ -898,7 +898,7 @@ public sealed class DaemonHost : IAsyncDisposable
     }
 
     /// <summary>Authenticates every request by the profile it came over: device-signed on loopback; on the local network a paired device by its certificate and its signature; the local socket by operating-system identity.</summary>
-    private async Task AuthenticateAsync(HttpContext context, RequestDelegate next)
+    internal async Task AuthenticateAsync(HttpContext context, RequestDelegate next)
     {
         if (OnPublicMcp(context))
         {
@@ -930,17 +930,24 @@ public sealed class DaemonHost : IAsyncDisposable
         bool localNetwork = items?.ContainsKey(LocalNetworkMarker) == true;
         bool localSocket = OverLocalSocket(items);
         // These explicit Workbench observations require the opening person's device, even on the same-user socket.
-        bool signedHandoff = localSocket && RequestAuthenticator.Operation(context) is
-            "POST /v1/handoff/desktop/open" or "POST /v1/handoff/desktop/remove";
+        string? localSignature = localSocket ? RequestAuthenticator.Operation(context) switch
+        {
+            "POST /v1/handoff/desktop/open" or "POST /v1/handoff/desktop/remove" =>
+                "Use your admitted Workbench device on this desktop to open or remove this handoff.",
+            "GET /v1/operator/act" when context.Request.Query.ContainsKey("reviewRequest") =>
+                "Use your admitted Workbench device on the runtime's desktop to open the exact review.",
+            "GET /v1/operator/act" when bool.TryParse(context.Request.Query["heldCommands"], out bool commands) && commands
+                && context.Request.Headers.ContainsKey(RequestSigning.DeviceHeader) =>
+                "Use your admitted device on the runtime's desktop to list its available held-change commands.",
+            _ => null,
+        } : null;
         bool viaRelay = items?.ContainsKey(RelayMarker) == true;
         Problem? denied = viaRelay
             ? await Authenticator.VerifyLocalNetworkAsync(context, RequestAuthenticator.RelayProfile, items![RelayListener.TicketDevice] as string).ConfigureAwait(false)
             : localNetwork
                 ? await Authenticator.VerifyLocalNetworkAsync(context).ConfigureAwait(false)
-            : signedHandoff || items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
-                ? await Authenticator.VerifyAsync(context, signedHandoff
-                    ? "Use your admitted Workbench device on this desktop to open or remove this handoff."
-                    : null).ConfigureAwait(false)
+            : localSignature is not null || items?.ContainsKey(LoopbackMarker) == true || context.Connection.LocalIpAddress is not null
+                ? await Authenticator.VerifyAsync(context, localSignature).ConfigureAwait(false)
                 : null;
         if (denied is not null)
         {
@@ -990,7 +997,7 @@ public sealed class DaemonHost : IAsyncDisposable
         items?.ContainsKey(LocalSocketMarker) == true && !items.ContainsKey(LoopbackMarker) && !items.ContainsKey(LocalNetworkMarker) && !items.ContainsKey(RelayMarker) && !items.ContainsKey(PublicMcpMarker);
 
     // The local socket's and named pipe's listener names each connection it accepts.
-    private static ConnectionDelegate MarkLocalSocket(ConnectionDelegate next) => connection =>
+    internal static ConnectionDelegate MarkLocalSocket(ConnectionDelegate next) => connection =>
     {
         connection.Items[LocalSocketMarker] = true;
         return next(connection);

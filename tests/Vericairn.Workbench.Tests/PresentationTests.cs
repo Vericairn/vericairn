@@ -70,6 +70,30 @@ public class PresentationTests
     }
 
     [Fact]
+    public void OnlyACommandSurfaceShowsAHeldEffectsExactRecoveryAndReviewCommands()
+    {
+        const string recover = "vericairn changes push --recover 01M00000000000000000000000 --by 01M00000000000000000000001";
+        const string review = "vericairn operator review 01M00000000000000000000002 --complete";
+        using JsonDocument document = JsonDocument.Parse($$"""
+            {"exposureStops":[{"operation":{"type":"operation","id":"01M00000000000000000000000","hash":"sha256:{{new string('a', 64)}}"},
+              "action":"change-push","code":"operation.exposure","reason":"The replacement was interrupted.","exposure":{},
+              "state":"held","nextStep":"Retry the original preparation to finish recording the replacement.","nextStepKind":"guidance",
+              "recoveryCommand":"{{recover}}","completeReviewCommand":"{{review}}"}]}
+            """);
+        var status = new Vericairn.Protocol.StatusResponse("", document.RootElement, false);
+
+        ExposureStopView command = Assert.Single(EstateView.From(status, "2026-12-17T00:00:00Z", heldCommands: true).ExposureStops);
+        ExposureStopView deferred = Assert.Single(EstateView.From(status, "2026-12-17T00:00:00Z", heldCommands: false).ExposureStops);
+
+        Assert.Contains("Recover: " + recover, command.Detail, StringComparison.Ordinal);
+        Assert.Contains(review, command.Detail, StringComparison.Ordinal);
+        Assert.Equal("guidance", deferred.NextStepKind);
+        Assert.Contains("The replacement was interrupted.", deferred.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("--recover", deferred.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(review, deferred.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AttentionIsDerivedFromTheStatusDocumentOnly()
     {
         const string status = """

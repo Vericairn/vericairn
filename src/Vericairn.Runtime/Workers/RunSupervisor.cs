@@ -188,14 +188,13 @@ public sealed class RunSupervisor
         {
             Run = run,
             Supervisor = Environment.ProcessId,
-            SupervisorStartedUtcTicks = RunProcesses.StartedUtcTicks(Environment.ProcessId),
             HeartbeatSeconds = options.Heartbeat.TotalSeconds,
             MinuteTicks = options.Minute.Ticks,
             ProcessId = process.Id,
-            ProcessStartedUtcTicks = RunProcesses.StartedUtcTicks(process.Id),
             LaunchedAt = RecordParser.FormatTimestamp(launchedAt),
             Heartbeat = RecordParser.FormatTimestamp(launchedAt),
         };
+        RunProcesses.ReadStarts(state, process);
         try
         {
             var supervisor = new RunSupervisor(process, launcher, directory, options, state, launchedAt, wallMinutes, tokenCap, limits, stallLimit ?? launcher.StallLimit, attention, workspace, permitted ?? [], watchSettings ?? launcher.WatchDefaults, historyRate, signalAttention, execution, environment);

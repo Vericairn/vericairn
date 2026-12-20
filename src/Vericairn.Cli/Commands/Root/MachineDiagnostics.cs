@@ -4,12 +4,14 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
@@ -23,14 +25,18 @@ internal sealed class MachineDiagnostics(CommandContext context)
     /// <summary>One probe's finding: its state (present, missing, unavailable or not-applicable), its value and the rest of its report line.</summary>
     internal sealed record Probe(string State, string? Value, string? Detail);
 
-    public int Doctor(string root, bool json, IReadOnlyDictionary<string, string> launcherSettings)
+    internal sealed record GuardProbe(string? Repository, string? Path, bool Registered, string State, string Detail);
+
+    public int Doctor(string root, bool json, IReadOnlyDictionary<string, string> launcherSettings, bool repairGuard = false)
     {
         string version = CommandContext.VersionText();
         string? git = Tool("git", "--version");
         string? dotnet = Tool("dotnet", "--version");
         bool estate = IsEstate(root);
         string full = Path.GetFullPath(root);
-        long? format = estate ? EstateManifest.Load(root, new FindingList())?.RecordFormat : null;
+        EstateManifest? manifest = estate ? EstateManifest.Load(root, new FindingList()) : null;
+        long? format = manifest?.RecordFormat;
+        List<GuardProbe> guards = manifest is null ? [] : Guard(root, manifest.Estate, repairGuard);
         string custodyWithoutEnclave = DeviceKeyStores.Default(enclave: false).Kind;
         string platformCustody = custodyWithoutEnclave;
         Probe enclave = new("not-applicable", null, null);
@@ -86,6 +92,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
                 ["daemon"] = !estate ? new Probe("not-applicable", null, null)
                     : serving ? new Probe("present", endpoint!.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), daemonDetail)
                     : new Probe("missing", null, "commands run the embedded runtime"),
+                ["guard"] = guards,
                 ["stateWarnings"] = state,
             };
             context.Output.WriteLine(JsonSerializer.Serialize(result, ProtocolJson.Options));
@@ -116,9 +123,144 @@ internal sealed class MachineDiagnostics(CommandContext context)
             context.Output.WriteLine(serving ? $"daemon    process {endpoint!.ProcessId} {daemonDetail}" : "daemon    none; commands run the embedded runtime");
         }
 
+        foreach (GuardProbe guard in guards)
+            context.Output.WriteLine($"guard     {(guard.State == "present" ? guard.State : "warning " + guard.State)} {guard.Path} {guard.Repository} ({guard.Detail})");
+
         if (claudeCode.State != "not-applicable")
             context.Output.WriteLine("claude    " + claudeCode.Detail);
         return Clean;
+    }
+
+    private static List<GuardProbe> Guard(string root, string estate, bool repair)
+    {
+        IReadOnlyList<RepositoryClones.KnownClone> known;
+        try { known = RepositoryClones.Known(estate); }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return [new(null, null, false, "unavailable", "the machine's clone inventory could not be read")];
+        }
+        if (known.Count == 0) return [];
+
+        EstateModel? model = null;
+        try
+        {
+            using EstateService reader = EstateService.OpenReadOnly(root);
+            model = reader.Session.Load();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or ProviderRefusedException or System.Data.Common.DbException)
+        {
+            // A missing estate view must still leave every known clone visible in the report.
+        }
+
+        IReadOnlyList<string>? command = null;
+        try { command = GuardManagement.CommandLine(); }
+        catch (ProviderRefusedException) { }
+
+        string Original(string repository) => model is not null && model.ById.TryGetValue(repository, out RecordEnvelope? resource)
+            ? model.Chain(resource)[0] : repository;
+        var currentResources = model?.Current("resource").ToLookup(resource => Original(resource.Id), StringComparer.Ordinal);
+        var declarations = model?.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
+            .ToLookup(declaration => Original(declaration.Repository), StringComparer.Ordinal);
+        using RepositoryClones.Inventory? inventory = repair && model is not null ? TryOpenInventory(estate) : null;
+        var guards = new List<GuardProbe>();
+        foreach (var clone in (inventory?.Known() ?? known).GroupBy(clone => (Repository: Original(clone.Repository), clone.Path)))
+        {
+            string repository = clone.Key.Repository;
+            string path = clone.Key.Path;
+            string[] identities = clone.Select(row => row.Identity).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+            bool registered = clone.Any(row => row.Registered);
+            RecordEnvelope? currentResource = currentResources?[repository].SingleOrDefault();
+            string resource = currentResource?.Id ?? repository;
+            RepositoryClones.KnownClone[] pending = clone.Where(row => row.EnrollmentPending).ToArray();
+            GitPushGuardHooks.Finding finding = GuardManagement.RecordedCloneIsAbsent(path)
+                ? new("unavailable", pending.Length == 0 ? "the recorded clone is absent"
+                    : "the recorded clone is absent. Restore the original checkout and Git administration at this path before resuming enrollment.")
+                : clone.Any(row => row.RemovalPending)
+                    ? new("missing", "guard removal is pending. Retry vericairn changes guard --remove at the recorded path.")
+                : pending.Length > 1 ? new("unavailable", "the clone inventory has conflicting pending enrollments")
+                : pending.Length == 1 ? PendingGuard(root, repository, pending[0], model, currentResource)
+                : command is null ? new("unavailable", "the current command line's launch path is unknown")
+                : identities.Length != 1 ? UnboundGuard(path, resource, registered, clone.Any(row => row.DisplacedRegistration), identities.Length)
+                : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
+            string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
+            string detail = off is null ? finding.Detail
+                : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}). The declaration takes effect with CODE-99.";
+            if (repair && model is not null && inventory is null && finding.State != "present")
+                detail += " Repair could not acquire the clone inventory lock.";
+            guards.Add(new(repository, path, registered, off is null ? finding.State : "off", detail));
+        }
+        return guards;
+    }
+
+    private static GitPushGuardHooks.Finding PendingGuard(string root, string repository,
+        RepositoryClones.KnownClone clone, EstateModel? model, RecordEnvelope? current)
+    {
+        if (clone.PendingEnrollment is not { Registration: { } registration } pending)
+            return new("missing", "guard enrollment is pending. Rerun the same verified enrollment at the recorded path.");
+        if (current is null || model is null || !model.Chain(current).Contains(registration, StringComparer.Ordinal)
+            || !model.ById.TryGetValue(registration, out RecordEnvelope? original) || original.Type != "resource")
+            return new("missing", GuardManagement.PendingSourceProvenanceRecovery);
+
+        try
+        {
+            GitPushGuardHooks.Location location = GitPushGuardHooks.LocateExact(clone.Path);
+            using var pinned = GitPushGuardHooks.PinCheckout(location);
+            if (location.Identity != clone.Identity || CommandProviders.SourceAdapter is not { } adapter)
+                return new("unavailable", GuardManagement.PendingSourceProvenanceRecovery);
+            RepositoryObservation observation = adapter.Inspect(location.Root);
+            var registry = ProviderRegistry.Current;
+            if (!GuardManagement.MatchesProvenance(registry, original.Body, observation)
+                || !GuardManagement.MatchesProvenance(registry, current.Body, observation))
+                return new("missing", GuardManagement.PendingSourceProvenanceRecovery);
+            _ = GuardManagement.CommandLine();
+            GitPushGuardHooks.CheckInstall(location, root, repository, pending.KeepExisting, registration);
+            return new("missing", "Guard enrollment is pending. Resume with "
+                + GuardManagement.SourceEnrollmentCommand(current.Id, pending.KeepExisting) + ".");
+        }
+        catch (ProviderRefusedException exception)
+        {
+            return new("missing", "Guard enrollment is pending. Resolve the checkout or hook verification failure before resuming. "
+                + SecretShapes.RedactOutput(exception.Message));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            return new("unavailable", GuardManagement.PendingSourceProvenanceRecovery);
+        }
+    }
+
+    private static RepositoryClones.Inventory? TryOpenInventory(string estate)
+    {
+        try { return RepositoryClones.OpenInventory(estate); }
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static GitPushGuardHooks.Finding UnboundGuard(string path, string resource, bool registered, bool displaced, int identities)
+    {
+        if (identities > 1) return new("unavailable", "the clone inventory has conflicting checkout identities");
+        if (!registered && !displaced) return new("unavailable", GuardManagement.MissingDisplacedProvenance);
+        string recovery = registered
+            ? GuardManagement.SourceEnrollmentCommand(resource, keepExisting: false)
+                + ". If the recorded path is inside the checkout, use that path to verify and register its containing root."
+            : $"vericairn changes guard --install <recorded-path> --repository {resource}."
+                + " Use the recorded path, including an inside-tree path, to verify the checkout against its original registration.";
+        return new(Directory.Exists(path) ? "missing" : "unavailable",
+            "the clone inventory has no verified checkout identity. Re-enroll the recorded path with " + recovery);
+    }
+
+    private static string? GuardOffReason(ProductChangeDeclaration declaration)
+    {
+        if (!declaration.Entry.TryGetProperty("settings", out JsonElement settings)
+            || !settings.TryGetProperty("guard", out JsonElement guard)
+            || !guard.TryGetProperty("state", out JsonElement state) || state.GetString() != "off"
+            || !declaration.Entry.TryGetProperty("relaxations", out JsonElement relaxations)) return null;
+        foreach (JsonElement relaxation in relaxations.EnumerateArray())
+            if (relaxation.GetProperty("setting").GetString() == "guard.state")
+                return relaxation.GetProperty("reason").GetString();
+        return null;
     }
 
     private static Probe ClaudeVersion(string root, bool estate, IReadOnlyDictionary<string, string> settings)

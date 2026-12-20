@@ -14,21 +14,37 @@ namespace Vericairn.Adapters.Git;
 /// <summary>Reads committed paths in an isolated observer, without loading the workspace's Git configuration or replacement refs.</summary>
 internal static class WorkspaceGitScope
 {
+    internal const int OutputLimit = 32 * 1024 * 1024;
+
     internal static string DirectoryOf(string workspace)
     {
         try
         {
             using OpenedDirectory root = OpenUnredirectedRoot(workspace, windowsRelativeEntries: true);
-            if (root.Classify(".git").Type != DirectoryMode)
-                throw new IOException("Linked Git administration is not a scope baseline.");
-            using OpenedDirectory git = root.OpenDirectory(".git");
-            if (git.HasEntry("commondir"))
-                throw new IOException("Linked Git administration is not a scope baseline.");
+            using OpenedDirectory git = OpenAdministration(root);
             return Path.Combine(workspace, ".git");
         }
         catch (LinkRefusedException error)
         {
             throw new IOException("Linked Git administration is not a scope baseline.", error);
+        }
+    }
+
+    internal static OpenedDirectory OpenAdministration(OpenedDirectory root)
+    {
+        if (root.Classify(".git").Type != DirectoryMode)
+            throw new IOException("Linked Git administration is not a scope baseline.");
+        OpenedDirectory git = root.OpenDirectory(".git");
+        try
+        {
+            if (git.HasEntry("commondir"))
+                throw new IOException("Linked Git administration is not a scope baseline.");
+            return git;
+        }
+        catch
+        {
+            git.Dispose();
+            throw;
         }
     }
 
@@ -143,7 +159,7 @@ internal static class WorkspaceGitScope
         using (root) return TryRead(root, path, limit);
     }
 
-    private static string? TryRead(OpenedDirectory root, string path, int limit)
+    internal static string? TryRead(OpenedDirectory root, string path, int limit)
     {
         using SafeFileHandle? handle = TryOpenFile(root, path, out _);
         if (handle is null) return null;
@@ -189,7 +205,7 @@ internal static class WorkspaceGitScope
         int read;
         while ((read = await reader.ReadAsync(buffer).ConfigureAwait(false)) != 0)
         {
-            if (output.Length + read > 32 * 1024 * 1024)
+            if (output.Length + read > OutputLimit)
             {
                 throw new IOException("Git output exceeded the scope limit.");
             }

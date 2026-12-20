@@ -237,7 +237,8 @@ public sealed partial class EstateService
         }
 
         // The same authoring path as every write, with no signature: the exact record the device will sign, or why there is none.
-        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, [], batchReconciliation: batchReconciliation);
+        (AuthoredRecord? record, Problem? problem) = AuthorCheckedLocked(draft, model, [],
+            batchReconciliation: batchReconciliation, verifiedRemoteCutSigner: cut is null ? null : cutSigner);
         if (record is null)
         {
             return (null, problem);

@@ -108,10 +108,22 @@ public sealed record HealthResponse(string Api, string Vericairn, string Estate,
 
 /// <summary>The estate's status: human text and canonical JSON. Compact attention derives from records alone; policy and writing sections identify their complete record and repository basis.</summary>
 /// <param name="Text">Rendered status.</param>
-/// <param name="Json">Canonical status document.</param>
+/// <param name="Json">
+/// Canonical status document. From 0.9.7, run entries with waiting work at the newest record's time carry <c>waitingSteps</c>.
+/// Each gives the step's <c>name</c>, <c>title</c> and <c>waitingWork</c>. The run's <c>asOf</c> and
+/// <c>waitingStepsBasis</c> label this historical snapshot.
+/// </param>
 /// <param name="HasErrors">Whether errors exist.</param>
 public sealed record StatusResponse(string Text, JsonElement Json, bool HasErrors)
 {
+    /// <summary>
+    /// Current placed work from live runs, derived on the same runtime clock as goal next, alongside the canonical document.
+    /// The object gives the read's <c>asOf</c> and a <c>steps</c> array. Each entry gives <c>goalTitle</c>, the step's
+    /// <c>name</c>, <c>title</c> and its <c>waitingWork</c>. An empty array means there are no current rows.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? LiveWaitingWork { get; init; }
+
     /// <summary>Local requested progress beside liveness; separate from the portable record-derived Json and Text.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RequestedProgress>? RequestedProgress { get; init; }
@@ -440,7 +452,16 @@ public sealed record GoalResponse(string Text, JsonElement Json)
 /// so it is not the same on every machine; reading it records and starts nothing.
 /// </summary>
 /// <param name="Text">Human form.</param>
-/// <param name="Json">Machine form, canonical: format vericairn.next/1.</param>
+/// <param name="Json">
+/// Canonical <c>vericairn.next/1</c> document. From 0.9.7, <c>waitingWork</c> lists the placed work orders that contribute
+/// to a step's unmet done predicates, once per step instance. Each entry gives <c>key</c>, <c>title</c>, the <c>state</c> as
+/// evaluated by the predicate, an <c>action</c> that can clear the contribution, and nullable <c>waitsOn</c> and
+/// <c>waitsOnName</c> for the next actor authorized at the live read time. Both actor fields are null when a
+/// signed-history closing refuses the root operator's proposed acceptance. Entries are ordered by work order key.
+/// Current acceptances count toward verdicts and stay out of the list. Retired orders can appear for a state maximum
+/// or when they can enter the needed state for a minimum. Only a live run's unsettled steps can have rows.
+/// An unmet predicate can have an empty list. Older runtimes may omit the action or list, and steps outside a flow may omit the list.
+/// </param>
 public sealed record NextResponse(string Text, JsonElement Json);
 
 /// <summary>

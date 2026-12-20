@@ -104,7 +104,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Assert.Equal("0.9.5", service.Session.Load().Manifest!.Version);
         Assert.Empty(service.Session.Load().OfType("operator-request"));
 
-        ChangeResponse former = service.ChangesPush(beforePush);
+        ChangeResponse former = service.ExerciseCheckedPush(beforePush);
         Assert.True(former.Ok, former.Message);
         RecordEnvelope pushedBefore = service.Session.Load().ById[former.Operation!.Id];
         Assert.Equal("default", pushedBefore.Body.GetProperty("target").GetProperty("declaration").GetString());
@@ -158,7 +158,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Git(clone, "checkout", "-b", "work/list", "main");
         Git(clone, "commit", "--allow-empty", "-m", "After conversion");
         string listHead = Git(clone, "rev-parse", "HEAD");
-        ChangeResponse listPush = service.ChangesPush(beforePush with { Product = convertedProduct.Id, Branch = "work/list", Head = listHead });
+        ChangeResponse listPush = service.ExerciseCheckedPush(beforePush with { Product = convertedProduct.Id, Branch = "work/list", Head = listHead });
         Assert.True(listPush.Ok, listPush.Message);
         EstateModel after = service.Session.Load();
         Assert.False(after.Findings.HasErrors, string.Join('\n', after.Findings));

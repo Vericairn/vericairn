@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Packs.Software;
 using Vericairn.Records.Processes;
 using Vericairn.Runtime.Workers;
@@ -9,6 +10,21 @@ namespace Vericairn.Runtime.Tests;
 
 public class WorkspaceScopeTests
 {
+    [Theory]
+    [InlineData("GuardHash")]
+    [InlineData("guardHash")]
+    public void LegacyGuardFingerprintRoundTripsAsOpaqueWorkspaceMetadata(string field)
+    {
+        string json = $$$"""{"Files":{"note.txt":"fixture-file"},"{{{field}}}":"fixture-guard","other-provider":{"version":1}}""";
+
+        WorkspaceSnapshot snapshot = JsonSerializer.Deserialize<WorkspaceSnapshot>(json)!;
+
+        Assert.Equal("fixture-file", snapshot.Files["note.txt"]);
+        using JsonDocument persisted = JsonDocument.Parse(JsonSerializer.Serialize(snapshot));
+        Assert.Equal("fixture-guard", persisted.RootElement.GetProperty(field).GetString());
+        Assert.Equal(1, persisted.RootElement.GetProperty("other-provider").GetProperty("version").GetInt32());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

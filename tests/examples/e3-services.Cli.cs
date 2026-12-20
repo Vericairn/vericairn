@@ -12,6 +12,7 @@ using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 using ExampleCommand = Vericairn.Cli.Tests.ExampleJourneyRunner.ExampleCommand;
 
 namespace Vericairn.Cli.Tests;
@@ -127,6 +128,7 @@ internal sealed class ServicesJourneySurface : IExampleJourneySurface
     private static void PrepareWorkspace(string root)
     {
         Directory.CreateDirectory(root);
+        RepositoryProgramProbe.MakePrivateCheckout(root);
         Git(root, "init", "-q", "-b", "main");
         Git(root, "config", "core.autocrlf", "false");
         File.WriteAllText(Path.Combine(root, "README.md"), "# Example Services appointments\n");

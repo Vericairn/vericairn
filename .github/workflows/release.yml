@@ -68,9 +68,13 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools dbus-daemon
       - name: Test
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS'
         # Each failed test is retried once and reported in the run's summary; a second failure fails the job.
         run: python .github/scripts/run-tests.py --share ${{ matrix.share }}
+      - name: Test with the hosted Visual C++ toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/test-windows.ps1 --share ${{ matrix.share }}
       - name: Test, with a secret service
         if: runner.os == 'Linux'
         env:

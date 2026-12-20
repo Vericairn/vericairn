@@ -4,7 +4,9 @@
 using System.CommandLine;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -15,7 +17,48 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["guard", "merge", "observe", "open", "push"];
+
+    [Fact]
+    public void TheWorkspaceGuardRefusesWithoutOpeningAnEstate()
+    {
+        CliHarness.Outcome result = CliHarness.Run("--estate", "no-estate", "--json", "changes", "guard",
+            "--workspace", "--", "origin", "https://example.invalid/repository.git");
+        Assert.Equal(1, result.Code);
+        Assert.Equal("guard.workspace", result.Json.GetProperty("problem").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void TheCloneGuardFailsClosedWhenTheEstateCannotBeOpened()
+    {
+        CliHarness.Outcome result = CliHarness.RunWithInput("", "--estate", "no-estate", "changes", "guard",
+            "--repository", "resource", "--", "origin", "https://example.invalid/repository.git");
+        Assert.Equal(1, result.Code);
+        Assert.Contains("guard.unavailable", result.Err, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGuardJudgmentPastItsDeadlineRefusesThePush()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var context = new CommandContext(output, error);
+        int finished = 0;
+        int result;
+        try
+        {
+            result = ChangesGuardCommand.Judge(context, json: false, TimeSpan.FromMilliseconds(30), _ =>
+            {
+                SpinWait.SpinUntil(() => Volatile.Read(ref finished) == 1, TimeSpan.FromSeconds(2));
+                return [];
+            });
+        }
+        finally { Volatile.Write(ref finished, 1); }
+        Assert.Equal(1, result);
+        Assert.Contains("guard.unavailable", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("before its deadline", CliHarness.Unfold(error.ToString()), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("push", "--branch")]
     [InlineData("open", "--branch")]
@@ -25,10 +68,18 @@ public sealed class ChangesCommandTests
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
         Command changes = root.Subcommands.Single(c => c.Name == "changes");
         Command command = changes.Subcommands.Single(c => c.Name == action);
-        foreach (string option in new[] { "--head", "--product", "--by", selection })
-            Assert.True(command.Options.Single(o => o.Name == option).Required);
+        var required = new Dictionary<string, string>
+        {
+            ["--head"] = "commit", ["--product"] = "product", ["--by"] = "operator", [selection] = "selection",
+        };
+        string[] commandLine = action == "open" ? ["changes", action, "--title", "Change", "--body", "Review it."] : ["changes", action];
+        foreach (string option in required.Keys)
+        {
+            string[] missingOne = [.. commandLine, .. required.Where(pair => pair.Key != option).SelectMany(pair => new[] { pair.Key, pair.Value })];
+            Assert.NotEmpty(root.Parse(missingOne).Errors);
+        }
+        Assert.Empty(root.Parse([.. commandLine, .. required.SelectMany(pair => new[] { pair.Key, pair.Value })]).Errors);
         Assert.Contains(command.Options, o => o.Name == "--reconciliation" && !o.Required);
-        Assert.NotEmpty(root.Parse(["changes", action]).Errors);
     }
 
     [Theory]
@@ -63,6 +114,8 @@ public sealed class ChangesCommandTests
         Assert.True(observe.Options.Single(o => o.Name == "--by").Required);
         Assert.False(observe.Options.Single(o => o.Name == "--cancel").Required);
         Option<bool> resume = Assert.IsType<Option<bool>>(observe.Options.Single(o => o.Name == "--resume"));
+        Assert.Contains("stopped opening or merge", resume.Description, StringComparison.Ordinal);
+        Assert.Contains("Standalone pushes stay held", resume.Description, StringComparison.Ordinal);
         ParseResult parsed = root.Parse(["changes", "observe", "--operation", "recorded-intent", "--by", "operator", "--resume"]);
         Assert.Empty(parsed.Errors);
         Assert.True(parsed.GetValue(resume));
@@ -70,7 +123,38 @@ public sealed class ChangesCommandTests
     }
 
     [Fact]
-    public void LocalCliReportsTheSpecificCheckoutRefusal()
+    public void PushHelpDescribesRenderAndHold()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command push = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "push");
+        Assert.Contains("Render and hold", push.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedRecoveryUsesTheRecordedOperationWithoutRepeatingItsPins()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture(signedBuilder: true, requestPending: true);
+        using EstateService runtime = EstateService.Open(fixture.Service.Root);
+        runtime.HostsEmbedded = true;
+        runtime.Providers = fixture.Service.Providers;
+        using WritePresenceSigner signer = fixture.DesktopSigner(runtime);
+
+        CliHarness.Outcome recovered = CliHarness.RunWithApi(runtime, null, "--estate", runtime.Root, "--embedded", "--json",
+            "changes", "push", "--recover", fixture.Operation.Id, "--by", fixture.Resume.By);
+
+        Assert.Equal(1, recovered.Code);
+        Assert.Equal("not-started", recovered.Json.GetProperty("status").GetString());
+        Assert.Equal(fixture.Operation.Id, recovered.Json.GetProperty("operation").GetProperty("id").GetString());
+        RecordEnvelope request = Assert.Single(runtime.Session.Load().About(fixture.Operation.Id, "operator-request"));
+        Assert.Equal(fixture.Operation.Reference, request.Subject);
+        Assert.Equal(fixture.Resume.By, request.By);
+        Assert.Equal(fixture.Push.By, EstateModel.BodyString(request, "askedBy"));
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void StandaloneCliReportsMissingPolicyBeforePreparingTheCheckout()
     {
         CliHarness.EnsureHome();
         using var estate = new TestEstate(3);
@@ -92,8 +176,9 @@ public sealed class ChangesCommandTests
             "--worktree", Path.Combine(estate.Root, "missing"));
 
         Assert.Equal(1, result.Code);
-        Assert.Equal("known-failure", result.Json.GetProperty("status").GetString());
-        Assert.Equal("The worktree path must name a readable, absolute directory.", result.Json.GetProperty("message").GetString());
+        Assert.Equal("not-started", result.Json.GetProperty("status").GetString());
+        Assert.Contains("effect-review policy", result.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Empty(service.Session.Load().OfType("operation"));
     }
 
     [Fact]
@@ -108,6 +193,66 @@ public sealed class ChangesCommandTests
         var problem = result.Json.GetProperty("problem");
         Assert.Equal("operator-request.duplicate-stop", problem.GetProperty("code").GetString());
         Assert.Equal(fixture.Duplicate.ExpectedPath, Assert.Single(problem.GetProperty("findings").EnumerateArray()).GetProperty("location").GetString());
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void HeldPushShowsDesktopPreviewAndRefusesApprovalAndResume()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture();
+        string root = fixture.Service.Session.Root;
+        string by = fixture.Resume.By;
+        string operation = fixture.Operation.Id;
+        string request = fixture.Request.Id;
+        CliHarness.Outcome held = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "changes", "observe",
+            "--operation", operation, "--by", by);
+
+        Assert.Equal(1, held.Code);
+        Assert.Contains("0.9.8", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+        Assert.Contains("the runtime's desktop", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("--resume", CliHarness.Unfold(held.Out), StringComparison.Ordinal);
+
+        using WritePresenceSigner signer = fixture.DesktopSigner();
+        CliHarness.Outcome refused = CliHarness.RunWithApi(fixture.Service, "yes\n", "--estate", root, "--embedded", "operator", "done",
+            request, "--by", by, "--expected", fixture.Request.ComputedHash);
+        Assert.Equal(2, refused.Code);
+        Assert.Contains("0.9.8", CliHarness.Unfold(refused.Out + refused.Err), StringComparison.Ordinal);
+        Assert.Equal(0, signer.Signatures);
+
+        CliHarness.Outcome resumed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "--json", "changes", "observe",
+            "--operation", operation, "--by", by, "--resume");
+        Assert.Equal(1, resumed.Code);
+        Assert.Equal("not-started", resumed.Json.GetProperty("status").GetString());
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
+    public void HeldPushWithMissingCustodyShowsTheSigningStepInStatusAndObservation()
+    {
+        CliHarness.EnsureHome();
+        using var fixture = new StoppedChangeFixture();
+        string root = fixture.Service.Session.Root;
+        string by = fixture.Resume.By;
+        fixture.LoseReviewMaterial(corrupt: false);
+        const string next = "Use the addressed operator's admitted signing session";
+
+        CliHarness.Outcome listed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "operator", "act", "--ready", "--by", by);
+        Assert.Equal(0, listed.Code);
+        Assert.Contains("0.9.8", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.Contains("missing from custody", CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.Contains(next, CliHarness.Unfold(listed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", listed.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", listed.Out, StringComparison.Ordinal);
+
+        CliHarness.Outcome observed = CliHarness.RunWithApi(fixture.Service, null, "--estate", root, "changes", "observe",
+            "--operation", fixture.Operation.Id, "--by", by);
+        Assert.Equal(1, observed.Code);
+        Assert.Contains("missing from custody", CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.Contains(next, CliHarness.Unfold(observed.Out), StringComparison.Ordinal);
+        Assert.DoesNotContain("--cancel", observed.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator done", observed.Out, StringComparison.Ordinal);
         Assert.Equal(0, fixture.Pushes);
     }
 }

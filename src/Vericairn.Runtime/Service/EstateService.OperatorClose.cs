@@ -145,27 +145,19 @@ public sealed partial class EstateService
             if (!results.TryGetValue(order.Id, out RecordEnvelope? result) || (held is null && EstateModel.BodyString(result, "outcome") != "completed")
                 || model.OfType("acceptance").Any(a => a.Subject == result.Reference) || EstateStatus.RevisionAcceptance(model, result) is not null) continue;
             string key = EstateModel.BodyString(order, "key")!;
-            if (EstateModel.BodyString(result, "outcome") != "completed")
-            {
-                held!.Add(HeldItem("close:" + key, "close", key, key + " result", result, "outcome", [], null));
-                continue;
-            }
+            bool incomplete = EstateModel.BodyString(result, "outcome") != "completed";
 
-            // From 0.9.4 (OPS-24, the Reviewer's re-check): a step is offered only when every current review of its exact result passes, at
-            // least one; a passing review beside a failed one, or one with findings, such as a passing self-review beside a failed
-            // independent review, leaves the step out, for operator close and operator act alike. From 0.9.7 (FIX-202) it is listed as held.
+            // A step needs at least one current review of its exact result, and every such review must pass.
             RecordEnvelope[] current = [.. model.About(result.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == result.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
             RecordEnvelope[] failing = [.. current.Where(r => EstateModel.BodyString(r, "outcome") != "pass")];
-            if (failing.Length > 0)
-            {
-                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, "review", failing, null));
-                continue;
-            }
+            if (held is null && failing.Length > 0) continue;
 
+            // For a held listing, check the rendered-review requirement even if another condition already holds the step.
             RecordEnvelope[]? basis = PassingReviewBasis(model, result, current, origins);
-            if (basis is null || basis.Length == 0)
+            if (incomplete || failing.Length > 0 || basis is not { Length: > 0 })
             {
-                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result, "unreviewed", [], null, needsRenderedReview: basis is null));
+                held?.Add(HeldItem("close:" + key, "close", key, key + " result", result,
+                    incomplete, current.Length == 0, failing, needsRenderedReview: basis is null));
                 continue;
             }
 

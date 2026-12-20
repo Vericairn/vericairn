@@ -59,11 +59,20 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
     public bool Has(string hash) => EstateFiles.Exists(root, RelativePathOf(hash));
 
     /// <inheritdoc />
-    public byte[]? Read(string hash)
+    public byte[]? Read(string hash) => Read(hash, Array.MaxLength);
+
+    /// <summary>Reads verified content after checking its size on the same open file.</summary>
+    /// <exception cref="ObjectReadLimitException">The file exceeds the supplied allocation limit.</exception>
+    public byte[]? Read(string hash, int maximumBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
         using FileStream? stream = EstateFiles.TryOpen(root, RelativePathOf(hash));
         if (stream is null) return null;
-        byte[] bytes = EstateFiles.ReadAllBytes(stream);
+        long length = stream.Length;
+        if (length > Math.Min(maximumBytes, Array.MaxLength)) throw new ObjectReadLimitException();
+        byte[] bytes = new byte[(int)length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new IOException("The custody file grew while it was being read.");
 
         string actual = ContentHash.Sha256(bytes);
         return actual == hash ? bytes : throw ObjectCorruptedException.For(hash, actual);
@@ -128,4 +137,17 @@ public sealed class FileObjectStore : IObjectStore, IBoundedObjectReads
 
         return Path.Combine(directory, Hex(hash));
     }
+}
+
+/// <summary>A custody object exceeds the reader's allocation limit.</summary>
+public sealed class ObjectReadLimitException : IOException
+{
+    /// <summary>Creates the size refusal.</summary>
+    public ObjectReadLimitException() : base("The custody object exceeds the read limit.") { }
+
+    /// <summary>Creates the size refusal with its message.</summary>
+    public ObjectReadLimitException(string message) : base(message) { }
+
+    /// <summary>Creates the size refusal with its message and cause.</summary>
+    public ObjectReadLimitException(string message, Exception innerException) : base(message, innerException) { }
 }

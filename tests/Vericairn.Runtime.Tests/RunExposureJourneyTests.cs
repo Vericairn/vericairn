@@ -567,8 +567,10 @@ public sealed class RunExposureJourneyTests
                 "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
                 StringComparison.Ordinal));
             Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
-                "A state file from before RUN-06 has no start time, so only the process ID is matched.",
+                "On macOS and Windows a launch-time window helps check for PID reuse",
                 StringComparison.Ordinal));
+            Assert.Contains(limitations.EnumerateArray(), limitation => limitation.GetString()!.Contains(
+                "local exit or absence requires a matching recorded PID view", StringComparison.Ordinal));
             ExposureOrigins origins = RunAdmissionServiceTests.Admission(run, new object()).Origins(model);
             Assert.All(ids, id => Assert.False(origins.IsOpenReadingRun(id)));
             Assert.Empty(run.Service.RunReconcile(new()).Runs);
@@ -823,8 +825,8 @@ public sealed class RunExposureJourneyTests
         var directory = new RunDirectory(run.Service.Session.Manifest.Estate, response.Run);
         RunObservedState state = Assert.IsType<RunObservedState>(directory.Read());
         state.ProcessId = Environment.ProcessId;
-        state.ProcessStartedUtcTicks = RunProcesses.StartedUtcTicks(Environment.ProcessId);
-        Assert.NotNull(state.ProcessStartedUtcTicks);
+        RunProcesses.ReadStarts(state);
+        Assert.NotNull(state.ProcessStartedBootTicks ?? state.ProcessStartedUtcTicks);
         directory.Write(state);
 
         RecordSignature signature = new StoreSigner(presence, signer).Sign(RecordSigning.Digest(plan.Hash));
@@ -836,7 +838,13 @@ public sealed class RunExposureJourneyTests
         Assert.Empty(preview.Runs);
 
         // The current PID has been reused by another process. Its exact start time distinguishes the recorded one.
-        state.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
+        if (OperatingSystem.IsLinux())
+        {
+            state.ProcessLinuxPidInode = null;
+            state.ProcessStartedBootTicks += 1;
+        }
+        else
+            state.ProcessStartedUtcTicks -= TimeSpan.TicksPerSecond;
         directory.Write(state);
         Assert.Equal(response.Run, Assert.Single(run.Service.RunReconcile(new()).Runs).Run);
     }

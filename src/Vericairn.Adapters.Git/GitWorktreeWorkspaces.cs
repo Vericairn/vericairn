@@ -20,15 +20,21 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
 {
     private readonly IReadOnlyList<string>? auditCommand;
     private readonly Action? beforeReferenceUpdate;
+    private readonly Action<string>? guardCheckpoint;
+    private readonly Func<IReadOnlyList<string>>? guardCommand;
     private readonly ConditionalWeakTable<PreparedWorkspace, Review> reviews = new();
 
     /// <summary>Uses the installed Vericairn command as the isolated scope observer.</summary>
     public GitWorktreeWorkspaces() { }
 
-    internal GitWorktreeWorkspaces(IReadOnlyList<string> auditCommand, Action? beforeReferenceUpdate = null)
+    internal GitWorktreeWorkspaces(Func<IReadOnlyList<string>> guardCommand) => this.guardCommand = guardCommand;
+
+    internal GitWorktreeWorkspaces(IReadOnlyList<string> auditCommand, Action? beforeReferenceUpdate = null,
+        Action<string>? guardCheckpoint = null)
     {
         this.auditCommand = auditCommand;
         this.beforeReferenceUpdate = beforeReferenceUpdate;
+        this.guardCheckpoint = guardCheckpoint;
     }
 
     /// <inheritdoc />
@@ -72,6 +78,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         string? expected = checkout.CloneHead;
         string registration = checkout.Registration;
         bool isolated = clean;
+        byte[] guard = GitPushGuardShim.CreateWorkspace(GuardCommand());
+        string guardHash = Convert.ToHexString(SHA256.HashData(guard));
         WorkspaceSnapshot? unused = null;
         if (!reused || clean)
         {
@@ -84,12 +92,15 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
             string preparing = Path.Combine(parent, ".vericairn-preparing-" + Guid.NewGuid().ToString("N"));
             try
             {
+                if (!OperatingSystem.IsWindows())
+                    Directory.CreateDirectory(preparing, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                 WorkspaceGitCommand.Require(parent, "init", "--quiet", "--template=", "--object-format=" + (checkout.Head.Length == 64 ? "sha256" : "sha1"), preparing);
                 WorkspaceGitCommand.Require(preparing, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
                     "--no-auto-maintenance", "--", checkout.View, checkout.Head);
                 WorkspaceGitCommand.Require(preparing, "update-ref", "refs/heads/" + branch, checkout.Head);
                 WorkspaceGitCommand.Require(preparing, "symbolic-ref", "HEAD", "refs/heads/" + branch);
                 WorkspaceGitCommand.Require(preparing, "reset", "--hard", checkout.Head);
+                InstallWorkspaceGuard(preparing, guard);
                 if (!reused && checkout.Head == checkout.BaseCommit)
                     unused = WorkspaceScopeProbe.Capture(preparing, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true);
                 if (reused)
@@ -109,14 +120,18 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         {
             string git = Path.Combine(directory, ".git");
             using GitHardening prepared = GitHardening.Create();
-            AcquisitionGitView view = prepared.Acquire(directory);
+            (AcquisitionGitView view, AcquisitionConfiguration settings) = new GitCommandAdapter().Acquire(prepared, directory, null);
             string head = CloneHead(view.Directory, branch) ?? throw new ProviderRefusedException("The prepared branch head is unavailable.");
             if (head != checkout.Head || !SourceStillMatches(checkout, branch, configurationReviews))
                 throw new ProviderRefusedException("The branch moved during preparation. Preserve the workspace and reconcile the branch before retrying.");
             WorkspaceGitCommand.Require(view.Directory, "cat-file", "-e", head + "^{commit}");
+            WorkspaceGuardState? installedGuard = reused && !clean
+                ? GuardReusedWorkspace(directory, view, settings, guard, guardHash)
+                : ObserveWorkspaceGuard(directory, WorkspaceScopeAudit.Deadline, preparing: true);
+            if (installedGuard is null || installedGuard.Content != guardHash) throw StaleWorkspaceGuard();
             string preparation = Guid.NewGuid().ToString("N");
             workspace = new PreparedWorkspace(directory, branch, head, reused);
-            var review = new Review(clone, expected, git, registration, preparation, isolated, configurationReviews)
+            var review = new Review(clone, expected, git, registration, preparation, isolated, configurationReviews, installedGuard.Fingerprint)
             {
                 Unused = unused,
                 PreparedGit = clean ? unused ?? WorkspaceScopeProbe.Capture(directory, WorkspaceScopeAudit.Deadline, auditCommand, includeGit: true) : null,
@@ -146,16 +161,18 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
     {
         WorkspaceSnapshot after = WorkspaceScopeProbe.Capture(workspace.Path, WorkspaceScopeAudit.Deadline, auditCommand, workspace.Branch, workspace.Commit, baseline.GitDirectory,
             startExclude: baseline.ExcludeHash);
+        reviews.TryGetValue(workspace, out Review? review);
+        if (review is not null) review.GuardChanged = WorkspaceScopeAudit.GuardFingerprint(after) != review.GuardHash;
         RunScope scope = WorkspaceScopeAudit.Compare(baseline, after, permitted, excluded);
         // A replaced or shallow administration refuses the audit and its retention, and the physical walk still names every file
         // outside scope.
         if (ShallowProblem(workspace.Path) is string shallow)
         {
-            if (reviews.TryGetValue(workspace, out Review? refused)) refused.Head = null;
+            if (review is not null) review.Head = null;
             return scope with { Problem = scope.Problem is null ? shallow : shallow + " " + scope.Problem };
         }
 
-        if (reviews.TryGetValue(workspace, out Review? review))
+        if (review is not null)
             review.Head = baseline.Identity is not null && baseline.Identity == after.Identity
                 && Same(review.GitDirectory, baseline.GitDirectory ?? string.Empty) ? after.Head : null;
         return scope;
@@ -269,11 +286,14 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         }
     }
 
-    private static void Reviewed(AcquisitionConfiguration settings, IReadOnlyList<RepositoryConfigurationReview> reviews)
+    private static void Reviewed(AcquisitionConfiguration settings, IReadOnlyList<RepositoryConfigurationReview> reviews, bool workspace = false)
     {
-        if (settings.Findings.Count == 0 || reviews.Contains(new RepositoryConfigurationReview(settings.ConfigurationHash, settings.WorktreeConfigurationHash))) return;
+        IReadOnlyList<string> findings = settings.Findings;
+        if (workspace && settings.HooksPaths is [WorkspaceHooksPath])
+            findings = findings.Where(name => name != "core.hookspath").ToArray();
+        if (findings.Count == 0 || reviews.Contains(new RepositoryConfigurationReview(settings.ConfigurationHash, settings.WorktreeConfigurationHash))) return;
         string worktree = settings.WorktreeConfigurationHash is { } hash ? $" and worktree configuration {hash}" : string.Empty;
-        throw new ProviderRefusedException($"Workspace refused pending a person's signed review of Git configuration {settings.ConfigurationHash}{worktree}. Ignored keys: {string.Join(", ", settings.Findings)}.");
+        throw new ProviderRefusedException($"Workspace refused pending a person's signed review of Git configuration {settings.ConfigurationHash}{worktree}. Ignored keys: {string.Join(", ", findings)}.");
     }
 
     private static void RefuseCheckedOut(AcquisitionGitView source, string branch)
@@ -442,7 +462,7 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
     private sealed record Location(string Path, string? CloneHead, string? Preparation = null, bool Isolated = false);
 
     private sealed class Review(string clone, string? expected, string gitDirectory, string registration, string preparation, bool isolated,
-        IReadOnlyList<RepositoryConfigurationReview> configurationReviews)
+        IReadOnlyList<RepositoryConfigurationReview> configurationReviews, string guardHash)
     {
         internal string Clone { get; } = clone;
         internal string? Expected { get; set; } = expected;
@@ -452,6 +472,8 @@ public sealed partial class GitWorktreeWorkspaces : IWorkspaceProvider
         internal bool Registered { get; set; }
         internal IReadOnlyList<RepositoryConfigurationReview> ConfigurationReviews { get; } = configurationReviews;
         internal bool Isolated { get; } = isolated;
+        internal string GuardHash { get; } = guardHash;
+        internal bool GuardChanged { get; set; }
         internal WorkspaceSnapshot? PreparedGit { get; set; }
         internal string? Head { get; set; }
         internal WorkspaceSnapshot? Unused { get; init; }

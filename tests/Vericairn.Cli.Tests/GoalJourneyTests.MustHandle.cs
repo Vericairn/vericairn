@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Tests;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Cli.Tests;
 
@@ -39,6 +40,7 @@ public partial class GoalJourneyTests
             CliHarness.Ok("--estate", a, "--json", "devices", "admit", laptop, "--by", op, "--note", "The first authority.");
             string clone = Path.Combine(scratch, "widget");
             Directory.CreateDirectory(clone);
+            RepositoryProgramProbe.MakePrivateCheckout(clone);
             Git(clone, "init", "-q", "-b", "main");
             File.WriteAllText(Path.Combine(clone, "README.md"), "widget\n");
             Git(clone, "add", "README.md");
@@ -79,6 +81,7 @@ public partial class GoalJourneyTests
             Environment.SetEnvironmentVariable(VericairnHome.EnvironmentVariable, homeB);
             string cloneB = Path.Combine(scratch, "widget-b");
             Git(scratch, "clone", "-q", "--no-hardlinks", clone, cloneB);
+            RepositoryProgramProbe.MakePrivateCheckout(cloneB);
             // From 0.9.5 (CODE-88) a local origin outside the operator's boundary needs a person's review of the configuration; the
             // second machine's clone keeps no remote naming the first machine's.
             Git(cloneB, "remote", "remove", "origin");
