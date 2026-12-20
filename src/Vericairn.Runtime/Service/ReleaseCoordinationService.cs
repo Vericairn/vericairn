@@ -992,12 +992,14 @@ internal sealed partial class ReleaseCoordinationService(
         (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects)? candidateFormats = null;
         try
         {
-            if (needExactProof && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
-                && provider.ObserveRun(destination, runId, settings) is { Status: "completed", Conclusion: { Length: > 0 } conclusion } failed
-                && conclusion != "success" && failed.RunId == runId && failed.HeadSha == pinnedCommit)
+            // The exact recorded receipt can establish failure without a draft. Keep its redirects if exact draft proof follows.
+            RunObservation? preliminary = needExactProof && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
+                ? provider.ObserveRun(destination, runId, settings)
+                : null;
+            if (preliminary is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
+                && conclusion != "success" && preliminary.RunId == runId && preliminary.HeadSha == pinnedCommit)
             {
-                // The exact recorded receipt can establish failure without a draft. It does not establish non-dispatch.
-                run = failed;
+                run = preliminary;
                 release = null;
             }
             else if (needExactProof)
@@ -1016,7 +1018,7 @@ internal sealed partial class ReleaseCoordinationService(
                 }
                 else
                 {
-                    run = proof.Run;
+                    run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
                     release = proof.Draft;
                 }
             }
@@ -1089,7 +1091,7 @@ internal sealed partial class ReleaseCoordinationService(
         switch (status)
         {
             case "observed-success" when !needExactProof:
-                return ObservePublication(request, identity, product, recorded, release, destination, tag, provider, checksums);
+                return ObservePublication(request, identity, product, recorded, run, release, destination, tag, provider, checksums);
             case "dispatched" or "uncertain" or "observed-success":
             {
                 JsonObject revisionBody;
@@ -1182,6 +1184,9 @@ internal sealed partial class ReleaseCoordinationService(
                 evidence.Add(formatEvidence);
                 JsonObject candidateBody = ReleaseFlow.CandidateBody(request.Version, destination, commit, release, evidence, request.Qualified ?? [], request.Signing, request.Limitations ?? [], profile, checksums, formats);
                 CopyReleaseMetadata(target, candidateBody);
+                // A retried candidate can reuse an operation already recorded as successful. Its new reads belong to this candidate.
+                if (status == "observed-success")
+                    ReleaseFlow.AddRedirectEvidence(candidateBody, (run?.Redirects ?? []).Concat(release.Redirects));
                 ReleaseFlow.AddRedirectEvidence(candidateBody, formatRedirects);
                 if (revision.Written is { } observation)
                     candidateBody["evidence"]!.AsArray().Insert(0, new JsonObject
@@ -1268,7 +1273,7 @@ internal sealed partial class ReleaseCoordinationService(
     }
 
     private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product, RecordEnvelope? recorded,
-        ReleaseObservation? release, string destination, string tag, IReleaseProvider provider, string checksums)
+        RunObservation? run, ReleaseObservation? release, string destination, string tag, IReleaseProvider provider, string checksums)
     {
         string where = release?.Url ?? destination;
         if (recorded is null)
@@ -1297,20 +1302,70 @@ internal sealed partial class ReleaseCoordinationService(
         if (!MatchesCandidateAssets(recorded, release, checksums))
             return ReleaseProblem(identity, status, "release.publication-assets", "The published release's artifact names, hashes and byte sizes must match the recorded candidate.");
 
+        string[] redirects = [.. (run?.Redirects ?? []).Concat(release.Redirects).Select(ReleaseFlow.DescribeRedirect)];
+        WriteOutcome published = WriteObservedPublication(request, product, recorded, release, redirects);
+        if (!published.Ok)
+            return ReleaseProblem(identity, published.Written is null ? status : "published", published.Problem!) with { Release = published.Written };
+
+        string redirectEvidence = string.Concat(redirects.Select(hop => " " + hop));
+        return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}{redirectEvidence}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
+    }
+
+    private WriteOutcome WriteObservedPublication(ReleaseObserveRequest request, string product, RecordEnvelope candidate,
+        ReleaseObservation release, string[] redirects)
+    {
         lock (gate)
         {
+            JsonElement body = Element(ReleaseFlow.PublishedBody(candidate.Body, release));
             EstateModel model = session.Load();
-            if (recordAccess.SignsWithPresence(model, request.By))
+            bool withPresence = recordAccess.SignsWithPresence(model, request.By);
+            if (withPresence)
                 Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
-        }
-        WriteOutcome published = WriteRecord(new NewRecordRequest("release", request.By, Element(ReleaseFlow.PublishedBody(recorded.Body, release)), $"product:{product}", recorded.Id, Expected: recorded.ComputedHash));
-        if (!published.Ok)
-        {
-            return ReleaseProblem(identity, status, published.Problem!);
-        }
 
-        string redirectEvidence = string.Concat(release.Redirects.Select(hop => $" Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}."));
-        return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}{redirectEvidence}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
+            if (redirects.Length == 0 || (model.Manifest?.RecordFormat ?? session.Manifest.RecordFormat) < 3)
+                return WriteRecord(new("release", request.By, body, $"product:{product}", candidate.Id, Expected: candidate.ComputedHash));
+
+            using WorkingTreeLock.Hold? authority = session.WriteLock is null ? null : session.HoldWriteLock();
+            model = session.Load();
+            if (!isRecoveryOperator(model, request.By, false))
+                return WriteOutcome.Fail(new("release.operator", LiveOperatorRequired, []));
+            if (model.ById.GetValueOrDefault(candidate.Id) is not { } current || !model.IsCurrent(current) || current.ComputedHash != candidate.ComputedHash)
+                return WriteOutcome.Fail(new("conflict", "The candidate changed while its publication was being observed. Observe it again.", []));
+            if (recordAccess.RequestDeviceRefusal(model) is { } denied)
+                return WriteOutcome.Fail(denied);
+
+            var publishing = new RecordDraft("release", request.By, body, new("product", product, null), candidate.Id);
+            if (recordAccess.HeldSigner(publishing, model) is { Device: null } held)
+                return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
+
+            // The companion needs the signed publication's exact pin. Both signatures are obtained before the batch is stored.
+            (AuthoredRecord? published, Problem? refusal) = recordAccess.AuthorLocked(publishing, model);
+            if (published is null) return WriteOutcome.Fail(refusal!);
+
+            var observation = new JsonObject
+            {
+                ["kind"] = "release",
+                ["asOf"] = published.Envelope.At,
+                ["summary"] = $"Records the redirects followed while observing publication of release {request.Version}.",
+                ["facts"] = new JsonObject { ["redirects"] = new JsonArray(redirects.Select(hop => (JsonNode?)JsonValue.Create(hop)).ToArray()) },
+                ["limitations"] = new JsonArray(),
+            };
+            var observing = new RecordDraft("observation", request.By, Element(observation), published.Envelope.Reference);
+            EstateModel proposed = recordAccess.LoadWith([published]);
+            if (withPresence)
+                Presence.Expect([EstateService.DescribeRecord(observing, proposed)], "the followed redirects need their own signed observation");
+            (AuthoredRecord? observed, refusal) = recordAccess.AuthorLocked(observing, proposed);
+            if (observed is null) return WriteOutcome.Fail(refusal!);
+
+            (IReadOnlyList<RecordWritten> stored, Problem? problem) = recordAccess.StoreTogetherLocked([published, observed],
+                "Record the publication and its exact redirect observation.", null);
+            RecordWritten? written = stored.Count == 0 ? null : stored[0];
+            if (problem is not null && written is not null)
+                return new(written, new("reconcile-required", "The publication was recorded but its record batch needs reconciliation. Inspect the retained batch before retrying.", problem.Findings));
+            if (problem is null && global::Vericairn.Records.History.SignedHistory.IntervalDue(model, DateTimeOffset.UtcNow, adding: 2))
+                recordAccess.WriteCheckpointLocked("interval", request.By);
+            return new(written, problem);
+        }
     }
 
     private bool MatchesCandidateIdentity(RecordEnvelope candidate, RecordEnvelope current, IReleaseProvider provider,

@@ -148,6 +148,76 @@ public class ReleaseChannelTests
         Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(candidate, publication));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PublicationRedirectsAreSignedSeparatelyFromTheExactlyAcceptedRelease(bool requiresPresence, bool declineCompanion)
+    {
+        using var f = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(f);
+        using var signer = requiresPresence ? new WritePresenceSigner(f.Records.Estate, f.Api, "desktop", charterPresence: null) : null;
+        if (declineCompanion && signer is not null)
+        {
+            signer.BeforeSign = () =>
+            {
+                if (signer.Signatures == 1) throw new UnauthorizedAccessException("The test operator declined the companion signature.");
+            };
+        }
+        long cursor = f.Api.PresencePrompts(new()).Cursor;
+        f.Provider.Publish(observe.Repository!, "v" + observe.Version);
+        f.Api.Providers.Register(new LegacyProvider(f.Provider,
+            release => release with { Redirects = [new("https://api.example.invalid", "https://assets.example.invalid", 302)] },
+            run => run with { Redirects = [new("https://api.example.invalid", "https://api.example.invalid", 307)] }));
+
+        ReleaseResponse result = f.Api.ReleaseObserve(observe);
+
+        EstateModel model = f.Api.Session.Load();
+        if (declineCompanion)
+        {
+            Assert.False(result.Ok, result.Message);
+            Assert.Equal(candidate.Reference, model.Latest(candidate).Reference);
+            Assert.DoesNotContain(model.Current("observation"), record => EstateModel.BodyString(record, "kind") == "release");
+            Assert.Equal(1, signer!.Signatures);
+            Assert.Equal(["release", "observation"], f.Api.PresencePrompts(new(cursor)).Notices
+                .Where(notice => notice.Kind == "prompt").Select(prompt => Assert.Single(prompt.Signatures).Type));
+            Assert.Single(f.Provider.Dispatches);
+            return;
+        }
+
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope published = model.ById[result.Release!.Id];
+        Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(candidate, published));
+        RecordEnvelope acceptance = Assert.Single(model.Current("acceptance"), record => record.Subject == candidate.Reference);
+        Assert.True(SignatureChecks.IsAuthentic(model, acceptance));
+        RecordEnvelope companion = Assert.Single(model.Current("observation"), record => record.Subject == published.Reference);
+        Assert.Equal(3L, companion.Format);
+        Assert.Equal("release", EstateModel.BodyString(companion, "kind"));
+        Assert.Equal(observe.By, companion.By);
+        Assert.True(SignatureChecks.IsAuthentic(model, companion));
+        Assert.Equal(
+        [
+            "Provider followed HTTP 307 from https://api.example.invalid to https://api.example.invalid.",
+            "Provider followed HTTP 302 from https://api.example.invalid to https://assets.example.invalid.",
+        ], companion.Body.GetProperty("facts").GetProperty("redirects").EnumerateArray().Select(item => item.GetString()));
+        Assert.DoesNotContain("https://assets.example.invalid", published.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.Single(f.Provider.Dispatches);
+        Assert.Equal(0, f.Api.Validate().Errors);
+        if (signer is not null)
+        {
+            IReadOnlyList<PresenceNotice> notices = f.Api.PresencePrompts(new(cursor)).Notices;
+            Assert.Equal(2, signer.Signatures);
+            Assert.Collection(notices.Where(notice => notice.Kind == "prompt"),
+                prompt => Assert.Equal("release", Assert.Single(prompt.Signatures).Type),
+                prompt =>
+                {
+                    Assert.Equal("observation", Assert.Single(prompt.Signatures).Type);
+                    Assert.Contains(notices, notice => notice.Sequence < prompt.Sequence
+                        && notice.Kind is "announced" or "added" && notice.Signatures.Contains(prompt.Signatures[0]));
+                });
+        }
+    }
+
     private static (ReleaseObserveRequest Observe, RecordEnvelope Candidate) RecordAcceptedCandidate(Fixture fixture, bool legacyEvidence = false)
     {
         ReleaseSubmitRequest request = fixture.Request;
@@ -312,12 +382,17 @@ public class ReleaseChannelTests
         Assert.False(fields.GetProperty("backportOf").GetProperty("additionalProperties").GetBoolean());
     }
 
-    private sealed class LegacyProvider(FakeReleaseProvider? inner = null, Func<ReleaseObservation, ReleaseObservation>? transform = null) : IReleaseProvider
+    private sealed class LegacyProvider(FakeReleaseProvider? inner = null, Func<ReleaseObservation, ReleaseObservation>? transform = null,
+        Func<RunObservation, RunObservation>? transformRun = null) : IReleaseProvider
     {
         public string Provider => inner?.Provider ?? "fixture-releases";
         public ProviderDescriptor Descriptor => inner?.Descriptor ?? new FakeReleaseProvider(Provider).Descriptor;
         public DispatchReceipt Dispatch(DispatchRequest request) => inner?.Dispatch(request) ?? throw new InvalidOperationException("No dispatch expected.");
-        public RunObservation? ObserveRun(string destination, string runId) => inner?.ObserveRun(destination, runId);
+        public RunObservation? ObserveRun(string destination, string runId)
+        {
+            RunObservation? run = inner?.ObserveRun(destination, runId);
+            return run is not null && transformRun is not null ? transformRun(run) : run;
+        }
         public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings)
         {
             ReleaseObservation? release = inner?.ObserveRelease(destination, tag, settings);

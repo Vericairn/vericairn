@@ -161,8 +161,10 @@ public static class ReleaseFlow
     {
         JsonArray evidence = body["evidence"]!.AsArray();
         foreach (ProviderRedirect hop in redirects)
-            evidence.Add(new JsonObject { ["summary"] = $"Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}." });
+            evidence.Add(new JsonObject { ["summary"] = DescribeRedirect(hop) });
     }
+
+    internal static string DescribeRedirect(ProviderRedirect hop) => $"Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}.";
 
     /// <summary>The revision after the provider refused before any effect.</summary>
     public static JsonObject AfterRefusal(JsonElement previous, string reason) => Observed(previous, "known-failure", $"Refused before any dispatch: {reason}", null, null);

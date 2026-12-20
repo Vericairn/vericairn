@@ -173,6 +173,10 @@ public sealed partial class EstateService
                 "withdrawn" => "withdraws the release candidate",
                 _ => "records the release candidate for your acceptance",
             }),
+            "observation" when draft.Subject?.Type == "release" && BodyText(body, "kind") == "release"
+                && body.TryGetProperty("facts", out JsonElement releaseFacts) && releaseFacts.ValueKind == JsonValueKind.Object
+                && releaseFacts.TryGetProperty("redirects", out _) =>
+                new("observation", subject ?? "publication", "records the redirects followed while observing the exact publication"),
             "observation" when BodyText(body, "kind") == ObservationType.RunReconciliation
                 && body.TryGetProperty("facts", out JsonElement facts) && facts.ValueKind == JsonValueKind.Object
                 && facts.TryGetProperty("settlements", out JsonElement settlements) && settlements.ValueKind == JsonValueKind.Array =>
