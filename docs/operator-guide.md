@@ -3512,11 +3512,10 @@ you, or a planner, as a possibility to adopt, decline or park, a held security f
 From 0.9.2 (PROC-07) the software pack ships two flows as built-in template versions, so a release and an estate's upgrade run
 on declared steps rather than on per-release scripts: `vericairn.software/release` 1.0.0, a product's release from its placed
 work to its closed carrier, and `vericairn.software/upgrade` 1.0.0, an estate's upgrade to a published Vericairn release.
-`templates list` shows both. A run of either is a goal as [runs of a flow](#runs-of-a-flow-092) describes. The runtime derives
-step state from the records and, for `release-commit` in 1.0.1, also confirms the declared CI run live with its provider each
-time it evaluates the step. Each reserved step waits on the operator as [stops](#stops-and-their-surfaces-092) describes.
-Each step names its traps from earlier releases' lessons. The runtime checks them against records or before the step
-acts. `goal show` lists the traps, with `check` for a trap the step's action runs.
+`templates list` shows both. A run of either is a goal as [runs of a flow](#runs-of-a-flow-092) describes; each step's state
+comes from the records alone, each reserved step waits on the operator as [stops](#stops-and-their-surfaces-092) describe, and
+each step names its traps: the checks of earlier releases' lessons, read from the records where a record says it, or named as
+the check the step's action runs before it acts. `goal show` lists each step's traps, with `check` for one its action runs.
 
 From 0.9.5 (DOCS-49), the [tally release walkthrough](software.md#worked-example-of-releasing-tally-020) follows a prose-scoped carrier on the software release flow. It shows a refused activation, a routed brief with typed paths, repository and instruction-file reviews, and a saved `goal step --check --json` preview passed back with `--basis` at each agent dispatch. It follows the documentation and submission gates through review and acceptance of the exact candidate. The reviewer reads that candidate with `record_get`, passing the candidate record ID in `id` from the reviewer's MCP session. The walkthrough also shows how to withdraw the draft.
 
@@ -3525,24 +3524,21 @@ The CLI journey and the Workbench release check use the same tally checkout path
 The package smoke runs each journey variant in its own test process so the tally variants and the services variant can run concurrently within the smoke step's deadline. Its report gives the time allowed and the time taken by each completed variant, and names the attempt and last started step on timeout.
 
 The release flow's subject binds the carrier by its original identity, the identity placements name, the product, the
-version and the repository its release is published from. To use the release check added in 0.9.7 (FIX-224), pin version
-1.0.1 when proposing the goal. For this gate, the recorded verification only names the CI run. A declared local check
-still runs and keeps its receipt, and the step stays open for the enrolled observer (CODE-217, 0.9.8) or a declared CI. See the
-[release check procedure](software.md#verifying-the-release-commit-in-101).
+version and the repository its release is published from:
 
 ```sh
 vericairn goal propose --by <sponsor> --title "Release 1.2.0" --objective "Release the product from its placed work to its closed carrier." \
   --done '{"type":"acceptance","subject":"<carrier id>"}' --work-order <carrier id> --budget wallMinutes=2400 --budget attemptsPerStep=3 \
-  --flow vericairn.software/release@1.0.1 --subject carrier=<carrier id> --subject product=<product id> \
+  --flow vericairn.software/release@1.0.0 --subject carrier=<carrier id> --subject product=<product id> \
   --subject version=1.2.0 --subject repository=owner/name
 ```
 
-| Step | Owner | When done | Traps |
+| Step | Owner | Done from the records | Traps |
 | --- | --- | --- | --- |
 | `placed-work` | release manager | Every work order placed in the carrier accepted, none planned, active, paused, submitted or revised since acceptance; from 0.9.3 the carrier itself is never among its own placed work | |
 | `docs-before-freeze` | release manager | `docs pass --before --record` passed both checks for this version | `prior-version-tokens`, `preparation-wording` |
 | `docs-set` | release manager, work | Its result hands on the set's manifest and notes by hash | `guides-revised`, `notes-window`, `security-section` |
-| `release-commit` | release manager, work | Its result hands on the frozen index at the merge commit. On 1.0.1, the runtime also confirms a pass for that exact commit with the declared CI provider under the reviewed checkout contract. | |
+| `release-commit` | release manager, work | Its result hands on the frozen index at the merge commit | |
 | `reviews-at-commit` | release manager | The submission's intent is recorded | `documents-cleared` |
 | `gate` | release manager | The submission's intent is recorded | `client-build`, `default-head`, `document-hold` (checked by `release submit --check`), `withdrawn-draft` |
 | `submit` | submitter | The submission dispatched, neither not started, uncertain, failed nor canceled | `uncertain-submission` |
