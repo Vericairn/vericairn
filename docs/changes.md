@@ -168,6 +168,12 @@ See [Operator actions](operator-actions.md) for prerequisites and recovery.
 
 ## Make a repository public (0.9.7)
 
+Every repository resource needs a passing whole-history scan before a revision
+can record it as public. A runtime without a pack that judges repository
+publication refuses the revision with `change.public-unscanned`. The Software
+Domain Pack resolves the destination from the checked-change declaration and
+the repository location fields supported by its provider.
+
 Record an operator request of kind `publication` with the current repository
 resource as its exact `resource:<id>:<hash>` subject. Set `destination` to the
 host destination from that resource, such as `owner/name` for GitHub. The

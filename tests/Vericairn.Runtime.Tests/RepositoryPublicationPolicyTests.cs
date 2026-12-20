@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -55,23 +56,34 @@ public sealed class RepositoryPublicationPolicyTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
-    [Fact]
-    public void ACoreResourceDoesNotAcquireSoftwarePublicationPolicy()
+    [Theory]
+    [InlineData("url", "https://example.invalid/manuscript", false)]
+    [InlineData("url", "https://example.invalid/manuscript", true)]
+    [InlineData("github", "example/software", false)]
+    [InlineData("github", "example/software", true)]
+    [InlineData("rootCommit", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false)]
+    [InlineData("rootCommit", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)]
+    public void AnUndeclaredRepositoryCannotBecomePublic(string locationField, string destination, bool installSoftwarePack)
     {
         using var estate = new TestEstate();
         estate.AdmitFileSigner();
-        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, """
-            {"kind":"repository","name":"Manuscript archive","role":"Store the book's manuscript.",
-             "location":{"url":"https://example.invalid/manuscript"},"visibility":"private"}
-            """);
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, JsonSerializer.Serialize(new
+        {
+            kind = "repository",
+            name = "Project archive",
+            role = "Store the project history.",
+            location = new Dictionary<string, string> { [locationField] = destination },
+            visibility = "private",
+        }));
         using var service = EstateService.Open(estate.Root);
         service.Providers = new();
+        if (installSoftwarePack) SoftwareEffectReviews.Register(service.Providers);
 
         WriteOutcome published = Publish(service, estate.OperatorId, repository);
 
-        Assert.True(published.Ok, published.Problem?.Message);
-        EstateModel model = estate.Load();
-        Assert.Equal("public", EstateModel.BodyString(model.Latest(repository), "visibility"));
+        Assert.False(published.Ok);
+        Assert.Equal("change.public-unscanned", published.Problem?.Code);
+        Assert.Equal(repository.Reference, estate.Load().Latest(repository).Reference);
     }
 
     [Fact]

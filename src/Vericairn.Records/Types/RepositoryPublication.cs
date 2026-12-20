@@ -62,11 +62,7 @@ public static class RepositoryPublication
             || EstateModel.BodyString(record, "outcome") == "done" && RequestForClose(model, record) is not null)
             return true;
 
-        // A recorded checked-change declaration depends on its external publication policy.
-        if (PreviousToPublic(model, record) is not { } previous) return false;
-        IReadOnlyList<string> lineage = model.Chain(previous);
-        return model.Current("product").SelectMany(product => ProductChanges.Read(product.Body) ?? [])
-            .Any(entry => lineage.Contains(entry.Repository));
+        return PreviousToPublic(model, record) is not null;
     }
 
     internal static void ValidateProof(ValidationContext context, BodyReader? proof, RecordEnvelope? request, string? outcome)

@@ -9,9 +9,11 @@
 > --repository <key> --by <principal-id>` on the runtime's machine. The signed
 > `change-scan` operation provides an aggregate result for all advertised refs.
 > Review the remaining host content, record a resource revision with public
-> visibility, and only then change the host's visibility to public. A revision
-> without a passing scan that matches the current advertised refs is refused
-> with `change.public-unscanned`. Complete the request when the provider confirms
+> visibility, and only then change the host's visibility to public. Every
+> repository revision that makes the resource public needs a passing scan that
+> matches the current advertised refs. The runtime refuses with
+> `change.public-unscanned` when the scan is missing or no installed pack can
+> verify publication. Complete the request when the provider confirms
 > public visibility. A checked push refuses if host visibility is unavailable
 > or the host reports public before the record does. The public disclosure hold
 > applies when the resource records public visibility or the host reports it.
@@ -64,12 +66,13 @@
 > CODE-100 adds `POST /v1/changes/scan`, its typed SDK methods and the
 > `change-scan` operation action. A resource revision changing repository
 > visibility to public needs a signed passing scan matching the current
-> advertised refs. Completed repository publication requests record the public
-> revision and hash in `repositoryVisibility`. A checked push observes host
-> visibility before dispatch and can return `change.visibility-mismatch` or
-> `change.visibility-unavailable`. A missing or stale first-push receipt for a
-> repository already public at registration or upgrade also returns
-> `change.public-unscanned`.
+> advertised refs. The runtime refuses with `change.public-unscanned` when no
+> installed pack judges the revision. Completed repository publication requests
+> record the public revision and hash in `repositoryVisibility`. A checked push
+> observes host visibility before dispatch and can return
+> `change.visibility-mismatch` or `change.visibility-unavailable`. A missing or
+> stale first-push receipt for a repository already public at registration or
+> upgrade also returns `change.public-unscanned`.
 
 ## Design
 
