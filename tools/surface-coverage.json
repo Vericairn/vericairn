@@ -266,7 +266,8 @@
         "changes merge",
         "changes observe",
         "changes open",
-        "changes push"
+        "changes push",
+        "changes scan"
       ],
       "operations": [
         "POST /v1/changes/audit",
