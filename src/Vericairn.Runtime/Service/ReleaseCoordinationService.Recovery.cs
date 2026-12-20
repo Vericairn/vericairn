@@ -65,6 +65,14 @@ internal sealed partial class ReleaseCoordinationService
             || EstateModel.BodyString(attempt, "identity") is not { } identity)
             return null;
 
+        if (ReleasePin(attempt.Body.GetProperty("target"), "priorReleaseIntent") is { } prior)
+        {
+            if (!context.Model.ById.TryGetValue(prior, out RecordEnvelope? original)
+                || EstateModel.BodyString(original, "provider") != provider
+                || EstateModel.BodyString(original, "identity") is not { } originalIdentity)
+                return null;
+            identity = originalIdentity;
+        }
         string journalIdentity = JournalIdentity(identity);
         if (dispatchJournal.BlocksDispatch(journalIdentity))
             return new(attempt.Reference, EffectAttemptState.PossibleDispatch);

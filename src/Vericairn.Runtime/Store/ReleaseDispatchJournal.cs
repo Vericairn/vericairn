@@ -31,15 +31,49 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
     // The working tree write lock serializes changes to the journal and its corresponding release records.
     internal bool RecordNeverDispatched(RecordEnvelope stop) => Create("held", stop.Id, stop.ComputedHash);
 
-    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) =>
-        !BlocksDispatch(identity) && !Exists("ordinary", identity) && Matches("held", stop);
+    internal bool RecordNeverDispatched(RecordEnvelope stop, string identity, RecordEnvelope? ordinaryRefusal, RecordEnvelope? replacedStop)
+    {
+        if (ordinaryRefusal is not null)
+        {
+            if (!CanClaimOrdinary(identity, ordinaryRefusal)) return false;
+            return Commit((connection, transaction) =>
+                Insert(connection, transaction, "retry", Key(ordinaryRefusal.Id), stop.ComputedHash)
+                && Insert(connection, transaction, "ordinary-hold", Key(identity), stop.ComputedHash)
+                && Insert(connection, transaction, "held", stop.Id, stop.ComputedHash));
+        }
+
+        if (!Exists("ordinary-hold", identity)) return RecordNeverDispatched(stop);
+        if (replacedStop is null) return false;
+        return Commit((connection, transaction) =>
+            Read(connection, transaction, "held", replacedStop.Id) == replacedStop.ComputedHash
+            && Read(connection, transaction, "retired", Key(replacedStop.Id)) is not null
+            && Replace(connection, transaction, "ordinary-hold", Key(identity), replacedStop.ComputedHash, stop.ComputedHash)
+            && Insert(connection, transaction, "held", stop.Id, stop.ComputedHash));
+    }
+
+    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity)
+    {
+        string key = Key(identity);
+        try
+        {
+            return !BlocksDispatch(identity)
+                && !LegacyFenceExists("ordinary", key)
+                && HoldCanUseOrdinaryFence(Read("ordinary-hold", key), Read("ordinary", key), stop)
+                && Matches("held", stop);
+        }
+        catch (Exception exception) when (Unavailable(exception)) { return false; }
+    }
+
+    // A verified refusal can move an ordinary identity to one exact hold. Other holds cannot borrow that proof.
+    private static bool HoldCanUseOrdinaryFence(string? held, string? ordinary, RecordEnvelope stop) =>
+        held is null ? ordinary is null : held == stop.ComputedHash;
 
     internal bool CanResume(RecordEnvelope stop, string identity) =>
         ProvesNeverDispatched(stop, identity) && !Exists("retired", stop.Id);
 
     internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior)
     {
-        if (BlocksDispatch(identity)) return false;
+        if (BlocksDispatch(identity) || Exists("ordinary-hold", identity)) return false;
         if (prior is null) return !Exists("ordinary", identity);
         return ProvesOrdinaryRefusal(prior) && !Exists("retry", prior.Id);
     }
@@ -57,7 +91,14 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
     // Older refusal markers could have been written after a possible handoff. Only the new proof can release a retry.
     private const string PreHandoffRefusal = "refused-before-handoff";
 
-    internal bool RecordOrdinaryRefusal(RecordEnvelope rejected) => Create(PreHandoffRefusal, rejected.Id, rejected.ComputedHash);
+    internal bool RecordOrdinaryRefusal(RecordEnvelope rejected, RecordEnvelope? previousRefusal = null)
+    {
+        if (previousRefusal is null) return Create(PreHandoffRefusal, rejected.Id, rejected.ComputedHash);
+        if (!ProvesOrdinaryRefusal(previousRefusal) || Exists("retry", previousRefusal.Id)) return false;
+        return Commit((connection, transaction) =>
+            Insert(connection, transaction, "retry", Key(previousRefusal.Id), rejected.ComputedHash)
+            && Insert(connection, transaction, PreHandoffRefusal, rejected.Id, rejected.ComputedHash));
+    }
 
     internal bool ProvesOrdinaryRefusal(RecordEnvelope operation) => Matches(PreHandoffRefusal, operation);
 
@@ -114,7 +155,7 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         !LegacyFenceExists("claimed", key) && !LegacyFenceExists("reconcile", key) && !LegacyFenceExists("ordinary", key)
         && Read(connection, transaction, "claimed", key) is null
         && Read(connection, transaction, "reconcile", key) is null
-        && Read(connection, transaction, "ordinary", key) is null
+        && HoldCanUseOrdinaryFence(Read(connection, transaction, "ordinary-hold", key), Read(connection, transaction, "ordinary", key), stop)
         && Read(connection, transaction, "retired", Key(stop.Id)) is null
         && Read(connection, transaction, "held", stop.Id) == stop.ComputedHash;
 
@@ -216,6 +257,15 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         insert.CommandText = "INSERT OR IGNORE INTO release_evidence (kind, evidence_key, exact_hash) VALUES ($kind, $key, $hash);";
         insert.Parameters.AddWithValue("$hash", hash);
         return insert.ExecuteNonQuery() == 1;
+    }
+
+    private static bool Replace(SqliteConnection connection, SqliteTransaction transaction, string kind, string key, string before, string after)
+    {
+        using SqliteCommand update = EntryCommand(connection, transaction, kind, key);
+        update.CommandText = "UPDATE release_evidence SET exact_hash = $after WHERE kind = $kind AND evidence_key = $key AND exact_hash = $before;";
+        update.Parameters.AddWithValue("$before", before);
+        update.Parameters.AddWithValue("$after", after);
+        return update.ExecuteNonQuery() == 1;
     }
 
     private static SqliteCommand EntryCommand(SqliteConnection connection, SqliteTransaction? transaction, string kind, string key)
