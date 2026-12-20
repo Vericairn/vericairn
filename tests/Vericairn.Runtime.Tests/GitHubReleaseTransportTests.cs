@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Vericairn.Providers.GitHub;
 using Vericairn.Runtime.Providers;
 
@@ -35,6 +36,38 @@ public sealed class GitHubReleaseTransportTests
             Assert.Skip("The macOS sandbox does not permit the fixture TLS certificate's temporary keychain.");
         }
         return RunProbe("0", null, null, "tls");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TlsFixtureImportsAServerKeyForSchannel(bool windows)
+    {
+        using RSA key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=release-transport-test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using X509Certificate2 original = request.Create(request.SubjectName,
+            X509SignatureGenerator.CreateForRSA(key, RSASignaturePadding.Pkcs1), now.AddMinutes(-5), now.AddMinutes(5), [1]);
+        using X509Certificate2 imported = X509CertificateLoader.LoadCertificate(original.RawData);
+        List<X509KeyStorageFlags> imports = [];
+
+        X509Certificate2 prepared = GitHubReleaseTlsFixture.PrepareServerCertificate(original, windows, (certificate, flags) =>
+        {
+            Assert.Same(original, certificate);
+            imports.Add(flags);
+            return imported;
+        });
+
+        if (windows)
+        {
+            Assert.Equal(X509KeyStorageFlags.DefaultKeySet, Assert.Single(imports));
+            Assert.Same(imported, prepared);
+        }
+        else
+        {
+            Assert.Empty(imports);
+            Assert.Same(original, prepared);
+        }
     }
 
     private static async Task RunProbe(string? diagnostics, string? legacy, string? trace, string mode)

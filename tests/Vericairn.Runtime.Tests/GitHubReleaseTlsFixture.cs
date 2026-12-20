@@ -38,10 +38,37 @@ internal sealed class GitHubReleaseTlsFixture : IDisposable
         using RSA key = RSA.Create(2048);
         var request = new CertificateRequest("CN=release-transport-fixture", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        certificate = request.CreateSelfSigned(now.AddMinutes(-5), now.AddMinutes(5));
-        serverCertificate = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+        X509Certificate2 generated = request.CreateSelfSigned(now.AddMinutes(-5), now.AddMinutes(5));
+        certificate = PrepareServerCertificate(generated, OperatingSystem.IsWindows(), ReloadServerCertificate);
+        try
+        {
+            serverCertificate = SslStreamCertificateContext.Create(certificate, additionalCertificates: null, offline: true);
+        }
+        catch
+        {
+            certificate.Dispose();
+            throw;
+        }
         deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
+    }
+
+    internal static X509Certificate2 PrepareServerCertificate(X509Certificate2 generated, bool windows,
+        Func<X509Certificate2, X509KeyStorageFlags, X509Certificate2> reload)
+    {
+        if (!windows) return generated;
+
+        // Schannel runs the handshake out of process and needs a key it can open.
+        // The default import stores the fixture key for the lifetime of the certificate.
+        using (generated)
+            return reload(generated, X509KeyStorageFlags.DefaultKeySet);
+    }
+
+    private static X509Certificate2 ReloadServerCertificate(X509Certificate2 certificate, X509KeyStorageFlags flags)
+    {
+        byte[] pfx = certificate.Export(X509ContentType.Pkcs12);
+        try { return X509CertificateLoader.LoadPkcs12(pfx, null, flags); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
     internal ProcessResult ReadLogin(ProcessStartInfo _)
