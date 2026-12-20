@@ -120,9 +120,10 @@ the [SDK guide](docs/api-v1.md#the-sdk).
   it together.
 - **Unsigned builds.** The archives are developer builds without code signing or notarization. Verify each
   download against the release's `SHA256SUMS`, as the [install guide](docs/install.md) shows.
-- **Published 0.9.6 platforms.** The release's tests ran on Linux x64, macOS on Apple silicon and Windows x64; the other
-  three archives are built without being run, so check the release record before choosing one. Workbench's tests are
-  headless, and its native desktop and screen-reader qualification needs separate observations on each platform.
+- **Published 0.9.6 platforms.** The release's tests ran on Linux x64, macOS on Apple silicon and Windows x64, and the
+  release record qualifies the command line on those three; the other three archives are built without being run, so
+  check the release record before choosing one. Workbench is not qualified on any platform: its tests are headless,
+  and its native desktop and screen-reader qualification needs separate observations on each platform.
 - **Agents.** The worker runs only exact coding-agent versions, configured on each machine: the release's
   baselines, or another version a person qualifies there. Live runs have qualified one Codex configuration,
   which the [software guide](docs/software.md#native-inventory-qualification-run-02-and-run-03) describes.
