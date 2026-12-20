@@ -55,7 +55,7 @@ public sealed class DisclosureHoldTests
             """);
         Assert.False(f.Estate.Load().Findings.HasErrors, string.Join('\n', f.Estate.Load().Findings));
         f.Adapter.Text = text;
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
         if (!pushed) Assert.Equal("known-failure", response.Status);
@@ -182,7 +182,7 @@ public sealed class DisclosureHoldTests
         f.Adapter.Paths = set == "carried-paths-unreadable" ? null : paths;
         f.Adapter.Text = "From 9.9.9 (FIX-90), close the widget cache's unchecked path traversal before anyone can reach it.";
 
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
         if (pushed) return;

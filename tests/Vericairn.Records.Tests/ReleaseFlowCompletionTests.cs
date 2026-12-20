@@ -45,7 +45,7 @@ public class ReleaseFlowCompletionTests
         Assert.Contains("(No post on X for this release.)", skipped.Reasons[0], StringComparison.Ordinal);
         Assert.Single(run.Estate.Load().Chain(run.Goal));
         Assert.DoesNotContain(run.Position().Stops, s => s.Step?.Key == "announce-x");
-        Assert.Empty(FlowStops.Classify(run.Estate.Load(), run.Position(), new FlowRuns.StepRef("announce-x", null)));
+        Assert.Empty(FlowStops.Classify(run.Estate.LoadWithVerifiedCuts(), run.Position(), new FlowRuns.StepRef("announce-x", null)));
 
         // The required posts still wait on the operator's act; once done, the documentation pass and the carrier's close remain.
         Assert.False(run.Position().Complete);

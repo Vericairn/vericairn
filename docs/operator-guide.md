@@ -3049,6 +3049,19 @@ passed. Evidence is any passing verification of the exact subject by the declare
 producer included; independence is what an item's review requires, not its evidence. A provenance that names a principal
 holds only for a principal of this estate.
 
+From 0.9.7 (FIX-222), `goal next` shows the placed orders that can help meet a step's done predicates, with their
+evaluated state, a clearing action, and the authorized next actor when known. An exceeded maximum shows its
+unaccepted matches. A state minimum shows unaccepted candidates that can enter the required state, including
+retired orders where a state change or acceptance can help. Current acceptances still count toward the verdict
+and stay out of every waiting list. A minimum that needs more placements or a maximum exceeded by current
+acceptances can leave the step unmet with an empty list.
+
+Goal next and the Workbench Goals workspace use the runtime's live clock. On refresh, Remote Attention reads
+the live rows and their observation time from status's `liveWaitingWork` field. For an older response with only
+record-time rows, Remote labels them as historical. Rows clear when a step settles or switches off, or the run ends. Canonical status preserves its record-time snapshot in `json.runs[].waitingSteps`,
+labeled `waitingStepsBasis: record-time` and dated by the run's `asOf`. The snapshot can retain a row or actor from
+before a deadline or grant expiry.
+
 `goal step` never dispatches a reserved step; it stops, waiting on the operator, and no grant in this build lets an agent
 carry it. From 0.9.2 `goal step` records the step's operator request instead (see
 [stops and their surfaces](#stops-and-their-surfaces-092)). Nor does it dispatch an `operation`, `decision`, `effect`,

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using Vericairn.Protocol;
 
 namespace Vericairn.Runtime.Providers;
 
@@ -41,6 +42,12 @@ public sealed class ProviderRefusedException : Exception
 
     internal string? SharedSummary { get; }
 
+    internal Problem? Problem { get; }
+
+    internal ProviderRefusedException(Problem problem) : base(problem.Message) => Problem = problem;
+
+    internal static ProviderRefusedException WithSharedReason(string summary) => new(summary, null, summary);
+
     internal static ProviderRefusedException WorktreeCheckout(string detail, Exception? cause = null) => new(detail, cause,
         "The worktree is not a checkout of this repository's registered clone at the branch and head.");
 
@@ -71,7 +78,7 @@ public sealed class ProviderRefusedException : Exception
 }
 
 /// <summary>A provider cannot say whether an effect happened: the operation is uncertain and must be reconciled under its identity before any retry.</summary>
-public sealed class ProviderUncertainException : Exception
+public class ProviderUncertainException : Exception
 {
     /// <summary>Creates the exception.</summary>
     public ProviderUncertainException()

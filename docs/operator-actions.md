@@ -208,35 +208,25 @@ exact result must pass: a step whose result has a current review with findings o
 passing self-review beside a failed independent review, is no longer listed, and a selection of it is refused; before 0.9.4 one
 passing review was enough and the others were not shown. Each listed step shows every current review of its result.
 
-From 0.9.7 (FIX-202), the listing shows apart, under **Held** (`held` in the JSON), each current work order whose latest result is
-not accepted and not offered, so that no step leaves it without a word. Each held step shows the id `operator act` would give it
-(`close:<key>`), its exact result, what holds it (`outcome`, a result that is not completed; `unreviewed`, no current review of the
-exact result; or `review`, a current review that does not pass, each such review shown with who reviewed and its outcome), why, and
-what clears it, one way to a line, a line that gives the exact command ending with it. The rule is unchanged: a held step is never
-offered, and a further passing review beside one with findings does not clear it. Every word that comes from the records, such as a
-title, is shown with its control characters escaped. The listing ends with the command that closes its first step, as the root
-operator. `--select` takes `close:<key>` as the key, in any case, as `operator act` does, and every refusal prints the exact command
-that would work, naming `--by`'s operator, or the root operator when `--by` is missing, whichever rule refuses first. A selected key
-that names no ready step refuses the whole selection: the refusal says what holds it, lists the keys that are ready, names it, and
-prints only the listing, never a command that closes, so that nothing is closed that was not meant. Run in the estate's folder:
+From 0.9.7 (FIX-202), the listing shows under **Held** (`held` in JSON) each current work order whose latest result is still waiting to close. Each
+held step shows the id `operator act` would give it (`close:<key>`), its exact result, and everything still required to close it.
+A result can need both a passing revision of a review with findings and a passing review of the runtime's rendering by an operator
+with verified presence. The explanation gives the outstanding conditions and how to meet each. A review template pins the exact
+subject and any review to supersede, and tells you which inputs to supply. Run the filled-in template from the estate root, including
+when you obtained it with `--estate` from another directory.
 
-```text
-$ vericairn operator close --select W-9 --select W-1 --by <operator-id>
-W-9 is held, not offered (close:W-9). Every current review of this exact result must pass, and review <review-id> by <reviewer-id> has outcome findings.
-A passing revision of that review that supersedes it, with any remaining remarks as info findings, clears it: vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body <review.json>
-A corrected result that supersedes this one clears it too, once every current review of it passes.
-Ready to close: W-1. Nothing was written.
-No ready step is named by W-9, so only the listing is printed and nothing is closed.
-Run: vericairn operator close
-```
+`--select` also accepts `close:<key>`, in any case. A selected key that no longer names a ready step refuses the whole selection.
+The refusal explains the live hold or other change for each affected key and offers a fresh read-only listing when possible.
+If the signer is missing or ineligible, supply an eligible operator's principal ID with `--by`.
 
 ### Record a correction as a passing review or by superseding (0.9.7)
 
 A review is a judgment of an exact result, and `operator close` and `operator act --ready` offer a result only when every current
 review of it passes. Record a review whose remarks need nothing more before acceptance as `pass`, with the remarks as `info`
 findings; `findings` and `fail` hold the result. To correct a review already recorded, its reviewer supersedes it with a passing
-revision, remarks kept as `info` findings, which the held entry's command fills in. A revision's `--expected` is the hash of the
-review it supersedes, not the result's; the result is pinned by `--subject`:
+revision that keeps the remarks as `info` findings. The held entry fills in the exact pins in its template. Prepare the review body
+and supply its path with `--body`. Run the template from the estate root. Use `--expected` for the hash of the review you
+supersede and `--subject` for the exact result.
 
 ```sh
 vericairn records new review --by <reviewer-id> --subject result:<result-id>:<result-hash> --supersedes <review-id> --expected <review-hash> --body review.json
@@ -283,10 +273,10 @@ work order accepts no result. No record changes and nothing is signed again: wor
 leaves the listing. From 0.9.4 status also reads only acceptances that stand: one superseded by
 another, which may name another subject, no longer makes a work order read accepted.
 
-To preserve a listing while inspecting it, save its JSON and supply it with the selection:
+From 0.9.7 (FIX-202), save a JSON listing in UTF-8 with `--out`, inspect it, and supply it with the selection:
 
 ```sh
-vericairn operator close --json > closing.json
+vericairn operator close --json --out closing.json
 vericairn operator close --from closing.json --select STEP-1 --by <operator-id>
 vericairn operator close --from closing.json --all --by <operator-id>
 ```
@@ -295,9 +285,19 @@ vericairn operator close --from closing.json --all --by <operator-id>
 displays fresh evidence in that invocation. The runtime compares the supplied work-order, result
 and complete passing-review pins with the current records. It refuses the entire selection if
 any pin changed, a newer result arrived, a passing review is missing or replaced, an acceptance
-already arrived, or the actor is not an operator. `--all` also requires the complete eligible
-membership to remain unchanged. A partial selection is unaffected by changes to unselected steps.
-Refresh the listing and inspect the changed evidence before selecting again.
+already arrived, or the actor is not an operator. `--all` closes the steps in the listing you read and requires the complete
+eligible membership to remain unchanged. If that listing is stale, the CLI offers a fresh save and asks you to choose what to
+close after reading it. A partial selection is unaffected by changes to unselected steps. When the same explicit keys still
+work against the live estate, the CLI can print a save-and-sign pair that carries those keys.
+
+A human-readable close listing ends with a read-only save and a closing form. The form requires a signer and choice before
+it can sign. For example, after saving `closing-fresh.json`, fill in the placeholders in
+`vericairn operator close --from=closing-fresh.json '--select=<work-order-key>' '--by=<operator-id>'` or choose `--all` after
+reading the file. If you omit `--by`, the refusal asks for an eligible signer and offers the save and form when the estate can
+be read. If a saved listing is missing or unreadable, the CLI offers a live refresh when it can read the estate. If it cannot
+refresh the listing, supply the original readable UTF-8 file or, for `--from -`, its exact bytes on standard input. Printed
+commands keep the supplied `--estate` and `--embedded` options.
+[Saving and replaying operator listings](#sign-every-ready-item-in-one-reviewed-act-094)
 
 The command uses the same admitted-device signing path as `operator record`, requiring a signature
 even in an estate that permits unsigned records. The installed custody interface signs one record
@@ -377,9 +377,10 @@ key ([Remote](remote.md#answering-asks-with-their-recommendations-094)).
 
 From 0.9.4 (OPS-24), `vericairn operator act --ready` lists every operator item whose command is ready and signs the ones you
 choose in one act on your own admitted device. An act signs a listing you read: save it, read it, then act on it.
+From 0.9.7 (FIX-202), `--out` writes that listing directly in UTF-8.
 
 ```sh
-vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --json --out listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --all --skip <item> --dismiss "<request item>=<your reason>"
 vericairn operator act --ready --by <operator-id> --from listing.json --select <item> --select <item>
 ```
@@ -389,41 +390,98 @@ A real act, with a step `FIX-12` whose result is reviewed and an ask waiting on 
 
 ```sh
 vericairn operator act --ready --by <operator-id>                       # read-only: the ready items, then the held ones and why
-vericairn operator act --ready --by <operator-id> --json > listing.json
+vericairn operator act --ready --by <operator-id> --json --out listing.json
 vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12 --select answer:<ask-id>
 ```
 
 A work-order key, in any case, names the one item about that work order: `--select FIX-12` is `--select close:FIX-12` when the
 step's close is the only such item, ready or held. A milestone's key can also name the milestone's own acceptance
 (`milestone-acceptance:<id>`) or its result's (`milestone-result-acceptance:<id>`); then the name is refused with each exact id, and
-`close:<key>`, in any case, names the close item alone. Every refusal prints, after `Run:`, the exact command that would carry out
-what you asked, with the operator, items and listing you named, and after `or:` the other command where you could have meant two
-things:
+`close:<key>`, in any case, names the close item alone. Use the exact ID when the CLI asks you to clarify a choice.
+
+### What a refusal prints for either command
+
+When a new listing can carry the same explicit choice, the CLI can print a read-only save followed by a signing line.
+For example, if you type `vericairn operator act --by=operator-id --select=close:FIX-12` without `--ready` or `--from`,
+the CLI can print the pair below. It can also print this pair if the passing review changed and `close:FIX-12` is still ready.
+Here `operator-id` stands for the principal ID you typed and `listing-fresh.json` for the new filename the CLI generated.
+Read the saved file before running the second line. A signing line keeps your signer and choices as typed. If a choice
+name in a printed line now means a different item, the command refuses.
 
 ```text
-$ vericairn operator act --select FIX-12 --by <operator-id> --from listing.json
-error: operator act needs --ready: it lists the operator items whose command is ready, and an act chooses only among them.
-Run: vericairn operator act --ready --by <operator-id> --from listing.json --select close:FIX-12
+Run: vericairn operator act --ready --by=operator-id --json --out=listing-fresh.json
+then: vericairn operator act --ready --by=operator-id --from=listing-fresh.json --select=close:FIX-12
 ```
 
-An act with no terminal to confirm in and no `--from` prints the listing to save and then the act from it (`Run:`, then `then:`).
-Each printed command is quoted for the shell the [install guide](install.md) names for the platform: on Windows, PowerShell 5.1 or 7,
-in single quotes with a single quote written twice, so a path keeps its backslashes; elsewhere, a POSIX shell, in single quotes with a
-single quote written `'\''`.
-Each printed command is built from the runtime's own listing, never from a saved file, and names a real operator: `--by`'s, or the
-root operator, whose items the listing shows without `--by`, when `--by` is missing or names no operator, whichever rule refuses
-first. The one placeholder left is a dismissal's missing reason. A name in `--select`, `--skip` or `--dismiss` that names no ready
-item, or a `--skip` or `--dismiss` that names more than one, refuses the whole act: the refusal says what holds the item when it is
-held, lists the exact ids of the ready items, names the name ("No ready item is named by STEP-9", or "MS-1 names more than one ready
-item, and a skip or a dismissal must name exactly one") and prints only the listing, never a command that signs, skips or dismisses,
-so that a typo in a `--skip` under `--all` cannot become a command that signs the item meant to wait. A `--select` key that names
-more than one ready item is refused with each exact id and one command for each, each signing one item the key names. A ready item's
-id without its kind, such as an ask's id, is refused too, and the printed command names the id it means. A dismissal of an item that is not a request gets the command that leaves
-it waiting instead, and an act whose saved listing changed gets the command that saves it again, then the act from it. Every word
-that comes from the records or from a saved listing, such as a title or a held item's reason, is shown with its control characters
-escaped.
+If `FIX-12` becomes held, the CLI lists every outstanding condition and asks you to choose again. With a readable estate it
+prints only a read-only save. A missing or unreadable file also gets a read-only refresh if the estate is readable.
 
-Without a choice the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
+```text
+Run: vericairn operator act --ready --by=operator-id --json --out=listing-fresh.json
+```
+
+`--all` acts on the items of the listing you read. If that listing is stale, both verbs ask you to choose from a fresh listing and
+offer a read-only save when they can. That includes `operator act --all --skip`. Even if the same items are ready when the
+refusal prints, other items may become ready before you run the save. For example, if a passing review changes after you save
+`closing.json` and `operator close --all --by=operator-id --from=closing.json` refuses, it offers a read-only save like this.
+
+```text
+Run: vericairn operator close --json --out=closing-fresh.json
+```
+
+The refusal also offers a closing form. Read the new listing before deciding what to close. To close all the steps it holds,
+choose `--all` with that file. An act refused for missing `--ready` with `--all` and no `--from` also offers a read-only save
+and a form.
+
+If `--ready` is the only missing flag and your explicit choice still works against the saved file, `operator act` can print
+the same-file signing line with `--ready` added. For example, if you supplied `--by=operator-id --from=listing.json --select=STEP-1`,
+the CLI can print this command.
+
+```text
+Run: vericairn operator act --ready --by=operator-id --from=listing.json --select=STEP-1
+```
+
+The same-file correction also works for `--all` when every item and its evidence are unchanged. If you supplied
+`--by=operator-id --from=listing.json --all`, the CLI can print the following.
+
+```text
+Run: vericairn operator act --ready --by=operator-id --from=listing.json --all
+```
+
+If you also supplied `--skip=close:STEP-2`, that choice stays in the signing line.
+
+```text
+Run: vericairn operator act --ready --by=operator-id --from=listing.json --all --skip=close:STEP-2
+```
+
+A human-readable act listing ends with a read-only save and an act form. The form requires a signer and choice before it can
+sign. For example, with `listing-fresh.json` saved, fill in the placeholders in
+`vericairn operator act --ready '--by=<operator-id>' --from=listing-fresh.json '--select=<item-id>'`. The CLI also names `--all`,
+`--skip` with `--all`, and `--dismiss` for a request and its reason. When `--from` arrives without a choice or a signing command
+omits `--by`, the CLI asks for the missing input and shows the form for that verb.
+
+For a missing or unreadable listing it cannot refresh, supply the original readable UTF-8 file or its exact bytes on standard
+input when using `--from -`. A dismissal needs a request ID and one nonblank reason of at most 4,000 UTF-16 code units. If two
+entries resolve to the same request, give the request once with the reason you intend.
+
+Both commands save UTF-8 directly to a new `--out` file. A refresh uses a new filename in the original file's directory
+or the working directory. If your `--out` already exists, names a directory or cannot be written, choose a new writable
+filename. Printed commands keep the supplied `--estate` and `--embedded` options.
+
+Printed Windows commands use double quotes for ordinary quoted arguments and support Windows PowerShell 5.1, PowerShell 7 and
+cmd. Elsewhere they use POSIX shell quoting, with a literal single quote written as `'\''`. Some values, including those with
+control or format characters, travel as printable `utf8:` arguments. Copy the complete command, including `--encoded-args`
+whenever it appears, so Vericairn recovers the original values. The CLI checks the rendered Windows line against cmd's
+8,191-character limit. On POSIX it checks the rendered bytes per argument and in total, using the system's launch limits and
+allowing for the environment. If the line cannot launch or the input contains invalid Unicode, the CLI asks for input you
+can supply directly and offers a read-only listing when it can. [Linux execve(2)](https://man7.org/linux/man-pages/man2/execve.2.html#DESCRIPTION)
+[Darwin sysconf](https://github.com/apple-oss-distributions/Libc/blob/main/gen/FreeBSD/sysconf.c)
+[Darwin ARG_MAX](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/syslimits.h)
+
+An unresolved `--select`, `--skip` or `--dismiss` refuses the whole act and identifies the name that failed, the ready item
+IDs and any current hold. Only requests can be dismissed. The display escapes control characters in words from records or listings.
+
+With neither a choice nor `--from`, the command is read-only. Each listed item names its id, its kind, what its signature records, its exact subject
 revision, the exact basis it rests on and, for an acceptance, every review it rests on: who reviewed, the outcome, the independence
 and the exact hash reviewed:
 

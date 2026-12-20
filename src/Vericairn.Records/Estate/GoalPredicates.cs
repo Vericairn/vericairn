@@ -114,26 +114,50 @@ public static class GoalPredicates
         return Text(predicate, "type") is string type && RecordTypeRegistry.Find(type) is not null ? Select(model, predicate, type, asOf, null) : [];
     }
 
-    /// <summary>A candidate filter applies to both count bounds. Admission limits what counts toward the minimum.</summary>
-    internal static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches) Count(EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
-        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null)
+    internal enum PlacedWorkChange
+    {
+        Accept,
+        ChangeState,
+        MovePlacement,
+    }
+
+    internal sealed record PlacedWorkBlocker(RecordEnvelope Order, string State, PlacedWorkChange Change, string? TargetState = null,
+        RecordReference? EarlierRevision = null)
+    {
+        internal string Action => Change switch
+        {
+            PlacedWorkChange.Accept when EarlierRevision is { Type: "result" } result => $"Accept the earlier result {result.Id}",
+            PlacedWorkChange.Accept when EarlierRevision is not null => $"Accept the earlier revision {EarlierRevision.Id}",
+            PlacedWorkChange.Accept => "Accept the current revision",
+            PlacedWorkChange.MovePlacement => "Move the placement out of this carrier",
+            PlacedWorkChange.ChangeState when TargetState is not null => $"Change the work state to {TargetState}",
+            PlacedWorkChange.ChangeState when State == "submitted" => "Change the work state from submitted, for example by accepting the current revision",
+            _ => $"Change the work state from {State}",
+        };
+    }
+
+    /// <summary>A candidate filter applies to both count bounds and any waiting work. Admission limits what counts toward the minimum.</summary>
+    internal static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<PlacedWorkBlocker> WaitingWork) Count(
+        EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
+        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null, bool includeWaitingWork = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         string? type = Text(predicate, "type");
         if (type is null || RecordTypeRegistry.Find(type) is null)
         {
-            return (new Verdict("unknown", $"The predicate names no record type this build reads ({type ?? "none"}).", []), []);
+            return (new Verdict("unknown", $"The predicate names no record type this build reads ({type ?? "none"}).", []), [], []);
         }
 
         string? state = Text(predicate, "state");
         (long min, long? max) = Bounds(predicate);
-        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within, filter);
+        List<(string Name, string Value)> fields = Fields(predicate);
+        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within, fields, filter);
 
         // A rule's admission judges the record of an act itself; a derived state rests on other records, the act's or not, so a
         // predicate that names one never holds under a rule (a reserved step's done predicates name no state: FlowContract).
         if (admit is not null && state is not null)
         {
-            return (new Verdict("not-met", $"{DescribePredicate(predicate)}: a state rests on other records than those counted, so it cannot show whose act made it true.", candidates.Select(r => r.Reference).ToList()), []);
+            return (new Verdict("not-met", $"{DescribePredicate(predicate)}: a state rests on other records than those counted, so it cannot show whose act made it true.", candidates.Select(r => r.Reference).ToList()), [], []);
         }
 
         var read = new List<RecordEnvelope>(candidates);
@@ -195,20 +219,62 @@ public static class GoalPredicates
             .GroupBy(r => r.Id, StringComparer.Ordinal).Select(g => g.First())
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
             .Select(r => r.Reference).ToList();
-        return (new Verdict(value, reason.ToString(), references), admitted);
+        List<PlacedWorkBlocker> waiting = [];
+        if (includeWaitingWork && value == "not-met" && type == "work-order" && fields.Any(f => f.Name == PlacementCarrier))
+        {
+            if (max is long limit && matches.Count > limit)
+            {
+                // All matches still count. A currently accepted match never becomes a waiting row.
+                // Changing state cannot clear an unqualified maximum. Its matching orders must leave the carrier.
+                StateReader workStates = states ?? new StateReader(model, type);
+                PlacedWorkChange change = state switch
+                {
+                    null or "retired" => PlacedWorkChange.MovePlacement,
+                    "accepted (earlier revision)" => PlacedWorkChange.Accept,
+                    _ => PlacedWorkChange.ChangeState,
+                };
+                waiting.AddRange(matches.Select(order => (Order: order, State: workStates.WorkOrderState(order)))
+                    .Where(work => work.State != "accepted")
+                    .Select(work => new PlacedWorkBlocker(work.Order, work.State, change)));
+            }
+            else if (state is not null && states is not null && known < min)
+            {
+                // Use the same candidates and derived states as the verdict. For an earlier-acceptance minimum, status
+                // identifies an exact earlier subject whose acceptance would put the order in that state.
+                foreach (RecordEnvelope order in candidates)
+                {
+                    string derived = states.WorkOrderState(order);
+                    PlacedWorkBlocker? blocker = (state, derived) switch
+                    {
+                        _ when derived == "accepted" || derived == state => null,
+                        ("accepted", _) => new(order, derived, PlacedWorkChange.Accept, state),
+                        ("accepted (earlier revision)", _) => EstateStatus.EarlierAcceptanceSubject(model, order) is { } earlier
+                            ? new(order, derived, PlacedWorkChange.Accept, state, earlier) : null,
+                        (_, not "accepted (earlier revision)") => new(order, derived, PlacedWorkChange.ChangeState, state),
+                        _ => null,
+                    };
+                    if (blocker is not null)
+                    {
+                        waiting.Add(blocker);
+                    }
+                }
+            }
+        }
+
+        return (new Verdict(value, reason.ToString(), references), admitted, waiting);
     }
 
     /// <summary>
     /// The records of a type a predicate counts among, oldest first: the current ones, or only those given, about its subject (any revision
-    /// of it), of its product, with its fields, made at or before a time when one is given, and never a release carrier among its own work.
+    /// of it), of its product, with its fields, made at or before a time when one is given, and never a carrier among its own work.
     /// </summary>
-    private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf, IReadOnlyCollection<RecordEnvelope>? within,
-        Func<RecordEnvelope, bool>? filter = null)
+    private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf,
+        IReadOnlyCollection<RecordEnvelope>? within, List<(string Name, string Value)>? fields = null, Func<RecordEnvelope, bool>? filter = null)
     {
         string? subject = Text(predicate, "subject");
         string? subjectHash = Text(predicate, "subjectHash");
         string? product = Text(predicate, "product");
-        List<(string Name, string Value)> fields = Fields(predicate);
+        fields ??= Fields(predicate);
         // A subject is followed across its revisions, as a product is: by the first record of its chain.
         string? subjectIdentity = subject is null ? null : LivingDocuments.ProductIdentity(model, subject);
         List<RecordEnvelope> candidates = (within is null ? model.Current(type) : within.Where(r => r.Type == type))
@@ -228,8 +294,7 @@ public static class GoalPredicates
             candidates.RemoveAll(r => OperatorRequests.IsOptional(model, r));
         }
 
-        // A carrier is never among its own placed work: a work order may place itself in its own release plan, and a predicate over the
-        // work orders placed in a carrier leaves the carrier out, by its original identity.
+        // A work order can itself be a carrier. A predicate over its placed work leaves the carrier out by its original identity.
         if (type == "work-order" && fields.FirstOrDefault(f => f.Name == PlacementCarrier).Value is string carrier)
         {
             string identity = LivingDocuments.ProductIdentity(model, carrier);
@@ -274,7 +339,7 @@ public static class GoalPredicates
     /// <summary>The deepest dotted field path a predicate names.</summary>
     public const int MaximumPathDepth = 8;
 
-    /// <summary>The field by which a predicate counts the work orders placed in a release carrier, which never counts the carrier itself.</summary>
+    /// <summary>The field by which a predicate counts the work orders placed in a carrier, which never counts the carrier itself.</summary>
     private const string PlacementCarrier = "placement.carrier";
 
     /// <summary>A completion condition in words: what a record predicate counts and its bounds, or an evidence statement and its check.</summary>
@@ -390,6 +455,8 @@ public static class GoalPredicates
             }
         }
 
+        public string WorkOrderState(RecordEnvelope order) => workOrders.GetValueOrDefault(order.Id) ?? "planned";
+
         public (Match Match, IReadOnlyList<RecordEnvelope> Basis, string? Detail) Matches(RecordEnvelope record, string state)
         {
             switch (record.Type)
@@ -414,7 +481,7 @@ public static class GoalPredicates
                         basis.Add(closing);
                     }
 
-                    string derived = workOrders.TryGetValue(record.Id, out string? found) ? found : "planned";
+                    string derived = WorkOrderState(record);
                     return (derived == state ? Match.Yes : Match.No, basis, null);
                 }
 

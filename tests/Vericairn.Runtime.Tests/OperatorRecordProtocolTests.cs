@@ -9,6 +9,16 @@ namespace Vericairn.Runtime.Tests;
 public sealed class OperatorRecordProtocolTests
 {
     [Fact]
+    public void StandalonePushDiscoveryDescribesTheHeldContract()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        string summary = document.RootElement.GetProperty("paths").GetProperty("/v1/changes/push")
+            .GetProperty("post").GetProperty("summary").GetString()!;
+        Assert.Contains("hold the exact standalone push intent", summary, StringComparison.Ordinal);
+        Assert.Contains("Dispatches nothing", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheAddedOperationAndItsSchemasDescribeTheSynchronousContract()
     {
         using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);

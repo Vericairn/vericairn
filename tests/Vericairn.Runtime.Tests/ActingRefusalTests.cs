@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -247,6 +248,92 @@ public sealed class ActingRefusalTests
     }
 
     [Fact]
+    public void ARefusedLaunchKeepsItsPreflightFindingsWhenItsSettlementSucceeds()
+    {
+        using var run = new RunEstate();
+        RecordEnvelope? broken = null;
+        run.Service.Providers.Register(new HookedLauncher(new ReportedLauncher(new GenericLauncher()), command: () =>
+        {
+            string by = run.Estate.OperatorId;
+            broken = run.Estate.Add("decision", by, Decision(by), new RecordReference("decision", Records.Identity.Ulid.NewUlid().Value, null));
+            run.Service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operation" && EstateModel.BodyString(record.Envelope, "status") == "known-failure"))
+                    File.Delete(PathOf(run.Estate, broken!));
+            };
+        }));
+
+        RunResponse refused = run.Start("generic", "generic", run.Report("preflight refused"));
+
+        Assert.NotNull(broken);
+        Assert.False(refused.Ok);
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Equal("known-failure", run.Row(refused.Run).Status);
+        Assert.False(File.Exists(run.Report("preflight refused")));
+        FindingDto finding = Assert.Single(refused.Problem!.Findings, item => item.Code == "record.subject");
+        Assert.Equal("error", finding.Severity);
+        Assert.StartsWith(broken.ExpectedPath, finding.Location, StringComparison.Ordinal);
+        Assert.Contains("does not exist", finding.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefusedLaunchKeepsTheFindingsOfTheRefusedSettlementBatch(bool custody)
+    {
+        using var run = new RunEstate();
+        string operatorId = run.Estate.OperatorId;
+        string path = string.Join('/', "", "Users", "example", "notes");
+        string[] codes = ["loop", "scope-read"];
+        HookedLauncher.Install(run, command: () =>
+        {
+            RecordEnvelope intent = Assert.Single(run.Estate.Load().OfType("operation"));
+            foreach (string code in codes)
+            {
+                run.Estate.Add("ask", intent.By, JsonSerializer.Serialize(new
+                {
+                    to = operatorId,
+                    question = $"Run {intent.Id} [{code}/warning] needs attention at {intent.At}: Inspect {path} from the legacy observation. Inspect the run?",
+                    recommendation = "Inspect the run.",
+                    consequence = "The observation remains for review.",
+                    state = "open",
+                }), intent.Reference);
+            }
+
+            if (!custody) throw new ProviderRefusedException("The fixture launcher refused to start.");
+            RunEstate.Ok(run.Service.DeviceCreate(new DeviceCreateRequest(operatorId, "Spare laptop", "file")));
+        });
+        AuthoredRecord[] attempted = [];
+        run.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Count > 1) attempted = records.ToArray();
+        };
+
+        RunResponse refused = run.Start("claude-code", "claude", run.Report("refused settlement"));
+
+        Assert.False(refused.Ok);
+        Assert.Equal("not-started", refused.Status);
+        Assert.Equal("not-started", run.Row(refused.Run).Status);
+        Assert.Contains(custody ? "cancellation could not be recorded" : "known failure could not be recorded", refused.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(run.Report("refused settlement")));
+        Assert.Equal(3, attempted.Length);
+        string[] expectedLocations = attempted.Where(record => record.Envelope.Type == "ask")
+            .SelectMany(record => EstateChecks.Content(record.RelativePath, record.Bytes))
+            .Where(finding => finding.Code == "portability.absolute-path").Select(finding => finding.Location)
+            .Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(2, expectedLocations.Length);
+        FindingDto[] findings = refused.Problem!.Findings.ToArray();
+        Assert.Equal(expectedLocations, findings.Select(finding => finding.Location).Order(StringComparer.Ordinal));
+        Assert.All(findings, finding =>
+        {
+            Assert.Equal("error", finding.Severity);
+            Assert.Equal("portability.absolute-path", finding.Code);
+            Assert.Equal("Machine-specific absolute path. Use repository-relative paths or placeholders.", finding.Message);
+        });
+        Assert.All(run.Estate.Load().Current("ask"), ask => Assert.Equal("open", EstateModel.BodyString(ask, "state")));
+    }
+
+    [Fact]
     public void NoGoalStepIsTakenWhileTheEstateLeavesARecordUnread()
     {
         // An ordinary goal's step is refused right after the estate is loaded, by whatever route it would take: nothing is assigned, asked,
@@ -290,7 +377,7 @@ public sealed class ActingRefusalTests
         RecordEnvelope copy = Duplicate(f.Estate);
         f.Provider.BeforeRead = () => Assert.Fail("No provider observation is admitted.");
 
-        ChangeResponse refused = f.Service.ChangesPush(f.Push);
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push);
         Assert.False(refused.Ok);
         Assert.StartsWith("Refused before the repository operation: the estate reports ", refused.Message, StringComparison.Ordinal);
         Assert.Contains("record.duplicate-id", refused.Message, StringComparison.Ordinal);
@@ -300,7 +387,7 @@ public sealed class ActingRefusalTests
         // Removing the copy: the push goes, as before.
         File.Delete(PathOf(f.Estate, copy));
         f.Provider.BeforeRead = null;
-        ChangeResponse pushed = f.Service.ChangesPush(f.Push);
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(1, f.Adapter.Pushes);
     }

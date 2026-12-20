@@ -14,19 +14,31 @@ internal static class RunConsole
     /// Waits in the foreground until a run settles, or no worker observes it any longer, and returns its row; a Ctrl+C asks for its stop
     /// rather than abandoning it. The run is observed by the runtime, never by this wait.
     /// </summary>
-    public static RunRow? Follow(CommandContext context, IEstateApi api, string run, string by)
+    public static RunRow? Follow(CommandContext context, IEstateApi api, string run, string by, out Problem? missingRowProblem)
     {
-        Task? stopping = null;
+        var gate = new object();
+        Task<RunStopResponse>? stopping = null;
+        bool following = true;
         using IDisposable interrupt = context.HandleInterrupt(() =>
-            stopping ??= api.RunStopAsync(run, new RunStopRequest(by, "interrupted at the command line"), context.CancellationToken));
+        {
+            lock (gate)
+            {
+                if (following) stopping ??= api.RunStopAsync(run, new RunStopRequest(by, "interrupted at the command line"), context.CancellationToken);
+            }
+        });
+
+        RunRow? row = null;
+        Problem? problem = null;
+        bool polled = false;
         try
         {
-            RunRow? row = null;
             int unobserved = 0;
             while (unobserved < 5)
             {
                 Task.Delay(1000, context.CancellationToken).GetAwaiter().GetResult();
-                stopping?.GetAwaiter().GetResult();
+                Task<RunStopResponse>? pending;
+                lock (gate) pending = stopping;
+                pending?.GetAwaiter().GetResult();
                 row = api.Runs().Runs.FirstOrDefault(r => r.Run == run);
                 if (row is null || row.Status is "observed-success" or "known-failure" or "canceled")
                 {
@@ -35,21 +47,43 @@ internal static class RunConsole
 
                 unobserved = row.Observed ? 0 : unobserved + 1;
             }
-
-            return row;
+            polled = true;
         }
         finally
         {
-            // Observe a stop request even if the follow loop settles at the same moment.
-            stopping?.GetAwaiter().GetResult();
+            // Collect the stop response even if the follow loop settles at the same moment.
+            Task<RunStopResponse>? pending;
+            lock (gate)
+            {
+                following = false;
+                pending = stopping;
+            }
+            try { problem = pending?.GetAwaiter().GetResult().Problem; }
+            catch (Exception exception) when (!polled)
+            {
+                // The poll already failed. Keep its error and any structured refusal from the stop request.
+                problem = (exception as IProblemRefusal)?.Problem;
+            }
+            finally
+            {
+                if (row?.SettlementProblem is { } retained)
+                    problem = problem is null ? retained
+                        : problem with { Findings = [.. problem.Findings, .. retained.Findings.Except(problem.Findings)] };
+                if (!polled || pending is { IsCompletedSuccessfully: false })
+                    context.PreserveFollowedRunProblem(problem);
+            }
         }
+
+        missingRowProblem = row is null ? problem : null;
+        return row is null ? null : row with { SettlementProblem = problem };
     }
 
     /// <summary>Prints a followed run as it ended, or as it was last observed.</summary>
-    public static void PrintSettled(CommandContext context, RunRow? row)
+    public static void PrintSettled(CommandContext context, RunRow? row, Problem? missingRowProblem)
     {
         if (row is null)
         {
+            if (missingRowProblem is not null) context.ReportRuntimeProblem(missingRowProblem);
             return;
         }
 
@@ -77,6 +111,8 @@ internal static class RunConsole
         {
             context.Output.WriteLine($"  worker {signal.Severity} {signal.Code}: {signal.Summary} ({(signal.Attention is null ? "attention recording pending" : "ask " + signal.Attention)})");
         }
+
+        if (row.SettlementProblem is { } problem) context.ReportRuntimeProblem(problem);
 
         if (row.Stop is not null)
         {

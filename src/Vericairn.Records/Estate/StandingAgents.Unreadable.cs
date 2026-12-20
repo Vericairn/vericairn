@@ -11,7 +11,8 @@ namespace Vericairn.Records.Estate;
 /// From 0.9.4 (FIX-156): a standing agent read beside the records the loader left out because their line holds an identifier more than
 /// one record file carries (<see cref="EstateModel.UnreadableLines"/>). No reading takes any of them, so a duplicate can only fail toward
 /// the person: the failure count counts what it cannot read as failed (<see cref="Failures"/>), the open outputs count it as open
-/// (<see cref="StandingOutputs.OpenCount"/>), it ties every agent it would tie (<see cref="StandingOutputs.TieOf"/>), and every standing
+/// (<see cref="StandingOutputs.OpenCount(EstateModel, RecordEnvelope, RecordEnvelope, bool)"/>), it ties every agent it would tie
+/// (<see cref="StandingOutputs.TieOf"/>), and every standing
 /// agent reads held while any record is unread (<see cref="Unreadable"/>). While one is, a record that does not count, which may be one
 /// whose device, admission, principal or grant is unread, is read against the agent and never for it (<see cref="ReadAgainst"/>).
 /// </summary>

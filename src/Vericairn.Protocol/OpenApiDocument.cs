@@ -3,6 +3,8 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Vericairn.Protocol;
 
@@ -338,7 +340,11 @@ public static class OpenApiDocument
                     ["description"] = "One principal's sessions; every principal's when omitted." });
 
             if (method == "GET" && path == "/v1/operator/act")
-                operation["parameters"] = new JsonArray(new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." });
+                operation["parameters"] = new JsonArray(
+                    new JsonObject { ["name"] = "by", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The operator whose ready items are listed, by id; the root operator when omitted." },
+                    new JsonObject { ["name"] = "heldCommands", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "Opt into available held-change commands for the runtime API, command line, or Workbench. The default lists the reasons and directs the operator to the command line." },
+                    new JsonObject { ["name"] = "reviewRequest", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "string" }, ["description"] = "The exact current held effect request to render. Requires the addressed operator's admitted device over the runtime's local socket." },
+                    new JsonObject { ["name"] = "completeReview", ["in"] = "query", ["required"] = false, ["schema"] = new JsonObject { ["type"] = "boolean" }, ["description"] = "With reviewRequest, return the entire verified rendering, including material too large for Workbench. The response pins the request, operation and canonical rendering hash." });
 
             if (method == "GET" && path is "/v1/asks" or "/v1/operator/requests" or "/v1/operator/answers")
             {
@@ -540,9 +546,20 @@ public static class OpenApiDocument
             responses["400"] = new JsonObject { ["description"] = "An occurrence check without a paired network device." };
             responses["404"] = new JsonObject { ["description"] = "No matching readable event is kept. A superseded occurrence also returns 404." };
         }
+        else if (path == "/v1/goals/{id}/next")
+        {
+            responses["200"] = new JsonObject
+            {
+                ["description"] = "NextResponse with the human text and the vericairn.next/1 document. From 0.9.7, json.steps[].waitingWork gives placed work that holds an unmet done predicate.",
+                ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = SchemaReference("NextResponse") } },
+            };
+        }
         else if (path is "/v1/status" or "/v1/progress" or "/v1/asks" or "/v1/goals/{id}")
         {
-            responses["200"] = new JsonObject { ["description"] = "What the runtime observed. From 0.9.2 the response adds eventsCursor, the event journal's position as of this read sealed for the reader, when the runtime keeps a journal: GET /v1/events from it leaves no gap." };
+            var observed = new JsonObject { ["description"] = "What the runtime observed. From 0.9.2 the response adds eventsCursor, the event journal's position as of this read sealed for the reader, when the runtime keeps a journal: GET /v1/events from it leaves no gap." };
+            if (path == "/v1/status")
+                observed["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = StatusResponseSchema() } };
+            responses["200"] = observed;
         }
         else if (path is "/v1/attention" or "/v1/attention/acknowledge")
         {
@@ -801,7 +818,7 @@ public static class OpenApiDocument
                 "/v1/runs" => "RunResponse: what was recorded and launched; a problem inside when nothing was launched.",
                 "/v1/runs/reconcile" => "RunReconcileResponse: the number of open unconfined runs and each eligible run's exit observation and process liveness, or the prepared or written record for the exact batch.",
                 "/v1/runs/{id}/settle" => "RunSettleResponse: the recorded settlement, or a problem explaining why recovery was refused or remains unresolved.",
-                _ => "RunStopResponse: the stop's facts as observed; a problem inside when no stop was asked.",
+                _ => "RunStopResponse: the stop's facts as observed, with any problem publishing the stop or recording its settlement.",
             } };
             if (path == "/v1/runs/{id}/settle")
                 responses["200"]!["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/RunSettleResponse" } } };
@@ -937,8 +954,10 @@ public static class OpenApiDocument
             ("counts", "boolean"), ("current", "boolean"), ("observations", "array")), "id", "hash", "at", "revokedAt", "counts", "current", "observations");
         revocation["properties"]!["revokedAt"]!["nullable"] = true;
         revocation["properties"]!["observations"]!["items"] = SchemaReference("RevocationObserver");
-        JsonObject writeOutcome = WithCheckpoint(Object(("written", "object"), ("problem", "object"), ("checkpoint", "object"), ("notices", "array"), ("revocationReach", "array")));
+        JsonObject writeOutcome = WithCheckpoint(Object(("written", "object"), ("problem", "object"), ("checkpoint", "object"), ("notices", "array"), ("revocationReach", "array"), ("runStops", "array")));
         writeOutcome["properties"]!["revocationReach"]!["items"] = SchemaReference("RevocationObserver");
+        writeOutcome["properties"]!["runStops"]!["items"] = SchemaReference("RunStopResponse");
+        writeOutcome["properties"]!["retirementProblem"] = SchemaReference("Problem");
         JsonObject policyHashRequest = Object(("body", "object"));
         policyHashRequest["required"] = new JsonArray("body");
         JsonObject policyHashResponse = Object(("definitionHash", "string"), ("problem", "object"));
@@ -980,9 +999,13 @@ public static class OpenApiDocument
         closeCandidates["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
         // From 0.9.7 (FIX-202): an item not offered, with the review or state that holds it and what clears it.
         JsonObject heldItem = Object(("id", "string"), ("kind", "string"), ("key", "string"), ("title", "string"), ("subjectType", "string"), ("subject", "object"),
-            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"));
+            ("hold", "string"), ("reason", "string"), ("clears", "string"), ("reviews", "array"), ("localPreviewAvailable", "boolean"),
+            ("nextStepKind", "string"), ("availability", "string"), ("completeReviewCommand", "string"), ("recoveryCommand", "string"));
+        heldItem["properties"]!["completeReviewCommand"]!["description"] = "The signed command for a verified rendering on an eligible local daemon connection.";
+        heldItem["properties"]!["recoveryCommand"]!["description"] = "The applicable command to recover an interrupted hold with current operator authority.";
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review");
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
+        heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         JsonObject closeResponse = Object(("written", "array"), ("ok", "boolean"), ("problem", "object"));
@@ -1015,9 +1038,14 @@ public static class OpenApiDocument
         actItem["properties"]!["kind"]!["enum"] = new JsonArray("close", "answer", "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance", "request");
         actItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         actItem["properties"]!["basis"]!["items"] = SchemaReference("OperatorClosePin");
-        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"));
+        JsonObject actList = Object(("by", "string"), ("items", "array"), ("ok", "boolean"), ("problem", "object"), ("held", "array"), ("exactReview", "object"));
         actList["properties"]!["items"]!["items"] = SchemaReference("OperatorActItem");
         actList["properties"]!["held"]!["items"] = SchemaReference("OperatorHeldItem");
+        actList["properties"]!["exactReview"] = SchemaReference("OperatorHeldReview");
+        JsonObject exactReview = Object(("request", "object"), ("effect", "object"), ("hash", "string"), ("rendering", "object"));
+        exactReview["properties"]!["request"] = SchemaReference("OperatorClosePin");
+        exactReview["properties"]!["effect"] = SchemaReference("OperatorClosePin");
+        exactReview["required"] = new JsonArray("request", "effect", "hash", "rendering");
         JsonObject actChoice = Object(("item", "string"), ("choice", "string"), ("subject", "object"), ("basis", "array"), ("recommendationHash", "string"), ("reason", "string"));
         actChoice["required"] = new JsonArray("item", "choice", "subject", "basis");
         actChoice["properties"]!["choice"]!["enum"] = new JsonArray("sign", "wait", "dismiss");
@@ -1066,6 +1094,8 @@ public static class OpenApiDocument
         JsonObject releaseResponse = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("candidate", "object"), ("release", "object"), ("releaseId", "string"), ("run", "string"), ("pending", "string"), ("publish", "string"), ("publishedAt", "string"), ("url", "string"), ("problem", "object"), ("policies", "object"), ("basisEvidence", "array"), ("check", "object"), ("checkpoint", "object"));
         releaseResponse["properties"]!["checkpoint"] = new JsonObject { ["$ref"] = "#/components/schemas/TriggeredCheckpoint" };
         releaseResponse["properties"]!["check"] = new JsonObject { ["$ref"] = "#/components/schemas/ReleaseCheckDetails" };
+        JsonObject triggeredCheckpoint = Required(Object(("trigger", "string"), ("written", "object"), ("skipped", "string")), "trigger");
+        triggeredCheckpoint["properties"]!["problem"] = SchemaReference("Problem");
         JsonObject releaseCheck = Object(("commit", "string"), ("expected", "string"), ("clientBuild", "string"), ("runtimeBuild", "string"), ("basisBytes", "integer"), ("objections", "array"));
         releaseCheck["properties"]!["objections"]!["items"] = new JsonObject { ["$ref"] = "#/components/schemas/ReleaseObjection" };
         JsonObject releaseSubmit = Object(("product", "string"), ("version", "string"), ("repository", "string"), ("by", "string"), ("ref", "string"), ("workflow", "string"), ("reconciliation", "string"), ("provider", "string"), ("settings", "object"), ("commit", "string"), ("expected", "string"), ("clientBuild", "string"), ("line", "string"), ("channel", "string"), ("endOfSupport", "string"), ("backportOf", "object"), ("securityReportsUnread", "boolean"));
@@ -1090,6 +1120,9 @@ public static class OpenApiDocument
         JsonObject progressClaim = Object(("attempt", "string"), ("by", "string"), ("phase", "string"), ("note", "string"), ("at", "string"), ("completed", "boolean"), ("record", "string"));
         progressClaim["properties"]!["progress"] = ProgressSchemas.Value();
         progressClaim["properties"]!["statusText"] = ProgressSchemas.StatusText();
+        DescribeWireNulls<WorkProgressClaim>(progressClaim);
+        // Both claim references point to fields that can contain null. OpenAPI 3.0 reads nullability on the referenced type.
+        progressClaim["nullable"] = true;
         JsonObject progressResponse = Object(("claim", "object"), ("written", "object"), ("problem", "object"), ("ok", "boolean"));
         progressResponse["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
         JsonObject companionPage = Object(("number", "integer"), ("total", "integer"), ("items", "array"));
@@ -1112,7 +1145,9 @@ public static class OpenApiDocument
         JsonObject acknowledgment = Object(("item", "object"), ("problem", "object"), ("ok", "boolean"));
         acknowledgment["properties"]!["item"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("AttentionNotice")) };
         acknowledgment["properties"]!["problem"] = new JsonObject { ["type"] = "object", ["nullable"] = true, ["allOf"] = new JsonArray(SchemaReference("Problem")) };
-        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"));
+        JsonObject attentionNotice = Object(("kind", "string"), ("subject", "string"), ("why", "string"), ("state", "string"), ("asOf", "string"), ("nextAction", "string"), ("subjectType", "string"), ("subjectId", "string"), ("revision", "string"), ("acknowledgedAt", "string"), ("key", "string"), ("attentionState", "string"), ("target", "object"),
+            ("nextActionKind", "string"), ("availability", "string"));
+        attentionNotice["properties"]!["nextActionKind"]!["enum"] = new JsonArray("command", "guidance");
         attentionNotice["properties"]!["acknowledgedAt"]!["nullable"] = true;
         JsonObject attentionTarget = Object(("type", "string"), ("id", "string"), ("hash", "string"));
         attentionTarget["nullable"] = true;
@@ -1284,6 +1319,8 @@ public static class OpenApiDocument
             ["GoalProposeRequest"] = Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean")),
             ["GoalProposeCheckRequest"] = Required(Object(("by", "string"), ("body", "object"), ("supersedes", "string"), ("fromRun", "boolean"), ("repository", "string"), ("branch", "string"), ("base", "string"), ("configuration", "string")), "by", "body"),
             ["GoalProposeCheckResponse"] = goalProposeCheck,
+            ["NextResponse"] = GoalNextResponseSchema(),
+            ["WaitingWorkOrder"] = WaitingWorkOrderSchema(),
             ["StandingProposalNeed"] = Required(Object(("effect", "string"), ("grant", "string"),
                 ("availability", "string"), ("operatorRequest", "string")), "effect"),
             ["GoalActionRequest"] = Object(("by", "string"), ("note", "string"), ("stopRuns", "boolean"), ("expectedActiveStatusHash", "string")),
@@ -1302,7 +1339,7 @@ public static class OpenApiDocument
             ["RevocationObserver"] = Required(Object(("kind", "string"), ("identity", "string"), ("evidence", "string"), ("at", "string")),
                 "kind", "identity", "evidence", "at"),
             ["DeviceRecoveryRequest"] = Object(("principal", "string"), ("name", "string"), ("output", "string"), ("passphrase", "string")),
-            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string")),
+            ["ChangesPushRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string"), ("worktree", "string"), ("recover", "string")),
             ["OperatorRecordRequest"] = operatorRecordRequest,
             ["OperatorFinishRequest"] = operatorFinishRequest,
             ["OperatorAbandonRequest"] = Required(Object(("by", "string"), ("expected", "string"), ("reason", "string")), "by", "expected", "reason"),
@@ -1329,6 +1366,7 @@ public static class OpenApiDocument
             ["OperatorActItem"] = actItem,
             ["OperatorActReview"] = Object(("id", "string"), ("hash", "string"), ("by", "string"), ("outcome", "string"), ("independence", "string"), ("subjectHash", "string")),
             ["OperatorActListResponse"] = actList,
+            ["OperatorHeldReview"] = exactReview,
             ["OperatorActChoice"] = actChoice,
             ["OperatorActRequest"] = actRequest,
             ["OperatorActReceipt"] = actReceipt,
@@ -1383,7 +1421,7 @@ public static class OpenApiDocument
             ["HarnessQualifyRequest"] = Object(("launcher", "string"), ("by", "string"), ("settings", "object"), ("requireConfinement", "boolean")),
             ["RunResponse"] = Object(("run", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("cap", "object"), ("workspace", "string"), ("problem", "object"), ("notices", "array")),
             ["RunStopResponse"] = Object(("run", "string"), ("state", "string"), ("message", "string"), ("ok", "boolean"), ("stop", "object"), ("problem", "object")),
-            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string")),
+            ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string"), ("settlementProblem", "object")),
             ["RunsResponse"] = Object(("runs", "array"), ("goals", "array"), ("readingRunsByMachine", "array"), ("exposureStops", "array"), ("exposureRefusals", "array")),
             ["ReleaseResponse"] = releaseResponse,
             ["ReleaseCheckDetails"] = releaseCheck,
@@ -1399,7 +1437,7 @@ public static class OpenApiDocument
             ["CertificateRotateRequest"] = Object(("compromised", "boolean"), ("reason", "string"), ("identity", "boolean")),
             ["ObjectBytes"] = new JsonObject { ["type"] = "string", ["format"] = "binary" },
             ["WriteOutcome"] = writeOutcome,
-            ["TriggeredCheckpoint"] = Required(Object(("trigger", "string"), ("written", "object"), ("skipped", "string")), "trigger"),
+            ["TriggeredCheckpoint"] = triggeredCheckpoint,
             ["HistoryCheckpointRequest"] = Object(("by", "string"), ("adopt", "boolean"), ("check", "boolean"), ("expectPlan", "string")),
             ["HistoryCheckpointResponse"] = Required(Object(("trigger", "string"), ("applied", "boolean"), ("adopted", "boolean"), ("witnessed", "integer"), ("listed", "integer"), ("heads", "array"),
                 ("anchored", "array"), ("notCounting", "array"), ("byRevokedDevices", "array"), ("deletedInHistory", "array"), ("unavailable", "string"), ("written", "object"), ("planHash", "string"), ("uncommitted", "array"), ("authorityChanges", "array"), ("byRemovedRoles", "array")),
@@ -1584,7 +1622,7 @@ public static class OpenApiDocument
         ("POST", "/v1/communication") => "Replace or reset one scoped communication profile with its expected prior hash. Only its owner or an explicit delegate may change it; stale edits return conflict.",
         ("POST", "/v1/communication/delegations") => "A person grants or revokes permission to change one scope of their communication setting, with the expected prior hash.",
         ("GET", "/v1/health") => "The daemon's identity and what it serves.",
-        ("GET", "/v1/status") => "Current status as human text and canonical JSON. Its compact attention references are derived from records alone. Run exposure intervals and stops also use this runtime's local evidence.",
+        ("GET", "/v1/status") => "Current status as human text and canonical JSON. Its compact attention references are derived from records alone. Run exposure intervals and stops also use this runtime's local evidence. From 0.9.7, liveWaitingWork gives current rows at the runtime read time used by goal next. Canonical json.runs[].waitingSteps gives the record-time snapshot, labeled with waitingStepsBasis and the run’s asOf.",
         ("POST", "/v1/status/observations") => "Record a person's explicit observation of estate status, with runtime-supplied timestamp and hashes of the record set, pin and status. Agents cannot author it; ordinary reads remain read-only.",
         ("POST", "/v1/resume") => "Compare a retained hand-over with current records, including every addition and supersession, missing or changed originals, the full estate pin and observed state. The world may have moved; grants no authority and restarts nothing.",
         ("GET", "/v1/handoff/desktop") => "DesktopHandoffsResponse: desktop handoffs prepared for this person, with observations of opening and current revision.",
@@ -1663,7 +1701,7 @@ public static class OpenApiDocument
         ("GET", "/v1/goals/{id}") => "A goal by the id of any of its revisions: its objective, sponsor, status and granted budget, each condition's verdict (met, not-met or unknown) with the records it read beside its current evaluation's verdict, its steps, and what stands between it and its acceptance.",
         ("GET", "/v1/overlaps") => "From 0.9.4: the overlap check's view (vericairn.overlaps/1): the active assignments by repository, each with its effective permitted paths (its interpretable patterns less its exclusions, and in the estate's own repository less records/ and objects/) and why it is active, and every overlap of two of them with its patterns, witnesses (up to 20 tracked paths at the registered clone's main line, else the shortest valid path either could create), resolution and the concurrent-paths policies whose selection it meets. Read-only; the clone's answers are this machine's, labeled so.",
         ("POST", "/v1/overlaps/preview") => "From 0.9.4: a draft brief's overlaps with the active assignments before it is recorded, as the overlap check's view shows them. Records nothing.",
-        ("GET", "/v1/goals/{id}/next") => "A goal's steps routed from the runtime's machine (vericairn.next/1): each step's state, what holds each planned one, and for each eligible one the principal its role's roster reaches (an agent where a launcher for its harness, its admitted key and the goal's budget allow, a person where needed, a reserved action only to one who holds it) or why none is available, with whether the budget allows it and the custody guard for an agent; the goal's ledger and asks. Read-only; it never falls back to a principal the roster does not name.",
+        ("GET", "/v1/goals/{id}/next") => "A goal's steps routed from the runtime's machine (vericairn.next/1): each step's state, what holds each planned one, and for each eligible one the principal its role's roster reaches (an agent where a launcher for its harness, its admitted key and the goal's budget allow, a person where needed, a reserved action only to one who holds it) or why none is available, with whether the budget allows it and the custody guard for an agent; the goal's ledger and asks. From 0.9.7, each flow step shows placed orders that contribute to its unmet done predicates. An unmet predicate can have an empty waiting list. Read-only; it never falls back to a principal the roster does not name.",
         ("GET", "/v1/goals/{id}/due") => "From 0.9.4, read a standing agent's state, triggers and next due times, period caps and spend, concurrency and failure pause, and each occurrence with its key and state (due, deferred with its reason, running, assigned, settled, disposed or held) in vericairn.due/1. The asOf parameter sets the UTC time for occurrence evaluation and defaults to the runtime's current time. From 0.9.7, a proposed standing agent also shows its declared needs. Grant availability uses the runtime's current time and local routing. Reading writes no estate records.",
         ("POST", "/v1/goals/{id}/step/check") => "Preview the next step of an active flow run and its assignment's permitted paths. Reads the same route as goal step. Signs, records and dispatches nothing.",
         ("POST", "/v1/goals/{id}/step") => "Take an active goal's next step, one at a time, as an operator, the goal's sponsor when a person, or a principal holding local-engineering: its first eligible step whose route acts, routed from the runtime's machine. An agent's step goes on with the assignment that holds it, or is assigned to the agent together with its run's intent after the worker's whole preflight, and its run starts through the worker; every refusal before the intent, custody, the budget, the repository, the launcher or the workspace, records nothing, the assignment included. A person's step is assigned to the person and asked of them, the recommendation first, the two recorded together; a step no principal is available for is asked of the sponsor, never given to a contributor the roster does not name. It activates, funds, accepts and answers nothing.",
@@ -1691,7 +1729,7 @@ public static class OpenApiDocument
         ("DELETE", "/v1/presence/{lease}") => "From 0.9.4 (ID-11): release a lease when its session ends, by its holder only; a release is no lapse.",
         ("GET", "/v1/presence") => "From 0.9.4 (ID-11): the sessions this runtime registered, live and lapsed, beside liveness and progress claims as a separate fact; never a lease identity. Reading writes nothing.",
         ("POST", "/v1/presence/prompts") => "From 0.9.3 (FIX-124): read the presence notices of operator actions on this machine after a position, waiting up to 25 seconds for one: each action's announcement of every record it will sign, \"Signature k of n\" with what each prompt signs, any signatures it adds and how many it signed. From 0.9.4 an action's presence session announces its terms before the check, then its nonce, each signature under it, any renewal and its end. Local socket only; writes nothing. Not exposed through MCP.",
-        ("POST", "/v1/changes/push") => "Select the checked repository, record intent, scan exactly the commits, and push the pinned head with a remote lease. Repository is required for products with multiple entries. Worktree can name a checkout of the registered clone on the runtime machine. Requires repository-write authority.",
+        ("POST", "/v1/changes/push") => "Record and hold the exact standalone push intent. Bind the outgoing commits, carried payload and checked destination when the installed Domain Pack can inspect them. Records a reason when material is unavailable. Dispatches nothing in 0.9.7. Repository is required for products with multiple entries. Worktree can name a checkout of the registered clone on the runtime machine. Requires repository-write authority.",
         ("GET", "/v1/operator/unfinished") => "Read this clone's unfinished operator action from its local checkpoint and its records: the signed record's id, type and subject, branch, head, pull request and stage, the recorded merge and latest target-run observation, whether its records alone can finish it, and what finishing it needs. Reading signs, observes and writes nothing. Not exposed through MCP.",
         ("POST", "/v1/operator/unfinished") => "Finish this clone's unfinished operator action from its own records: once its merge is recorded, a passing target run at the merge commit, already recorded or observed now under the merge's original identity, completes it and clears the clone's unfinished mark. Nothing is signed, branched, committed, pushed, opened or merged; any other action is refused with what finishing it needs. waitSeconds bounds the wait for pending target checks from 0 to 240 (default 120). Not exposed through MCP.",
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
@@ -1993,10 +2031,83 @@ public static class OpenApiDocument
         var props = new JsonObject();
         foreach ((string name, string type) in properties)
         {
-            props[name] = new JsonObject { ["type"] = type };
+            var property = new JsonObject { ["type"] = type };
+            // OpenAPI 3.0 requires an item schema even when the item type is unconstrained.
+            if (type == "array") property["items"] = new JsonObject();
+            props[name] = property;
         }
 
         return new JsonObject { ["type"] = "object", ["properties"] = props };
+    }
+
+    private static JsonObject GoalNextResponseSchema()
+    {
+        JsonObject step = Object(("waitingWork", "array"));
+        step["properties"]!["waitingWork"]!["items"] = SchemaReference("WaitingWorkOrder");
+        step["properties"]!["waitingWork"]!["description"] = "Current waiting placed work, ordered by work order key and shown once per step instance in a live run. Current acceptances count toward the verdict and stay out of the list. Retired orders can appear when they exceed a maximum or can enter the state needed by a minimum. An unmet predicate can have an empty list. Older runtimes and steps outside a flow may omit this field.";
+
+        JsonObject next = Object(("format", "string"), ("steps", "array"));
+        next["properties"]!["format"]!["enum"] = new JsonArray("vericairn.next/1");
+        next["properties"]!["steps"]!["items"] = step;
+        JsonObject response = Required(Object(("text", "string"), ("json", "object")), "text", "json");
+        response["properties"]!["json"] = next;
+        return response;
+    }
+
+    private static JsonObject StatusResponseSchema()
+    {
+        JsonObject historical = Object(("asOf", "string"), ("waitingStepsBasis", "string"), ("waitingSteps", "array"));
+        historical["properties"]!["asOf"]!["description"] = "The time of the newest record used to derive this run's canonical snapshot.";
+        historical["properties"]!["waitingStepsBasis"]!["enum"] = new JsonArray("record-time");
+        historical["properties"]!["waitingSteps"]!["items"] = WaitingStepSchema(live: false);
+        historical["properties"]!["waitingSteps"]!["description"] = "Waiting steps as of the run's record-time snapshot. The rows and actors can differ from a later live read.";
+
+        JsonObject canonical = Object(("runs", "array"));
+        canonical["properties"]!["runs"]!["items"] = historical;
+        JsonObject live = Required(Object(("asOf", "string"), ("steps", "array")), "asOf", "steps");
+        live["description"] = "Optional live waiting work alongside canonical JSON. An empty steps array means there are no current rows.";
+        live["properties"]!["asOf"]!["description"] = "The runtime clock at this read, the same basis as goal next.";
+        live["properties"]!["steps"]!["items"] = WaitingStepSchema(live: true);
+
+        JsonObject response = Required(Object(("text", "string"), ("json", "object"), ("hasErrors", "boolean"),
+            ("eventsCursor", "string"), ("requestedProgress", "array"), ("exposureRefusals", "array")), "text", "json", "hasErrors");
+        response["properties"]!["json"] = canonical;
+        response["properties"]!["requestedProgress"]!["items"] = SchemaReference("RequestedProgress");
+        response["properties"]!["exposureRefusals"]!["items"] = ExposureRefusalSchema();
+        response["properties"]!["liveWaitingWork"] = live;
+        return response;
+    }
+
+    private static JsonObject ExposureRefusalSchema()
+    {
+        JsonObject refusal = Required(Object(("at", "string"), ("goal", "string"), ("assignment", "string"), ("step", "string"),
+            ("code", "string"), ("reason", "string"), ("facts", "array")), "at", "code", "reason", "facts");
+        foreach (string field in new[] { "goal", "assignment", "step" })
+            refusal["properties"]![field]!["nullable"] = true;
+        refusal["properties"]!["facts"]!["items"] = Required(Object(("severity", "string"), ("code", "string"),
+            ("location", "string"), ("message", "string")), "severity", "code", "location", "message");
+        return refusal;
+    }
+
+    private static JsonObject WaitingStepSchema(bool live)
+    {
+        JsonObject step = Object(("name", "string"), ("title", "string"), ("waitingWork", "array"));
+        step["properties"]!["waitingWork"]!["items"] = SchemaReference("WaitingWorkOrder");
+        if (live) step["properties"]!["goalTitle"] = new JsonObject { ["type"] = "string" };
+        return step;
+    }
+
+    private static JsonObject WaitingWorkOrderSchema()
+    {
+        JsonObject work = Required(Object(("key", "string"), ("title", "string"), ("state", "string"),
+            ("waitsOn", "string"), ("waitsOnName", "string"), ("action", "string")), "key", "title", "state");
+        work["properties"]!["state"]!["description"] = "The order's state as evaluated by the predicate, including accepted (earlier revision) when acceptance is for an earlier revision.";
+        work["properties"]!["waitsOn"]!["nullable"] = true;
+        work["properties"]!["waitsOn"]!["description"] = "Principal id of the next actor authorized on the projection’s time basis, when one is known.";
+        work["properties"]!["waitsOnName"]!["nullable"] = true;
+        work["properties"]!["waitsOnName"]!["description"] = "Display name of the next actor authorized on the projection’s time basis, when one is known.";
+        work["properties"]!["action"]!["description"] = "A change that can clear this order's contribution to the unmet predicate. Older runtimes may omit this field.";
+        return work;
     }
 
     private static JsonObject RequestedProgressSchema()
@@ -2005,7 +2116,25 @@ public static class OpenApiDocument
             ("run", "string"), ("claim", "object"), ("request", "object"), ("source", "object"), ("freshness", "string"),
             ("asOf", "string"), ("quietSeconds", "integer"), ("cadenceSeconds", "integer"), ("overdue", "boolean"),
             ("closed", "boolean"), ("liveness", "object"), ("workerObserved", "boolean"), ("problem", "string"), ("claimPin", "string"));
-        schema["properties"]!["claim"] = new JsonObject { ["$ref"] = "#/components/schemas/WorkProgressClaim" };
+        schema["properties"]!["claim"] = SchemaReference("WorkProgressClaim");
+        schema["properties"]!["claimPin"]!["description"] = "Exact pin of the current interim claim, omitted when no pin is retained.";
+        DescribeWireNulls<RequestedProgress>(schema);
         return schema;
+    }
+
+    private static void DescribeWireNulls<T>(JsonObject schema)
+    {
+        JsonObject properties = schema["properties"]!.AsObject();
+        foreach (JsonPropertyInfo member in ProtocolJson.Options.GetTypeInfo(typeof(T)).Properties)
+        {
+            // A reference takes its nullability from its target. OpenAPI 3.0 requires an explicit type beside nullable.
+            if (!member.IsGetNullable || properties[member.Name] is not JsonObject property || !property.ContainsKey("type"))
+                continue;
+            var ignore = member.AttributeProvider?.GetCustomAttributes(typeof(JsonIgnoreAttribute), inherit: false)
+                .OfType<JsonIgnoreAttribute>().SingleOrDefault();
+            if (ignore?.Condition is not (JsonIgnoreCondition.Always or JsonIgnoreCondition.WhenWriting
+                or JsonIgnoreCondition.WhenWritingDefault or JsonIgnoreCondition.WhenWritingNull))
+                property["nullable"] = true;
+        }
     }
 }

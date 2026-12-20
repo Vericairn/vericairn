@@ -118,10 +118,32 @@ public sealed class EstateModel
     // judgment has no machine-local evidence and can still inspect the historical record and its signature.
     internal Func<RecordEnvelope, RecordEnvelope?, bool>? VerifyRecordedCut { get; set; }
 
+    // Every reader of a proposed view distinguishes the exact new records from retained history.
+    internal IReadOnlySet<RecordReference>? ProposedRecords { get; init; }
+
+    internal bool IsProposed(RecordEnvelope record) => ProposedRecords?.Contains(record.Reference) == true;
+
+    // Preserve exact file errors and the diagnostics of excluded outcomes when preparing a person's close.
+    internal IReadOnlyDictionary<RecordReference, Finding[]> ClosureFileErrors { get; init; } = new Dictionary<RecordReference, Finding[]>();
+
+    internal HashSet<Finding> ExcludedClosureFindings { get; init; } = new(ReferenceEqualityComparer.Instance);
+
+    // From 0.9.7 (FIX-220): the records each of the loader's diagnostics is about, by the diagnostic's identity. A diagnostic about no
+    // single record, such as one about the manifest or the estate as a whole, has none.
+    internal IReadOnlyDictionary<Finding, RecordEnvelope[]> FindingOrigins { get; set; } =
+        new Dictionary<Finding, RecordEnvelope[]>(ReferenceEqualityComparer.Instance);
+
+    internal bool HasCloseBlockingErrors => Findings.Any(finding => finding.Severity == Severity.Error && !ExcludedClosureFindings.Contains(finding));
+
     internal Func<RecordEnvelope, bool>? VerifyStoppedChangeCancellation { get; set; }
 
     // The runtime supplies an opaque judgment when a pack asks it to confirm evidence outside the ledger.
     internal Func<string, RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? MatchExternalEvidence { get; set; }
+
+    // A runtime can project a locally verified hold without giving portable records provider authority.
+    internal Func<EstateModel, RecordEnvelope, OperatorRequests.Disposition?>? DescribeHeldOperatorRequest { get; set; }
+
+    internal Func<EstateModel, string?, IReadOnlyList<OperatorRequests.PendingEffect>>? DescribePendingEffects { get; set; }
 
     internal bool RecordedCutCounts(RecordEnvelope record, RecordEnvelope? subject = null) =>
         VerifyRecordedCut?.Invoke(record, subject) != false;

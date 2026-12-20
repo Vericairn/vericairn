@@ -74,12 +74,10 @@ public static class EstateStatus
             return ("accepted", direct);
         }
 
-        // A milestone's acceptance is the operator's own judgment of it, apart from any acceptance of a result toward it.
-        List<RecordEnvelope> results = EstateModel.BodyString(order, "kind") == "ordinary" ? Results(model, chain) : [];
-        RecordEnvelope? current = Newest(results.Where(model.IsCurrent));
+        var (results, current) = ResultAcceptanceSubjects(model, order, chain);
         RecordEnvelope? closing = current is null ? null
-            : Newest(model.About(current.Id, "acceptance").Where(a => model.IsCurrent(a) && a.Subject?.Hash == current.ComputedHash && StandingAt(model, chain, a) is { } standing
-                && WorkOrderRevisions.IsCurrentSubject(model, standing.Reference, order)));
+            : Newest(model.About(current.Id, "acceptance").Where(a => model.IsCurrent(a) && IsCurrentResultSubject(a.Subject, current)
+                && StandingAt(model, chain, a) is { } standing && WorkOrderRevisions.IsCurrentSubject(model, standing.Reference, order)));
         if (closing is not null)
         {
             return ("accepted", closing);
@@ -94,6 +92,28 @@ public static class EstateStatus
         RecordEnvelope? status = Newest(chain.SelectMany(id => model.About(id, "work-status")));
         return (status is null ? "planned" : EstateModel.BodyString(status, "status") ?? "planned", status);
     }
+
+    /// <summary>An exact subject whose acceptance while this order stands would read as accepted at an earlier revision.</summary>
+    internal static RecordReference? EarlierAcceptanceSubject(EstateModel model, RecordEnvelope order)
+    {
+        if (WorkOrderRevisions.EarlierAcceptanceSubject(model, order) is { } earlier)
+        {
+            return earlier;
+        }
+
+        var (results, current) = ResultAcceptanceSubjects(model, order, model.Chain(order));
+        return Newest(results.Where(result => !IsCurrentResultSubject(result.Reference, current) && model.Counts(result)))?.Reference;
+    }
+
+    private static (List<RecordEnvelope> All, RecordEnvelope? Current) ResultAcceptanceSubjects(EstateModel model, RecordEnvelope order, IReadOnlyList<string> chain)
+    {
+        // A milestone's acceptance is the operator's own judgment of it, apart from any acceptance of a result toward it.
+        List<RecordEnvelope> results = EstateModel.BodyString(order, "kind") == "ordinary" ? Results(model, chain) : [];
+        return (results, Newest(results.Where(model.IsCurrent)));
+    }
+
+    private static bool IsCurrentResultSubject(RecordReference? subject, RecordEnvelope? current) =>
+        current is not null && subject?.Id == current.Id && subject?.Hash == current.ComputedHash;
 
     /// <summary>Every result of an attempt on an assignment of one of a work order's revisions, current or not, each once.</summary>
     private static List<RecordEnvelope> Results(EstateModel model, IReadOnlyList<string> chain) =>
@@ -190,7 +210,9 @@ public static class EstateStatus
     public static string Render(EstateModel model, FindingList checks) => Render(model, checks, DateTimeOffset.UtcNow);
 
     /// <summary>Human-readable status, a run's position and the delivery of its operator requests derived at a time, as a live read does.</summary>
-    public static string Render(EstateModel model, FindingList checks, DateTimeOffset at)
+    public static string Render(EstateModel model, FindingList checks, DateTimeOffset at) => Render(model, checks, at, null);
+
+    internal static string Render(EstateModel model, FindingList checks, DateTimeOffset at, IReadOnlyList<FlowPosition.Position>? runs)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(checks);
@@ -299,11 +321,12 @@ public static class EstateStatus
             }
         }
 
-        OperatorRequests.Waiting queue = OperatorRequests.WaitingOf(model, null, at);
-        if (queue.Open.Count > 0 || queue.Withdrawn.Count > 0 || queue.Optional.Count > 0) text.Append(OperatorRequests.RenderText(model, null, at));
+        OperatorRequests.Waiting queue = OperatorRequests.WaitingForDisplay(model, null, at);
+        if (queue.Open.Count > 0 || queue.Withdrawn.Count > 0 || queue.Optional.Count > 0 || queue.PendingEffects.Count > 0)
+            text.Append(OperatorRequests.RenderText(model, queue));
 
         // A run's position and its stops (design/flow.md § 8), as a live read shows them.
-        text.Append(FlowStops.RunsText(model, FlowStops.Runs(model, at)));
+        text.Append(FlowStops.RunsText(model, runs ?? FlowStops.Runs(model, at)));
         // From 0.9.4 (GOAL-07; design/standing-agents.md § 11), each standing agent's state, next occurrence, deferrals and period spend.
         IReadOnlyList<StandingAgents.Agent> standing = Standing(model, at);
         if (standing.Count > 0)
@@ -443,9 +466,10 @@ public static class EstateStatus
     }
 
     /// <summary>
-    /// Machine-readable status in canonical pretty JSON, byte-identical across machines, platforms and reading times for the same estate:
-    /// nothing in it reads the clock. A run's position, its stops and the delivery of its operator requests are derived at the records' own
-    /// time (<see cref="FlowStops.RecordedTime"/>), and an estate without runs has no runs member.
+    /// Machine-readable status in canonical pretty JSON. The portable record projection is byte-identical for the same estate and
+    /// does not read the clock. A run's position, its stops and the delivery of its operator requests are derived at
+    /// the records' own time (<see cref="FlowStops.RecordedTime"/>), and an estate without runs has no runs member. The runtime can supply
+    /// its current disposition of a held operator request.
     /// </summary>
     public static string RenderJson(EstateModel model, FindingList checks)
     {

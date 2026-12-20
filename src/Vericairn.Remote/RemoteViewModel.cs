@@ -177,7 +177,7 @@ public sealed partial class RemoteViewModel : Observable
             SetAnswerChoices([], false);
             AnswerMessage = string.Empty;
             ReadAnswersMessage = string.Empty;
-            SetActChoices([], false);
+            SetActListing(null);
             ActMessage = string.Empty;
             ReadActMessage = string.Empty;
             UnfinishedActionStatus = string.Empty;
@@ -340,6 +340,17 @@ public sealed partial class RemoteViewModel : Observable
 
     /// <summary>True while a run in the last observation has a stop to show.</summary>
     public bool HasStops => Stops.Count > 0;
+
+    /// <summary>Run steps with placed work from the last runtime observation.</summary>
+    public IReadOnlyList<WaitingStepRow> WaitingSteps { get => waitingSteps; private set { if (Set(ref waitingSteps, value)) Raise(nameof(HasWaitingSteps)); } }
+    private IReadOnlyList<WaitingStepRow> waitingSteps = [];
+
+    /// <summary>True while the last observation reports steps with waiting placed work.</summary>
+    public bool HasWaitingSteps => WaitingSteps.Count > 0;
+
+    /// <summary>The time and basis of the waiting-work rows shown.</summary>
+    public string WaitingStepsAsOf { get => waitingStepsAsOf; private set => Set(ref waitingStepsAsOf, value); }
+    private string waitingStepsAsOf = string.Empty;
 
     private IReadOnlyList<string> readingRuns = [];
 
@@ -632,7 +643,7 @@ public sealed partial class RemoteViewModel : Observable
         RemoteObservation? observation = estate?.Observation;
         Raise(nameof(ObservationUnavailable));
         Raise(nameof(CacheMessage));
-        EstateView? view = observation is null ? null : EstateView.From(observation.Status, observation.AsOf);
+        EstateView? view = observation is null ? null : EstateView.From(observation.Status, observation.AsOf, heldCommands: false);
         string? attentionKey = SelectedAttention?.Notice?.Key;
         string? orderId = SelectedWork?.Id;
         string? assignmentId = SelectedAssignment?.Id;
@@ -644,6 +655,9 @@ public sealed partial class RemoteViewModel : Observable
         {
             Subject = AttentionSubject(item),
             Why = item.Ask is { } ask ? DescribeAsk(ask) : item.Why,
+            NextAction = (item.State is "held" or "interrupted" or "request-pending")
+                && (item.SubjectType is "operation" or "operator-request")
+                ? OperatorHeldItem.DisplayGuidance(item.NextAction, item.NextActionKind) : item.NextAction,
             AsOf = $"{(estate!.Current ? "observed" : "cached")} {observation.AsOf}; source {item.AsOf}",
         }).ToList() ?? [];
         Raise(nameof(HomeAttention));
@@ -655,6 +669,18 @@ public sealed partial class RemoteViewModel : Observable
         SelectedAssignment = Assignments.FirstOrDefault(a => a.Id == assignmentId);
         Products = observation?.Products ?? [];
         Stops = view?.Stops ?? [];
+        if (view?.LiveWaitingWork is { } live)
+        {
+            WaitingSteps = live.Steps;
+            WaitingStepsAsOf = live.AsOf is string readAt ? $"Last runtime read at {readAt}." : "Last runtime read.";
+        }
+        else
+        {
+            WaitingSteps = view?.WaitingSteps ?? [];
+            string? recordedAt = view?.Runs.FirstOrDefault(run => run.WaitingSteps.Count > 0)?.AsOf;
+            WaitingStepsAsOf = recordedAt is null ? "Historical rows from the estate's newest record."
+                : $"Historical as of {recordedAt}, the estate's newest record.";
+        }
         ExposureStops = view?.ExposureStops ?? [];
         ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];

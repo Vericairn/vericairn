@@ -686,11 +686,47 @@ from intent and restore the machine inventory.
 
 For an unconfined reading interval, an admitted person's verified-presence device must be unlisted by
 every open unconfined reading run. Before preparing or signing a batch, the runtime checks that the
-worker-recorded process boundaries are gone on this machine. It compares process ids and start times
-when both are available. Legacy state can match by process id with a launch-time check for reuse.
-Eligible terminal revisions can have another author. A person can instead confirm an exit and sign an
-individual reconciliation. See the [reconciliation procedure](holds-reads-sends.md) for the supported
-signing paths.
+worker-recorded process boundaries are gone on this machine. From 0.9.7 the worker's local Linux
+state keeps the kernel tick, boot ID, PID namespace, and reader's boot-time offset. The launch owner
+keeps a verified pidfs inode for its unreaped harness child even without a readable stat. It keeps
+a valid field 22 tick and leaves the inode unset if a repeat descriptor lookup fails. On 64-bit
+Linux it can keep a stable pidfs inode when it can verify one. A verified inode that matches
+the retained inode on the same boot in a verified common PID view establishes that the original
+process is alive when paired with a valid live `/proc/<pid>/stat` reading. Inode lookups before
+and after the stat must agree. Comparable start ticks must match. The paired inode and live stat
+suffice if the retained tick is missing or the boot-time offsets differ or are unavailable.
+Different verified inodes in that boot and PID view prove reuse even without readable stat, at
+equal ticks, or with incomparable offsets. Different ticks can establish reuse when both boot IDs
+are known and the boot-time offsets match. An equal tick with an unavailable discriminator or a
+conflicting boot ID leaves identity unresolved, as do conflicting comparable ticks for the same
+verified inode. macOS and Windows reconciliation still uses the exact retained UTC start when
+recorded, the launch-time check when unrecorded, and the native group or job rules.
+
+Proven Linux PID reuse in the same PID view establishes that the original group is gone.
+Reconciliation also uses a valid retained boundary exit together with independently established
+reuse. Lost-supervisor observation and ordinary supervision share a whole-thread-group exit check
+for present processes whose leaders show exit. On Linux x64 and arm64 it can call the kernel
+through libc's generic system call entry point when the named `pidfd_open` wrapper is unavailable.
+If the descriptor open fails, a readable stat for that process must show a terminal leader state
+and exactly one thread in field 20 in the same reading. An open descriptor must be ready to confirm
+exit. With no usable stat, the ready descriptor itself must carry the retained verified pidfs inode
+on the same boot and in the verified PID view. Ordinary supervision still uses the child wait for
+its owned root. A whole-process exit or absence alone still requires a group check. A legacy Linux
+snapshot cannot prove that its wall clock ran continuously. A UTC start or the launch time therefore
+cannot establish reuse. Process or group absence or exit requires proof that the retained PID
+numbers belong to the reader's PID view. Legacy state without that proof leaves the check unresolved. Live or
+unresolved boundaries stay out of the batch.
+
+On macOS and Windows, lost-observation recovery still applies the five-second launch-time check to
+the supervisor and harness. macOS checks for group absence, and Windows checks the supervisor before
+relying on job closure. The local presence guard checks the harness against launch and the supervisor by
+numeric PID. If the launch time is missing or unparseable or the harness PID is missing, it checks the
+supervisor alone.
+
+Eligible terminal revisions can have another author. A person who independently verifies that the
+whole boundary exited can sign an individual terminal reconciliation. The individual decision preserves
+extra local presence checks while the local observation stays unresolved. See the supported signing
+paths in the [reconciliation procedure](holds-reads-sends.md).
 
 A valid signed batch closes the exact pinned runs for readers without the worker's local exit receipts
 or write stamps. Exact prior-closure pins let later intents or reconciliations carry the ordering evidence.

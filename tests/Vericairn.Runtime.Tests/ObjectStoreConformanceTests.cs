@@ -55,6 +55,18 @@ public class ObjectStoreConformanceTests
         Assert.Throws<ObjectCorruptedException>(() => fixture.Store.Read(hash));
     }
 
+    [Fact]
+    public void BoundedFileReadRefusesBeforeReadingAnOversizedCorruptObject()
+    {
+        using var fixture = new Fixture("file");
+        FileObjectStore store = Assert.IsType<FileObjectStore>(fixture.Store);
+        byte[] bytes = "review bytes"u8.ToArray();
+        string hash = store.Put(bytes);
+        Assert.Equal(bytes, store.Read(hash, bytes.Length));
+        fixture.Corrupt(hash);
+        Assert.Throws<ObjectReadLimitException>(() => store.Read(hash, 1));
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), "vericairn-objects-" + Ulid.NewUlid().Value);

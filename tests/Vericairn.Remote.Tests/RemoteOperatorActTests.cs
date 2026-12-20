@@ -2,11 +2,16 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
+using Vericairn.BookFixture;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Remote;
 
@@ -18,6 +23,206 @@ namespace Vericairn.Remote.Tests;
 /// </summary>
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task ReadyItemErrorsClearTheReviewedAct()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        Ask(estate, "Read the draft?", "Read it.");
+        using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+            Assert.Single(model.ActChoices);
+            model.ActReviewed = true;
+            connections.RewriteActListing = list => list with
+            {
+                Problem = new("rejected", "The estate has record errors.", []),
+            };
+
+            await model.ReadActCommand.ExecuteAsync();
+
+            Assert.Contains("The estate has record errors.", model.ReadActMessage, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            Assert.False(model.ActReviewed);
+            Assert.False(model.SignActCommand.CanExecute(null));
+            Assert.Equal(0, connections.PreparedCalls);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableSignedHoldRemainsVisibleWithReconciliationGuidance(bool requestPending)
+    {
+        using var estate = new TestEstate(3);
+        estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview();
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        if (requestPending)
+            service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "operator-request"))
+                    throw new IOException("The request write was interrupted.");
+            };
+
+        RecordEnvelope operation;
+        try
+        {
+            operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+                new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        }
+        finally { service.BeforeValidatingRecords = null; }
+        Assert.Equal(requestPending ? 0 : 1, service.Session.Load().OfType("operator-request").Count());
+        ExposureStopFixture.ImportDuplicate(estate, operation);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+
+            var card = Assert.Single(model.ExposureStops);
+            Assert.Contains(operation.ComputedHash, card.Detail, StringComparison.Ordinal);
+            Assert.Contains("holds manuscript is present", card.Detail, StringComparison.Ordinal);
+            Assert.Contains("Reconcile", card.Detail, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.Detail, StringComparison.Ordinal);
+            Assert.Equal("guidance", card.NextStepKind);
+            Assert.Empty(model.ActChoices);
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task ContestedRuntimeSuccessorsKeepTheirOperationCardWithoutReadyChoices()
+    {
+        using var estate = new TestEstate(3);
+        StoreSigner signer = estate.AdmitFileSigner();
+        using var connections = new FakeConnections(estate.Root);
+        var service = connections.Service;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        service.Providers = new();
+        var pack = new BookEffectReview { Disposition = new("Paperback edition", null, null, "The paperback stays held.", PreviewWhileHeld: true) };
+        Assert.True(service.Providers.RegisterIfAbsent(pack));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(BookEffectReview.Hold(service, estate.OperatorId, pack.Action,
+            new(estate.Estate.Reference, "The first manuscript.")).Operation);
+        estate.SetClock(operation.AtTime.AddSeconds(1));
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+        ExposureStopFixture.ImportCancellation(estate, operation, signer);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            await model.ReadActCommand.ExecuteAsync();
+            var card = Assert.Single(model.ExposureStops);
+            Assert.Contains(operation.ComputedHash, card.Detail, StringComparison.Ordinal);
+            Assert.Contains("lineage", card.Detail, StringComparison.Ordinal);
+            Assert.Contains(OperatorHeldItem.CommandLineGuidance, card.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("open the exact effect review", card.Detail, StringComparison.Ordinal);
+            Assert.Empty(model.ActChoices);
+            Assert.False(model.SignActCommand.CanExecute(null));
+            Assert.Equal(0, connections.SignedWrites);
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryRefreshShowsOnlyCurrentHeldStatusAfterCancellationOrReplacement(bool replaced)
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        var previous = new AttentionReference("operation", Ulid.NewUlid().Value, "sha256:" + new string('a', 64));
+        var replacement = new AttentionReference("operation", Ulid.NewUlid().Value, "sha256:" + new string('b', 64));
+        var request = new AttentionReference("operator-request", Ulid.NewUlid().Value, "sha256:" + new string('c', 64));
+        const string previousReason = "The original outgoing material is held.";
+        const string replacementReason = "The replacement's material needs a new review.";
+        const string previousCommand = "vericairn changes observe --cancel earlier";
+        const string replacementCommand = "vericairn changes observe --cancel replacement";
+        var oldActItem = new OperatorHeldItem("request:" + request.Id, OperatorHeldItem.EffectStop, null, "Held change",
+            request.Type, new(request.Id, request.Hash!), OperatorHeldItem.EffectUnavailable, previousReason, previousCommand, [])
+            { NextStepKind = "command", LocalPreviewAvailable = true };
+
+        using var connections = new FakeConnections(estate.Root) { RewriteActListing = list => list with { Held = [oldActItem] } };
+        bool refreshed = false;
+        connections.RewriteStatus = status =>
+        {
+            JsonObject document = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+            ExposureStopRow? stop = !refreshed ? Row(previous, previousReason, previousCommand, request)
+                : replaced ? Row(replacement, replacementReason, replacementCommand, null) : null;
+            document["exposureStops"] = JsonSerializer.SerializeToNode(stop is null ? [] : new[] { stop }, ProtocolJson.Options);
+            return status with { Json = JsonSerializer.SerializeToElement(document, ProtocolJson.Options) };
+        };
+        const string at = "2026-12-16T15:00:00Z";
+        connections.NotificationAttention = new(estate.OperatorId, at, [
+            new("operator-request", "Held change", previousReason, "held", at, previousCommand,
+                request.Type, request.Id, "first") { NextActionKind = "command" },
+        ]);
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                Assert.Contains(previousReason, Assert.Single(model.ExposureStops).Detail, StringComparison.Ordinal);
+
+                refreshed = true;
+                connections.NotificationAttention = new(estate.OperatorId, at, replaced ? [
+                    new("operator-request", "Replacement held", replacementReason, "held", at, replacementCommand,
+                        replacement.Type, replacement.Id, "second") { NextActionKind = "command" },
+                ] : []);
+                await model.RefreshCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+
+                if (replaced)
+                {
+                    var stop = Assert.Single(model.ExposureStops);
+                    Assert.Contains(replacement.Id, stop.Detail, StringComparison.Ordinal);
+                    Assert.Contains(replacementReason, stop.Detail, StringComparison.Ordinal);
+                    Assert.Contains("command line", stop.Detail, StringComparison.Ordinal);
+                    Assert.DoesNotContain(replacementCommand, stop.Detail, StringComparison.Ordinal);
+                    // Remote defers held commands: neither the exact recovery nor the complete review command appears.
+                    Assert.DoesNotContain("--recover", stop.Detail, StringComparison.Ordinal);
+                    Assert.DoesNotContain("--complete", stop.Detail, StringComparison.Ordinal);
+                    Assert.Null(stop.RecoveryCommand);
+                    Assert.Null(stop.CompleteReviewCommand);
+                    Assert.DoesNotContain(previous.Id, stop.Detail, StringComparison.Ordinal);
+                    Assert.Equal(OperatorHeldItem.CommandLineGuidance, Assert.Single(model.Attention).NextAction);
+                }
+                else
+                {
+                    Assert.Empty(model.ExposureStops);
+                    Assert.Empty(model.Attention);
+                }
+
+                Assert.DoesNotContain(view.GetVisualDescendants().OfType<ItemsControl>(),
+                    control => AutomationProperties.GetName(control) == "Held effects");
+                Assert.Empty(model.ActChoices);
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally { window.Close(); }
+            return true;
+        });
+
+        static ExposureStopRow Row(AttentionReference operation, string reason, string command, AttentionReference? currentRequest) =>
+            new(operation, currentRequest, "Outward effect", "operation.exposure", reason, JsonSerializer.SerializeToElement(new { }))
+            {
+                State = "held", NextStep = command, NextStepKind = "command",
+                RecoveryCommand = $"vericairn changes push --recover {operation.Id} --by operator",
+                CompleteReviewCommand = $"vericairn operator review {operation.Id} --complete",
+            };
+    }
+
     [Fact]
     public async Task ReadingReadyItemsShowsTheRuntimesUnfinishedOperatorActionThenClearsIt()
     {

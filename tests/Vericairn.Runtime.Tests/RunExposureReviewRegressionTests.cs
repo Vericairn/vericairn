@@ -105,7 +105,10 @@ public sealed class RunExposureReviewRegressionTests(ITestOutputHelper output)
         RecordEnvelope terminal = run.Estate.Add("operation", run.Estate.OperatorId, body.ToJsonString(), intent.Subject, intent.Id, signer: operatorFile);
 
         observed.Run = intent.Id;
-        observed.ProcessStartedUtcTicks = null; // The historical worker kept the PID and launch second.
+        // The historical worker kept the PID and launch second.
+        observed.ProcessStartedUtcTicks = null;
+        observed.ProcessStartedBootTicks = null;
+        observed.LinuxBootId = null;
         var directory = new RunDirectory(run.Service.Session.Manifest.Estate, intent.Id);
         directory.Create();
         directory.Write(observed);

@@ -27,19 +27,124 @@ namespace Vericairn.Runtime.Service;
 /// </summary>
 public sealed partial class EstateService
 {
+    private OperatorRequests.Disposition? HeldOperatorRequestDisposition(EstateModel model, RecordEnvelope request)
+    {
+        if (activeView is not { } view) return Describe();
+        var key = (model, request.Reference);
+        if (!view.HeldRequests.TryGetValue(key, out OperatorRequests.Disposition? disposition))
+        {
+            disposition = Describe();
+            view.HeldRequests.Add(key, disposition);
+        }
+        return disposition;
+
+        OperatorRequests.Disposition? Describe()
+        {
+            if (request.Subject is { Type: "operation" } pin
+                && (!model.ById.TryGetValue(pin.Id, out RecordEnvelope? operation) || operation.Reference != pin))
+                return new("The pinned operation is unavailable in this view.", null) { Availability = "operation-unavailable" };
+            if (EstateModel.BodyString(request, "to") is not { } by || HeldEffectFor(model, request) is not { } effect)
+                return null;
+            if (VerifiedCurrentEffectRequest(model, effect.Operation)?.Reference != request.Reference)
+                return new("The exact request lineage is unavailable.", null) { State = Requests.OutsideAudience };
+            if (!CanSeeEffectRequest(model, request))
+                return new("The request is available only to its addressed operator.", null) { State = Requests.OutsideAudience };
+            EffectDisposition state = DispositionOf(model, effect.Operation);
+            if (DescribeHeldEffect(model, by, effect, state) is not { } route)
+                return new(state.Reason, null)
+                {
+                    State = state.State == EffectState.Superseded ? "superseded" : "effect-settled",
+                };
+
+            OperatorHeldItem held = InspectHeldEffect(model, by, effect, route, state: state).Item;
+            string? next = held.Clears.Length == 0 || held.NextStepKind == "command" && CloseModelProblem(model) is not null
+                ? null : held.Clears;
+            return new(held.Reason, next)
+            {
+                State = held.Availability == "invalidated" ? "interrupted" : "held",
+                NextStepKind = held.NextStepKind,
+                Availability = held.Availability,
+                RecoveryCommand = held.RecoveryCommand,
+                CompleteReviewCommand = held.CompleteReviewCommand,
+            };
+        }
+    }
+
+    private IReadOnlyList<OperatorRequests.PendingEffect> PendingEffectDispositions(EstateModel model, string? to) =>
+        McpActive || RunEnvironment.IsRunProcess || runMcpTicket.Value is not null
+            ? []
+            : [.. PendingHeldEffectRows(model, to)
+                .Select(row => new OperatorRequests.PendingEffect(row.Operation,
+                    to ?? OutwardRequestOperator(model), new(row.Item.Reason, row.Item.Clears)
+                    {
+                        State = row.Item.Availability == "request-pending" ? "request-pending" : "held",
+                        NextStepKind = row.Item.NextStepKind,
+                        Availability = row.Item.Availability,
+                        RecoveryCommand = row.Item.RecoveryCommand,
+                        CompleteReviewCommand = row.Item.CompleteReviewCommand,
+                    }))];
+
     /// <inheritdoc />
-    public OperatorActListResponse OperatorActItems(string? principal = null)
+    public OperatorActListResponse OperatorActItems(string? principal = null) => OperatorActItems(principal, heldCommands: false);
+
+    /// <inheritdoc />
+    public OperatorActListResponse OperatorActItems(string? principal, bool heldCommands)
+    {
+        OperatorActListResponse listed = OperatorActItems(principal, reviewRequest: null);
+        return heldCommands ? listed : listed.WithoutHeldCommands();
+    }
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorActItemsAsync(string? principal, bool heldCommands, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal, heldCommands), false, this, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, CancellationToken cancellationToken) =>
+        OperatorHeldReviewAsync(principal, reviewRequest, complete: false, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<OperatorActListResponse> OperatorHeldReviewAsync(string? principal, string reviewRequest, bool complete, CancellationToken cancellationToken) =>
+        ClientOperation.RunSynchronousAsync(nameof(OperatorActItems), () => OperatorActItems(principal, reviewRequest, complete), false, this, cancellationToken);
+
+    private OperatorActListResponse OperatorActItems(string? principal, string? reviewRequest, bool complete = false)
     {
         lock (gate)
         {
-            // Inspection neither refreshes the live store nor probes signing custody.
+            // Inspection neither refreshes the live store nor signs records.
             EstateModel model = session.Read();
-            string? by = principal ?? Routing.RootOperator(model);
-            if (ActorRefusal(model, by) is Problem refused) return new(by, [], refused);
+            string? by = principal ?? AuthenticatedOperatorAudience(model) ?? OutwardRequestOperator(model) ?? Routing.RootOperator(model);
+            bool localReader = !McpActive && !RunEnvironment.IsRunProcess && runMcpTicket.Value is null;
+            if (ActorRefusal(model, by) is Problem refused)
+                return new(by, [], refused)
+                {
+                    Held = localReader && principal is null && reviewRequest is null && requestDevice.Value is not { Closed: false }
+                        && OutwardRequestOperator(model) is null ? [.. PendingHeldEffects(model, by: null)] : [],
+                };
+            bool mayReadEffectHolds = localReader && (requestDevice.Value is not { Closed: false } device ||
+                RequestDeviceRefusal(model) is null && Standing(model, device.Device)?.Principal == by);
+            if (reviewRequest is not null)
+                return HoldReviewAudienceProblem(model, by!) is { } denied ? new(by, [], denied)
+                    : OpenHeldEffectReview(model, by!, reviewRequest, complete);
+
             var held = new List<OperatorHeldItem>();
-            return new(by, ReadyItems(model, by!, held), CloseModelProblem(model)) { Held = held };
+            List<OperatorActItem> ready = ReadyItems(model, by!, held);
+            if (mayReadEffectHolds)
+                held.AddRange(HeldEffects(model, by!));
+            else if (localReader && RequestDeviceRefusal(model) is null)
+                // Another admitted device sees every held effect as a bounded operation row with its reason. Request wording,
+                // custody and rendering stay with the addressed operator's device.
+                held.AddRange(PendingHeldEffects(model, by));
+            return new(by, ready, model.HasCloseBlockingErrors ? CloseModelProblem(model) : null) { Held = held };
         }
     }
+
+    // A listing without a named principal defaults to the authenticated device's principal when that principal is a person who holds
+    // the operator role, so a delegated operator's default listing is their own audience.
+    private string? AuthenticatedOperatorAudience(EstateModel model) =>
+        requestDevice.Value is { Closed: false } device && RequestDeviceRefusal(model) is null
+        && Standing(model, device.Device)?.Principal is { } principal
+        && model.HasRole(principal, Roles.Operator) && GoalRules.IsPerson(model, principal) && ActorRefusal(model, principal) is null
+            ? principal : null;
 
     /// <inheritdoc />
     public OperatorActResponse OperatorAct(OperatorActRequest request) => OperatorAct(request, CancellationToken.None);
@@ -134,7 +239,7 @@ public sealed partial class EstateService
                 if (ActorRefusal(current, request.By) is Problem actor) return actor;
                 if (requestDevice.Value is { Closed: false } device && Standing(current, device.Device)?.Principal != request.By)
                     return new("denied", "An operator command can act only for the requesting device's own principal.", []);
-                if (ActingRefusal.BeforeActing(current, "signing the operator act") is Problem invalid) return invalid;
+                if (ActingRefusal.BeforeClosingRequests(current, "signing the operator act") is Problem invalid) return invalid;
                 Dictionary<string, OperatorActItem> ready = ReadyItems(current, request.By).ToDictionary(i => i.Id, StringComparer.Ordinal);
                 if (request.All && !ready.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(choices.Select(c => c.Item))) return ActConflict();
                 foreach (OperatorActChoice choice in request.All ? choices : acting)
@@ -146,7 +251,9 @@ public sealed partial class EstateService
                         return new("refused", $"Item {choice.Item} is not a request; only a request is dismissed, and any other item is left waiting.", []);
                 }
 
-                return null;
+                return current.UnreadableLines.Count == 0 ? null : ActingRefusal.BeforeClosingRequests(current, "signing the operator act",
+                    acting.Where(choice => ready[choice.Item].Kind == "request")
+                        .Select(choice => new RecordReference("operator-request", choice.Subject.Id, choice.Subject.Hash)));
             }
         }
     }
@@ -167,7 +274,12 @@ public sealed partial class EstateService
     private List<OperatorActItem> ReadyItems(EstateModel model, string by, List<OperatorHeldItem>? held = null)
     {
         var items = new List<OperatorActItem>();
-        if (model.Findings.HasErrors) return items;
+        if (model.HasCloseBlockingErrors) return items;
+        if (model.Findings.HasErrors)
+        {
+            AddRequestItems();
+            return items;
+        }
         var closing = new HashSet<string>(StringComparer.Ordinal);
         var origins = new Lazy<ExposureOrigins>(() => runAdmission.Origins(model));
         foreach (OperatorCloseItem close in CloseCandidates(model, held, origins))
@@ -183,7 +295,7 @@ public sealed partial class EstateService
             items.Add(new("answer:" + ask.Ask.Id, "answer", by, ask.Question, $"a decision answering ask {ask.Ask.Id} at its exact hash with its recommendation {ask.RecommendationHash}",
                 "decision", "ask", ask.Ask, [], false, false, ask.Question, ask.Recommendation, ask.RecommendationHash));
 
-        JsonObject queue = Actions.Derive(model, FlowClock.GetUtcNow());
+        JsonObject queue = Actions.Derive(model, FlowClock.GetUtcNow(), includeRequests: false);
         foreach (string kind in new[] { "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance" })
         {
             foreach (JsonObject item in queue["items"]!.AsArray().OfType<JsonObject>().Where(i => i["kind"]?.GetValue<string>() == kind))
@@ -208,18 +320,14 @@ public sealed partial class EstateService
                     reviews = [.. model.About(subject.Id, "review").Where(r => model.IsCurrent(r) && r.Subject == subject.Reference).OrderBy(r => r.Id, StringComparer.Ordinal)];
                     bool incomplete = subject.Type == "result" && EstateModel.BodyString(subject, "outcome") != "completed";
                     RecordEnvelope[] failing = [.. reviews.Where(r => EstateModel.BodyString(r, "outcome") != "pass")];
-                    if (incomplete || failing.Length > 0)
-                    {
-                        held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
-                            incomplete ? "outcome" : "review", failing, command["command"]?.GetValue<string>()));
-                        continue;
-                    }
+                    if (held is null && (incomplete || failing.Length > 0)) continue;
 
                     RecordEnvelope[]? passing = PassingReviewBasis(model, subject, reviews, origins);
-                    if (passing is null || passing.Length == 0)
+                    if (incomplete || failing.Length > 0 || passing is not { Length: > 0 })
                     {
                         held?.Add(HeldItem(kind + ":" + subject.Id, kind, key, item["title"]!.GetValue<string>(), subject,
-                            "unreviewed", [], passing is null ? null : command["command"]?.GetValue<string>(), needsRenderedReview: passing is null));
+                            incomplete, reviews.Length == 0, failing, needsRenderedReview: passing is null,
+                            accept: passing is null ? null : command["command"]?.GetValue<string>()));
                         continue;
                     }
 
@@ -240,12 +348,17 @@ public sealed partial class EstateService
             }
         }
 
-        foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
-            .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action"))
-            items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
-                $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
-                "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));
+        AddRequestItems();
         return items;
+
+        void AddRequestItems()
+        {
+            foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
+                .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && HeldEffectFor(model, r) is null))
+                items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
+                    $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
+                    "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));
+        }
 
         static string Count(int count, string what) => count.ToString(CultureInfo.InvariantCulture) + " " + what + (count == 1 ? string.Empty : "s");
     }

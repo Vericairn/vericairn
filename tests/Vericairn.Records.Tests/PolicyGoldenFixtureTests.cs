@@ -38,6 +38,8 @@ public class PolicyGoldenFixtureTests
         ExposureStopFixture.Record(requests);
         EstateModel requestModel = requests.Estate.Load();
         Assert.False(requestModel.Findings.HasErrors, string.Join('\n', requestModel.Findings));
+        using var turnover = new HistoryFixture();
+        EstateModel turnoverModel = ReaddressedRequestFixture(turnover);
         using PolicyFixture cuts = CutRenderingRecordTests.RecordedFixture();
         EstateModel cutModel = cuts.Estate.Load();
         Assert.False(cutModel.Findings.HasErrors, string.Join('\n', cutModel.Findings));
@@ -162,9 +164,9 @@ public class PolicyGoldenFixtureTests
         foreach (IRecordType type in RecordTypeRegistry.All)
         {
             foreach (FieldDescription field in type.Fields.Where(f => f.SinceFormat == 3))
-                Assert.Contains(model.OfType(type.Name).Concat(packageModel.OfType(type.Name)).Concat(promptModel.OfType(type.Name)).Concat(templateModel.OfType(type.Name)).Concat(reviewModel.OfType(type.Name)).Concat(requestModel.OfType(type.Name)).Concat(cutModel.OfType(type.Name)).Concat(firstPartyModel.OfType(type.Name)).Concat(lineModel.OfType(type.Name)).Concat(progressModel.OfType(type.Name)).Concat(revisionModel.OfType(type.Name)).Concat(flowModel.OfType(type.Name)).Concat(historyModel.OfType(type.Name)).Concat(searchModel.OfType(type.Name)).Concat(retrievalModel.OfType(type.Name)), r => r.Body.TryGetProperty(field.Name, out _));
+                Assert.Contains(model.OfType(type.Name).Concat(packageModel.OfType(type.Name)).Concat(promptModel.OfType(type.Name)).Concat(templateModel.OfType(type.Name)).Concat(reviewModel.OfType(type.Name)).Concat(requestModel.OfType(type.Name)).Concat(turnoverModel.OfType(type.Name)).Concat(cutModel.OfType(type.Name)).Concat(firstPartyModel.OfType(type.Name)).Concat(lineModel.OfType(type.Name)).Concat(progressModel.OfType(type.Name)).Concat(revisionModel.OfType(type.Name)).Concat(flowModel.OfType(type.Name)).Concat(historyModel.OfType(type.Name)).Concat(searchModel.OfType(type.Name)).Concat(retrievalModel.OfType(type.Name)), r => r.Body.TryGetProperty(field.Name, out _));
         }
-        foreach ((RecordEnvelope record, string directory) in model.Records.Select(r => (r, root)).Concat(packageModel.Records.Select(r => (r, packages.Root))).Concat(promptModel.Records.Select(r => (r, prompts.Estate.Root))).Concat(templateModel.Records.Select(r => (r, templates.Root))).Concat(reviewModel.Records.Select(r => (r, reviews.Estate.Root))).Concat(requestModel.Records.Select(r => (r, requests.Estate.Root))).Concat(cutModel.Records.Select(r => (r, cuts.Estate.Root))).Concat(firstPartyModel.Records.Select(r => (r, firstParty.Root))).Concat(lineModel.Records.Select(r => (r, lines.Estate.Root))).Concat(progressModel.Records.Select(r => (r, progress.Estate.Root))).Concat(revisionModel.Records.Select(r => (r, revisionHistory.Root))).Concat(flowModel.Records.Select(r => (r, flows.Estate.Root))).Concat(historyModel.Records.Select(r => (r, historyRoot))).Concat(searchModel.Records.Select(r => (r, searches.Estate.Root))).Concat(retrievalModel.Records.Select(r => (r, retrievals.Estate.Root))))
+        foreach ((RecordEnvelope record, string directory) in model.Records.Select(r => (r, root)).Concat(packageModel.Records.Select(r => (r, packages.Root))).Concat(promptModel.Records.Select(r => (r, prompts.Estate.Root))).Concat(templateModel.Records.Select(r => (r, templates.Root))).Concat(reviewModel.Records.Select(r => (r, reviews.Estate.Root))).Concat(requestModel.Records.Select(r => (r, requests.Estate.Root))).Concat(turnoverModel.Records.Select(r => (r, turnover.Root))).Concat(cutModel.Records.Select(r => (r, cuts.Estate.Root))).Concat(firstPartyModel.Records.Select(r => (r, firstParty.Root))).Concat(lineModel.Records.Select(r => (r, lines.Estate.Root))).Concat(progressModel.Records.Select(r => (r, progress.Estate.Root))).Concat(revisionModel.Records.Select(r => (r, revisionHistory.Root))).Concat(flowModel.Records.Select(r => (r, flows.Estate.Root))).Concat(historyModel.Records.Select(r => (r, historyRoot))).Concat(searchModel.Records.Select(r => (r, searches.Estate.Root))).Concat(retrievalModel.Records.Select(r => (r, retrievals.Estate.Root))))
         {
             byte[] original = File.ReadAllBytes(Path.Combine(directory, record.ExpectedPath));
             Assert.Equal(original, RecordAuthor.Format(original));
@@ -178,6 +180,32 @@ public class PolicyGoldenFixtureTests
         }
         foreach (RecordEnvelope record in model.Records.Where(r => r.Type is "estate-policy" or "policy-exception" or "writing-exception" or "product" or "operation" or "living-document"))
             Assert.True(SignatureChecks.IsAuthentic(model, record));
+    }
+
+    private static EstateModel ReaddressedRequestFixture(HistoryFixture fixture)
+    {
+        TestEstate estate = fixture.Estate;
+        string operatorId = estate.OperatorId;
+        fixture.Adopt();
+        RecordEnvelope formerOperator = estate.Add("principal", operatorId,
+            """{"kind":"human","name":"Delegated Operator","roles":["operator"]}""", signer: fixture.OperatorSigner);
+        JsonObject request = ExposureStopFixture.Request(estate);
+        JsonObject intent = ExposureStopFixture.Operation();
+        intent["target"]![OperatorRequestType.EffectRequestDestination] = request["destination"]!.GetValue<string>();
+        RecordEnvelope operation = estate.Add("operation", operatorId, intent.ToJsonString(), signer: fixture.OperatorSigner);
+        request["to"] = formerOperator.Id;
+        RecordEnvelope former = estate.Add("operator-request", operatorId, request.ToJsonString(), operation.Reference, signer: fixture.OperatorSigner);
+        estate.Add("principal", operatorId, """{"kind":"human","name":"Delegated Operator","roles":["contributor"]}""",
+            supersedes: formerOperator.Id, signer: fixture.OperatorSigner);
+        request["to"] = operatorId;
+        request["readdresses"] = former.Id;
+        request["readdressesHash"] = former.ComputedHash;
+        RecordEnvelope readdressed = estate.Add("operator-request", operatorId, request.ToJsonString(), operation.Reference, signer: fixture.OperatorSigner);
+        EstateModel model = fixture.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.True(SignatureChecks.IsAuthentic(model, readdressed));
+        Assert.Equal(former.Reference, OperatorRequestType.ReaddressedStopRequest(model, operation, readdressed)?.Reference);
+        return model;
     }
 
     [Theory]

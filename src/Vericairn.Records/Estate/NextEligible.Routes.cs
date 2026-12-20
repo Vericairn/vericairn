@@ -173,33 +173,27 @@ public static partial class NextEligible
         admit ??= candidate => candidate;
         (IReadOnlyList<string> principals, Routing.Source source) = named ?? Routing.Principals(model, goal, role);
         RecordEnvelope? latestAsk = asks.Count == 0 ? null : asks[^1];
-        RecordEnvelope? waiting = asks.LastOrDefault(a => Asks.IsWaiting(Asks.State(model, a).State));
         RecordEnvelope? holder = assignments.Count == 0 ? null : assignments[^1];
         IReadOnlyList<string> fence = status == "active" ? [] : status == "closed" ? ["The goal's run is closed: nothing of it is dispatched again."] : [$"The goal is {status}: nothing of it is dispatched until it is active."];
 
-        // A run of the step in flight holds it, whichever of its assignments the run carries.
-        if (runs.FirstOrDefault(r => r.Assignment is not null && assignments.Any(a => model.Chain(a).Contains(r.Assignment))) is AgentRuns.Run running)
+        RecordedHold held = RecordedHoldOf(model, assignments, holder, asks, runs, resultGoesOn);
+        if (held.Run is AgentRuns.Run running)
         {
             return Held("running", running.Principal, $"run {running.Id} of {Routing.NameOf(model, running.Principal)} is in flight ({running.Status}); a stop is asked with vericairn worker stop", running);
         }
 
         string? contributor = holder is null ? null : EstateModel.BodyString(holder, "contributor");
-        string holderKind = contributor is not null && model.CurrentPrincipal(contributor) is RecordEnvelope who ? EstateModel.BodyString(who, "kind") ?? "?" : "missing";
-        if (holder is not null && holderKind == "human")
+        if (held.AssignedToPerson)
         {
-            return Held("assigned", contributor, $"assigned to {Routing.NameOf(model, contributor)} by assignment {holder.Id}{TakesOver(model, holder)}{Away(contributor)}");
+            return Held("assigned", contributor, $"assigned to {Routing.NameOf(model, contributor)} by assignment {holder!.Id}{TakesOver(model, holder!)}{Away(contributor)}");
         }
 
-        // An agent's result goes to review; a review that finds what to change sends the step back to the agent for another attempt.
-        RecordEnvelope? result = holder is null ? null : ResultOfLatestAttempt(model, holder);
-        RecordEnvelope? findings = result is null ? null : Findings(model, result);
-        // From 0.9.4 (GOAL-07) a standing agent's occurrence whose result is blocked or abandoned goes on with its assignment instead.
-        if (result is not null && findings is null && !resultGoesOn)
+        if (held.PendingReview is RecordEnvelope result)
         {
             return Held("review", contributor, $"the result {result.Id} of {Routing.NameOf(model, result.By)} on assignment {holder!.Id} is {WorkView.ResultState(model, result)}; a principal other than its author reviews it");
         }
 
-        if (waiting is not null)
+        if (held.Ask is RecordEnvelope waiting)
         {
             string? asked = EstateModel.BodyString(model.Latest(waiting), "to");
             return Held("asked", asked, $"ask {waiting.Id} to {Routing.NameOf(model, asked)} about it waits for an answer, and the step waits with it{Away(asked)}");
@@ -215,7 +209,9 @@ public static partial class NextEligible
         {
             // The step stays with the agent that holds it: an assignment to another agent would start its attempts afresh.
             Routing.Candidate going = admit(Routing.Evaluate(model, goal, ledger, contributor!, role, holder, machine, sessionExposure));
-            string again = findings is null ? "goes on with another run" : $"goes on with another attempt, since review {findings.Id} found what to change in its result {result!.Id}";
+            string again = held.Rework is { } rework
+                ? $"goes on with another attempt, since review {rework.Review.Id} found what to change in its result {rework.Result.Id}"
+                : "goes on with another run";
             return going.Available
                 ? Agent(going, holder, [going], $"{going.Name} holds it by assignment {holder.Id} and {again}")
                 : Unavailable([going], $"{going.Name} holds it by assignment {holder.Id} and cannot go on from here ({string.Join("; ", going.Reasons)}); it is never given to another contributor without the sponsor");
@@ -273,6 +269,44 @@ public static partial class NextEligible
 
             return new Route(role, reserved, source, evaluated, "unavailable", asked, null, holder, latestAsk, null, fence, [], $"{reason}; {Routing.NameOf(model, asked)} is asked, since a step never falls back to a contributor the roster does not name");
         }
+    }
+
+    /// <summary>The scoped ask that holds this work in ordinary routing, if no earlier recorded hold takes precedence.</summary>
+    internal static RecordEnvelope? OrdinaryWaitingAsk(EstateModel model, RecordEnvelope goal, RecordEnvelope order,
+        IReadOnlyList<RecordEnvelope> assignments, RecordEnvelope? holder, IReadOnlyList<AgentRuns.Run> runs)
+    {
+        IReadOnlyList<RecordEnvelope> asks = Routing.AsksAbout(model, goal, order);
+        return asks.Count == 0 ? null : RecordedHoldOf(model, assignments, holder, asks, runs, resultGoesOn: false).Ask;
+    }
+
+    private readonly record struct RecordedHold(AgentRuns.Run? Run = null, bool AssignedToPerson = false,
+        RecordEnvelope? PendingReview = null, RecordEnvelope? Ask = null, (RecordEnvelope Result, RecordEnvelope Review)? Rework = null);
+
+    // Recorded holds take precedence in this order. Each uses records alone, so a waiting row can read them without machine routes.
+    private static RecordedHold RecordedHoldOf(EstateModel model, IReadOnlyList<RecordEnvelope> assignments, RecordEnvelope? holder,
+        IReadOnlyList<RecordEnvelope> asks, IReadOnlyList<AgentRuns.Run> runs, bool resultGoesOn)
+    {
+        // A run in flight holds the step, whichever of its assignments the run carries.
+        if (runs.FirstOrDefault(r => r.InFlight && r.Assignment is not null && assignments.Any(a => model.Chain(a).Contains(r.Assignment))) is AgentRuns.Run running)
+        {
+            return new(Run: running);
+        }
+
+        if (holder is not null && GoalRules.IsPerson(model, EstateModel.BodyString(holder, "contributor")))
+        {
+            return new(AssignedToPerson: true);
+        }
+
+        // From 0.9.4 (GOAL-07) a standing agent's blocked or abandoned result goes on with its assignment.
+        RecordEnvelope? result = holder is null ? null : ResultOfLatestAttempt(model, holder);
+        RecordEnvelope? findings = result is null ? null : Findings(model, result);
+        if (result is not null && findings is null && !resultGoesOn)
+        {
+            return new(PendingReview: result);
+        }
+
+        RecordEnvelope? waiting = asks.LastOrDefault(a => Asks.IsWaiting(Asks.State(model, a).State));
+        return new(Ask: waiting, Rework: result is not null && findings is not null ? (result, findings) : null);
     }
 
     /// <summary>The goal's steps as text: the budget, each eligible step with its route, the held steps, the others, and the goal's asks.</summary>

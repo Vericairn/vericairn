@@ -220,7 +220,7 @@ public static class FlowStops
         string root = model.Chain(goal)[0];
         foreach (RecordEnvelope request in Requests(model, goal, step).Where(r => CommandOf(r) == command && Unproven(model, goal, r) is null))
         {
-            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request).Where(Counts))
+            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request, Counts))
             {
                 yield return (request, close);
             }
@@ -235,7 +235,7 @@ public static class FlowStops
                 return false;
             }
 
-            if (close.By != EstateModel.BodyString(revision, "to") || !SignatureChecks.IsAuthentic(model, close) || close.AtTime < since || close.AtTime > until)
+            if (close.By != EstateModel.BodyString(revision, "to") || close.AtTime < since || close.AtTime > until)
             {
                 return false;
             }
@@ -430,7 +430,7 @@ public static class FlowStops
 
     /// <summary>Every current goal that is a run and is active, paused, budget-limited or blocked, with those whose run was closed when asked, the oldest run first by its first revision.</summary>
     private static List<RecordEnvelope> Active(EstateModel model, bool closed = false) =>
-        model.Current("goal").Where(FlowRuns.IsRun).Where(g => GoalRules.Status(model, g) is var status && (status is "active" or "paused" or "budget-limited" or "blocked" || (closed && status == "closed")))
+        model.Current("goal").Where(FlowRuns.IsRun).Where(g => GoalRules.Status(model, g) is var status && (GoalRules.IsLiveRunStatus(status) || (closed && status == "closed")))
             .OrderBy(g => model.ById[model.Chain(g)[0]].At, StringComparer.Ordinal).ThenBy(g => model.Chain(g)[0], StringComparer.Ordinal).ToList();
 
     /// <summary>
@@ -494,7 +494,7 @@ public static class FlowStops
         }
     }
 
-    /// <summary>The runs status shows, as canonical JSON's runs array: each run's goal, flow, position and stops.</summary>
+    /// <summary>The runs status shows, as canonical JSON's runs array: each run's goal, flow, position, stops and waiting work.</summary>
     public static JsonArray RunsJson(EstateModel model, IReadOnlyList<FlowPosition.Position> runs)
     {
         ArgumentNullException.ThrowIfNull(model);
@@ -538,6 +538,12 @@ public static class FlowStops
                 }).ToArray());
             }
 
+            if (WaitingSteps(run).ToArray() is { Length: > 0 } waiting)
+            {
+                shown["waitingSteps"] = new JsonArray(waiting);
+                shown["waitingStepsBasis"] = "record-time";
+            }
+
             if (FlowPosition.ClosingJson(model, run) is JsonObject closed)
             {
                 shown["closed"] = closed;
@@ -546,6 +552,33 @@ public static class FlowStops
             return (JsonNode)shown;
         }).ToArray());
     }
+
+    internal static JsonObject LiveWaitingWorkJson(IReadOnlyList<FlowPosition.Position> runs, DateTimeOffset at)
+    {
+        var steps = new JsonArray();
+        foreach (FlowPosition.Position run in runs)
+        {
+            foreach (JsonObject step in WaitingSteps(run))
+            {
+                step["goalTitle"] = EstateModel.BodyString(run.Goal, "title") ?? run.Goal.Id;
+                steps.Add(step);
+            }
+        }
+
+        return new JsonObject
+        {
+            ["asOf"] = RecordParser.FormatTimestamp(at),
+            ["steps"] = steps,
+        };
+    }
+
+    private static IEnumerable<JsonObject> WaitingSteps(FlowPosition.Position run) =>
+        run.Steps.Where(step => step.WaitingWork.Count > 0).Select(step => new JsonObject
+        {
+            ["name"] = step.Name,
+            ["title"] = step.Step.Title,
+            ["waitingWork"] = new JsonArray(step.WaitingWork.Select(order => (JsonNode)order.ToJson()).ToArray()),
+        });
 
     /// <summary>The runs status shows, as text: nothing when there is none.</summary>
     public static string RunsText(EstateModel model, IReadOnlyList<FlowPosition.Position> runs)

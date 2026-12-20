@@ -161,7 +161,7 @@ public sealed class CommitMessageTests
             _ => [new(ChangesFlowTests.Head, "Add the widget")],
         };
         f.Adapter.Text = "The widget's notes name Tern in a file's content, which the secret and disclosure scans read.";
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
         Assert.Equal(1, f.Adapter.MessageReads);
@@ -185,7 +185,7 @@ public sealed class CommitMessageTests
         Declare(f.Estate, signing, "model-names", Rule("terms", BlockedTerms.Kind, new JsonObject { ["terms"] = new JsonArray("Tern") }));
         RecordEnvelope level = Declare(f.Estate, signing, "commit-messages", Rule("level", CommitMessages.Kind, new JsonObject { ["blockedTerms"] = "warn" }));
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Tern adds the widget")];
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(response.Ok, response.Message);
         Assert.Equal(1, f.Adapter.Pushes);
         Assert.Contains("Warned, not refused, as estate policy " + level.Id, response.Message, StringComparison.Ordinal);
@@ -211,7 +211,7 @@ public sealed class CommitMessageTests
             "altered" => [new(ChangesFlowTests.Head, "Add the widget\n\nSigned-off-by: Estate Builder 2 <builder@example.invalid>")],
             _ => null,
         };
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
         if (pushed) return;
@@ -235,7 +235,7 @@ public sealed class CommitMessageTests
         Declare(f.Estate, signing, "model-names", Rule("terms", BlockedTerms.Kind, new JsonObject { ["terms"] = new JsonArray("Tern") }));
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
         f.Adapter.Paths = null;
-        ChangeResponse response = f.Service.ChangesPush(f.Push);
+        ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(response.Ok, response.Message);
         Assert.Equal(1, f.Adapter.MessageReads);
         Assert.Equal(0, f.Adapter.PathReads);
@@ -248,7 +248,7 @@ public sealed class CommitMessageTests
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "commit-messages", Rule("level", CommitMessages.Kind, new JsonObject { ["blockedTerms"] = "warn" }));
         f.Adapter.Commits = null;
-        Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         Assert.Equal(0, f.Adapter.MessageReads);
     }
 
@@ -271,7 +271,7 @@ public sealed class CommitMessageTests
         if (level == "warn") Declare(f.Estate, signing, "commit-messages", Rule("level", CommitMessages.Kind, new JsonObject { ["blockedTerms"] = "warn" }));
         if (title == "trailer-only") Declare(f.Estate, signing, "trailers", Rule("trailer", CommitMessages.Kind, new JsonObject { ["trailer"] = Trailer }));
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + Trailer)];
-        Assert.True(f.Service.ChangesPush(f.Push).Ok);
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
         f.Provider.Memory.QueueRequired = queued;
         string pullTitle = title == "term" ? "The widget, from a Tern session" : "Add the widget";
         f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))

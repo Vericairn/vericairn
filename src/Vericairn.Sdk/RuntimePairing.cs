@@ -85,7 +85,7 @@ public sealed record PairedRuntime(string Address, string Estate, string? Estate
 }
 
 /// <summary>Why a pairing did not complete: a pairing problem from the runtime or a failure to complete the exchange.</summary>
-public sealed class PairingException : Exception
+public sealed class PairingException : Exception, IProblemRefusal
 {
     /// <summary>Creates the exception.</summary>
     public PairingException()
@@ -115,6 +115,9 @@ public sealed class PairingException : Exception
 
     /// <summary>A pairing problem code, such as denied, pairing.attestation-signer, pairing.attestation-patch or unavailable.</summary>
     public string Code { get; }
+
+    /// <summary>The runtime's structured problem when the pairing response carried one.</summary>
+    public Problem? Problem { get; internal init; }
 }
 
 /// <summary>
@@ -164,7 +167,7 @@ public static class RuntimePairing
             try { return await PairExchangeAsync(address.Trim(), runtimeKey, deviceKey, options, confirmationStarted, cancellationToken).ConfigureAwait(false); }
             catch (PairingException exception) when (confirmationStarted is not null)
             {
-                throw new ClientRefusedException(exception.Message, exception);
+                throw ClientRefusal(exception);
             }
         }
         finally
@@ -452,10 +455,20 @@ public static class RuntimePairing
             }
         }
 
+        throw ReadRefusal(status, answer, address, legacy, mayHaveEffect);
+    }
+
+    internal static Exception ReadRefusal(int status, byte[] answer, string address, bool legacy, bool mayHaveEffect)
+    {
         Problem? problem = RawHttp.ProblemOf(answer);
         string findings = problem is { Findings.Count: > 0 } ? " " + string.Join(" ", problem.Findings.Select(f => $"{f.Code}: {f.Message}")) : string.Empty;
-        if (!legacy && status >= 500 && problem?.Code is not ("refused" or "denied"))
-            throw new ClientUnavailableException(mayHaveEffect, new PairingException("unavailable", (problem?.Message ?? $"The runtime at {address} answered {status}.") + findings));
-        throw new PairingException(problem?.Code ?? "unavailable", (problem?.Message ?? $"The runtime at {address} answered {status}.") + findings);
+        bool unavailable = !legacy && status >= 500 && problem?.Code is not ("refused" or "denied");
+        var refusal = new PairingException(unavailable ? "unavailable" : problem?.Code ?? "unavailable",
+            (problem?.Message ?? $"The runtime at {address} answered {status}.") + findings) { Problem = problem };
+        if (legacy) return refusal;
+        return unavailable ? new ClientUnavailableException(mayHaveEffect, refusal) : ClientRefusal(refusal);
     }
+
+    private static ClientRefusedException ClientRefusal(PairingException exception) =>
+        new(exception.Message, exception) { Problem = exception.Problem };
 }

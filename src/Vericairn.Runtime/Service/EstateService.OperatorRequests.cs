@@ -20,9 +20,11 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
+            using ViewRead view = BeginView();
             EstateModel model = McpReadView(session.Load());
             DateTimeOffset now = FlowClock.GetUtcNow();
-            return new(Requests.RenderText(model, principal, now), Element(Requests.Derive(model, principal, now)), model.Findings.HasErrors);
+            return view.Complete(new OperatorRequestsResponse(Requests.RenderText(model, principal, now),
+                Element(Requests.Derive(model, principal, now)), model.Findings.HasErrors));
         }
     }
 
@@ -80,8 +82,14 @@ public sealed partial class EstateService
         {
             EstateModel model = session.Load();
             if (!model.ById.TryGetValue(id, out RecordEnvelope? target) || target.Type != "operator-request" || !model.IsCurrent(target) ||
-                request.Expected is not null && target.ComputedHash != request.Expected || Requests.Closures(model, target).Any())
+                request.Expected is not null && target.ComputedHash != request.Expected)
                 return RequestConflict();
+            if (Requests.Closures(model, target).SingleOrDefault() is { } closure)
+            {
+                const string message = "The request already has an outcome; a second close is refused.";
+                return WriteOutcome.Fail(new("conflict", message,
+                    [new("error", "operator-request.closed", closure.ExpectedPath, message)]));
+            }
             var body = new JsonObject { ["outcome"] = outcome };
             if (request.Reason is not null) body["reason"] = request.Reason;
             if (request.Link is not null) body["link"] = request.Link;

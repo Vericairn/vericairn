@@ -97,10 +97,28 @@ internal static partial class RegularFileHandle
     }
 
     // Case aliases are accepted only when the volume opens the very same file.
-    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second)
-        => Identity(first) == Identity(second);
+    internal static bool SameFile(SafeFileHandle first, SafeFileHandle second) =>
+        Identity(first) == Identity(second);
+
+    // Retain the identity encoding already used by held receiver pins.
+    internal static string FileIdentity(SafeFileHandle file)
+    {
+        byte[] information = ReadIdentity(file);
+        ulong device = OperatingSystem.IsMacOS() ? BitConverter.ToUInt32(information) : BitConverter.ToUInt64(information);
+        ulong low = BitConverter.ToUInt64(information, 8);
+        return OperatingSystem.IsWindows() ? FormattableString.Invariant($"{device}:{low}:{BitConverter.ToUInt64(information, 16)}")
+            : FormattableString.Invariant($"{device}:{low}");
+    }
 
     internal static string Identity(SafeFileHandle file)
+    {
+        byte[] information = ReadIdentity(file);
+        if (OperatingSystem.IsWindows()) return Convert.ToHexStringLower(information);
+        int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
+        return Convert.ToHexStringLower(information.AsSpan(0, deviceBytes)) + Convert.ToHexStringLower(information.AsSpan(8, 8));
+    }
+
+    private static byte[] ReadIdentity(SafeFileHandle file)
     {
         bool windows = OperatingSystem.IsWindows();
         byte[] information = new byte[windows ? 24 : 256];
@@ -109,14 +127,13 @@ internal static partial class RegularFileHandle
             // FILE_ID_INFO includes the volume serial number and the 128-bit file id.
             if (!GetFileInformationByHandleEx(file, 18, information, information.Length))
                 throw new IOException("The observed file's identity is unavailable.");
-            return Convert.ToHexStringLower(information);
+            return information;
         }
 
         int status = MacIntel ? FstatMac(file, information) : fstat(file, information);
         if (status != 0)
             throw new IOException("The observed file's identity is unavailable.");
-        int deviceBytes = OperatingSystem.IsMacOS() ? 4 : 8;
-        return Convert.ToHexStringLower(information.AsSpan(0, deviceBytes)) + Convert.ToHexStringLower(information.AsSpan(8, 8));
+        return information;
     }
 
     internal sealed partial class OpenedDirectory(string path, SafeFileHandle handle, OpenedDirectory? parent = null,
@@ -131,6 +148,8 @@ internal static partial class RegularFileHandle
         private bool WindowsRelativeEntries => windowsRelativeEntries;
 
         internal string Identity => RegularFileHandle.Identity(handle);
+
+        internal string FileIdentity => RegularFileHandle.FileIdentity(handle);
 
         // The lock follows the verified directory and is released when this handle closes.
         [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]

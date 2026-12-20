@@ -129,7 +129,12 @@ public sealed partial class EstateService
             Manifest = model.Manifest,
             ObjectReader = model.ObjectReader,
             FilePaths = model.FilePaths,
+            ClosureFileErrors = model.ClosureFileErrors,
+            ExcludedClosureFindings = model.ExcludedClosureFindings,
+            FindingOrigins = model.FindingOrigins,
+            ProposedRecords = model.ProposedRecords,
             VerifyRecordedCut = model.VerifyRecordedCut,
+            DescribeHeldOperatorRequest = model.DescribeHeldOperatorRequest,
         };
         HashSet<string> unreadable = records.Where(record => !model.Counts(record))
             .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);

@@ -39,9 +39,13 @@ internal sealed class ConnectionOperations(CommandContext context)
             context.Output.WriteLine($"connection {connection.Id}  {StateWithPath(status)}: {status.Message}");
             return Clean;
         }
+        catch (ClientRefusedException exception) when (exception.Problem is not null)
+        {
+            return ReportPairingRefusal(exception.Problem, json);
+        }
         catch (PairingException exception)
         {
-            return context.Fail(exception.Message);
+            return exception.Problem is { } problem ? ReportPairingRefusal(problem, json) : context.Fail(exception.Message);
         }
         catch (ArgumentException exception)
         {
@@ -51,6 +55,18 @@ internal sealed class ConnectionOperations(CommandContext context)
         {
             return context.Fail(exception.Message);
         }
+    }
+
+    internal int ReportPairingRefusal(Problem problem, bool json)
+    {
+        if (json)
+        {
+            context.Output.WriteLine(JsonSerializer.Serialize(new { ok = false, problem }, ProtocolJson.Options));
+            return context.Fail(problem.Message);
+        }
+
+        context.ReportRuntimeProblem(problem);
+        return Failed;
     }
 
     public int ConnectionsList(bool json)
