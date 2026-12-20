@@ -595,8 +595,8 @@ complete it.
 ### Worked example of releasing tally 0.2.0
 
 Example Ventures uses `vericairn.software/release` 1.0.0 to release `tally`. Its public estate records `tally` 0.1.0 and
-its later upgrade. The example uses an estate snapshot from 0.9.3. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
-[Public example estate on Vericairn 0.9.3](https://github.com/Vericairn/vericairn-example-estate/tree/35e1723760a8123ff37b955ecbd040818fd8571e)
+its later upgrade. The example uses an estate snapshot from 0.9.6. Use the current Vericairn CLI and Community's `goal step` to take the release one step at a time.
+[Public example estate on Vericairn 0.9.6](https://github.com/Vericairn/vericairn-example-estate/tree/a9c128630b4b52f237c04c4eb54077e9e6a5be9e)
 
 Start in a scratch estate with a registered Git clone, a product named `tally` with a published version 0.1.0,
 and admitted principals for the operator, maintainer, reviewer, evaluator and sponsor. In the agents variant,
