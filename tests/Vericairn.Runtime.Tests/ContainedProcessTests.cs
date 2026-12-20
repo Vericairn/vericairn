@@ -111,6 +111,118 @@ public class ContainedProcessTests
     }
 
     [Fact]
+    public void LinuxProcfsWithoutPidNamespacesReleasesAnUnreapedExitedGroup()
+    {
+        WithLinuxProcfs((process, procfs, _, inventories) =>
+        {
+            Assert.Null(RunProcesses.ReadLinuxPidNamespace(procfs));
+            Assert.True(process.UnixMembersExited(procfs), "Both inventories should confirm the unreaped group exited.");
+            Assert.Equal(2, inventories());
+        });
+    }
+
+    [Theory]
+    [InlineData("foreign PID view", 0)]
+    [InlineData("unreadable PID namespace link", 0)]
+    [InlineData("filtered procfs", 0)]
+    [InlineData("covered process directory", 0)]
+    [InlineData("live member", 1)]
+    [InlineData("unreadable stat", 1)]
+    public void LinuxProcfsWithMissingPidNamespaceMetadataHoldsWithoutExitProof(string obstacle, int expectedScans)
+    {
+        WithLinuxProcfs((process, procfs, childStat, inventories) =>
+        {
+            string self = Path.Combine(procfs, "self");
+            string mountInfo = Path.Combine(procfs, "thread-self", "mountinfo");
+            switch (obstacle)
+            {
+                case "foreign PID view":
+                    // Equal numeric IDs do not make the ancestor and current PID namespaces equivalent.
+                    int pid = Environment.ProcessId;
+                    File.AppendAllText(Path.Combine(self, "status"), FormattableString.Invariant($"NStgid:\t{pid}\t{pid}\n"));
+                    break;
+                case "unreadable PID namespace link":
+                    File.WriteAllText(Path.Combine(self, "ns", "pid"), "");
+                    break;
+                case "filtered procfs":
+                    File.WriteAllText(mountInfo, "42 1 0:8 / /proc rw - proc proc rw,hidepid=2\n");
+                    break;
+                case "covered process directory":
+                    File.AppendAllText(mountInfo, FormattableString.Invariant($"43 42 0:9 / /proc/{process.Id + 1} ro - tmpfs tmpfs ro\n"));
+                    break;
+                case "live member":
+                    File.WriteAllText(childStat, LinuxMemberStat(process.Id + 1, process.Id, 'S'));
+                    break;
+                case "unreadable stat":
+                    File.Delete(childStat);
+                    Directory.CreateDirectory(childStat);
+                    break;
+            }
+
+            Assert.False(process.UnixMembersExited(procfs), obstacle);
+            Assert.Equal(expectedScans, inventories());
+        });
+    }
+
+    [Fact]
+    public void LinuxProcfsWithMissingStatStillHoldsWhenThePidExists()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires the Linux PID existence check.");
+        // The test host PID exists throughout the modeled scan, even after the fixture hides its stat.
+        WithLinuxProcfs((process, procfs, childStat, inventories) =>
+        {
+            File.Delete(childStat);
+            Assert.False(process.UnixMembersExited(procfs));
+            Assert.Equal(1, inventories());
+        }, descendantPid: Environment.ProcessId);
+    }
+
+    private static void WithLinuxProcfs(Action<ContainedProcess, string, string, Func<int>> check, int? descendantPid = null)
+    {
+        using var run = new RunEstate();
+        ContainedProcess process = Start(run, "generic");
+        try
+        {
+            Assert.True(process.WaitForExit(TestTiming.HangTimeout));
+            int group = process.Id;
+            int descendant = descendantPid ?? group + 1;
+            string procfs = Path.Combine(run.Scratch, "proc");
+            string self = Path.Combine(procfs, "self");
+            string ns = Directory.CreateDirectory(Path.Combine(self, "ns")).FullName;
+            File.WriteAllText(Path.Combine(ns, "mnt"), "");
+            File.WriteAllText(Path.Combine(self, "status"), FormattableString.Invariant($"Tgid:\t{Environment.ProcessId}\nPid:\t{Environment.ProcessId}\n"));
+            string threadSelf = Directory.CreateDirectory(Path.Combine(procfs, "thread-self")).FullName;
+            File.WriteAllText(Path.Combine(threadSelf, "mountinfo"), "42 1 0:8 / /proc rw - proc proc rw\n");
+            File.WriteAllText(Path.Combine(procfs, "mounts"), "proc /proc proc rw 0 0\n");
+            string root = Directory.CreateDirectory(Path.Combine(procfs, group.ToString(CultureInfo.InvariantCulture))).FullName;
+            string child = Directory.CreateDirectory(Path.Combine(procfs, descendant.ToString(CultureInfo.InvariantCulture))).FullName;
+            File.WriteAllText(Path.Combine(root, "stat"), LinuxMemberStat(group, group, 'Z'));
+            string childStat = Path.Combine(child, "stat");
+            File.WriteAllText(childStat, LinuxMemberStat(descendant, group, 'Z'));
+            process.LinuxNamedDescriptorOpen = pid =>
+            {
+                Assert.Equal(descendant, pid);
+                return -1;
+            };
+            int scans = 0;
+            process.ProcfsDirectories = () =>
+            {
+                scans++;
+                return [root, child];
+            };
+
+            check(process, procfs, childStat, () => scans);
+        }
+        finally
+        {
+            process.Close();
+        }
+    }
+
+    private static string LinuxMemberStat(int pid, int group, char state) =>
+        FormattableString.Invariant($"{pid} (member) {state} 1 {group} 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
+
+    [Fact]
     public async Task FailedMacInventoryNeverCertifiesAnEmptyBoundaryAndCanBeRetried()
     {
         if (!OperatingSystem.IsMacOS())

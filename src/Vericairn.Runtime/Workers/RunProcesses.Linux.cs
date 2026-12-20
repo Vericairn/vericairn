@@ -128,16 +128,16 @@ internal static partial class RunProcesses
     private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual) =>
         actual.PidNamespace is string pid && recorded?.PidNamespace == pid;
 
-    internal static string? ReadLinuxPidNamespace()
+    internal static string? ReadLinuxPidNamespace(string procfs = "/proc")
     {
         try
         {
             // Procfs indexes PIDs in the namespace of its mount. An ancestor mount shows multiple
             // NStgid coordinates, even if the first and last happen to be numerically equal.
             string self = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
-            string? ids = File.ReadLines("/proc/self/status").FirstOrDefault(line => line.StartsWith("NStgid:", StringComparison.Ordinal));
+            string? ids = File.ReadLines(Path.Combine(procfs, "self", "status")).FirstOrDefault(line => line.StartsWith("NStgid:", StringComparison.Ordinal));
             return ids is not null && ids.AsSpan("NStgid:".Length).Trim().SequenceEqual(self)
-                ? new FileInfo("/proc/self/ns/pid").LinkTarget : null;
+                ? new FileInfo(Path.Combine(procfs, "self", "ns", "pid")).LinkTarget : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
