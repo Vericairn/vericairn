@@ -72,7 +72,7 @@ public sealed partial class EstateService
         internal ChangeResponse Response { get; } = response;
     }
 
-    private sealed class PushSafetyException(Problem problem) : Exception(problem.Message)
+    private sealed class ChangeSafetyException(Problem problem) : Exception(problem.Message)
     {
         internal Problem Problem { get; } = problem;
     }
@@ -163,9 +163,9 @@ public sealed partial class EstateService
             ChangeVisibility visibility = ChangeVisibility.Observe(claim.Configuration.Provider, claim.Configuration.Destination,
                 EstateModel.BodyString(claim.Configuration.EffectiveRepository, "visibility") == "public");
             if (visibility.Host == RepositoryVisibility.Unavailable)
-                throw new PushSafetyException(new(ChangeVisibility.UnavailableCode,
+                throw new ChangeSafetyException(new(ChangeVisibility.UnavailableCode,
                     "The repository's visibility could not be observed completely. Nothing was pushed.", []));
-            if (visibility.Mismatch is { } mismatch) throw new PushSafetyException(mismatch);
+            if (visibility.Mismatch is { } mismatch) throw new ChangeSafetyException(mismatch);
             EstateModel disclosures;
             lock (gate) disclosures = session.Load();
             RefuseHeldDisclosure(disclosures, claim.Configuration.EffectiveRepository, claim.Configuration.Product.Id, adapter, directory,
@@ -221,7 +221,7 @@ public sealed partial class EstateService
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
                     if (FirstPublicPushProblem(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
                         claim.Configuration.Destination, claim.Configuration.Declaration.Key, remote, out RecordEnvelope? historyReceipt) is { } problem)
-                        throw new PushSafetyException(problem);
+                        throw new ChangeSafetyException(problem);
                     if (historyReceipt is not null)
                     {
                         BeforeDispatch(claim, "checking the advertised refs for the first public push");
@@ -1187,7 +1187,7 @@ public sealed partial class EstateService
         }
         catch (ChangeExposureStopException stopped) { return stopped.Response; }
         catch (ChangeDeadlineException stop) { return DeadlineStop(claim!, stop.Stage); }
-        catch (PushSafetyException exception)
+        catch (ChangeSafetyException exception)
         {
             if (claim is null) return ChangeProblem(exception.Problem.Code, exception.Message);
             ChangeResponse refusal = TryFinishChange(claim, "known-failure", exception.Message);
