@@ -26,8 +26,16 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Re-run recent first attempts that only runner failures ended
+      - name: Reconcile and re-run first attempts that only runner failures ended
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          RUNNER_FAILURES_CHECKPOINT: ${{ runner.temp }}/ci-runner-retry/checkpoint.json
         run: python3 .github/scripts/runner-failures.py --repository "$REPOSITORY" --discover --rerun
+      - name: Save the CI runner retry checkpoint
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-runner-retry-checkpoint
+          path: ${{ runner.temp }}/ci-runner-retry/checkpoint.json
+          if-no-files-found: ignore

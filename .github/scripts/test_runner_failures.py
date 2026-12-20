@@ -125,21 +125,38 @@ class VerdictTests(unittest.TestCase):
 FAKE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, sys
+    from datetime import datetime
     from pathlib import Path
     from urllib.parse import parse_qs, urlsplit
+    from zipfile import ZipFile
     args = sys.argv[1:]
     state = os.environ["FAKE_STATE"]
     scenario = json.load(open(os.path.join(state, "scenario.json")))
     route = next(arg for arg in args if arg.startswith("repos/"))
     accepted = Path(state) / "accepted"
     if "--method" in args:
+        if scenario.get("refuse_retry"):
+            sys.stderr.write("HTTP 502"); sys.exit(1)
         with accepted.open("a") as retries:
             retries.write(route + "\\n")
         open(os.path.join(state, "reruns"), "a").write(route + "\\n"); sys.exit(0)
     if scenario.get("broken"):
         sys.stderr.write("HTTP 502"); sys.exit(1)
+    if "/actions/artifacts?" in route:
+        print(json.dumps({"artifacts": scenario.get("artifacts", [])})); sys.exit(0)
+    if "/actions/artifacts/" in route:
+        with (Path(state) / "downloaded").open("a") as downloads:
+            downloads.write(route + "\\n")
+        archive = Path(state) / "archive.zip"
+        with ZipFile(archive, "w") as file:
+            file.writestr("checkpoint.json", json.dumps(scenario["stored_checkpoint"]))
+        sys.stdout.buffer.write(archive.read_bytes()); sys.exit(0)
+    if route in scenario.get("artifact_runs", {}):
+        print(json.dumps(scenario["artifact_runs"][route])); sys.exit(0)
     if "/jobs?" in route:
         open(os.path.join(state, "judged"), "a").write(route + "\\n")
+        if scenario.get("broken_judgment"):
+            sys.stderr.write("HTTP 502"); sys.exit(1)
         print(json.dumps({"total_count": len(scenario["jobs"]), "jobs": scenario["jobs"]})); sys.exit(0)
     if "/check-runs/" in route:
         identifier = route.split("/check-runs/")[1].split("/")[0]
@@ -152,9 +169,21 @@ FAKE = textwrap.dedent('''\
             page = int(query.get("page", [1])[0])
             offset = per_page * (page - 1)
             runs = scenario["discover"]
+            created = query.get("created", [""])[0]
+            if ".." in created and scenario.get("enforce_creation_bounds"):
+                lower, upper = [datetime.fromisoformat(value) for value in created.split("..")]
+                runs = [run for run in runs if lower <= datetime.fromisoformat(run["created_at"]).replace(microsecond=0) <= upper]
+                runs = runs[:1000]
             if "status" in query:
                 runs = runs[:1000]
+                if page > 1 and scenario.get("leave_failure_list"):
+                    runs = runs[1:]
+            if page > 1 and (scenario.get("delete_from_listing") or
+                             not created and scenario.get("enforce_creation_bounds")):
+                runs = runs[1:]
             print(json.dumps({"total_count": len(runs), "workflow_runs": runs[offset:offset + per_page]})); sys.exit(0)
+        if "/workflows/retry.yml/" in route:
+            print(json.dumps({"workflow_runs": scenario.get("previous_polls", [])})); sys.exit(0)
         print(json.dumps({"workflow_runs": [{"id": scenario.get("newest", 42)}]})); sys.exit(0)
     run = {"id": 42, "status": "completed", "run_attempt": 1, "event": "push", "head_branch": "main", "workflow_id": 7}
     run.update(scenario.get("run", {}))
@@ -171,17 +200,21 @@ class ScriptTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         fake = self.root / "bin" / "gh"
         fake.parent.mkdir()
-        fake.write_text(FAKE)
+        fake.write_text(FAKE.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
 
-    def run_script(self, scenario, *arguments):
+    def run_script(self, scenario, *arguments, checkpoint=False, hosted=False):
         (self.root / "scenario.json").write_text(json.dumps(scenario))
-        for name in ("reruns", "judged", "listed"):
+        for name in ("reruns", "judged", "listed", "downloaded"):
             (self.root / name).unlink(missing_ok=True)
         selection = [] if "--discover" in arguments else ["--run", "42"]
         env = {name: os.environ[name] for name in ("HOME", "VERICAIRN_HOME", "TMPDIR", "VERICAIRN_TEST_MARKER")
                if name in os.environ}
-        env.update(FAKE_STATE=str(self.root), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"])
+        env.update(FAKE_STATE=str(self.root), PATH=str(self.root / "bin"))
+        if checkpoint:
+            env["RUNNER_FAILURES_CHECKPOINT"] = str(self.root / "checkpoint.json")
+        if hosted:
+            env["GITHUB_REF_NAME"] = "main"
         result = subprocess.run([sys.executable, str(SCRIPT), "--repository", "example/repo", *selection, *arguments],
                                 env=env, capture_output=True, text=True)
         return result.returncode, result.stdout, self.trace("reruns")
@@ -288,9 +321,87 @@ class ScriptTests(unittest.TestCase):
         self.assert_discovery_retries_once([self.failed_run(42, age_minutes=31)])
 
     def test_discovery_retries_a_failure_past_the_filtered_search_limit(self):
-        first_thousand = [self.failed_run(identifier, event="merge_group") for identifier in range(100, 1100)]
-        self.assert_discovery_retries_once(first_thousand + [self.failed_run(42, age_minutes=2)])
-        self.assertEqual(21, len(self.trace("listed")))
+        first_thousand = [self.failed_run(identifier, age_minutes=identifier, event="merge_group")
+                          for identifier in range(100, 1100)]
+        scenario = {"discover": first_thousand + [self.failed_run(42, age_minutes=2)], "enforce_creation_bounds": True,
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun")
+        self.assertEqual((0, 1, 1), (code, len(self.trace("judged")), len(reruns)), out)
+        self.assertTrue(all("created=" in route for route in self.trace("listed")))
+
+    def test_discovery_reconciles_from_the_previous_poll_after_a_long_gap(self):
+        previous = datetime.now(timezone.utc) - timedelta(minutes=130)
+        (self.root / "checkpoint.json").write_text(json.dumps({"discovered_through": previous.isoformat(), "pending": []}))
+        scenario = {"discover": [self.failed_run(42, age_minutes=121)],
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, 1, ["repos/example/repo/actions/runs/42/rerun-failed-jobs"]),
+                         (code, len(self.trace("judged")), reruns), out)
+
+    def test_discovery_does_not_skip_the_next_page_when_a_failure_leaves_the_list(self):
+        newer = [self.failed_run(identifier, event="merge_group") for identifier in range(100, 200)]
+        scenario = {"discover": newer + [self.failed_run(42, age_minutes=119)], "leave_failure_list": True,
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, 1, ["repos/example/repo/actions/runs/42/rerun-failed-jobs"]),
+                         (code, len(self.trace("judged")), reruns), out)
+
+    def test_discovery_preserves_unfinished_judgments_even_if_the_next_listing_omits_them(self):
+        scenario = {"discover": [self.failed_run(42, age_minutes=119)],
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        code, out, reruns = self.run_script(dict(scenario, broken_judgment=True), "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((1, 1, []), (code, len(self.trace("judged")), reruns), out)
+        code, out, reruns = self.run_script(dict(scenario, discover=[]), "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, 1, ["repos/example/repo/actions/runs/42/rerun-failed-jobs"]),
+                         (code, len(self.trace("judged")), reruns), out)
+        code, out, reruns = self.run_script(dict(scenario, discover=[]), "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, [], []), (code, self.trace("judged"), reruns), out)
+
+    def test_incomplete_pages_leave_the_previous_discovery_checkpoint(self):
+        previous = datetime.now(timezone.utc) - timedelta(minutes=130)
+        state = {"discovered_through": previous.isoformat(), "pending": []}
+        checkpoint = self.root / "checkpoint.json"
+        checkpoint.write_text(json.dumps(state))
+        newer = [self.failed_run(identifier, event="merge_group") for identifier in range(100, 200)]
+        scenario = {"discover": newer + [self.failed_run(42, age_minutes=121)], "delete_from_listing": True,
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]}}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((1, [], []), (code, self.trace("judged"), reruns), out)
+        self.assertEqual(state, json.loads(checkpoint.read_text()))
+        code, out, reruns = self.run_script(dict(scenario, delete_from_listing=False), "--discover", "--rerun", checkpoint=True)
+        self.assertEqual((0, 1, 1), (code, len(self.trace("judged")), len(reruns)), out)
+
+    def test_a_failed_retry_is_reconciled_after_restoring_the_hosted_checkpoint(self):
+        previous = datetime.now(timezone.utc) - timedelta(minutes=130)
+        scenario = {"discover": [self.failed_run(42, age_minutes=121)],
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]},
+                    "artifacts": [{"id": 98, "expired": False, "workflow_run": {"id": 100, "head_branch": "main"}},
+                                  {"id": 97, "expired": False, "workflow_run": {"id": 99, "head_branch": "main"}}],
+                    "artifact_runs": {
+                        "repos/example/repo/actions/runs/100": {"event": "schedule", "head_branch": "main", "path": ".github/workflows/other.yml"},
+                        "repos/example/repo/actions/runs/99": {"event": "schedule", "head_branch": "main", "path": ".github/workflows/retry.yml@main"}},
+                    "stored_checkpoint": {"discovered_through": previous.isoformat(), "pending": []}}
+        code, out, reruns = self.run_script(dict(scenario, refuse_retry=True), "--discover", "--rerun",
+                                            checkpoint=True, hosted=True)
+        self.assertEqual((1, 1, []), (code, len(self.trace("judged")), reruns), out)
+        self.assertEqual(["repos/example/repo/actions/artifacts/97/zip"], self.trace("downloaded"))
+        file = self.root / "checkpoint.json"
+        state = json.loads(file.read_text())
+        self.assertEqual([42], state["pending"])
+        file.unlink()
+        code, out, reruns = self.run_script(dict(scenario, discover=[], stored_checkpoint=state), "--discover", "--rerun",
+                                            checkpoint=True, hosted=True)
+        self.assertEqual((0, 1, 1), (code, len(self.trace("judged")), len(reruns)), out)
+        self.assertEqual([], json.loads(file.read_text())["pending"])
+
+    def test_a_missing_artifact_recovers_from_the_last_successful_scheduled_poll(self):
+        previous = datetime.now(timezone.utc) - timedelta(minutes=130)
+        scenario = {"discover": [self.failed_run(42, age_minutes=121)],
+                    "jobs": [job(7, "build-test", build_test("Restore (locked)"))], "annotations": {"7": [LOST]},
+                    "previous_polls": [{"run_started_at": previous.isoformat()}]}
+        code, out, reruns = self.run_script(scenario, "--discover", "--rerun", checkpoint=True, hosted=True)
+        self.assertEqual((0, 1, 1), (code, len(self.trace("judged")), len(reruns)), out)
+        self.assertTrue(any("event=schedule&status=success&branch=main" in route for route in self.trace("listed")))
 
     def test_discovery_does_not_retry_again_when_the_list_still_reports_attempt_one(self):
         runs = [self.failed_run(42)]

@@ -1115,6 +1115,11 @@ public class ContinuousIntegrationTests
         Assert.Contains("persist-credentials: false\n", checkout, StringComparison.Ordinal);
         Assert.Contains("          sparse-checkout: .github/scripts", checkout.Split('\n'));
         Assert.Contains("run: python3 .github/scripts/runner-failures.py --repository \"$REPOSITORY\" --discover --rerun\n", job, StringComparison.Ordinal);
+        Assert.Contains("RUNNER_FAILURES_CHECKPOINT: ${{ runner.temp }}/ci-runner-retry/checkpoint.json", job, StringComparison.Ordinal);
+        string checkpoint = Assert.Single(Steps(job), step => step.Contains("uses: actions/upload-artifact@", StringComparison.Ordinal));
+        Assert.Contains("if: ${{ !cancelled() }}", checkpoint, StringComparison.Ordinal);
+        Assert.Contains("name: ci-runner-retry-checkpoint", checkpoint, StringComparison.Ordinal);
+        Assert.Contains("path: ${{ runner.temp }}/ci-runner-retry/checkpoint.json", checkpoint, StringComparison.Ordinal);
         string script = Read(Path.Combine(RepositoryRoot(), ".github", "scripts", "runner-failures.py"));
         Assert.Contains("rerun-failed-jobs", script, StringComparison.Ordinal);
         Assert.Contains("if attempt != 1:", script, StringComparison.Ordinal);
