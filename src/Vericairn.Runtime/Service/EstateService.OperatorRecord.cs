@@ -779,7 +779,7 @@ public sealed partial class EstateService
             && ChangeText(observed, "complete") == "true";
         // A commit a merge queue landed inside a group is judged by the runs of that group's head (CODE-71).
         string? gate = queued ? QueueGate(observed, commit) : commit;
-        if (declaration is null || Providers.CheckedChanges?.CheckPolicy is not { } checkPolicy) return "uncertain";
+        if (declaration is null || CheckedChangeFacade.ResolveCheckPolicy(Providers, declaration) is not { } checkPolicy) return "uncertain";
         if (exact && checkPolicy.RefuseTarget(declaration, queued, gate!, checks, ChangeText(observed, "qualifiedCheck")).Count == 0)
             return "passed";
         if (exact && checks.Any(c => c.Head == gate && c.Status == "completed"

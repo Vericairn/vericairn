@@ -26,7 +26,7 @@ internal interface ICheckedChangeCheckPolicy
         IReadOnlyList<ChangeCheck> checks, string? qualifiedCheck);
 }
 
-internal sealed record CheckedChangeFacade(
+internal sealed partial record CheckedChangeFacade(
     Func<EstateService, RecordEnvelope, Func<string>, JsonElement, OutwardEffectInputs?> CollectInputs,
     Func<string, string, byte[], string> RetainPayload,
     Func<string, string, string, byte[]?> ReadPayload,
@@ -35,6 +35,11 @@ internal sealed record CheckedChangeFacade(
     internal Func<ProductChangeDeclaration, CheckedChangeObservation?>? PushObservation { get; init; }
 
     internal ICheckedChangeCheckPolicy? CheckPolicy { get; init; }
+
+    internal static ICheckedChangeCheckPolicy? ResolveCheckPolicy(ProviderRegistry providers, ProductChangeDeclaration declaration) =>
+        providers.CheckedChanges?.CheckPolicy ?? CompatibilityPolicy(declaration);
+
+    private static partial ICheckedChangeCheckPolicy? CompatibilityPolicy(ProductChangeDeclaration declaration);
 
     internal static bool IsOperation(RecordEnvelope record) => record.Type == "operation"
         && EstateModel.BodyString(record, "action") is "change-push" or "change-open" or "change-merge";

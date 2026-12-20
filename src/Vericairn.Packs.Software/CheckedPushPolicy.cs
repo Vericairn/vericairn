@@ -14,7 +14,7 @@ namespace Vericairn.Packs.Software;
 public static class CheckedPushStatus
 {
     /// <summary>The context written to the exact checked-push head.</summary>
-    public const string Context = "vericairn/checked-push";
+    public const string Context = CheckedChangeFacade.LegacyStatusContext;
 
     /// <summary>The exact check name of the job that verifies queue members.</summary>
     public const string QueueCheck = "vericairn-checked-push";

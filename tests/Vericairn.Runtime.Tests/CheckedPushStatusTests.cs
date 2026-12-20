@@ -295,6 +295,32 @@ public sealed class CheckedPushStatusTests
         Assert.Null(fixture.Provider.MergedHead);
     }
 
+    [Theory]
+    [InlineData("legacy", true)]
+    [InlineData("legacy-status", false)]
+    [InlineData("list-status", false)]
+    public void WithoutThePackOnlyAnOrdinarySingleDeclarationCanMerge(string declaration, bool admitted)
+    {
+        bool status = declaration != "legacy";
+        using var fixture = new Fixture(required: status ? [.. Required, CheckedPushStatus.Context] : Required, checkedCompatibility: false);
+        string product = declaration == "list-status" ? fixture.Declare(fixture.Product, fixture.Entry("code")) : fixture.Product;
+        Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
+        fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.Context], false);
+        fixture.Provider.Memory.Set(Destination, new("1", Branch, Target, Head, "open", null,
+            status ? [.. Checks(Head), Status(Head)] : Checks(Head)));
+
+        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+
+        Assert.Equal(admitted ? "observed-success" : "known-failure", merged.Status);
+        Assert.Equal(admitted ? Head : null, fixture.Provider.MergedHead);
+        if (admitted)
+        {
+            Assert.Equal("passed", merged.CheckStatus);
+            ChangeResponse recovered = fixture.Service.ChangesObserve(new(merged.Operation!.Id, fixture.Estate.OperatorId));
+            Assert.Equal("passed", recovered.CheckStatus);
+        }
+    }
+
     [Fact]
     public void ADirectMergeChecksTheStatusOnThePullRequestAndItsOwnChecksOnTheTargetCommit()
     {

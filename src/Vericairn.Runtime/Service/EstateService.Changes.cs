@@ -449,7 +449,7 @@ public sealed partial class EstateService
         return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
         {
             if (claim.Configuration.Required.Count == 0) throw new ProviderRefusedException("No required checks are declared on the product.");
-            ICheckedChangeCheckPolicy checkPolicy = Providers.CheckedChanges?.CheckPolicy
+            ICheckedChangeCheckPolicy checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration)
                 ?? throw new ProviderRefusedException("The installed Domain Pack does not supply the checked merge policy.");
             checkPolicy.RequireDeclaration(claim.Configuration.Declaration);
             BeforeDispatch(claim, "observing the pull request and its checks before the merge");
@@ -1649,7 +1649,7 @@ public sealed partial class EstateService
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
         bool queued = QueuedMerge(claim.Body);
-        ICheckedChangeCheckPolicy? checkPolicy = Providers.CheckedChanges?.CheckPolicy;
+        ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration);
         CheckedChangeTargetObservation targetEvidence = ObserveChange(claim, "target-run", observation =>
         {
             observation.Body["target"]!["mergeCommit"] = commit;
