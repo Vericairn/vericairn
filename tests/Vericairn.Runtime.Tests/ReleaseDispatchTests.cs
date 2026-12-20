@@ -25,11 +25,13 @@ public sealed class ReleaseDispatchTests
     {
         using var fixture = new ReleaseFixture(null);
         const string reason = "The reviewed release tag is missing. Set up the protected tag under PROC-25.";
-        fixture.Provider.OnDispatch = _ => throw new ProviderRefusedException(reason);
+        fixture.Provider.BeforeHandoff = () => throw new ProviderRefusedException(reason);
 
         ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request);
 
         Assert.False(response.Ok);
+        Assert.Equal("known-failure", response.Status);
+        Assert.Equal(0, fixture.Provider.Calls);
         Assert.Contains(reason, response.Message, StringComparison.Ordinal);
         string json = JsonSerializer.Serialize(response, ProtocolJson.Options);
         Assert.Contains(reason, JsonDocument.Parse(json).RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -407,6 +409,7 @@ public sealed class ReleaseDispatchTests
     {
         private int calls;
         public int Calls => Volatile.Read(ref calls);
+        public Action? BeforeHandoff { get; set; }
         public Action<int>? OnDispatch { get; set; }
         public bool InvalidReceipt { get; set; }
         public string Provider => "github-releases";
@@ -416,6 +419,7 @@ public sealed class ReleaseDispatchTests
 
         public DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
         {
+            BeforeHandoff?.Invoke();
             int count = Interlocked.Increment(ref calls);
             handedOff();
             OnDispatch?.Invoke(count);
