@@ -7,7 +7,7 @@
 Vericairn is a local-first creation and operations platform. It helps you, alone or as an organization,
 carry work from an intention to a reviewed, delivered and maintained result, with its decisions, sources
 and history kept as records you own: by default in a git repository beside your work, or in a store on one
-machine, with hosted options planned. People and agents do the work, and nothing is released until you
+machine, with an always-on server you run yourself planned. People and agents do the work, and nothing is released until you
 accept it. Software is its first domain, and the one that ships today.
 
 **Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.6, from
@@ -143,9 +143,9 @@ disclosures and security notices.
   production and publishing, creator merchandise and comics, then books, book series and world building; courses,
   video and crowdfunding follow at a later milestone.
 - Paid editions on the same software, with Community staying free: Standard for one person and Pro for teams
-  and organizations, with no offers or prices yet. Every paid service is planned as software you can run
-  yourself at the edition that sells it, no access to your estate will require a Vericairn account, and you
-  can move between Vericairn's hosting and your own either way; the [roadmap](ROADMAP.md#editions--planned-direction)
+  and organizations, with no offers or prices yet. Everything a paid edition includes is planned as software you
+  can run yourself, no access to your estate will require a Vericairn account, and you can move an estate
+  between your own machines and a hosting provider you choose either way; the [roadmap](ROADMAP.md#editions--planned-direction)
   lists all five no-lock-in rules.
 - Separately installed extensions and the package registry, at a later milestone.
 - Vericairn's catalog, at later milestones: more than 3,000 planned entries, including 1,290 domain packs,
