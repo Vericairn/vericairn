@@ -140,9 +140,10 @@ maintained limits.
   two informational findings, none blocking the release, and the operator's acceptance followed. Its assets are
   exactly the reviewed candidate's: the 37 files it names by hash are the files the release's `SHA256SUMS` lists.
 - **Known issues.** None blocks the release. The Reviewer's four warnings concern the estate's own publication steps
-  under 0.9.5's release flow after the candidate was recorded by hand, not the shipped build; the acceptance handles
-  them in this release's publication or carries them into 0.9.7. The release record's 168 limitations are fuller
-  than the frozen [limitations guide](0.9.6/limitations-and-platforms.md); the record is the authority. Among them,
+  under 0.9.5's release flow after the candidate was recorded by hand, not the shipped build; the operator's
+  acceptance records them as handled in this release's publication or carried into 0.9.7. The release record's
+  168 limitations are fuller than the frozen [limitations guide](0.9.6/limitations-and-platforms.md); the record
+  is the authority. Among them,
   from the patch's own fixes: a push refused with "Fetch first" names the target branch to fetch but not the exact
   `git` command, which 0.9.7 gives; in a long-lived process such as Workbench or the MCP server, an operation
   abandoned before its first record write can still sign a draft, raising a presence prompt nobody waits for, and
