@@ -206,7 +206,7 @@ public class ReleaseProviderConformanceTests
     }
 
     [Fact]
-    public void TheInMemoryProviderDeclaresWhatTheGitHubProviderDeclares()
+    public void TheInMemoryProviderSharesGitHubSettingsAndKeepsItsFixtureRefDefault()
     {
         var fake = new FakeReleaseProvider();
         var github = new GitHubReleaseProvider();
@@ -219,7 +219,19 @@ public class ReleaseProviderConformanceTests
             Assert.Contains(provider.Descriptor.Status, ProviderDescriptor.Statuses);
         }
 
-        Assert.Equal(github.Descriptor.DeclaredSettings.Where(s => s.Name != GitHubReleaseProvider.AuthoritiesSetting).Select(s => (s.Name, s.Required, s.Default)), fake.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)));
+        var githubSettings = github.Descriptor.DeclaredSettings.Where(setting => setting.Name != GitHubReleaseProvider.AuthoritiesSetting);
+        var fakeSettings = fake.Descriptor.DeclaredSettings;
+        Assert.Equal(githubSettings.Select(setting => setting.Name), fakeSettings.Select(setting => setting.Name));
+        Assert.Equal(githubSettings.Where(setting => setting.Name != "ref").Select(setting => (setting.Required, setting.Default)),
+            fakeSettings.Where(setting => setting.Name != "ref").Select(setting => (setting.Required, setting.Default)));
+
+        // Production requires the protected tag. The in-memory journeys can still use their fixture branch.
+        ProviderSetting githubRef = Assert.Single(githubSettings, setting => setting.Name == "ref");
+        Assert.True(githubRef.Required);
+        Assert.Null(githubRef.Default);
+        ProviderSetting fakeRef = Assert.Single(fakeSettings, setting => setting.Name == "ref");
+        Assert.False(fakeRef.Required);
+        Assert.Equal("main", fakeRef.Default);
         Assert.NotEqual(github.Descriptor.Id, fake.Descriptor.Id);
     }
 
