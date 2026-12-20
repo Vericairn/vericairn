@@ -85,7 +85,12 @@ public sealed record HistoryCheckpointPin(string Id, string Hash);
 /// <param name="Trigger">adoption, interval, upgrade, release, charter or closing.</param>
 /// <param name="Written">The checkpoint, when written.</param>
 /// <param name="Skipped">Why none was written; null when one was.</param>
-public sealed record TriggeredCheckpoint(string Trigger, RecordWritten? Written, string? Skipped);
+public sealed record TriggeredCheckpoint(string Trigger, RecordWritten? Written, string? Skipped)
+{
+    /// <summary>The findings of a refused checkpoint write, beside the skip reason.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Problem? Problem { get; init; }
+}
 
 public partial interface IEstateApi
 {

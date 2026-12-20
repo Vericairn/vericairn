@@ -43,13 +43,19 @@ public sealed class ObservationType : IRecordType
     /// <inheritdoc />
     public void Validate(ValidationContext context)
     {
+        ValidateRecord(context);
+        if (OperatorRequests.IsClosure(context.Record)) OperatorRequests.ValidateClosureConflict(context);
+    }
+
+    internal static void ValidateRecord(ValidationContext context, bool historicalRequestRevision = false)
+    {
         ArgumentNullException.ThrowIfNull(context);
         BodyReader body = context.Body;
         string? kind = body.Enum("kind", true, context.Format >= 3 ? Kinds : context.Format >= 2 ? ["repository", "release", "workflow-run", "estate", "vericairn-release"] : ["repository", "release", "workflow-run", "vericairn-release"]);
         string? asOf = body.Timestamp("asOf", true);
         body.Text("summary", true, 4000);
         BodyReader? facts = body.Nested("facts", true);
-        if (kind == "operator-request") OperatorRequestRules.Observation(context, facts, asOf);
+        if (kind == "operator-request") OperatorRequestRules.Observation(context, facts, asOf, historicalRequestRevision);
         if (kind == SecurityReportRules.TriageKind) SecurityReportRules.Triage(context, facts);
         if (kind == FlowDecisions.ObservationKind) FlowDecisions.ValidateObservation(context, facts, asOf);
         if (kind == RunReconciliation) ValidateRunReconciliation(context, facts);

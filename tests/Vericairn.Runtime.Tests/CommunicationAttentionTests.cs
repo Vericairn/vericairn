@@ -526,6 +526,31 @@ public class CommunicationAttentionTests
     }
 
     [Theory]
+    [InlineData("operator-request-close", false)]
+    [InlineData("observation", true)]
+    public void ARequestOutcomeComesFromTheRuntimeQueue(string type, bool queueReadFails)
+    {
+        var f = new Fixture { RequestQueueReadFails = queueReadFails };
+        RecordResponse request = f.Add("operator-request", "request", """{"to":"recipient","action":"Take the proposed action."}""");
+        f.Add("operator-request", "other-request", """{"to":"another-recipient"}""");
+        f.Add(type, "retained-outcome", type == "observation" ? """{"kind":"operator-request"}""" : """{"outcome":"done"}""", request);
+
+        CommunicationAttention unknown = Assert.Single(CommunicationPresentation.Attention(f.Api, "recipient"));
+        Assert.Equal(("unknown-check", "unknown", request.Id, request.Hash), (unknown.Kind, unknown.State, unknown.Record, unknown.Hash));
+        Assert.Contains("Closure is unknown.", unknown.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Take the proposed action.", unknown.Text, StringComparison.Ordinal);
+
+        f.RequestQueueReadFails = false;
+        f.RequestQueue = JsonSerializer.SerializeToElement(new
+        {
+            delivered = new[] { new { revision = request.Id, hash = request.Hash, body = request.Envelope.GetProperty("body") } },
+            queued = Array.Empty<object>(),
+        });
+        CommunicationAttention open = Assert.Single(CommunicationPresentation.Attention(f.Api, "recipient"));
+        Assert.Equal(("operator-request", "open", request.Id, request.Hash), (open.Kind, open.State, open.Record, open.Hash));
+    }
+
+    [Theory]
     [InlineData("{}")]
     [InlineData("[{}]")]
     [InlineData("null")]
@@ -551,6 +576,8 @@ public class CommunicationAttentionTests
                 nameof(IEstateApi.Records) => Source.Records.Where(r => r.Type == (string)args![0]! && r.Current).ToList(),
                 nameof(IEstateApi.Record) => Source.Records.SingleOrDefault(r => r.Id == (string)args![0]!),
                 nameof(IEstateApi.Asks) => new AsksResponse("", JsonSerializer.SerializeToElement(new { principals = Source.AskPrincipals })),
+                nameof(IEstateApi.OperatorRequests) when Source.RequestQueueReadFails => throw new HttpRequestException("Request queue unavailable."),
+                nameof(IEstateApi.OperatorRequests) when Source.RequestQueue is JsonElement queue => new OperatorRequestsResponse("", queue, false),
                 nameof(IEstateApi.Progress) => new ProgressResponse("", Source.ProgressOverride ?? JsonSerializer.SerializeToElement(new { eligible = new { held = Source.Held }, workOrders = new { states = new[] { new { workOrders = Source.OrderStates } } } }), false),
                 nameof(IEstateApi.Goals) => Source.GoalRows,
                 nameof(IEstateApi.Runs) => new RunsResponse(Source.RunRows, Source.Ledgers),
@@ -574,6 +601,8 @@ public class CommunicationAttentionTests
         public List<RunRow> RunRows { get; } = [];
         public List<LedgerRow> Ledgers { get; } = [];
         public JsonElement? ProgressOverride { get; set; }
+        public JsonElement? RequestQueue { get; set; }
+        public bool RequestQueueReadFails { get; set; }
         public List<object> OrderStates { get; } = [];
         public bool Unavailable { get; set; }
         public string? UnavailableType { get; set; }

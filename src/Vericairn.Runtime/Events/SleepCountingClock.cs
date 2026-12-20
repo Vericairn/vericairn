@@ -25,6 +25,8 @@ internal static class SleepCountingClock
     private static readonly Lazy<Guid?> BootId = new(ReadBootId);
     private static readonly Lazy<MachTimebase> MacTimebase = new(() => mach_timebase_info(out MachTimebase clock) == 0 ? clock : default);
 
+    internal static Guid? CurrentBootId => BootId.Value;
+
     internal static SleepCountingClockSample? Sample(TimeProvider clock)
     {
         if (clock is ISleepCountingClock injected)
@@ -33,7 +35,7 @@ internal static class SleepCountingClock
             return null;
 
         TimeSpan? uptime = SystemClock.Value.Read();
-        return uptime is { } value ? new(value, BootId.Value) : null;
+        return uptime is { } value ? new(value, CurrentBootId) : null;
     }
 
     internal static string PathName(TimeProvider clock)
@@ -98,7 +100,7 @@ internal static class SleepCountingClock
         try
         {
             if (OperatingSystem.IsLinux())
-                return Guid.TryParse(File.ReadAllText("/proc/sys/kernel/random/boot_id"), out Guid id) ? id : null;
+                return Guid.TryParse(File.ReadAllText("/proc/sys/kernel/random/boot_id"), out Guid id) && id != Guid.Empty ? id : null;
 
             if (OperatingSystem.IsMacOS())
             {

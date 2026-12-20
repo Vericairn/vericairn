@@ -114,6 +114,10 @@ public sealed class TestEstate : IDisposable
 
     public EstateModel Load() => EstateLoader.Load(Root);
 
+    // Fixture outcome material is available. Tests of portable judgment use Load instead.
+    internal EstateModel LoadWithVerifiedCuts() => EstateLoader.Load(Root, EstateLoader.EnumerateRecordFiles(Root),
+        cache: null, verifyRecordedCut: (_, _, _) => true);
+
     public void Dispose()
     {
         try

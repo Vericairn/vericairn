@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -122,6 +123,28 @@ public sealed class RunAttentionReconciliationTests
         Assert.Equal(count + 2, fixture.Estate.Load().Records.Count);
     }
 
+    [Fact]
+    public void AWithdrawalRefusedByAnUnrecoverableGeneratedBatchCarriesItsJournalFinding()
+    {
+        using var fixture = new RunAttentionFixture();
+        using EstateService service = EstateService.Open(fixture.Estate.Root);
+        RecordEnvelope run = fixture.Run();
+        RecordEnvelope ask = fixture.Warning(run);
+        fixture.End(run, "known-failure");
+        BatchJournalRecoveryTests.UnrecoverableGeneratedBatch(service.Session, fixture.Estate.OperatorId);
+        FindingDto expected = Assert.Single(service.Check().Findings, f => f.Code == "batch.outputs-incomplete");
+        int count = fixture.Estate.Load().Records.Count;
+
+        service.ReconcileRunAttention();
+
+        Assert.Equal(count, fixture.Estate.Load().Records.Count);
+        Assert.Equal("open", EstateModel.BodyString(fixture.Estate.Load().Latest(ask), "state"));
+        RunRow row = Assert.Single(service.Runs().Runs);
+        Problem problem = Assert.IsType<Problem>(row.SettlementProblem);
+        Assert.Equal("reconcile-required", problem.Code);
+        Assert.Equal([expected], problem.Findings);
+    }
+
     internal static void AssertWithdrawal(EstateModel model, RecordEnvelope ask, RecordEnvelope run, RecordEnvelope settlement)
     {
         RecordEnvelope current = model.Latest(ask);
@@ -160,7 +183,11 @@ public sealed class RunAttentionReconciliationTests
         {
             Assert.Equal(count, fixture.Estate.Load().Records.Count);
             Assert.Single(BatchJournal.All(reopened.Session).Journals);
-            Assert.Contains(reopened.Check().Findings, f => f.Code == "batch.incomplete");
+            FindingDto incomplete = Assert.Single(reopened.Check().Findings, f => f.Code == "batch.incomplete");
+            RunRow row = Assert.Single(reopened.Runs().Runs);
+            Problem problem = Assert.IsType<Problem>(row.SettlementProblem);
+            Assert.Equal("reconcile-required", problem.Code);
+            Assert.Equal(incomplete, Assert.Single(problem.Findings));
         }
         // Complete the original batch's known missing fixture record; reopening must not have made a competing revision.
         RecordAuthor.Write(fixture.Estate.Root, batch[1]);
@@ -172,10 +199,29 @@ public sealed class RunAttentionReconciliationTests
     }
 }
 
-internal sealed class RunAttentionFixture : IDisposable
+public sealed class RunAttentionFixture : IDisposable
 {
-    internal TestEstate Estate { get; }
+    public TestEstate Estate { get; }
     private readonly RecordEnvelope assignment;
+
+    public static RunAttentionFixture WithUnwithdrawableWarnings()
+    {
+        var fixture = new RunAttentionFixture();
+        try
+        {
+            RecordEnvelope run = fixture.Run();
+            string localPath = string.Join('/', "", "Users", "example", "notes");
+            foreach (string code in new[] { "loop", "scope-read" })
+                fixture.Ask(run, $"Run {run.Id} [{code}/warning] needs attention at {run.At}: Inspect {localPath} from the legacy observation. Inspect the run?");
+            fixture.End(run, "known-failure");
+            return fixture;
+        }
+        catch
+        {
+            fixture.Dispose();
+            throw;
+        }
+    }
 
     internal RunAttentionFixture(long format = 2)
     {

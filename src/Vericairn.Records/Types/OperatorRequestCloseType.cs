@@ -33,6 +33,12 @@ public sealed class OperatorRequestCloseType : IRecordType
     /// <inheritdoc />
     public void Validate(ValidationContext context)
     {
+        ValidateOutcome(context);
+        OperatorRequests.ValidateClosureConflict(context);
+    }
+
+    internal static void ValidateOutcome(ValidationContext context, bool historicalRequestRevision = false)
+    {
         ArgumentNullException.ThrowIfNull(context);
         string? outcome = context.Body.Enum("outcome", true, "done", "dismissed");
         string? reason = context.Body.Text("reason", outcome == "dismissed");
@@ -66,7 +72,7 @@ public sealed class OperatorRequestCloseType : IRecordType
         context.Body.NoOtherKeys();
         if (!direct && (context.Principal(context.Record.By) is not { } agent || EstateModel.BodyString(agent, "kind") != "agent"))
             context.Error("operator-request.author", "Only the addressed operator or an agent citing that operator's words records a close.");
-        OperatorRequestRules.Closure(context);
+        OperatorRequestRules.Closure(context, historicalRequestRevision);
         // The storing runtime checks observed origin. Readers can validate the operator's exact closure without its local receipts.
         if (outcome == "done" && request is not null && InstructionReviewUpgrade.IsRequest(request)
             && !InstructionReviewUpgrade.Settled(context.Model, request, context.Record,
@@ -77,10 +83,11 @@ public sealed class OperatorRequestCloseType : IRecordType
 
 internal static class OperatorRequestRules
 {
-    internal static void Closure(ValidationContext context)
+    internal static void Closure(ValidationContext context, bool historicalRequestRevision)
     {
         RecordEnvelope? request = context.Find(context.Record.Subject?.Id);
-        if (request is not { Type: "operator-request" } || context.Record.Subject != request.Reference || !context.Model.IsCurrent(request))
+        if (request is not { Type: "operator-request" } || context.Record.Subject != request.Reference
+            || !CurrentRevision(context, request, historicalRequestRevision))
             context.Error("operator-request.target", "A close pins the current exact request revision.");
         if (context.Record.Supersedes is not null)
             context.BodyError("operator-request.close-revision", "A request's outcome is retained; a closure cannot be superseded.");
@@ -88,10 +95,9 @@ internal static class OperatorRequestRules
         {
             if (string.CompareOrdinal(context.Record.At, request.At) < 0)
                 context.Error("operator-request.time", "A close follows its recorded request.");
-            if (OperatorRequests.Closures(context.Model, request).Any(r => r.Id != context.Record.Id))
-                context.Error("operator-request.closed", "The request already has an outcome; a second close is refused.");
-            if (InstructionReviewUpgrade.IsRequest(request)
-                && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(request, "to")
+            RecordEnvelope first = StandingOutputs.FirstOf(context.Model, request);
+            if ((InstructionReviewUpgrade.IsRequest(request) || InstructionReviewUpgrade.IsRequest(first))
+                && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(first, "to")
                     || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))
                 context.Error("operator-request.instructions", "The addressed operator closes the upgrade instruction request directly.");
             // From 0.9.4 (GOAL-08): a standing agent's publication request is closed by an operator who is a person, directly.
@@ -102,9 +108,15 @@ internal static class OperatorRequestRules
             context.Error("signature.required", "An operator request's outcome requires its author's admitted-device signature.");
     }
 
-    internal static void Observation(ValidationContext context, BodyReader? facts, string? asOf)
+    // A retained outcome can pin the revision current when it was made. New writes must pin the revision current now.
+    private static bool CurrentRevision(ValidationContext context, RecordEnvelope request, bool historicalRequestRevision) =>
+        context.Model.IsCurrent(request) || (historicalRequestRevision && context.Model.Counts(request)
+            && context.Model.SupersededBy.TryGetValue(request.Id, out string? successor)
+            && !GoalRules.Before(context.Model.ById[successor], context.Record));
+
+    internal static void Observation(ValidationContext context, BodyReader? facts, string? asOf, bool historicalRequestRevision)
     {
-        Closure(context);
+        Closure(context, historicalRequestRevision);
         RecordEnvelope? request = context.Find(context.Record.Subject?.Id);
         if (facts is null) return;
         facts.Enum("outcome", true, "done");

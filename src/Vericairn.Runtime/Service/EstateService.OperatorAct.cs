@@ -134,7 +134,7 @@ public sealed partial class EstateService
                 // Another admitted device sees every held effect as a bounded operation row with its reason. Request wording,
                 // custody and rendering stay with the addressed operator's device.
                 held.AddRange(PendingHeldEffects(model, by));
-            return new(by, ready, CloseModelProblem(model)) { Held = held };
+            return new(by, ready, model.HasCloseBlockingErrors ? CloseModelProblem(model) : null) { Held = held };
         }
     }
 
@@ -239,7 +239,7 @@ public sealed partial class EstateService
                 if (ActorRefusal(current, request.By) is Problem actor) return actor;
                 if (requestDevice.Value is { Closed: false } device && Standing(current, device.Device)?.Principal != request.By)
                     return new("denied", "An operator command can act only for the requesting device's own principal.", []);
-                if (ActingRefusal.BeforeActing(current, "signing the operator act") is Problem invalid) return invalid;
+                if (ActingRefusal.BeforeClosingRequests(current, "signing the operator act") is Problem invalid) return invalid;
                 Dictionary<string, OperatorActItem> ready = ReadyItems(current, request.By).ToDictionary(i => i.Id, StringComparer.Ordinal);
                 if (request.All && !ready.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(choices.Select(c => c.Item))) return ActConflict();
                 foreach (OperatorActChoice choice in request.All ? choices : acting)
@@ -251,7 +251,9 @@ public sealed partial class EstateService
                         return new("refused", $"Item {choice.Item} is not a request; only a request is dismissed, and any other item is left waiting.", []);
                 }
 
-                return null;
+                return current.UnreadableLines.Count == 0 ? null : ActingRefusal.BeforeClosingRequests(current, "signing the operator act",
+                    acting.Where(choice => ready[choice.Item].Kind == "request")
+                        .Select(choice => new RecordReference("operator-request", choice.Subject.Id, choice.Subject.Hash)));
             }
         }
     }
@@ -272,7 +274,12 @@ public sealed partial class EstateService
     private List<OperatorActItem> ReadyItems(EstateModel model, string by, List<OperatorHeldItem>? held = null)
     {
         var items = new List<OperatorActItem>();
-        if (model.Findings.HasErrors) return items;
+        if (model.HasCloseBlockingErrors) return items;
+        if (model.Findings.HasErrors)
+        {
+            AddRequestItems();
+            return items;
+        }
         var closing = new HashSet<string>(StringComparer.Ordinal);
         var origins = new Lazy<ExposureOrigins>(() => runAdmission.Origins(model));
         foreach (OperatorCloseItem close in CloseCandidates(model, held, origins))
@@ -341,12 +348,17 @@ public sealed partial class EstateService
             }
         }
 
-        foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
-            .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && HeldEffectFor(model, r) is null))
-            items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
-                $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
-                "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));
+        AddRequestItems();
         return items;
+
+        void AddRequestItems()
+        {
+            foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
+                .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && HeldEffectFor(model, r) is null))
+                items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
+                    $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
+                    "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));
+        }
 
         static string Count(int count, string what) => count.ToString(CultureInfo.InvariantCulture) + " " + what + (count == 1 ? string.Empty : "s");
     }

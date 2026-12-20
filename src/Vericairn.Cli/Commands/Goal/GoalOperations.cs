@@ -498,7 +498,10 @@ internal sealed class GoalOperations(CommandContext context)
 
         return context.WithApi(root, api =>
         {
-            var paused = new List<object>();
+            var paused = new Json.JsonArray();
+            // From 0.9.7 (FIX-220): the receipts so far stay in the one JSON result if a later goal's read or pause fails.
+            if (json) context.PreservePartialResult(new Json.JsonObject { ["standing"] = paused });
+            bool found = false;
             foreach (GoalRow row in api.Goals().Where(g => g.Status == "active"))
             {
                 if (api.Goal(row.Id) is not GoalResponse shown || !shown.Json.TryGetProperty("standing", out _))
@@ -506,20 +509,30 @@ internal sealed class GoalOperations(CommandContext context)
                     continue;
                 }
 
+                found = true;
                 WriteOutcome outcome = api.GoalPause(row.Id, new GoalActionRequest(by, note) { StopRuns = stopRuns });
-                paused.Add(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message });
-                if (!json)
+                if (json)
+                {
+                    var receipt = JsonSerializer.SerializeToNode(new { goal = row.Id, title = row.Title, paused = outcome.Ok, record = outcome.Written?.Id, notices = outcome.Notices, problem = outcome.Problem?.Message }, ProtocolJson.Options)!.AsObject();
+                    if (outcome.Problem is { Findings.Count: > 0 } refusal) receipt["findings"] = JsonSerializer.SerializeToNode(refusal.Findings, ProtocolJson.Options);
+                    if (outcome.RunStops is { } stops) receipt["runStops"] = JsonSerializer.SerializeToNode(stops, ProtocolJson.Options);
+                    paused.Add(receipt);
+                }
+                else
                 {
                     context.Output.WriteLine(outcome.Ok ? $"paused  {row.Id}  {row.Title}  goal-status {outcome.Written!.Id}" : $"not paused  {row.Id}  {row.Title}: {outcome.Problem?.Message}");
                     foreach (string notice in outcome.Notices ?? []) context.Output.WriteLine("  " + notice);
+                    context.ReportRuntimeFindings(outcome.Problem);
+                    context.ReportRunStopFindings(outcome.RunStops);
                 }
             }
 
             if (json)
             {
+                context.PreservePartialResult(null);
                 context.Output.WriteLine(JsonSerializer.Serialize(new { standing = paused }, ProtocolJson.Options));
             }
-            else if (paused.Count == 0)
+            else if (!found)
             {
                 context.Output.WriteLine("No standing agent is active.");
             }
@@ -630,11 +643,15 @@ internal sealed class GoalOperations(CommandContext context)
                 }
                 if (step.Run?.Problem is { Findings.Count: > 0 } rejected && step.ChangedDependencies is null)
                     return context.ReportOutcome(WriteOutcome.Fail(rejected), json, runtimeProblem: true);
-                if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null
+                if (step.Problem is { } stepProblem && (options.Check || step.ChangedDependencies is not null || stepProblem.Findings.Count > 0
                     || stepProblem.Code is FlowPermissions.Code or "operation.exposure" or "operation.exposure-unknown"))
                 {
                     if (json) context.Output.WriteLine(JsonSerializer.Serialize(new { step }, ProtocolJson.Options));
-                    else if (options.Check) PrintGoalStepCheck(step);
+                    else
+                    {
+                        if (options.Check) PrintGoalStepCheck(step);
+                        context.ReportRuntimeFindings(stepProblem);
+                    }
                     CommandContext.WriteRuntime(context.Error, $"{stepProblem.Code} {step.Message}");
                     return Failed;
                 }
@@ -644,10 +661,13 @@ internal sealed class GoalOperations(CommandContext context)
 
             // From 0.9.4 (CODE-73): the overlaps the step's assignment has, and any after routing recorded, beside the step's output.
             foreach (string notice in (step.Notices ?? []).Concat(step.Run?.Notices ?? [])) context.Error.WriteLine(notice);
-            RunRow? row = step.Outcome == "run" && !options.Detach ? RunConsole.Follow(context, api, step.Run!.Run, options.By) : null;
+            Problem? missingRowProblem = null;
+            RunRow? row = step.Outcome == "run" && !options.Detach ? RunConsole.Follow(context, api, step.Run!.Run, options.By, out missingRowProblem) : null;
             if (json)
             {
-                context.Output.WriteLine(JsonSerializer.Serialize(new { step, settled = row }, ProtocolJson.Options));
+                context.Output.WriteLine(missingRowProblem is null
+                    ? JsonSerializer.Serialize(new { step, settled = row }, ProtocolJson.Options)
+                    : JsonSerializer.Serialize(new { step, settled = row, settlementProblem = missingRowProblem }, ProtocolJson.Options));
             }
             else
             {
@@ -655,7 +675,7 @@ internal sealed class GoalOperations(CommandContext context)
                 context.Output.WriteLine("  " + step.Message);
                 if (options.Check) PrintGoalStepCheck(step);
 
-                RunConsole.PrintSettled(context, row);
+                RunConsole.PrintSettled(context, row, missingRowProblem);
             }
 
             return step.Outcome != "run" || options.Detach || row?.Status == "observed-success" ? Clean : HasErrors;

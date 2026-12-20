@@ -27,7 +27,8 @@ public sealed partial class EstateService
     /// record's stated time and this runtime's clock, so that a record dated back before a policy's activation or an exception's expiry
     /// is held as one written now.
     /// </summary>
-    private void ConcurrentPathsStart(EstateModel proposed, IReadOnlyList<AuthoredRecord> records, FindingList relevant)
+    private void ConcurrentPathsStart(EstateModel proposed, IReadOnlyList<AuthoredRecord> records, FindingList relevant,
+        Action<string, string, Action> validate)
     {
         if (session.Manifest.RecordFormat < 3 || !AssignmentOverlaps.Policies(proposed).Any(p => p.Level == "refuse")) return;
         RepositoryView? view = null;
@@ -40,27 +41,33 @@ public sealed partial class EstateService
             if (envelope.Type == "assignment")
             {
                 if (!proposed.ById.TryGetValue(envelope.Id, out RecordEnvelope? assignment) || !proposed.IsCurrent(assignment)) continue;
-                List<ConcurrentPaths.Standing> standing = [.. ConcurrentPaths.AtStart(proposed, assignment, view ??= View(proposed), at).Where(s => s.Holds)];
-                if (standing.Count > 0 && envelope.Supersedes is string previous)
+                validate("checking concurrent paths", record.RelativePath + "#body.brief", () =>
                 {
-                    current ??= LoadWith([]);
-                    HashSet<(string, string, string)> inherited = current.ById.TryGetValue(previous, out RecordEnvelope? earlier) && earlier.Type == "assignment"
-                        ? [.. ConcurrentPaths.AtStart(current, earlier, View(current), at).Where(s => s.Pair.Verdict != "satisfied").Select(s => Key(current, s))]
-                        : [];
-                    standing.RemoveAll(s => inherited.Contains(Key(proposed, s)));
-                }
+                    List<ConcurrentPaths.Standing> standing = [.. ConcurrentPaths.AtStart(proposed, assignment, view ??= View(proposed), at).Where(s => s.Holds)];
+                    if (standing.Count > 0 && envelope.Supersedes is string previous)
+                    {
+                        current ??= LoadWith([]);
+                        HashSet<(string, string, string)> inherited = current.ById.TryGetValue(previous, out RecordEnvelope? earlier) && earlier.Type == "assignment"
+                            ? [.. ConcurrentPaths.AtStart(current, earlier, View(current), at).Where(s => s.Pair.Verdict != "satisfied").Select(s => Key(current, s))]
+                            : [];
+                        standing.RemoveAll(s => inherited.Contains(Key(proposed, s)));
+                    }
 
-                if (ConcurrentPaths.Refusal(proposed, standing, envelope.Supersedes is null ? "the new assignment" : "this revision of the assignment", recorded: false) is string refusal)
-                {
-                    relevant.Add(new Finding(Severity.Error, "assignment.concurrent-paths", record.RelativePath + "#body.brief", refusal));
-                }
+                    if (ConcurrentPaths.Refusal(proposed, standing, envelope.Supersedes is null ? "the new assignment" : "this revision of the assignment", recorded: false) is string refusal)
+                    {
+                        relevant.Add(new Finding(Severity.Error, "assignment.concurrent-paths", record.RelativePath + "#body.brief", refusal));
+                    }
+                });
             }
             else if (envelope.Type == "attempt" && envelope.Subject is not null && proposed.ById.TryGetValue(envelope.Subject.Id, out RecordEnvelope? subject) && subject.Type == "assignment")
             {
-                if (ConcurrentPaths.Refusal(proposed, ConcurrentPaths.AtStart(proposed, proposed.Latest(subject), view ??= View(proposed), at), "a new attempt") is string refusal)
+                validate("checking concurrent paths", record.RelativePath + "#subject", () =>
                 {
-                    relevant.Add(new Finding(Severity.Error, "attempt.concurrent-paths", record.RelativePath + "#subject", refusal));
-                }
+                    if (ConcurrentPaths.Refusal(proposed, ConcurrentPaths.AtStart(proposed, proposed.Latest(subject), view ??= View(proposed), at), "a new attempt") is string refusal)
+                    {
+                        relevant.Add(new Finding(Severity.Error, "attempt.concurrent-paths", record.RelativePath + "#subject", refusal));
+                    }
+                });
             }
         }
 

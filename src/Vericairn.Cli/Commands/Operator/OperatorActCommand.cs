@@ -156,21 +156,24 @@ internal sealed partial class OperatorActCommand : Command
                                 context.Output.WriteLine(Guidance(api, live: listing).TrimStart('\n'));
                         }
 
-                        if (listing.Problem is not null) CommandContext.WriteRuntime(context.Error, listing.Problem.Message);
+                        if (listing.Problem is { } listingProblem)
+                        {
+                            if (json) CommandContext.WriteRuntime(context.Error, listingProblem.Message);
+                            else context.ReportRuntimeProblem(listingProblem);
+                        }
                         if (!listing.Ok) WriteGuidance(Guidance(api, live: listing));
                         return listing.Ok ? CommandContext.Clean : CommandContext.HasErrors;
                     }
 
-                    if (!listing.Ok)
-                        return Refused(listing.Problem ?? new("refused", "Supply an intact operator act listing.", []), true,
-                            Guidance(api, request: OperatorCommandLines.EligibleSigner()));
-                    if (!Intact(listing, actor))
-                        return context.Fail("Supply an intact operator act --ready --json listing of --by's items."
-                            + Guidance(api, unreadable: true));
-
-                    // Resolve saved names only after reading the current listing, including its held-command guidance.
+                    // Read the current listing and its held commands before interpreting the saved listing or names.
                     OperatorActListResponse live = saved is null ? listing : api.OperatorActItems(actor, heldCommands: true);
                     if (!live.Ok) return Refused(live.Problem!, true, Guidance(api, live: live));
+                    if (!listing.Ok)
+                        return Refused(listing.Problem ?? new("refused", "Supply an intact operator act listing.", []), true,
+                            Guidance(api, live: live, request: OperatorCommandLines.EligibleSigner()));
+                    if (!Intact(listing, actor))
+                        return context.Fail("Supply an intact operator act --ready --json listing of --by's items."
+                            + Guidance(api, live: live, unreadable: true));
                     IReadOnlyList<OperatorHeldItem> held = live.Held ?? [];
                     OperatorSelection original = Select(listing.Items, saved is null ? held : []);
                     OperatorSelection current = saved is null ? original : Select(live.Items, held);
@@ -211,7 +214,7 @@ internal sealed partial class OperatorActCommand : Command
                         if (response.Act is not null) context.Output.WriteLine($"Act {response.Act}: {response.Written.Count} {(response.Written.Count == 1 ? "record" : "records")}");
                         foreach (OperatorActReceipt receipt in response.Written)
                             context.Output.WriteLine($"{(receipt.Choice == "dismiss" ? "Dismissed" : "Signed")}: {receipt.Item} as {receipt.Record.Id} at {receipt.Record.Hash}");
-                        if (response.Problem is not null) CommandContext.WriteRuntime(context.Error, response.Problem.Message);
+                        if (response.Problem is { } writeProblem) context.ReportRuntimeProblem(writeProblem);
                     }
 
                     // From 0.9.7 (FIX-202): an item that changed since the listing was read is read again; the refusal says exactly how.
@@ -225,7 +228,7 @@ internal sealed partial class OperatorActCommand : Command
                 int Refused(Problem problem, bool fromRuntime = false, string guidance = "")
                 {
                     if (json) WriteJson(new OperatorActResponse(null, [], problem));
-                    else if (fromRuntime) CommandContext.WriteRuntime(context.Error, problem.Message);
+                    else if (fromRuntime) context.ReportRuntimeProblem(problem);
                     else context.Error.WriteLine(problem.Message);
                     WriteGuidance(guidance);
                     return CommandContext.HasErrors;

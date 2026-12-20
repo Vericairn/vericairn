@@ -48,7 +48,7 @@ public sealed class InstructionReviewClosureTests
                 Close(run, unlisted, request);
             }
 
-            EstateModel model = run.Estate.Load();
+            EstateModel model = service.Session.Load();
             Assert.False(model.Findings.HasErrors);
             Assert.Single(OperatorRequests.Closures(model, request));
         }
@@ -108,7 +108,7 @@ public sealed class InstructionReviewClosureTests
     }
 
     [Fact]
-    public void AReaderWithoutWriteReceiptsCanReadAClosedUpgrade()
+    public void AReaderWithoutWriteReceiptsCanInspectTheCloseAndReportsTheUnavailableCut()
     {
         using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
         string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
@@ -137,7 +137,8 @@ public sealed class InstructionReviewClosureTests
             string review = presence.Write(run, Review(run, commit));
             Close(run, presence, request);
 
-            EstateModel local = run.Estate.Load();
+            EstateModel local = service.Session.Load();
+            RecordEnvelope close = Assert.Single(OperatorRequests.Closures(local, request));
             string receipts = ExposureReceiptFiles.DirectoryFor(VericairnHome.Path(), local.Manifest!.Estate);
             string hidden = receipts + ".parked";
             Directory.Move(receipts, hidden);
@@ -145,9 +146,15 @@ public sealed class InstructionReviewClosureTests
             {
                 EstateModel reader = run.Estate.Load();
                 Assert.False(reader.Findings.HasErrors);
-                Assert.Single(OperatorRequests.Closures(reader, request));
-                Assert.Empty(OperatorRequests.Open(reader));
-                Assert.DoesNotContain(EstateChecks.Run(reader), finding => finding.Code == "instructions.repository");
+                Assert.Equal(close.Reference, reader.ById[close.Id].Reference);
+                Assert.True(SignatureChecks.IsAuthentic(reader, reader.ById[close.Id]));
+                Assert.Empty(OperatorRequests.Closures(reader, request));
+                Assert.Equal(request.Id, Assert.Single(OperatorRequests.Open(reader)).Id);
+                Assert.Contains(reader.Findings, finding => finding.Code == "operator-request.cut-unavailable" && finding.Location == close.ExpectedPath);
+                FindingList checks = EstateChecks.Run(reader);
+                Assert.Contains(checks, finding => finding.Code == InstructionReviewUpgrade.WaitingForReceiptCode
+                    && finding.Location == $"operator-request:{request.Id}");
+                Assert.Contains(checks, finding => finding.Code == "instructions.repository");
                 Assert.False(RunAdmissionServiceTests.Admission(run, new object()).Origins(reader).CanCut(reader.ById[review]));
             }
             finally { Directory.Move(hidden, receipts); }
@@ -180,7 +187,7 @@ public sealed class InstructionReviewClosureTests
 
         resource = run.Estate.Load().Latest(resource);
         RunEstate.Ok(service.NewRecord(new("resource", run.Estate.BuilderId, resource.Body, null, resource.Id)));
-        model = run.Estate.Load();
+        model = service.Session.Load();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
         Assert.Single(OperatorRequests.Closures(model, request));
     }
@@ -236,7 +243,7 @@ public sealed class InstructionReviewClosureTests
             Assert.False(refused.Ok);
             Assert.Contains("local write receipt", refused.Problem!.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Close on the machine that stored the review, or sign the review again here.", refused.Problem.Message, StringComparison.Ordinal);
-            Assert.Empty(OperatorRequests.Closures(run.Estate.Load(), request));
+            Assert.Empty(OperatorRequests.Closures(service.Session.Load(), request));
         }
         finally { Directory.Move(hidden, receipts); }
     }
