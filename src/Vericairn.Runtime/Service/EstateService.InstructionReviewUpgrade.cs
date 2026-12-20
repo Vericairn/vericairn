@@ -37,7 +37,7 @@ public sealed partial class EstateService
     {
         if (closure.Type != "operator-request-close" || EstateModel.BodyString(closure, "outcome") != "done"
             || closure.Subject is not { } subject || !model.ById.TryGetValue(subject.Id, out RecordEnvelope? request)
-            || !InstructionReviewUpgrade.IsRequest(request)) return null;
+            || request.Reference != subject || !InstructionReviewUpgrade.IsRequest(request)) return null;
 
         if (InstructionClosureInventoryProblem(model, request) is string inventoryProblem) return inventoryProblem;
 

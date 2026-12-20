@@ -2,15 +2,56 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using System.Text.Json;
 using Vericairn.Cli;
 using Vericairn.Mcp;
+using Vericairn.Protocol;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Tests;
 
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
 public sealed class OperatorRecordCommandTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RefusedOperatorActionPreflightReportsEachRecordFinding(bool finish)
+    {
+        CliHarness.EnsureHome();
+        return OperatorRecordTests.AcceptanceFixture.RunAsync((estate, api, request) =>
+        {
+            string[] paths =
+            [
+                estate.Add("work-order", estate.OperatorId, "{}").ExpectedPath,
+                estate.Add("work-order", estate.OperatorId, "{}").ExpectedPath,
+            ];
+            string source = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(source, request.Body.GetRawText());
+                string[] command = finish
+                    ? ["operator", "unfinished", "--finish", "--by", request.By]
+                    : ["operator", "record", request.Type, "--by", request.By, "--body", source, "--subject", request.Subject!];
+                CliHarness.Outcome Run(params string[] options) =>
+                    CliHarness.RunWithApi(api, null, ["--estate", estate.Root, .. options, .. command]);
+                CliHarness.Outcome json = Run("--json");
+                Assert.Equal(CommandContext.HasErrors, json.Code);
+                var problem = Assert.IsType<Problem>(json.Json.GetProperty("problem").Deserialize<Problem>(ProtocolJson.Options));
+                Assert.All(paths, path => Assert.Contains(problem.Findings,
+                    finding => finding.Location.StartsWith(path + "#body.", StringComparison.Ordinal)));
+                CliHarness.Outcome text = Run();
+                Assert.Equal(json.Code, text.Code);
+                Assert.All(problem.Findings, finding => Assert.Contains(
+                    $"{finding.Severity.ToUpperInvariant()} {finding.Code} {finding.Location}: {finding.Message}", text.Out, StringComparison.Ordinal));
+                Assert.Empty(estate.Load().OfType("acceptance"));
+            }
+            finally { File.Delete(source); }
+            return Task.CompletedTask;
+        });
+    }
+
     [Fact]
     public void RecordIsAnAdditionalCommandClassWithExplicitAuthorAndBody()
     {

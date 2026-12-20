@@ -2,12 +2,16 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Buffers.Text;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Tests;
 using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
@@ -21,6 +25,7 @@ namespace Vericairn.Cli.Tests;
 public class PairingJourneyTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+    private static readonly string[] PairingBatchTypes = ["device", "admission", "device", "admission"];
 
     [Fact]
     public void ConnectionsHelpDescribesTheSixteenCharacterPairingCode()
@@ -45,6 +50,76 @@ public class PairingJourneyTests
         Assert.Equal(ConnectionPaths.Relayed, value.GetProperty("path").GetString());
         Assert.Equal(ConnectionStates.Unavailable, value.GetProperty("state").GetString());
         Assert.DoesNotContain(ticket.Signature, value.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefusedPairingBatchReportsEveryFinding(bool json)
+    {
+        using var fixture = new OperatorCloseFixture();
+        string operatorId = fixture.Estate.OperatorId;
+        string[] profiles = ["local-network"];
+        var (authority, issuerProblem) = fixture.Api.PairingIssuer(operatorId, operatorId, profiles);
+        Assert.Null(issuerProblem);
+        Assert.NotNull(authority);
+
+        PairingPlan plan = fixture.Api.PairingPlan(operatorId, presence: true);
+        using ECDsa requestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa presenceKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        PairingDevice request = new("Test phone", "ios", "file-owner-only", RecordSigning.EncodePublicKey(requestKey.ExportSubjectPublicKeyInfo()), "none");
+        PairingDevice presence = new("Test phone presence", "ios", DeviceKeyStores.IosSecureEnclaveKind, RecordSigning.EncodePublicKey(presenceKey.ExportSubjectPublicKeyInfo()), "declared");
+        int before = fixture.Estate.Load().Records.Count;
+        string[] proposed = [];
+        fixture.Api.BeforeValidatingRecords = records => proposed = [.. records.Select(record => record.Envelope.Type)];
+
+        // Both admissions include this synthetic machine path and fail the same check at distinct locations.
+        string localPath = string.Join('/', "", "Users", "example", "pairing");
+        var (written, _, _, _) = fixture.Api.PairDevice(plan, profiles, request, Sign(plan.Record, request, requestKey), authority,
+            $"See {localPath}/notes.", presence, Sign(plan.PresenceRecord!, presence, presenceKey));
+        Assert.False(written.Ok);
+        Assert.Equal(PairingBatchTypes, proposed);
+        Assert.Equal(before, fixture.Estate.Load().Records.Count);
+        Problem problem = Assert.IsType<Problem>(written.Problem);
+        Assert.Equal("rejected", problem.Code);
+        Assert.Equal(2, problem.Findings.Count);
+        Assert.Equal(2, problem.Findings.Select(finding => finding.Location).Distinct(StringComparer.Ordinal).Count());
+        Assert.All(problem.Findings, finding => Assert.Equal("portability.absolute-path", finding.Code));
+
+        // The confirmation route sends this problem as the response body.
+        byte[] answer = JsonSerializer.SerializeToUtf8Bytes(problem, ProtocolJson.Options);
+        PairingException legacy = Assert.IsType<PairingException>(RuntimePairing.ReadRefusal(422, answer, "runtime.invalid:7443", legacy: true, mayHaveEffect: true));
+        Assert.Equal(problem.Findings, legacy.Problem?.Findings);
+        ClientRefusedException refused = Assert.IsType<ClientRefusedException>(RuntimePairing.ReadRefusal(422, answer, "runtime.invalid:7443", legacy: false, mayHaveEffect: true));
+        Problem parsed = Assert.IsType<Problem>(refused.Problem);
+        Assert.Equal(problem.Findings, parsed.Findings);
+
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        using var error = new StringWriter(CultureInfo.InvariantCulture);
+        var command = new ConnectionOperations(new CommandContext(output, error));
+        Assert.Equal(CommandContext.Failed, command.ReportPairingRefusal(parsed, json));
+        if (json)
+        {
+            using JsonDocument result = JsonDocument.Parse(output.ToString());
+            Assert.False(result.RootElement.GetProperty("ok").GetBoolean());
+            Problem body = Assert.IsType<Problem>(result.RootElement.GetProperty("problem").Deserialize<Problem>(ProtocolJson.Options));
+            Assert.Equal(problem.Code, body.Code);
+            Assert.Equal(problem.Message, body.Message);
+            Assert.Equal(problem.Findings, body.Findings);
+        }
+        else
+        {
+            Assert.Contains(problem.Message, CliHarness.Unfold(error.ToString()), StringComparison.Ordinal);
+            Assert.All(problem.Findings, finding => Assert.Contains(
+                $"ERROR {finding.Code} {finding.Location}: {finding.Message}", output.ToString(), StringComparison.Ordinal));
+        }
+
+        string Sign(string record, PairingDevice device, ECDsa key)
+        {
+            var body = DeviceRecords.Body(operatorId, device.Name, device.Platform, device.Custody, device.PublicKey, profiles, plan.Format, device.Presence);
+            var draft = DeviceRecords.Draft(operatorId, record, DateTimeOffset.Parse(plan.At, CultureInfo.InvariantCulture), plan.Format, body);
+            return Base64Url.EncodeToString(key.SignHash(RecordSigning.Digest(DeviceRecords.Hash(draft)), DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+        }
     }
 
     [Fact]

@@ -26,6 +26,7 @@
     <!-- From 0.9.4 (FIX-161): the adapters and the software pack start their programs through the one program resolver. -->
     <InternalsVisibleTo Include="Vericairn.Adapters.Git" />
     <InternalsVisibleTo Include="Vericairn.Packs.Software" />
+    <InternalsVisibleTo Include="Vericairn.Providers.GitHub" />
   </ItemGroup>
 
   <ItemGroup>

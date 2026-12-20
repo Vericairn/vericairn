@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
@@ -37,6 +38,71 @@ public class BatchJournalRecoveryTests
         RecordAuthor.Write(estate.Root, second);
         Assert.DoesNotContain(reopened.Check().Findings, f => f.Code == "batch.incomplete");
         Assert.False(File.Exists(journalPath));
+    }
+
+    [Fact]
+    public void AWriteRefusedByAnUnrecoverableGeneratedBatchCarriesItsJournalFinding()
+    {
+        using var estate = new TestEstate();
+        using EstateService service = EstateService.Open(estate.Root);
+        string journal = UnrecoverableGeneratedBatch(service.Session, estate.OperatorId);
+        FindingDto expected = Assert.Single(service.Check().Findings, f => f.Code == "batch.outputs-incomplete");
+        Assert.Equal(("error", "batch-journal:" + journal), (expected.Severity, expected.Location));
+        int count = estate.Load().Records.Count;
+
+        using JsonDocument body = JsonDocument.Parse("""{"kind":"human","name":"Another person","roles":["contributor"]}""");
+        WriteOutcome refused = service.NewRecord(new NewRecordRequest("principal", estate.OperatorId, body.RootElement.Clone()));
+
+        Assert.Null(refused.Written);
+        Assert.Equal("reconcile-required", refused.Problem!.Code);
+        Assert.Equal([expected], refused.Problem.Findings);
+        Assert.Equal(count, estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void ASecondGeneratedBatchReadFailureKeepsTheFirstJournalFinding()
+    {
+        using var estate = new TestEstate();
+        using EstateService service = EstateService.Open(estate.Root);
+        UnrecoverableGeneratedBatch(service.Session, estate.OperatorId);
+        UnrecoverableGeneratedBatch(service.Session, estate.OperatorId);
+        IReadOnlyList<BatchJournal> journals = BatchJournal.All(service.Session).Journals;
+        Assert.Equal(2, journals.Count);
+        string first = journals[0].Id, second = journals[1].Id;
+        FindingDto expected = Assert.Single(service.Check().Findings, finding => finding.Location == "batch-journal:" + first
+            && finding.Code == "batch.outputs-incomplete");
+        AuthoredRecord[] proposed =
+        [
+            Author("""{"kind":"human","name":"First reviewer","roles":["contributor"]}"""),
+            Author("""{"kind":"human","name":"Second reviewer","roles":["contributor"]}"""),
+        ];
+        int count = estate.Load().Records.Count;
+        int loads = 0;
+        service.Session.Loaded = _ =>
+        {
+            // One load for the write boundary and then one for each generated journal.
+            if (++loads == 3) throw new IOException("The estate could not be read during the second recovery check.");
+        };
+
+        Problem problem = BatchValidationTests.Refusal(service, proposed);
+
+        Assert.Equal(3, loads);
+        Assert.Equal("reconcile-required", problem.Code);
+        Assert.Contains(expected, problem.Findings);
+        Assert.Contains(problem.Findings, finding => finding.Code == "validation.interrupted" && finding.Severity == "error"
+            && finding.Location == "batch-journal:" + second && finding.Message.Contains("generated batches", StringComparison.Ordinal));
+        Assert.Equal(count, estate.Load().Records.Count);
+
+        AuthoredRecord Author(string body) => RecordAuthor.Create(new RecordDraft("principal", estate.OperatorId, RunEstate.Json(body)));
+    }
+
+    // From 0.9.7 (FIX-220): a generated batch that cannot recover, because a record it lists was never stored.
+    public static string UnrecoverableGeneratedBatch(EstateSession session, string by)
+    {
+        using JsonDocument body = JsonDocument.Parse("""{"kind":"human","name":"Never stored","roles":[]}""");
+        AuthoredRecord missing = RecordAuthor.Create(new RecordDraft("principal", by, body.RootElement));
+        return BatchJournal.Begin(session, "A generated batch whose record was never stored.", null, [missing],
+            [new DocumentOutputChange("docs/generated.md", null, System.Collections.Immutable.ImmutableArray.Create("# Generated\n"u8.ToArray()))]).Id;
     }
 
     [Fact]

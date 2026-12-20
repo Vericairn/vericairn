@@ -72,7 +72,11 @@ public partial interface IEstateApi
     WriteOutcome CommunicationDelegate(CommunicationDelegateRequest request) =>
         WriteOutcome.Fail(new Problem("unsupported", "This API implementation does not support communication delegation.", []));
 
-    /// <summary>Current status as human text and canonical JSON. Attention is derived from records alone. Run exposure intervals and stops also use this runtime's local evidence.</summary>
+    /// <summary>
+    /// Current status as human text and canonical JSON. Attention is derived from records alone. Run exposure intervals and stops
+    /// also use this runtime's local evidence. <see cref="StatusResponse.LiveWaitingWork"/> gives live waiting rows alongside
+    /// the record-time snapshot in canonical JSON.
+    /// </summary>
     StatusResponse Status();
 
     /// <summary>Status, optionally including exposure summaries for closed run intervals.</summary>
@@ -231,11 +235,13 @@ public partial interface IEstateApi
 
     /// <summary>
     /// A goal's steps routed from the runtime's machine, by the id of any of the goal's revisions: each eligible step with the principal
-    /// its roster reaches, or why none is available, and whether the goal's budget allows it; null when no goal has that id. Read-only.
+    /// its roster reaches, or why none is available, and whether the goal's budget allows it. In <see cref="NextResponse.Json"/>,
+    /// <c>waitingWork</c> gives current placed work that can help meet the done predicates of a live run. Current acceptances
+    /// stay out of the list, and an unmet predicate can have an empty list. Returns null when no goal has that id. Read-only.
     /// </summary>
     NextResponse? GoalNext(string goal);
 
-    /// <summary>Inspect one step or exact run's exposure, paging its complete facts.</summary>
+    /// <summary>Read the routed steps and inspect one step or exact run's exposure, paging its complete facts.</summary>
     NextResponse? GoalNext(string goal, string? exposureStep, int exposureOffset = 0) => GoalNext(goal);
 
     /// <summary>

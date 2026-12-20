@@ -1243,7 +1243,9 @@ internal static partial class StandingAgents
     /// an occurrence of the goal; none starts once its until time has passed, while its failure pause holds, or once a cap of the period
     /// that holds it is reached.
     /// </summary>
-    public static IReadOnlyList<(string Code, string Message)> RunRefusals(EstateModel model, RecordEnvelope goal, string? assignment, RecordEnvelope? before)
+    internal const string HistoricalCutUnavailableCode = "operation.standing-cut-unavailable";
+
+    public static IReadOnlyList<(string Code, string Message)> RunRefusals(EstateModel model, RecordEnvelope goal, string? assignment, RecordEnvelope? before, bool historicalDispatch = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -1289,12 +1291,17 @@ internal static partial class StandingAgents
             refusals.Add(("operation.standing", $"{awaiting.ToString(CultureInfo.InvariantCulture)} of standing agent {goal.Id}'s results await review, its cap of {cap.ToString(CultureInfo.InvariantCulture)}: no run starts until they are reviewed."));
         }
 
-        // From GOAL-08: open outputs at the plan's cap hold dispatch (§ 10).
-        int open = StandingOutputs.OpenCount(model, goal, before);
+        // A possibly disposed output stays open until its exact outcome verifies. Unavailable evidence can make
+        // the cap of a retained intent uncertain, but cannot make a new run eligible.
+        int open = StandingOutputs.OpenCount(model, goal, before, historicalDispatch, out int unverified);
         int openCap = StandingOutputs.CapsOf(goal).Open;
         if (open >= openCap)
         {
-            refusals.Add(("operation.standing", $"{open.ToString(CultureInfo.InvariantCulture)} of standing agent {goal.Id}'s outputs are open, its cap of {openCap.ToString(CultureInfo.InvariantCulture)}: no run starts until another principal disposes of some."));
+            string capMessage = $"{open.ToString(CultureInfo.InvariantCulture)} of standing agent {goal.Id}'s outputs are open, its cap of {openCap.ToString(CultureInfo.InvariantCulture)}.";
+            if (historicalDispatch && open - unverified < openCap)
+                refusals.Add((HistoricalCutUnavailableCode, capMessage + " Historical cut verification is unavailable for an exact outcome in this dispatch's window."));
+            else
+                refusals.Add(("operation.standing", capMessage + " No run starts until another principal disposes of some."));
         }
 
         if (PeriodOf(model, goal, runs, at) is { Caps.Count: > 0 } period && period.Caps.TryGetValue("runs", out long allowed) && period.Spent.GetValueOrDefault("runs") >= allowed)

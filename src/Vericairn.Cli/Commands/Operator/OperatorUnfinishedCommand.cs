@@ -80,6 +80,7 @@ internal sealed class OperatorUnfinishedCommand : Command
                     else context.Output.WriteLine(response.Message);
                     if (response.Record is RecordWritten record) context.Output.WriteLine($"Record: {record.Id} at {record.Hash}");
                     if (response.Change?.PullRequest is string pull) context.Output.WriteLine("Pull request: " + pull);
+                    context.ReportRuntimeFindings(response.Problem);
                     if (runtimeText) CommandContext.WriteRuntime(context.Output, response.NextStep);
                     else context.Output.WriteLine(response.NextStep);
                 }

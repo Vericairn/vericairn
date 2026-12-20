@@ -69,9 +69,19 @@ public sealed partial class ShellViewModel
     private async Task AddCommunicationAttentionAsync(string? recipient, ProgressResponse? progress, CancellationToken cancellationToken = default)
     {
         if (connection?.Api is not { } api) { return; }
+        AttentionResponse? current = null;
         try
         {
-            AttentionResponse current = await api.AttentionGetAsync(ActingPrincipalId, cancellationToken).ConfigureAwait(true);
+            current = await api.AttentionGetAsync(ActingPrincipalId, cancellationToken).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is NotSupportedException or IOException or TimeoutException or System.Text.Json.JsonException
+            || exception is HttpRequestException transport &&
+                (transport.StatusCode is null or System.Net.HttpStatusCode.NotFound || (int)transport.StatusCode.GetValueOrDefault() >= 500))
+        {
+            // The queue and the shared progress observation can still answer for this view.
+        }
+        if (current is not null)
+        {
             List<Presentation.AttentionItem> notices = current.Items.Select(Presentation.AttentionItem.From).ToList();
             if (progress is null)
             {
@@ -86,8 +96,6 @@ public sealed partial class ShellViewModel
             Replace(Attention, notices);
             return;
         }
-        catch (NotSupportedException) { } // Older runtimes retain the complete derived attention below.
-        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound) { }
         int deliveredAsks = 0;
         foreach (CommunicationAttention item in (await CommunicationPresentation.AttentionAsync(api, recipient, progress, progressObserved: true, cancellationToken: cancellationToken).ConfigureAwait(true)))
         {

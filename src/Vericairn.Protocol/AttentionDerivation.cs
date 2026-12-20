@@ -349,8 +349,7 @@ internal sealed class AttentionDerivation(
 
     private void Requests(string? recipient)
     {
-        // The runtime's queue delivers a run's request only while its step waits on the operator with that exact command (0.9.2); an
-        // older runtime without the queue read is derived from the records, as before.
+        // The runtime decides whether a request is closed and whether a reserved step is waiting on its exact command.
         if (QueueOf(recipient) is JsonElement queue)
         {
             List<JsonElement> delivered = RequiredArray(queue, "delivered");
@@ -378,25 +377,16 @@ internal sealed class AttentionDerivation(
             return;
         }
 
-        IReadOnlyList<RecordResponse> closes = Current("operator-request-close");
-        IReadOnlyList<RecordResponse> observations = Current("observation");
-        // Without the runtime's queue a run's step request cannot be checked against the records, so it is not shown as open.
-        List<RecordResponse> open = Current("operator-request").Where(r => (recipient is null || Str(Body(r), "to") == recipient) && !Body(r).TryGetProperty("flowStep", out _) &&
-            !closes.Concat(observations.Where(o => Str(Body(o), "kind") == "operator-request")).Any(c => Subject(c)?.Id == r.Id))
-            .OrderBy(r => First(r).At, StringComparer.Ordinal).ThenBy(r => First(r).Id, StringComparer.Ordinal).ToList();
-        foreach (RecordResponse request in open.Take(3))
+        const string unknown = "The runtime's operator request queue is unavailable. Closure is unknown.";
+        List<RecordResponse> requests = Current("operator-request")
+            .Where(r => recipient is null || Str(Body(r), "to") == recipient).ToList();
+        foreach (RecordResponse request in requests.Take(3))
         {
-            JsonElement body = Body(request);
-            string text = $"Recommendation: {Str(body, "recommendation")}\n  Action: {Str(body, "action")}\n  Why: {Str(body, "why")}\n  Destination: {Str(body, "destination")}\n  If unanswered: {Str(body, "consequence")}\n";
-            items.Add(new CommunicationAttention("operator-request", text, request.Id, "operator-request")
-            {
-                Hash = request.Hash, Subject = Subject(request), State = "open", AsOf = At(request),
-                Command = "vericairn operator list", Target = Reference(request),
-            });
+            Add("unknown-check", request, "unknown", unknown, command: "vericairn operator list");
         }
-        if (open.Count > 3)
-            items.Add(new CommunicationAttention("operator-request", "Requests waiting in order: " + string.Join(", ", open.Skip(3).Select(r => r.Id)), RecordType: "operator-request")
-            { State = "queued", Command = "vericairn operator list" });
+        if (requests.Count > 3)
+            items.Add(new CommunicationAttention("unknown-check", unknown + " Additional requests: " + string.Join(", ", requests.Skip(3).Select(r => r.Id)), RecordType: "operator-request")
+            { State = "unknown", Command = "vericairn operator list" });
 
         bool AddHeldRequest(JsonElement item, string type = "operator-request")
         {
@@ -437,19 +427,15 @@ internal sealed class AttentionDerivation(
         return Str(item, "kind") == "command" ? Str(item, "text") : null;
     }
 
-    // Unsupported by an older implementation, the queue is derived from the records instead.
     private JsonElement? QueueOf(string? recipient)
     {
-        if (readRequests is null) return null;
-        try { return readRequests(recipient).Json is { ValueKind: JsonValueKind.Object } json && json.TryGetProperty("delivered", out _) ? json : null; }
-        catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException or System.Net.Http.HttpRequestException or IOException or JsonException) { return null; }
-    }
-
-    private (string? At, string Id) First(RecordResponse record)
-    {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        while (Str(record.Envelope, "supersedes") is string previous && seen.Add(record.Id)) record = Required(previous);
-        return (At(record), record.Id);
+        try
+        {
+            JsonElement? queue = readRequests?.Invoke(recipient)?.Json;
+            return queue is JsonElement json && Property(json, "delivered").ValueKind == JsonValueKind.Array
+                && Property(json, "queued").ValueKind == JsonValueKind.Array ? queue : null;
+        }
+        catch (Exception exception) when (Unavailable(exception) || exception is TimeoutException) { return null; }
     }
 
     private void ProgressOverdue()
