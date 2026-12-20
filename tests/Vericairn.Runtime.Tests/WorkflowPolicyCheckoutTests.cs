@@ -24,8 +24,41 @@ public sealed class WorkflowPolicyCheckoutTests
         string head = GitHistory.Run(checkout, "rev-parse", "--verify", "HEAD^{commit}").Trim();
         string policyJob = GitHistory.Run(checkout, "show", head + ":.github/workflows/ci.yml");
         Assert.Contains("  workflow-policy:", policyJob, StringComparison.Ordinal);
-        string? finding = new GitPushAdapter().CheckWorkflowTree(checkout, head, AllowList);
+        string? finding = new GitPushAdapter().CheckWorkflowTree(checkout, head, AllowList, WorkflowPolicy.ProductDestination);
         Assert.True(finding is null, finding);
+    }
+
+    [Theory]
+    [InlineData("other/action", "https://github.com/Vericairn/vericairn.git")]
+    [InlineData("actions-lookalike/checkout", "https://GITHUB.COM/vericairn/VERICAIRN")]
+    [InlineData("NuGet/other", "https://github.com:443/Vericairn/vericairn/")]
+    [InlineData("NuGet/login/other", "https://github.com/Vericairn/vericairn.git")]
+    public void ProductPushAndCiRefuseAnUnpermittedAllowListOwner(string name, string destination)
+    {
+        string sha = new('a', 40);
+        string approved = $"actions/checkout@{sha} owner=1 repository=2\n"
+            + $"github/codeql-action/init@{sha} owner=3 repository=4\n"
+            + $"NuGet/login@{sha} owner=5 repository=6\n"
+            + "docker://registry.example.invalid/tool@sha256:" + new string('b', 64) + "\n";
+        string unapproved = name + "@" + sha;
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Allowed owners and a container digest", Blob(AllowList, approved), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Add a pin from an unpermitted owner", Blob(AllowList, approved + unapproved + " owner=7 repository=8\n"));
+            history.Commit("Use the unpermitted pin", Blob(WorkflowFile, ActionWorkflow(unapproved)));
+        });
+
+        string product = WorkflowPolicy.ProductDestination;
+        const string otherRepository = "https://github.com/example/vericairn.git";
+        // A checked push uses its verified receiver even when the checkout records a different origin.
+        GitHistory.Run(repo.Root, "config", "remote.origin.url", otherRepository);
+        Assert.Null(repo.Tree(0, destination: product));
+        Assert.Null(repo.PushTo(1, 2, otherRepository));
+        Assert.Multiple(
+            () => Assert.Contains("owner is not permitted", repo.Tree(1, destination: product), StringComparison.Ordinal),
+            () => Assert.Contains("owner is not permitted", repo.PushTo(0, 1, destination), StringComparison.Ordinal),
+            () => Assert.Contains("owner is not permitted", repo.Tree(2, destination: product), StringComparison.Ordinal),
+            () => Assert.Contains("owner is not permitted", repo.PushTo(1, 2, destination), StringComparison.Ordinal));
     }
 
     [Theory]
@@ -510,10 +543,20 @@ public sealed class WorkflowPolicyCheckoutTests
 
         internal string Root { get; }
         internal string[] Commits { get; }
-        internal string? Tree(int head, string allowList = AllowList) => adapter.CheckWorkflowTree(Root, Commits[head], allowList);
+        internal string? Tree(int head, string allowList = AllowList, string? destination = null) =>
+            adapter.CheckWorkflowTree(Root, Commits[head], allowList, destination);
 
         internal string? Push(int start, int head, string allowList = AllowList) =>
-            adapter.CheckWorkflowPolicy(Root, new("fixture", "target", Commits[head], Commits[start], null, Commits[start]), allowList);
+            adapter.CheckWorkflowPolicy(Root, Plan(start, head), allowList);
+
+        internal string? PushTo(int start, int head, string destination)
+        {
+            PushPolicyCheck? policy = ((IPushPolicySource)adapter).PolicyForPush(destination, default);
+            Assert.NotNull(policy);
+            return policy.ReadAndCheck(Root, Plan(start, head));
+        }
+
+        private PushPlan Plan(int start, int head) => new("fixture", "target", Commits[head], Commits[start], null, Commits[start]);
 
         public void Dispose()
         {

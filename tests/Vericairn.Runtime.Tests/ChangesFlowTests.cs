@@ -124,17 +124,20 @@ public sealed class ChangesFlowTests
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
-    [Fact]
-    public void WorkflowPolicyFailureStopsTheExactPushBeforeDispatch()
+    [Theory]
+    [InlineData("change.workflow-policy")]
+    [InlineData("change.edition-policy")]
+    public void WorkflowPolicyFailureStopsTheExactPushBeforeDispatch(string code)
     {
         using var f = new Fixture();
         f.Adapter.WorkflowCheck = () => "The workflow declares write-all permissions.";
+        f.Adapter.CheckedPolicyCode = code;
 
         ChangeResponse refused = f.Service.ExerciseCheckedPush(f.Push);
 
         Assert.False(refused.Ok);
         Assert.Equal("known-failure", refused.Status);
-        Assert.Equal("change.workflow-policy", refused.Problem?.Code);
+        Assert.Equal(code, refused.Problem?.Code);
         Assert.Contains("write-all", refused.Message, StringComparison.Ordinal);
         Assert.Equal(0, f.Adapter.Pushes);
         Assert.Null(f.Adapter.RemoteHead);
@@ -193,14 +196,26 @@ public sealed class ChangesFlowTests
         Assert.Equal(1, f.Adapter.Pushes);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CheckedPushRefusesWhenTheWorkflowPolicyCannotReadTheRange(bool supported)
+    [Fact]
+    public void ARegisteredAdapterWithoutAPushPolicyStillDispatches()
     {
         using var f = new Fixture();
-        if (supported) f.Adapter.WorkflowCheck = () => throw new ProviderRefusedException("The workflow tree is unavailable.");
-        else f.Service.Providers.PushAdapter = new PushWithoutWorkflowSource(f.Adapter);
+        f.Service.Providers.PushAdapter = new PushWithoutWorkflowSource(f.Adapter);
+
+        ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal("observed-success", result.Status);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(Head, f.Adapter.RemoteHead);
+        Assert.Empty(f.Adapter.WorkflowChecks);
+    }
+
+    [Fact]
+    public void CheckedPushRefusesWhenTheWorkflowPolicyCannotReadTheRange()
+    {
+        using var f = new Fixture();
+        f.Adapter.WorkflowCheck = () => throw new ProviderRefusedException("The workflow tree is unavailable.");
 
         ChangeResponse result = f.Service.ExerciseCheckedPush(f.Push);
 
@@ -1665,13 +1680,20 @@ public sealed class ChangesFlowTests
             return Files.TryGetValue((commit, path), out string? text) ? text : null;
         }
         internal Func<string?>? WorkflowCheck { get; set; }
+        internal string CheckedPolicyCode { get; set; } = "change.workflow-policy";
+        internal string GuardPolicyCode { get; set; } = "guard.workflow";
         internal List<(string Directory, PushPlan Plan, string AllowList)> WorkflowChecks { get; } = [];
-        public string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration)
-        {
-            if (WorkflowPolicy.AllowList(declaration) is not string allowList) return null;
-            WorkflowChecks.Add((directory, plan, allowList));
-            return WorkflowCheck?.Invoke();
-        }
+        public PushPolicyCheck? PolicyForPush(string destination, JsonElement declaration) =>
+            WorkflowPolicy.AllowList(declaration) is string allowList
+                ? new("checking the push's workflow policy", CheckedPolicyCode, GuardPolicyCode,
+                    "The workflow policy did not pass. Nothing was pushed.",
+                    "The push policy could not read the exact push range and committed head.",
+                    (directory, plan) =>
+                    {
+                        WorkflowChecks.Add((directory, plan, allowList));
+                        return WorkflowCheck?.Invoke();
+                    })
+                : null;
     }
 
     internal sealed class PushWithoutWorkflowSource(TestPushAdapter adapter) : IPushGuardAdapter

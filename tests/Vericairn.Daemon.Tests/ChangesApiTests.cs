@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Concurrent;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
@@ -247,7 +246,7 @@ public sealed class ChangesApiTests
         estate.Add("operation", estate.OperatorId, body.ToJsonString(), product.Reference, supersedes: dispatched.Id);
     }
 
-    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner, IPushPolicySource
+    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
     {
         private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
         private string? remoteHead;
@@ -306,7 +305,5 @@ public sealed class ChangesApiTests
         public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
         public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
             throw new NotSupportedException();
-
-        public string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration) => null;
     }
 }

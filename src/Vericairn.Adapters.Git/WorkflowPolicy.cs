@@ -17,6 +17,9 @@ internal static partial class WorkflowPolicy
     internal const string Actions = ".github/actions";
     private const string DefaultAllowList = Workflows + "/actions.allow";
     private const string RegistryImage = "docker://";
+    private const string ProductHost = "github.com";
+    private const string ProductRepository = "/Vericairn/vericairn";
+    internal const string ProductDestination = "https://" + ProductHost + ProductRepository;
 
     // The declaration validator requires a reason and decision for the explicit opt-out.
     internal static string? AllowList(JsonElement declaration)
@@ -35,7 +38,19 @@ internal static partial class WorkflowPolicy
     internal static bool IsAction(string path) => path.StartsWith(Actions + "/", StringComparison.Ordinal)
         && (path.EndsWith("/action.yml", StringComparison.Ordinal) || path.EndsWith("/action.yaml", StringComparison.Ordinal));
 
-    internal static string? Check(string? allowList, IReadOnlyDictionary<string, string> documents)
+    // Use the verified receiver of the planned effect. The product's CI selects the same receiver explicitly.
+    internal static bool RequiresProductOwners(string? destination)
+    {
+        if (!Uri.TryCreate(destination, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort
+            || !uri.IdnHost.TrimEnd('.').Equals(ProductHost, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string path = Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
+        return path.Equals(ProductRepository, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string? Check(string? allowList, IReadOnlyDictionary<string, string> documents, bool restrictOwners)
     {
         if (allowList is null && documents.Keys.Any(IsWorkflow))
             return "The workflow action allow list is missing at the commit being checked.";
@@ -48,9 +63,12 @@ internal static partial class WorkflowPolicy
             if (entry.Length == 0) continue;
             Match parsed = AllowListEntry().Match(entry);
             string action = parsed.Groups["action"].Value;
-            if (!parsed.Success || !RepositoryPin().IsMatch(action) && (!ContainerPin().IsMatch(action) || parsed.Groups["identity"].Success)
+            bool repositoryPin = RepositoryPin().IsMatch(action);
+            if (!parsed.Success || !repositoryPin && (!ContainerPin().IsMatch(action) || parsed.Groups["identity"].Success)
                 || !allowed.Add(action))
                 return $"The workflow action allow list has an invalid or duplicate pin on line {line}.";
+            if (restrictOwners && repositoryPin && !ProductOwnerPermitted(action))
+                return $"The workflow action owner is not permitted on allow-list line {line}.";
         }
 
         foreach ((string path, string text) in documents.OrderBy(item => item.Key, StringComparer.Ordinal))
@@ -75,6 +93,11 @@ internal static partial class WorkflowPolicy
 
         return null;
     }
+
+    // The product's owner restriction also applies in the CI-08 identity script.
+    private static bool ProductOwnerPermitted(string action) =>
+        action.StartsWith("actions/", StringComparison.Ordinal) || action.StartsWith("github/", StringComparison.Ordinal)
+        || action.StartsWith("NuGet/login@", StringComparison.Ordinal);
 
     private static void CheckWorkflow(Mapping root, HashSet<string> allowed, IReadOnlyDictionary<string, string> documents)
     {

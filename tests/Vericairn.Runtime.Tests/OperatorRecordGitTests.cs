@@ -1122,8 +1122,8 @@ public sealed class OperatorRecordGitTests : IDisposable
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
         public string? Observe(string directory, string remote, string branch) => pushed;
-        public string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration) =>
-            ((IPushPolicySource)git).CheckPushPolicy(directory, plan, declaration);
+        public PushPolicyCheck? PolicyForPush(string destination, JsonElement declaration) =>
+            ((IPushPolicySource)git).PolicyForPush(destination, declaration);
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
         public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);

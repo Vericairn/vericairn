@@ -5,9 +5,21 @@ using System.Text.Json;
 
 namespace Vericairn.Runtime.Providers;
 
-/// <summary>A Domain Pack adapter's policy for a prepared push.</summary>
-internal interface IPushPolicySource
+/// <summary>An applicable provider policy for the exact planned effect, with diagnostics safe to return to the caller.</summary>
+/// <param name="Stage">The activity to report before reading the evidence.</param>
+/// <param name="CheckedRefusalCode">The problem code for a refused checked push.</param>
+/// <param name="GuardRefusalCode">The problem code for a refused guarded push.</param>
+/// <param name="RefusalSummary">The portable reason to write to a checked push's operation record.</param>
+/// <param name="UnavailableMessage">The portable detail to return when the evidence cannot be read.</param>
+/// <param name="ReadAndCheck">Reads and checks the exact prepared plan in the selected clone. Returns null on success,
+/// or a portable refusal detail. An incomplete evidence read must refuse.</param>
+public sealed record PushPolicyCheck(string Stage, string CheckedRefusalCode, string GuardRefusalCode,
+    string RefusalSummary, string UnavailableMessage, Func<string, PushPlan, string?> ReadAndCheck);
+
+/// <summary>An optional policy capability on a registered push adapter.</summary>
+public interface IPushPolicySource
 {
-    /// <summary>Checks the exact planned effect against the selected declaration and returns any refusal.</summary>
-    string? CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration);
+    /// <summary>Selects the policy using the resolved destination and the declaration, which may be undefined for a guard.
+    /// Returns null when no policy applies. Evidence reads belong in <see cref="PushPolicyCheck.ReadAndCheck"/>.</summary>
+    PushPolicyCheck? PolicyForPush(string destination, JsonElement declaration);
 }

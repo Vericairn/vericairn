@@ -15,10 +15,15 @@ public sealed partial class GitPushAdapter
     private const int MaximumPolicyBytes = 16 * MaximumPolicyFileBytes;
     private static readonly UTF8Encoding WorkflowEncoding = new(false, true);
 
-    string? IPushPolicySource.CheckPushPolicy(string directory, PushPlan plan, JsonElement declaration) =>
-        WorkflowPolicy.AllowList(declaration) is string allowList ? CheckWorkflowPolicy(directory, plan, allowList) : null;
+    PushPolicyCheck? IPushPolicySource.PolicyForPush(string destination, JsonElement declaration) =>
+        WorkflowPolicy.AllowList(declaration) is string allowList
+            ? new("checking the push's workflow policy", "change.workflow-policy", "guard.workflow",
+                "The workflow policy did not pass. Nothing was pushed.",
+                "The push policy could not read the exact push range and committed head.",
+                (directory, plan) => CheckWorkflowPolicy(directory, plan, allowList, destination))
+            : null;
 
-    internal string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList)
+    internal string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList, string? destination = null)
     {
         if (!Patterns.Commit.IsMatch(plan.Head) || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)
             || !Patterns.RelativePath.IsMatch(allowList))
@@ -31,11 +36,11 @@ public sealed partial class GitPushAdapter
             plan.Head, "^" + plan.Base, "^" + plan.TargetHead, "--", WorkflowPolicy.Workflows, WorkflowPolicy.Actions, allowList]);
         if (changed is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
             return "The push's workflow policy path changes could not be read completely.";
-        return changed.StandardOutput.Length == 0 ? null : CheckWorkflowTree(directory, plan.Head, allowList);
+        return changed.StandardOutput.Length == 0 ? null : CheckWorkflowTree(directory, plan.Head, allowList, destination);
     }
 
     // CI uses the same exact-commit reader and offline rules, unconditionally at its checkout's head.
-    internal string? CheckWorkflowTree(string directory, string head, string allowList)
+    internal string? CheckWorkflowTree(string directory, string head, string allowList, string? destination = null)
     {
         if (!Patterns.Commit.IsMatch(head) || !Patterns.RelativePath.IsMatch(allowList)) return WorkflowReadFailure;
         ProcessResult tree = Invoke(directory, ["--literal-pathspecs", "ls-tree", "-r", "-t", "-z", "--full-tree", head,
@@ -80,6 +85,6 @@ public sealed partial class GitPushAdapter
                 return WorkflowReadFailure;
             }
         }
-        return WorkflowPolicy.Check(allowed, documents);
+        return WorkflowPolicy.Check(allowed, documents, WorkflowPolicy.RequiresProductOwners(destination));
     }
 }

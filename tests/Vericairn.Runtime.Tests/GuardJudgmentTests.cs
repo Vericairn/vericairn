@@ -47,8 +47,10 @@ public sealed class GuardJudgmentTests
         Assert.Equal(count, f.Estate.Load().Records.Count);
     }
 
-    [Fact]
-    public void TheGuardChecksTheExactUpdateUsingTheSelectedWorkflowAllowList()
+    [Theory]
+    [InlineData("guard.workflow")]
+    [InlineData("guard.edition")]
+    public void TheGuardChecksTheExactUpdateUsingTheSelectedWorkflowAllowList(string code)
     {
         using var f = new Fixture();
         JsonObject tools = f.OtherEntry();
@@ -58,10 +60,11 @@ public sealed class GuardJudgmentTests
         string repository = tools["repository"]!.GetValue<string>();
         string remote = f.Provider.PushRemote("Example/tools");
         f.Adapter.WorkflowCheck = () => "The declared allow list does not include an action.";
+        f.Adapter.GuardPolicyCode = code;
 
         var refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"), repository, remote));
 
-        Assert.Equal("guard.workflow", refusal.Code);
+        Assert.Equal(code, refusal.Code);
         Assert.Contains(Head, refusal.Message, StringComparison.Ordinal);
         var check = Assert.Single(f.Adapter.WorkflowChecks);
         Assert.Equal(allowList, check.AllowList);
