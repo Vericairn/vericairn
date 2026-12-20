@@ -235,10 +235,15 @@ public class ShellTests(HeadlessFixture fixture)
 
         public void Refresh() { if (++refreshes > 1) inner ??= new ServiceConnection(Root); }
 
-        public async Task<(LaunchReconnect, StatusResponse?)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken)
+        public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken)
         {
-            if (launch != FakeRuntimeManager.Launch) return (LaunchReconnect.Mismatch, null);
+            if (launch != FakeRuntimeManager.Launch) return Task.FromResult(LaunchReconnect.Mismatch);
             Refresh();
+            return Task.FromResult(Api is null ? LaunchReconnect.Unavailable : LaunchReconnect.Connected);
+        }
+
+        public async Task<(LaunchReconnect, StatusResponse?)> ReadLaunchStatusAsync(CancellationToken cancellationToken)
+        {
             if (Api is not { } api) return (LaunchReconnect.Unavailable, null);
             return (LaunchReconnect.Connected, await api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
         }

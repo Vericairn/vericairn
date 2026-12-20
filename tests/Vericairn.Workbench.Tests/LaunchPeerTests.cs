@@ -40,10 +40,9 @@ public class LaunchPeerTests
             {
                 using var connection = new DaemonConnection(estate.Root);
 
-                (LaunchReconnect result, StatusResponse? read) = await connection.ReconnectAsync(new DaemonInstance(launched.Id, launch.InstanceId), cancellationToken);
+                LaunchReconnect result = await connection.ReconnectAsync(new DaemonInstance(launched.Id, launch.InstanceId), cancellationToken);
 
                 Assert.Equal(LaunchReconnect.Mismatch, result);
-                Assert.Null(read);
                 Assert.Null(connection.Api);
                 Assert.Contains($"Process {Environment.ProcessId}, not launched daemon {launched.Id}, answered the launch's private address",
                     connection.Where, StringComparison.Ordinal);
@@ -98,7 +97,9 @@ public class LaunchPeerTests
             });
             using var connection = new DaemonConnection(estate.Root);
 
-            (LaunchReconnect result, StatusResponse? read) = await connection.ReconnectAsync(new DaemonInstance(current.Id, launch.InstanceId), cancellationToken);
+            // The launched process's health confirms the launch; its first status is read after the launch window.
+            Assert.Equal(LaunchReconnect.Connected, await connection.ReconnectAsync(new DaemonInstance(current.Id, launch.InstanceId), cancellationToken));
+            (LaunchReconnect result, StatusResponse? read) = await connection.ReadLaunchStatusAsync(cancellationToken);
 
             Assert.Equal(["/v1/health"], launchedResponder.Requests);
             Assert.Equal(LaunchReconnect.Mismatch, result);
@@ -146,7 +147,8 @@ public class LaunchPeerTests
             using LocalResponder launchedResponder = LocalResponder.AtSocket(launch.Address,
                 path => path switch { "/v1/health" => health, "/v1/status" => status, _ => null });
             using var connection = new DaemonConnection(estate.Root);
-            (LaunchReconnect result, StatusResponse? read) = await connection.ReconnectAsync(new DaemonInstance(current.Id, launch.InstanceId), cancellationToken);
+            Assert.Equal(LaunchReconnect.Connected, await connection.ReconnectAsync(new DaemonInstance(current.Id, launch.InstanceId), cancellationToken));
+            (LaunchReconnect result, StatusResponse? read) = await connection.ReadLaunchStatusAsync(cancellationToken);
             Assert.True(result == LaunchReconnect.Connected, connection.Where);
             Assert.NotNull(read);
 

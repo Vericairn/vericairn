@@ -46,8 +46,19 @@ public interface IEstateConnection : IDisposable
     Task RefreshAsync(CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync("Connect", () => { Refresh(); return true; }, false, cancellationToken);
 
-    /// <summary>Connects to the given launch and returns the first status read from that instance.</summary>
-    Task<(LaunchReconnect Result, StatusResponse? Status)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+    /// <summary>
+    /// Confirms the given launch from that instance's health. The launch becomes this connection's only once
+    /// <see cref="ReadLaunchStatusAsync"/> has read its first status and confirmed it again.
+    /// </summary>
+    Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+        Task.FromResult(LaunchReconnect.Unavailable);
+
+    /// <summary>
+    /// Reads the first estate status of the launch that <see cref="ReconnectAsync"/> confirmed, under the client's ordinary Status
+    /// deadline, and connects to that instance once its launch is confirmed again. A status read that fails throws, as any status read
+    /// does, and leaves the instance that answered health connected.
+    /// </summary>
+    Task<(LaunchReconnect Result, StatusResponse? Status)> ReadLaunchStatusAsync(CancellationToken cancellationToken) =>
         Task.FromResult<(LaunchReconnect, StatusResponse?)>((LaunchReconnect.Unavailable, null));
 }
 
@@ -59,6 +70,8 @@ public sealed class DaemonConnection : IEstateConnection
     private VericairnClient? client;
     // The launched process a launch-address client verifies every stream against, held for as long as that client.
     private DaemonLaunchProcess? clientLaunch;
+    // A launch confirmed from its health, held until its first status read.
+    private ConfirmedLaunch? confirmed;
     private readonly Func<string, DaemonEndpoint?> discover;
     private readonly Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect;
 
@@ -170,10 +183,59 @@ public sealed class DaemonConnection : IEstateConnection
     public Task RefreshAsync(CancellationToken cancellationToken = default) => ProbeAsync(null, cancellationToken);
 
     /// <inheritdoc />
-    public Task<(LaunchReconnect Result, StatusResponse? Status)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
+    public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken) =>
         ProbeAsync(launch, cancellationToken);
 
-    private async Task<(LaunchReconnect, StatusResponse?)> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
+    /// <inheritdoc />
+    public async Task<(LaunchReconnect Result, StatusResponse? Status)> ReadLaunchStatusAsync(CancellationToken cancellationToken)
+    {
+        if (confirmed is not { } launch)
+        {
+            Where = "No launch was confirmed before its first status read";
+            return (LaunchReconnect.Unavailable, null);
+        }
+
+        confirmed = null;
+        StatusResponse? status;
+        try
+        {
+            // Read after the launch window, as any status read is: since 0.9.7 (FIX-224) a status read can wait on live confirmations
+            // longer than the window, and the client's ordinary Status deadline bounds it. Each stream is still checked against the
+            // launched process, and the launch address keeps transport retries within this instance.
+            status = await launch.Client.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (LocalPeerException.Find(exception) is { } refusal)
+        {
+            launch.Dispose();
+            Where = refusal.Message;
+            return (LaunchReconnect.Mismatch, null);
+        }
+        catch
+        {
+            // As before 0.9.7, the instance that answered health stays connected when the status read fails, and the caller reports
+            // that failure as it reports any status read.
+            Accept(launch);
+            throw;
+        }
+
+        LaunchReconnect result = ConfirmAgain(launch);
+        if (result == LaunchReconnect.Connected && status is null)
+        {
+            Where = "The launch endpoint returned no estate status";
+            result = LaunchReconnect.Unavailable;
+        }
+
+        if (result != LaunchReconnect.Connected)
+        {
+            launch.Dispose();
+            return (result, null);
+        }
+
+        Accept(launch);
+        return (LaunchReconnect.Connected, status);
+    }
+
+    private async Task<LaunchReconnect> ProbeAsync(DaemonInstance? launch, CancellationToken cancellationToken)
     {
         Dispose();
         DaemonLaunchProcess? process = null;
@@ -186,7 +248,7 @@ public sealed class DaemonConnection : IEstateConnection
             if (endpoint is null)
             {
                 Where = "no daemon answers for this estate";
-                return (LaunchReconnect.Unavailable, null);
+                return LaunchReconnect.Unavailable;
             }
 
             DaemonEndpoint address = endpoint;
@@ -196,7 +258,7 @@ public sealed class DaemonConnection : IEstateConnection
                 if (endpoint.ProcessId != receipt.ProcessId)
                 {
                     Where = $"The published endpoint names process {endpoint.ProcessId}";
-                    return (LaunchReconnect.Mismatch, null);
+                    return LaunchReconnect.Mismatch;
                 }
 
                 string? launchAddress = DaemonLaunchReceipt.LaunchAddress(endpoint.Kind, endpoint.Address, receipt.InstanceId);
@@ -215,13 +277,13 @@ public sealed class DaemonConnection : IEstateConnection
                 if (health is null)
                 {
                     Where = "the endpoint returned no health observation";
-                    return (LaunchReconnect.Unavailable, null);
+                    return LaunchReconnect.Unavailable;
                 }
 
                 if (launch is { } observed && health.ProcessId != observed.ProcessId)
                 {
                     Where = $"A different daemon answered health from process {health.ProcessId}";
-                    return (LaunchReconnect.Mismatch, null);
+                    return LaunchReconnect.Mismatch;
                 }
 
                 Where = $"{endpoint.Kind} endpoint, process {health.ProcessId}, since {health.StartedAt}";
@@ -229,49 +291,36 @@ public sealed class DaemonConnection : IEstateConnection
                 if (health.Api != ApiVersion.Current)
                 {
                     Where += $" The daemon serves API {health.Api}; this client requires API {ApiVersion.Current}.";
-                    return (LaunchReconnect.Unavailable, null);
+                    return LaunchReconnect.Unavailable;
                 }
 
-                StatusResponse? status = null;
                 if (process is not null)
                 {
-                    // The launch address keeps transport retries within this instance. Accept no view until the
-                    // first status read finishes and the same launch is still live and published.
-                    status = await probe.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-                    if (ReadLaunch(process.Receipt.InstanceId) != process.Receipt) return RefuseLaunchReceipt();
-
-                    if (!process.IsAlive || discover(Root) is not { } published || published.ProcessId != endpoint.ProcessId
-                        || published.StartedAt != endpoint.StartedAt || published.Kind != endpoint.Kind || published.Address != endpoint.Address)
-                    {
-                        Where = "The launched daemon could not be confirmed after the first status read";
-                        return (LaunchReconnect.Mismatch, null);
-                    }
-
-                    if (status is null)
-                    {
-                        Where = "The launch endpoint returned no estate status";
-                        return (LaunchReconnect.Unavailable, null);
-                    }
+                    // The launch is confirmed. No view is accepted until its first status read, after the launch window, finishes
+                    // and the same launch is still live and published (ReadLaunchStatusAsync).
+                    confirmed = new ConfirmedLaunch(probe, process, endpoint);
+                }
+                else
+                {
+                    client = probe;
                 }
 
-                client = probe;
                 probe = null;
-                clientLaunch = process;
                 process = null;
-                return (LaunchReconnect.Connected, status);
+                return LaunchReconnect.Connected;
             }
             finally { probe?.Dispose(); }
         }
         catch (Exception exception) when (LocalPeerException.Find(exception) is { } refusal)
         {
             Where = refusal.Message;
-            return (LaunchReconnect.Mismatch, null);
+            return LaunchReconnect.Mismatch;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException
             or ClientTimeoutException or JsonException or System.ComponentModel.Win32Exception)
         {
             Where = exception.Message;
-            return (LaunchReconnect.Unavailable, null);
+            return LaunchReconnect.Unavailable;
         }
         finally
         {
@@ -279,10 +328,40 @@ public sealed class DaemonConnection : IEstateConnection
         }
     }
 
-    private (LaunchReconnect, StatusResponse?) RefuseLaunchReceipt()
+    // After the first status read: the launch's receipt is unchanged, its process is live, and the endpoint publication still names
+    // the instance the launch was confirmed at.
+    private LaunchReconnect ConfirmAgain(ConfirmedLaunch launch)
+    {
+        try
+        {
+            if (ReadLaunch(launch.Process.Receipt.InstanceId) != launch.Process.Receipt) return RefuseLaunchReceipt();
+
+            DaemonEndpoint endpoint = launch.Endpoint;
+            if (launch.Process.IsAlive && discover(Root) is { } published && published.ProcessId == endpoint.ProcessId
+                && published.StartedAt == endpoint.StartedAt && published.Kind == endpoint.Kind && published.Address == endpoint.Address)
+                return LaunchReconnect.Connected;
+
+            Where = "The launched daemon could not be confirmed after the first status read";
+            return LaunchReconnect.Mismatch;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException
+            or JsonException or System.ComponentModel.Win32Exception)
+        {
+            Where = exception.Message;
+            return LaunchReconnect.Unavailable;
+        }
+    }
+
+    private void Accept(ConfirmedLaunch launch)
+    {
+        client = launch.Client;
+        clientLaunch = launch.Process;
+    }
+
+    private LaunchReconnect RefuseLaunchReceipt()
     {
         Where = LaunchReceiptRefusal;
-        return (LaunchReconnect.Mismatch, null);
+        return LaunchReconnect.Mismatch;
     }
 
     private DaemonLaunchReceipt? ReadLaunch(Guid instanceId) =>
@@ -310,6 +389,19 @@ public sealed class DaemonConnection : IEstateConnection
         client = null;
         clientLaunch?.Dispose();
         clientLaunch = null;
+        confirmed?.Dispose();
+        confirmed = null;
+    }
+
+    // A launch confirmed from its health: the client of its launch address, the launched process that client checks every stream
+    // against, and the endpoint publication it was confirmed at.
+    private sealed record ConfirmedLaunch(VericairnClient Client, DaemonLaunchProcess Process, DaemonEndpoint Endpoint) : IDisposable
+    {
+        public void Dispose()
+        {
+            Client.Dispose();
+            Process.Dispose();
+        }
     }
 }
 

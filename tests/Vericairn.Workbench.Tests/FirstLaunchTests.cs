@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
@@ -94,7 +95,9 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             })) { BaseAddress = new("http://fixture.invalid") });
         });
 
-        (LaunchReconnect result, StatusResponse? response) = await connection.ReconnectAsync(launch, TestContext.Current.CancellationToken);
+        Assert.Equal(LaunchReconnect.Connected, await connection.ReconnectAsync(launch, TestContext.Current.CancellationToken));
+        Assert.Null(connection.Api);
+        (LaunchReconnect result, StatusResponse? response) = await connection.ReadLaunchStatusAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(LaunchReconnect.Connected, result);
         Assert.Equal(status.Text, response?.Text);
@@ -187,16 +190,19 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         }
     }
 
-    [Fact]
-    public async Task FirstLaunchReportsItsLastRefusalWhenTheHealthRetryDoesNotAnswerByTheDeadline()
+    [Theory]
+    [InlineData("automatic start")]
+    [InlineData("Start Runtime")]
+    public async Task FirstLaunchReportsItsLastRefusalWhenTheHealthRetryDoesNotAnswerByTheDeadline(string start)
     {
         using var estate = new TestEstate();
         string preferences = Seed.Temp("first-launch-reconnect-deadline");
         DaemonInstance launch = RecordLaunch(estate.Root);
-        var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch });
+        var manager = new StartingRuntime(Starts(start, new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }));
         var clock = new ClientClock();
         var retryEntered = TestTiming.Signal();
         int healthReads = 0;
+        // The fixture answers health alone, so a status read fails the test: the window ends before any status is read.
         using var connection = TestConnection(estate.Root, manager, launch, async token =>
         {
             if (Interlocked.Increment(ref healthReads) == 1) throw new ClientRefusedException("fixture health refused");
@@ -206,7 +212,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         });
         using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences)) { Clock = clock };
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        Task open = fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: opening.Token));
+        Task open = await BeginStartAsync(shell, estate.Root, start, opening.Token);
         try
         {
             await retryEntered.Task.WaitAsync(TestTiming.HangTimeout, opening.Token);
@@ -223,6 +229,140 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         {
             opening.Cancel();
             await open;
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    // Since 0.9.7 (FIX-224) a status read confirms each release run's CI pass live, with up to eight seconds for each of its two
+    // derivations, so the first status of an estate whose provider does not answer takes about 16 seconds. The launch window bounds
+    // health and the launch's confirmation only; the first status is read after it, under the client's ordinary Status deadline.
+    [Theory]
+    [InlineData("automatic start")]
+    [InlineData("Start Runtime")]
+    public async Task AFirstStatusSlowerThanTheLaunchWindowConnects(string start)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-slow-status");
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        var manager = new StartingRuntime(Starts(start, new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }));
+        using var daemon = new LaunchedEstate(estate, launch);
+        using var connection = daemon.Connection(manager);
+        var clock = new ClientClock();
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences)) { Clock = clock };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        try
+        {
+            Task starting = await BeginStartAsync(shell, estate.Root, start, cancellation);
+            await daemon.StatusRead.WaitAsync(TestTiming.HangTimeout, cancellation);
+            clock.Elapse(TimeSpan.FromSeconds(16));
+            daemon.AnswerStatus();
+            await starting.WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            Assert.True(shell.RuntimeMode == "daemon", $"Runtime mode {shell.RuntimeMode}. Status: {shell.Status}");
+            Assert.NotNull(connection.Api);
+            Assert.Equal("Test Estate", shell.EstateName);
+            Assert.Equal(["/v1/health", "/v1/status"], daemon.Requests.Take(2));
+            Assert.Single(daemon.Requests, path => path == "/v1/status");
+            Assert.Null(shell.LastFailure);
+            Assert.DoesNotContain("could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("automatic start")]
+    [InlineData("Start Runtime")]
+    public async Task AFirstStatusThatReachesTheOrdinaryDeadlineReportsTheStatusErrorAsBefore(string start)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-status-deadline");
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        var manager = new StartingRuntime(Starts(start, new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }));
+        using var daemon = new LaunchedEstate(estate, launch);
+        // The client's own clock, which its ordinary Status deadline is judged by.
+        var client = new ClientClock();
+        using var connection = daemon.Connection(manager, client);
+        var clock = new ClientClock();
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences)) { Clock = clock };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        try
+        {
+            Task starting = await BeginStartAsync(shell, estate.Root, start, cancellation);
+            await daemon.StatusRead.WaitAsync(TestTiming.HangTimeout, cancellation);
+            clock.Elapse(TimeSpan.FromSeconds(16));
+            client.Elapse(ClientOperation.Deadline("Status"));
+            await starting.WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            // As before 0.9.7: the instance that answered health stays connected, and the status read's own failure is shown.
+            Assert.True(shell.RuntimeMode == "daemon", $"Runtime mode {shell.RuntimeMode}. Status: {shell.Status}");
+            Assert.Equal("timed-out", shell.LastFailure?.Code);
+            Assert.Contains("The request timed out.", shell.Status, StringComparison.Ordinal);
+            Assert.DoesNotContain("No verified startup response", shell.Status, StringComparison.Ordinal);
+            Assert.DoesNotContain("could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+            Assert.NotEqual("Test Estate", shell.EstateName);
+        }
+        finally
+        {
+            daemon.AnswerStatus();
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("liveness")]
+    [InlineData("publication")]
+    public async Task ALaunchThatFailsItsRecheckAfterASlowFirstStatusStaysDisconnected(string recheck)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-slow-status-recheck");
+        // The liveness check needs a launched process the test can end: a child of its own. The others use this test process.
+        using Process? child = recheck == "liveness" ? LaunchPeerTests.StartIdleChild() : null;
+        try
+        {
+            DaemonInstance launch = child is null ? RecordLaunch(estate.Root) : RecordLaunch(estate.Root, child);
+            var manager = new StartingRuntime(new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch });
+            using var daemon = new LaunchedEstate(estate, launch);
+            using var connection = daemon.Connection(manager);
+            var clock = new ClientClock();
+            using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences)) { Clock = clock };
+            CancellationToken cancellation = TestContext.Current.CancellationToken;
+
+            Task open = fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: cancellation));
+            await daemon.StatusRead.WaitAsync(TestTiming.HangTimeout, cancellation);
+            clock.Elapse(TimeSpan.FromSeconds(16));
+            switch (recheck)
+            {
+                case "receipt":
+                    File.WriteAllText(DaemonLaunchReceipt.PathFor(estate.Root, launch.InstanceId), "invalid daemon receipt");
+                    break;
+                case "liveness":
+                    LaunchPeerTests.Stop(child!);
+                    Assert.True(child!.HasExited, "The launched stand-in did not exit.");
+                    break;
+                case "publication":
+                    daemon.Published = daemon.Published with { ProcessId = launch.ProcessId + 1 };
+                    break;
+            }
+            daemon.AnswerStatus();
+            await open.WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            string diagnostic = recheck == "receipt" ? DaemonConnection.LaunchReceiptRefusal
+                : "The launched daemon could not be confirmed after the first status read";
+            Assert.True(shell.Status.Contains($"Expected process {launch.ProcessId}. {diagnostic}", StringComparison.Ordinal)
+                && !shell.Status.Contains("No verified startup response", StringComparison.Ordinal), $"Status: {shell.Status}");
+            Assert.Contains("Workbench could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+            Assert.Null(connection.Api);
+            Assert.Equal("unavailable", shell.RuntimeMode);
+            Assert.NotEqual("Test Estate", shell.EstateName);
+            Assert.Equal(["/v1/health", "/v1/status"], daemon.Requests);
+        }
+        finally
+        {
+            if (child is not null) LaunchPeerTests.Stop(child);
             Directory.Delete(preferences, recursive: true);
         }
     }
@@ -439,7 +579,10 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
         try
         {
-            Task<(LaunchReconnect Result, StatusResponse? Status)> reconnect = Task.Run(() => connection.ReconnectAsync(launch, cancellation), cancellation);
+            Task<(LaunchReconnect Result, StatusResponse? Status)> reconnect = Task.Run(async () =>
+                await connection.ReconnectAsync(launch, cancellation) is LaunchReconnect.Connected
+                    ? await connection.ReadLaunchStatusAsync(cancellation)
+                    : (LaunchReconnect.Unavailable, null), cancellation);
             if (await Task.WhenAny(reconnect, Task.Delay(TimeSpan.FromSeconds(3), cancellation)) != reconnect)
             {
                 // Release a regressed blocking reader before failing, so no thread is left waiting on the FIFO.
@@ -540,16 +683,98 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     private static DaemonInstance RecordLaunch(string root)
     {
         using Process process = Process.GetCurrentProcess();
+        return RecordLaunch(root, process);
+    }
+
+    private static DaemonInstance RecordLaunch(string root, Process process)
+    {
         var launch = new DaemonInstance(process.Id, Guid.NewGuid());
         string path = DaemonLaunchReceipt.PathFor(root, launch.InstanceId);
         DaemonLaunchReceipt.Publish(path, process, launch.InstanceId);
         return launch;
     }
 
+    // The starts a test makes: opening the estate starts its daemon, and before Start Runtime runs the open's own start fails.
+    private static RuntimeOutcome[] Starts(string start, RuntimeOutcome launched) => start switch
+    {
+        "automatic start" => [launched],
+        "Start Runtime" => [new RuntimeOutcome(false, "The CLI could not start the child"), launched],
+        _ => throw new ArgumentOutOfRangeException(nameof(start), start, "Unknown start."),
+    };
+
+    // Begins the start under test and returns it unfinished.
+    private async Task<Task> BeginStartAsync(ShellViewModel shell, string root, string start, CancellationToken cancellationToken)
+    {
+        if (start == "automatic start") return fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: cancellationToken));
+
+        await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: cancellationToken));
+        Assert.Equal("unavailable", shell.RuntimeMode);
+        Assert.Contains("The start command failed", shell.Status, StringComparison.Ordinal);
+        return fixture.UiAsync(() => shell.StartRuntimeAsync(cancellationToken));
+    }
+
     private sealed class FixtureHttp(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             respond(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// The launched daemon at its published endpoint, as the production connection reaches it after a recorded launch: health names
+    /// the launched process, the first status waits until the test answers it, and the other reads of the first view are answered by
+    /// the estate's own service. Every request path is recorded.
+    /// </summary>
+    private sealed class LaunchedEstate(TestEstate estate, DaemonInstance launch) : IDisposable
+    {
+        private readonly EstateService service = EstateService.Open(estate.Root);
+        private readonly TaskCompletionSource statusRead = TestTiming.Signal();
+        private readonly TaskCompletionSource statusAnswered = TestTiming.Signal();
+
+        internal ConcurrentQueue<string> Requests { get; } = new();
+
+        internal DaemonEndpoint Published { get; set; } = PublishedEndpoint(estate.Root, launch);
+
+        // Completes when the first status read reaches the daemon.
+        internal Task StatusRead => statusRead.Task;
+
+        internal void AnswerStatus() => statusAnswered.TrySetResult();
+
+        // The production connection, discovering this daemon's publication once a start was made; the client's deadlines are judged
+        // by the given clock.
+        internal DaemonConnection Connection(StartingRuntime manager, TimeProvider? clientClock = null) =>
+            new(estate.Root, _ => manager.Started ? Published : null, _ =>
+                new VericairnClient(new HttpClient(new FixtureHttp(RespondAsync)) { BaseAddress = new("http://fixture.invalid") })
+                {
+                    OperationClock = clientClock ?? TimeProvider.System,
+                });
+
+        private async Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            Requests.Enqueue(path);
+            object? body = path switch
+            {
+                "/v1/health" => new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
+                    estate.RecordFormat, Published.StartedAt, launch.ProcessId),
+                "/v1/status" => await StatusAsync(cancellationToken),
+                "/v1/devices" => await Api.DevicesAsync(cancellationToken),
+                "/v1/progress" => await Api.ProgressAsync(cancellationToken),
+                _ => null,
+            };
+            return body is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body, body.GetType(), options: ProtocolJson.Options) };
+        }
+
+        private async Task<StatusResponse> StatusAsync(CancellationToken cancellationToken)
+        {
+            statusRead.TrySetResult();
+            await statusAnswered.Task.WaitAsync(cancellationToken);
+            return await Api.StatusAsync(cancellationToken);
+        }
+
+        private IEstateApi Api => service;
+
+        public void Dispose() => service.Dispose();
     }
 
     [Fact]
@@ -652,11 +877,16 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             if (started is not null) probesAfterStart++;
         }
 
-        public async Task<(LaunchReconnect, StatusResponse?)> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken)
+        public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken)
         {
             ReconnectAttempts.Add(launch);
-            if (launch != Launch) return (LaunchReconnect.Mismatch, null);
+            if (launch != Launch) return Task.FromResult(LaunchReconnect.Mismatch);
             Refresh();
+            return Task.FromResult(Api is null ? LaunchReconnect.Unavailable : LaunchReconnect.Connected);
+        }
+
+        public async Task<(LaunchReconnect, StatusResponse?)> ReadLaunchStatusAsync(CancellationToken cancellationToken)
+        {
             if (Api is not { } api) return (LaunchReconnect.Unavailable, null);
             return (LaunchReconnect.Connected, await api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
         }
@@ -677,15 +907,22 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     private static StartingRuntime StartMetered(MeteredConnection connection) =>
         new(new RuntimeOutcome(true, "Fixture service started") { Launch = connection.Launch }, connection.Start);
 
-    private sealed class StartingRuntime(RuntimeOutcome outcome, Action? start = null) : IRuntimeManager
+    // Answers each start with the next outcome, and with the last once they run out.
+    private sealed class StartingRuntime(RuntimeOutcome[] outcomes, Action? start = null) : IRuntimeManager
     {
+        private int starts;
+
+        public StartingRuntime(RuntimeOutcome outcome, Action? start = null) : this([outcome], start)
+        {
+        }
+
         public bool Started { get; private set; }
 
         public Task<RuntimeOutcome> StartAsync(string root)
         {
             start?.Invoke();
             Started = true;
-            return Task.FromResult(outcome);
+            return Task.FromResult(outcomes[Math.Min(starts++, outcomes.Length - 1)]);
         }
         public Task<RuntimeOutcome> StopAsync(string root) => throw new NotSupportedException();
         public Task<RuntimeOutcome> InstallPlanAsync(string root) => throw new NotSupportedException();

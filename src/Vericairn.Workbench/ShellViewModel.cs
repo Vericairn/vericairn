@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Avalonia.Threading;
 using Vericairn.Presentation;
@@ -464,8 +465,12 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         Status = $"Opening {root} stopped: {failure.Message} The estate picker stays open with its path in Estate root: choose Open or press Enter there to open it again.";
     }
 
-    /// <summary>Refreshes every view from the runtime.</summary>
-    private async Task RefreshCoreAsync(bool rediscover = true, StatusResponse? openingStatus = null, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Refreshes every view from the runtime. A start passes its launched daemon's first status read, or how that read failed, which is
+    /// reported as any failed status read is.
+    /// </summary>
+    private async Task RefreshCoreAsync(bool rediscover = true, StatusResponse? openingStatus = null, ExceptionDispatchInfo? openingFailure = null,
+        CancellationToken cancellationToken = default)
     {
         if (connection is null)
         {
@@ -496,6 +501,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         try
         {
+            openingFailure?.Throw();
             StatusResponse response = openingStatus ?? await connection.Api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
             updatePin = response.Json.TryGetProperty("vericairn", out JsonElement pin) ? pin.Clone() : default;
             RenderUpdateNotice();
@@ -732,16 +738,17 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             return;
         }
 
-        (string? failure, StatusResponse? status) = outcome switch
+        (string? failure, StatusResponse? status, ExceptionDispatchInfo? statusFailure) = outcome switch
         {
-            { Ok: false } => ("The start command failed.", null),
-            { Launch: DaemonInstance launch } => await ReconnectLaunchedRuntimeAsync(connection, launch, cancellationToken).ConfigureAwait(true),
-            { LaunchReceiptUnavailable: true } => (DaemonConnection.LaunchReceiptRefusal + ".", null),
-            _ => ("The start command did not identify a newly launched daemon.", null),
+            { Ok: false } => ("The start command failed.", null, null),
+            { Launch: DaemonInstance launch } => await ConnectLaunchedRuntimeAsync(connection, launch, cancellationToken).ConfigureAwait(true),
+            { LaunchReceiptUnavailable: true } => (DaemonConnection.LaunchReceiptRefusal + ".", null, null),
+            _ => ("The start command did not identify a newly launched daemon.", null, null),
         };
 
         cancellationToken.ThrowIfCancellationRequested();
-        await RefreshCoreAsync(rediscover: false, openingStatus: status, cancellationToken: cancellationToken).ConfigureAwait(true);
+        await RefreshCoreAsync(rediscover: false, openingStatus: status, openingFailure: statusFailure, cancellationToken: cancellationToken)
+            .ConfigureAwait(true);
         if (failure is not null)
         {
             string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
@@ -750,10 +757,36 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
     }
 
-    private async Task<(string? Failure, StatusResponse? Status)> ReconnectLaunchedRuntimeAsync(
+    /// <summary>
+    /// Connects to the daemon a start launched: its launch is confirmed within the launch window, and its first estate status is read
+    /// after the window, under the client's ordinary Status deadline as any status read is. Since 0.9.7 (FIX-224) a status read can wait
+    /// on live confirmations longer than the window. A status read that fails is returned to be reported as any failed status read is,
+    /// with the launched daemon connected; a launch that is not confirmed again after the read stays disconnected.
+    /// </summary>
+    private async Task<(string? Failure, StatusResponse? Status, ExceptionDispatchInfo? StatusFailure)> ConnectLaunchedRuntimeAsync(
         IEstateConnection target, DaemonInstance launch, CancellationToken cancellationToken)
     {
-        // Retry a missed probe within one deadline for health and the verified launch's first estate status.
+        if (await ReconnectLaunchedRuntimeAsync(target, launch, cancellationToken).ConfigureAwait(true) is { } failure)
+        {
+            return (failure, null, null);
+        }
+
+        try
+        {
+            (LaunchReconnect result, StatusResponse? status) = await target.ReadLaunchStatusAsync(cancellationToken).ConfigureAwait(true);
+            return result == LaunchReconnect.Connected && status is not null
+                ? (null, status, null)
+                : ($"Expected process {launch.ProcessId}. {target.Where}.", null, null);
+        }
+        catch (Exception exception)
+        {
+            return (null, null, ExceptionDispatchInfo.Capture(exception));
+        }
+    }
+
+    private async Task<string?> ReconnectLaunchedRuntimeAsync(IEstateConnection target, DaemonInstance launch, CancellationToken cancellationToken)
+    {
+        // Retry a missed probe within one deadline for health and the launch's confirmation. The first estate status is read after it.
         TimeSpan wait = TimeSpan.FromSeconds(10);
         using var deadline = new CancellationTokenSource(wait, Clock);
         using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
@@ -763,10 +796,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         {
             while (!reconnect.IsCancellationRequested)
             {
-                (LaunchReconnect observation, StatusResponse? status) = await target.ReconnectAsync(launch, reconnect.Token).ConfigureAwait(true);
-                if (observation == LaunchReconnect.Connected) return (null, status);
+                LaunchReconnect observation = await target.ReconnectAsync(launch, reconnect.Token).ConfigureAwait(true);
+                if (observation == LaunchReconnect.Connected) return null;
                 if (observation == LaunchReconnect.Mismatch)
-                    return ($"Expected {instance}. {target.Where}.", null);
+                    return $"Expected {instance}. {target.Where}.";
                 lastCheck = target.Where;
                 await Task.Delay(TimeSpan.FromMilliseconds(200), reconnect.Token).ConfigureAwait(true);
             }
@@ -776,7 +809,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             // The reconnect window elapsed. The last transport detail is kept below.
         }
 
-        return ($"No verified startup response for {instance} within {wait.TotalSeconds:0} seconds. Last connection check: {lastCheck ?? target.Where}.", null);
+        return $"No verified startup response for {instance} within {wait.TotalSeconds:0} seconds. Last connection check: {lastCheck ?? target.Where}.";
     }
 
     /// <summary>Asks the daemon to stop and refreshes.</summary>
